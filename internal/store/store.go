@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -20,13 +21,18 @@ type ObjectMeta struct {
 }
 
 // Store provides strongly consistent reads and conditional mutations. Get
-// returns ErrNotFound for an absent key. Versions are opaque and non-empty.
+// returns ErrNotFound for an absent key. Versions are opaque content tokens:
+// mutable bodies must contain a fresh transition ID even when returning to a
+// previous logical state. Only retries of one transition may reuse its bytes.
 // A rejected precondition returns false, nil; a lost write response must
 // preserve ErrOutcomeUnknown. List includes all pages, in any order.
 type Store interface {
 	Get(ctx context.Context, key string) (body []byte, version string, err error)
 	PutIfAbsent(ctx context.Context, key string, body []byte) (version string, applied bool, err error)
 	PutIfMatch(ctx context.Context, key string, body []byte, version string) (newVersion string, applied bool, err error)
-	DeleteIfMatch(ctx context.Context, key string, version string) (deleted bool, err error)
 	List(ctx context.Context, prefix string) ([]ObjectMeta, error)
+}
+
+func validVersion(v string) bool {
+	return v != "" && v != "*" && strings.TrimSpace(v) == v
 }

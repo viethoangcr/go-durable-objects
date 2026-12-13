@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -51,10 +52,12 @@ func TestMemoryConditionalWrites(t *testing.T) {
 	}
 }
 
-// Reverse just one backend result, even when the call itself succeeded.
+// Corrupt one backend result even when the call itself succeeded.
 type badProbe struct {
 	store.Store
 	step, fail int
+	initial    string
+	fault      string
 }
 
 func (s *badProbe) bad() bool {
@@ -64,7 +67,16 @@ func (s *badProbe) bad() bool {
 
 func (s *badProbe) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	v, ok, err := s.Store.PutIfAbsent(ctx, key, body)
-	return v, ok != s.bad(), err
+	if ok {
+		s.initial = v
+	}
+	if s.bad() {
+		if s.fault == "empty" {
+			return "", ok, err
+		}
+		ok = !ok
+	}
+	return v, ok, err
 }
 
 func (s *badProbe) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
@@ -76,50 +88,112 @@ func (s *badProbe) List(ctx context.Context, prefix string) ([]store.ObjectMeta,
 
 func (s *badProbe) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	v, ok, err := s.Store.PutIfMatch(ctx, key, body, version)
-	return v, ok != s.bad(), err
+	if s.bad() {
+		switch s.fault {
+		case "aba":
+			v = s.initial
+		case "unchanged":
+			v = version
+		default:
+			ok = !ok
+		}
+	}
+	return v, ok, err
 }
 
-func (s *badProbe) DeleteIfMatch(ctx context.Context, key, version string) (bool, error) {
-	ok, err := s.Store.DeleteIfMatch(ctx, key, version)
-	return ok != s.bad(), err
+func (s *badProbe) Get(ctx context.Context, key string) ([]byte, string, error) {
+	body, v, err := s.Store.Get(ctx, key)
+	if s.bad() {
+		if s.fault == "version" {
+			return body, "wrong", err
+		}
+		return []byte("wrong"), v, err
+	}
+	return body, v, err
 }
 
 func TestProbe(t *testing.T) {
 	ctx := t.Context()
 	node := store.ID{1}
 	s := storetest.New(time.Now)
-	if err := store.Probe(ctx, s, node); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if err := store.Probe(ctx, s, node); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if items, err := s.List(ctx, ""); err != nil || len(items) != 0 {
-		t.Fatalf("leftover objects: %v, %v", items, err)
+	items, err := s.List(ctx, "meta/probes/")
+	if err != nil || len(items) != 2 {
+		t.Fatalf("expected two disposable keys: %v, %v", items, err)
 	}
-	for i := 1; i <= 7; i++ {
+	for _, item := range items {
+		var tombstone struct {
+			Deleted bool
+			ID      string `json:"transition_id"`
+		}
+		body, _, err := s.Get(ctx, item.Key)
+		if err != nil || json.Unmarshal(body, &tombstone) != nil || !tombstone.Deleted || tombstone.ID == "" {
+			t.Fatalf("invalid probe tombstone: %q, %v", body, err)
+		}
+	}
+}
+
+func TestProbeRejectsBrokenBackend(t *testing.T) {
+	ctx := t.Context()
+	node := store.ID{1}
+	for i := 1; i <= 10; i++ {
 		broken := &badProbe{Store: storetest.New(time.Now), fail: i}
 		if err := store.Probe(ctx, broken, node); err == nil || broken.step != i {
 			t.Errorf("failure at step %d: stopped at %d with %v", i, broken.step, err)
 		}
+	}
+	for fault, step := range map[string]int{"empty": 1, "unchanged": 5, "aba": 8, "version": 10} {
+		broken := &badProbe{Store: storetest.New(time.Now), fail: step, fault: fault}
+		if err := store.Probe(ctx, broken, node); err == nil || broken.step != step {
+			t.Errorf("%s version: stopped at %d with %v", fault, broken.step, err)
+		}
+	}
+}
+
+func TestContentVersionsRequireFreshTransitions(t *testing.T) {
+	ctx := t.Context()
+	s := storetest.New(time.Now)
+	initial := []byte(`{"owner":"a","transition_id":"1"}`)
+	v1, _, _ := s.PutIfAbsent(ctx, "key", initial)
+	if _, ok, err := store.PutIfSettled(ctx, s, "key", initial, v1); ok || !errors.Is(err, store.ErrOutcomeUnknown) {
+		t.Fatalf("identical bytes cannot prove a new transition: %v, %v", ok, err)
+	}
+	v2, _, _ := s.PutIfMatch(ctx, "key", []byte(`{"owner":"b","transition_id":"2"}`), v1)
+	v3, ok, err := s.PutIfMatch(ctx, "key", []byte(`{"owner":"a","transition_id":"3"}`), v2)
+	if err != nil || !ok || v3 == v1 {
+		t.Fatalf("returning to owner a must not revive v1: %v, %v", ok, err)
+	}
+	if _, ok, err := s.PutIfMatch(ctx, "key", []byte("stale"), v1); err != nil || ok {
+		t.Fatalf("stale writer: %v, %v", ok, err)
 	}
 }
 
 type lostResponse struct {
 	store.Store
 	attempts int
-	write    func(attempt int)
+	write    func(attempt int, key string, body []byte, version string)
+	retry    bool
 }
 
 func (s *lostResponse) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	s.attempts++
-	s.write(s.attempts)
+	s.write(s.attempts, key, body, "")
 	if s.attempts > 1 {
 		return s.Store.PutIfAbsent(ctx, key, body)
 	}
 	return "", false, store.ErrOutcomeUnknown
 }
 
-func (s *lostResponse) PutIfMatch(context.Context, string, []byte, string) (string, bool, error) {
+func (s *lostResponse) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	s.attempts++
-	s.write(s.attempts)
+	s.write(s.attempts, key, body, version)
+	if s.retry && s.attempts > 1 {
+		return s.Store.PutIfMatch(ctx, key, body, version)
+	}
 	return "", false, store.ErrOutcomeUnknown
 }
 
@@ -128,9 +202,12 @@ func TestSettleLostCreate(t *testing.T) {
 	for _, appliedAt := range []int{1, 2} {
 		base := storetest.New(time.Now)
 		body := []byte("unique")
-		s := &lostResponse{Store: base, write: func(attempt int) {
+		s := &lostResponse{Store: base, write: func(attempt int, key string, got []byte, version string) {
+			if key != "key" || string(got) != "unique" || version != "" {
+				t.Fatalf("wrong create: %s %q %s", key, got, version)
+			}
 			if attempt == appliedAt {
-				base.PutIfAbsent(ctx, "key", body)
+				base.PutIfAbsent(ctx, key, got)
 			}
 		}}
 		v, ok, err := store.PutIfSettled(ctx, s, "key", body, "")
@@ -144,27 +221,35 @@ func TestSettleLostCreate(t *testing.T) {
 }
 
 func TestSettleUpdate(t *testing.T) {
-	for _, mode := range []string{"applied", "superseded", "unchanged", "canceled"} {
+	for _, mode := range []string{"applied", "retry", "superseded", "unchanged", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			base := storetest.New(time.Now)
 			old, _, _ := base.PutIfAbsent(ctx, "key", []byte("old"))
 			body := []byte("ours")
-			s := &lostResponse{Store: base, write: func(int) {
+			s := &lostResponse{Store: base, retry: mode == "retry", write: func(_ int, key string, got []byte, version string) {
+				if key != "key" || string(got) != "ours" || version != old {
+					t.Fatalf("wrong guarded write: %s %q %s", key, got, version)
+				}
 				switch mode {
 				case "applied", "superseded":
-					v, _, _ := base.PutIfMatch(ctx, "key", body, old)
+					v, _, _ := base.PutIfMatch(ctx, key, got, version)
 					if mode == "superseded" {
-						base.PutIfMatch(ctx, "key", []byte("next"), v)
+						base.PutIfMatch(ctx, key, []byte("next"), v)
 					}
 				case "canceled":
 					cancel()
 				}
 			}}
 			v, ok, err := store.PutIfSettled(ctx, s, "key", body, old)
-			if mode == "applied" {
-				if !ok || err != nil || v == "" || v == old || s.attempts != 1 {
+			if mode == "applied" || mode == "retry" {
+				wantAttempts := 1
+				if mode == "retry" {
+					wantAttempts = 2
+				}
+				stored, version, getErr := base.Get(ctx, "key")
+				if !ok || err != nil || getErr != nil || v != version || string(stored) != "ours" || s.attempts != wantAttempts {
 					t.Fatalf("applied: %q, %v, %v after %d attempts", v, ok, err, s.attempts)
 				}
 				return

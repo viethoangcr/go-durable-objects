@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -12,6 +13,9 @@ import (
 // sequence). After an ambiguous PUT, a different current body cannot prove
 // our operation never committed: callers must check durable history (§15.2).
 func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version string) (string, bool, error) {
+	if version != "" && !validVersion(version) {
+		return "", false, errors.New("invalid conditional write version")
+	}
 	const maxRetries = 3
 	for attempt := 0; ; attempt++ {
 		var next string
@@ -23,6 +27,9 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 			next, applied, err = s.PutIfMatch(ctx, key, body, version)
 		}
 		if err == nil && (applied || attempt == 0) {
+			if applied && (!validVersion(next) || next == version) {
+				return "", false, fmt.Errorf("%w: missing or unchanged write version", ErrOutcomeUnknown)
+			}
 			return next, applied, nil
 		}
 		if err != nil && !errors.Is(err, ErrOutcomeUnknown) {
@@ -35,6 +42,9 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 		// A retry can lose its precondition to the first, delayed PUT.
 		current, observed, err := s.Get(ctx, key)
 		if err == nil && bytes.Equal(body, current) {
+			if !validVersion(observed) || observed == version {
+				return "", false, fmt.Errorf("%w: missing or unchanged readback version", ErrOutcomeUnknown)
+			}
 			return observed, true, nil
 		}
 		missing := errors.Is(err, ErrNotFound)

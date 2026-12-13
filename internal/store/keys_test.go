@@ -7,7 +7,7 @@ import (
 )
 
 func TestActorKeys(t *testing.T) {
-	k, err := NewActorKey("room", "../room/42")
+	k, err := NewActorKey("v1/", "room", "../room/42")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -16,11 +16,11 @@ func TestActorKeys(t *testing.T) {
 		t.Fatalf("unexpected keys: %s, %s", k.Leader(), k.Alarm(16))
 	}
 	for _, pair := range [][2]string{{"room", ""}, {"", "42"}} {
-		if _, err := NewActorKey(pair[0], pair[1]); err == nil {
+		if _, err := NewActorKey("v1/", pair[0], pair[1]); err == nil {
 			t.Errorf("accepted empty identity: %q", pair)
 		}
 	}
-	other, _ := NewActorKey("different", "../room/42")
+	other, _ := NewActorKey("v1/", "different", "../room/42")
 	g, op := ID{1}, ID{2}
 	log := k.Log(g, 1, 1, op)
 	if k.Leader() == other.Leader() || !strings.HasPrefix(log, k.DataPrefix(g)) ||
@@ -29,8 +29,25 @@ func TestActorKeys(t *testing.T) {
 	}
 }
 
+func TestActorKeySizeLimit(t *testing.T) {
+	const prefix = "é/v1/"
+	id := strings.Repeat("a", 652)
+	k, err := NewActorKey(prefix, "room", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(prefix + k.Snapshot(ID{}, 0, 0, ID{})); n != 1024 {
+		t.Fatalf("expected a boundary snapshot, got %d bytes", n)
+	}
+	for _, pair := range [][2]string{{prefix, id + "x"}, {"x" + prefix, id}, {"v1/", strings.Repeat("a", 690)}} {
+		if _, err := NewActorKey(pair[0], "room", pair[1]); err == nil {
+			t.Errorf("accepted oversized data key with %d-byte prefix and %d-byte ID", len(pair[0]), len(pair[1]))
+		}
+	}
+}
+
 func TestKeyOrder(t *testing.T) {
-	k, _ := NewActorKey("ns", "a")
+	k, _ := NewActorKey("v1/", "ns", "a")
 	g, op := ID{1}, ID{2}
 	for _, n := range []uint64{0, 15, 255, 1<<32 - 1, math.MaxUint64 - 1} {
 		if k.Alarm(n) >= k.Alarm(n+1) ||

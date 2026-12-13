@@ -4,8 +4,9 @@ package storetest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,11 +23,11 @@ type object struct {
 type Memory struct {
 	mu      sync.Mutex
 	objects map[string]object
-	seq     uint64
 	now     func() time.Time
 }
 
-// New accepts a simulation clock. Embed *Memory to inject faults around calls.
+// New accepts a simulation clock. Versions repeat for identical bodies to
+// expose ETag ABA bugs. Embed *Memory to inject faults around calls.
 func New(now func() time.Time) *Memory {
 	return &Memory{objects: make(map[string]object), now: now}
 }
@@ -62,23 +63,10 @@ func (m *Memory) put(ctx context.Context, key string, body []byte, version strin
 	if create == exists || (!create && obj.version != version) {
 		return "", false, nil
 	}
-	m.seq++
-	next := strconv.FormatUint(m.seq, 10)
+	sum := sha256.Sum256(body)
+	next := hex.EncodeToString(sum[:])
 	m.objects[key] = object{bytes.Clone(body), next, m.now()}
 	return next, true, nil
-}
-
-func (m *Memory) DeleteIfMatch(ctx context.Context, key string, version string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if obj, ok := m.objects[key]; !ok || obj.version != version {
-		return false, nil
-	}
-	delete(m.objects, key)
-	return true, nil
 }
 
 func (m *Memory) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {

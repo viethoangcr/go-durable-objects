@@ -29,18 +29,27 @@ type ActorKey struct {
 	shard uint32
 }
 
-func NewActorKey(namespace, actorID string) (ActorKey, error) {
+// NewActorKey requires the complete versioned bucket prefix. Reject an actor
+// before claiming it if its longest possible snapshot key would exceed R2's
+// 1024-byte limit. Returned keys remain relative to that prefix.
+func NewActorKey(prefix, namespace, actorID string) (ActorKey, error) {
 	if namespace == "" || actorID == "" {
 		return ActorKey{}, errors.New("namespace and actor ID are required")
 	}
 	sum := sha256.Sum256([]byte("go-do-ns-v1\x00" + namespace))
 	ns := base64.RawURLEncoding.EncodeToString(sum[:16])
+	k := ActorKey{path: ns + "/"}
+	// desc(0) is the widest epoch/frame encoding. Snapshot also has the
+	// longest directory name and both fixed-width generation and operation IDs.
+	overhead := len(prefix) + len(k.Snapshot(ID{}, 0, 0, ID{}))
+	if len(actorID) > 1024 || overhead+base64.RawURLEncoding.EncodedLen(len(actorID)) > 1024 {
+		return ActorKey{}, errors.New("actor object key exceeds 1024 bytes")
+	}
 	h := fnv.New32a()
 	h.Write([]byte(ns + actorID))
-	return ActorKey{
-		path:  ns + "/" + base64.RawURLEncoding.EncodeToString([]byte(actorID)),
-		shard: h.Sum32() & 15,
-	}, nil
+	k.path += base64.RawURLEncoding.EncodeToString([]byte(actorID))
+	k.shard = h.Sum32() & 15
+	return k, nil
 }
 
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
