@@ -63,37 +63,27 @@ flowchart TB
 
 ## 3. Object Storage as Consensus & Durability Plane
 
-### 3.1 Minimal 5-Method `Store` Interface & Startup Probe
-Phase 1–2 implements **one** cloud adapter first (target deployment cloud: AWS S3 or Azure Blob) behind a minimal 5-method `Store` interface:
+### 3.1 R2-first `Store` contract & startup probe
+
+**R2 implementation decision (supersedes conflicting draft text, together with §15.2).** [R2 conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/) support atomic `PutObject` with `If-None-Match: *` or `If-Match: <ETag>`; the [compatibility matrix](https://developers.cloudflare.com/r2/api/s3/api/) does not guarantee conditional `DeleteObject`. Use **only conditional PUT** for consensus. A failed condition is `412`; do not treat arbitrary `409` responses as conflicts. Never check then delete.
+
+- Every mutable transition includes a fresh ID **in the body**. ETags may repeat for identical bytes (ABA); even returning to the same logical state must change the bytes. Retry one transition with the same ID and bytes.
+- For takeover, observe an unchanged owner heartbeat for a full TTL on a local monotonic clock, then recheck it with a fresh GET. Restart observation on change. Explicit release permits immediate takeover. Neither HTTP `Date`, wall-clock expiry nor LIST timestamps establish safety (§§4, 9). Strong reads validate the authoritative generation, owner, epoch and committed head; takeover and commit CAS that same manifest. A post-upload GET alone is not a commit (§6.4).
+- Publish tombstones by CAS and retain ownership history. Physical data GC is separate and restricted to **proven unreachable immutable keys**, excluding live and retained PITR dependencies. Never apply age-based expiry to live data.
 
 ```go
 type Store interface {
     Get(ctx context.Context, key string) (body []byte, version string, err error)
     PutIfAbsent(ctx context.Context, key string, body []byte) (version string, applied bool, err error)
     PutIfMatch(ctx context.Context, key string, body []byte, version string) (newVersion string, applied bool, err error)
-    DeleteIfMatch(ctx context.Context, key string, version string) (deleted bool, err error)
     List(ctx context.Context, prefix string) ([]ObjectMeta, error) // includes Key, Size, LastModified
 }
 ```
 
-| Provider | URL Scheme | Version Token | `PutIfAbsent` | `PutIfMatch` / `DeleteIfMatch` | Conflict Codes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **AWS S3 / Cloudflare R2** | `s3://bucket/prefix` | `ETag` | `If-None-Match: *` | `If-Match: <etag>` *(supported on S3 `DeleteObject`)* | `412` or `409` (R2) |
-| **Azure Blob Storage** | `az://container/prefix` | `ETag` | `If-None-Match: *` | `If-Match: <etag>` | `409 BlobAlreadyExists` / `412 ConditionNotMet` |
-
-*(Fallback note: If a third-party S3-compatible store rejects `If-Match` on `DeleteObject`, `DeleteAll` can CAS-write a `{ "deleted": true, "epoch": E+1 }` tombstone via `PutIfMatch` instead; the startup probe verifies `DeleteIfMatch` upfront.)*
-
-**Unbypassable Startup Probe:** Before serving `/ready`, every pod runs a 7-step probe against `meta/nodes/<node_id>.probe`:
-1. `PutIfAbsent("1")` -> must succeed (`v1`).
-2. `List("meta/nodes/<node_id>.probe")` -> must return the key (list-after-write).
-3. `PutIfAbsent("2")` -> must fail.
-4. `PutIfMatch("3", v1)` -> must succeed (`v2`).
-5. `PutIfMatch("4", v1)` (stale `v1`) -> must fail.
-6. `DeleteIfMatch(v1)` (stale `v1`) -> must fail.
-7. `DeleteIfMatch(v2)` -> must succeed.
+**Mandatory before readiness:** Use a fresh disposable `meta/probes/<node_id>/<nonce>` on every attempt. Create, LIST the exact key, reject duplicate creation, and GET the original body and version. CAS an update, then CAS a tombstone. After **each** CAS reject an update guarded by the previous version and verify the exact current body and version by GET. All three successful writes must return distinct, nonempty versions.
 
 ### 3.2 Bucket Key Layout: Ephemeral `meta/` vs. Immutable `data/`
-Separating ephemeral coordination records (`meta/`) from immutable WAL/snapshots (`data/`) unlocks **nearly-free Point-in-Time Recovery (PITR)** via standard bucket lifecycle rules without risking expiration of live coordination metadata:
+For `r2://bucket/prefix`, encode actor IDs as unpadded Base64URL. Before claiming an actor, check its longest possible data key, including the prefix, against R2's 1,024-byte limit.
 
 ```text
 <prefix>/v1/
@@ -102,8 +92,8 @@ Separating ephemeral coordination records (`meta/`) from immutable WAL/snapshots
     do/<ns_hash>/<actor_id>/leader.json                       # Leadership + epoch + schema_version (no TTL rule)
     alarms/<shard_00..0f>/<asc_at_ms>/<ns_hash>/<actor_id>    # 16-shard time-ordered alarm wake index
   data/
-    do/<ns_hash>/<actor_id>/log/<desc_epoch>/<asc_seq>.ltx    # Immutable LTX v3 commit batches (7-30d lifecycle rule)
-    do/<ns_hash>/<actor_id>/snapshot/<desc_epoch>/<desc_frame>.ltx # Immutable LTX v3 snapshots
+    do/<ns_hash>/<actor_id>/<generation>/log/<desc_epoch>/<asc_seq>-<op_id>.ltx
+    do/<ns_hash>/<actor_id>/<generation>/snapshot/<desc_epoch>/<desc_frame>-<op_id>.ltx
 ```
 
 - **`<ns_hash>`:** Base64URL (no-pad) of first 16 bytes of `SHA256("go-do-ns-v1\0" + namespace)`.
@@ -113,7 +103,7 @@ Separating ephemeral coordination records (`meta/`) from immutable WAL/snapshots
 ### 3.3 Ambiguous Write Resolution (`PutIfSettled`)
 If a conditional `PUT` times out or drops after sending (`ErrOutcomeUnknown`), execute `GET <key>`:
 - Body matches ours -> succeeded (return current version).
-- Body/version belongs to another writer -> lost CAS (`applied = false`).
+- Another writer may have superseded our commit -> preserve `ErrOutcomeUnknown` until resolved against durable history.
 - Guarded version unchanged -> retry up to 3 times with backoff.
 
 ---
@@ -280,9 +270,8 @@ sequenceDiagram
 
 ### 6.5 Compaction, PITR, Deletion (`DeleteAll`), Phantom Hygiene & Offline Export
 - **Local-Cache Size-Ratio Compaction:** Runs every `2s` (bounded to 32 workers) when `logBytesSinceSnapshot >= max(128 KiB, COMPACTION_RATIO * snapshotBytes)`. Compacts directly from local cached LTX files in `emptyDir` (**zero bucket `LIST` or `GET` calls**) and uploads the new snapshot to `data/do/<ns>/<actor>/snapshot/...`.
-- **Nearly-Free Per-Actor PITR:** Instead of immediately `DELETE`-ing superseded LTX files after compaction, leave them in immutable `data/` and let a **7–30 day S3/Azure Lifecycle Rule** expire them (`~$0.02/GB-mo`). Any actor can be restored to any historical TXID or timestamp within the retention window.
-- **Actor Deletion (`DeleteAll()`):** Atomically wipes local SQLite + `_do_meta` alarm, breaks any pending uploads, deletes `data/do/<ns>/<actor>/*` (supporting immediate GDPR erasure), and calls `DeleteIfMatch` on `meta/do/<ns>/<actor>/leader.json`.
-- **Phantom `leader.json` Hygiene:** If an actor activates (e.g., for read-only lookups or ephemeral WebSocket pub/sub) and closes with `HasData == false && activeStreams == 0`, conditionally `DeleteIfMatch` `leader.json` on release so empty actors leave zero bucket clutter.
+- **PITR:** Retain published batch boundaries, including the baseline and deltas required at the start of the recovery window (§15.2).
+- **Actor deletion and release:** `DeleteAll()` CAS-publishes a tombstone before acknowledgement; recreate under a new generation. Release even empty actors by manifest CAS, preserving fencing history.
 - **Offline Export CLI (`doctl export`):** A standalone CLI (`doctl export <ns> <actor_id> [--at-time <rfc3339> | --at-txid <n>] -o out.sqlite`) reads directly from `data/do/<ns>/<actor>/`, compacts snapshot + trailing LTX logs via `superfly/ltx`, and writes a local `.sqlite` file **without waking any live pod**.
 - **Active-Stream Leadership Preservation, Hibernation Helpers & Ordered Post-`OutputGate` Broadcasts:**
   - **Never expire leadership while `activeStreams > 0`.** Idle eviction (`IDLE_DB_CLOSE_DELAY_S`, default `15s`) closes *only* the SQLite handle (+3 FDs + 128 KiB cache) and reopens it lazily on the next stream message.
@@ -461,7 +450,7 @@ flowchart LR
     Delay --> Announce["4. Renew lease draining=true + send x-node-draining header"]
     Announce --> Stagger["5. Stagger local and proxied stream closes over 5-15s (WS 1012 / gRPC UNAVAILABLE)"]
     Stagger --> Handoff["6. Hand off actors hottest-first to newer-schema peers (32 concurrent)"]
-    Handoff --> Flush["7. Flush LTX + CAS leader.json node=empty (or DeleteIfMatch if HasData=false)"]
+    Handoff --> Flush["7. Flush LTX + CAS leader.json node=empty"]
     Flush --> Check{"All actors cleanly released?"}
     Check -->|"Yes"| Dereg["8a. Deregister lease (expires_ms=0) for instant peer takeover"]
     Check -->|"No"| KeepLease["8b. Keep lease active so peers wait for TTL expiry (safe)"]
@@ -529,7 +518,7 @@ To make split-brain misconfiguration impossible, all safety-critical timings (`R
 
 | Parameter | Default | Safe Range | Cost / Performance Lever | Trade-off |
 | :--- | :--- | :--- | :--- | :--- |
-| **`BUCKET_URL`** | *(required)* | `s3://...` \| `az://...` (tier choice) | Switching to S3 Express One Zone / Azure Premium ZRS / R2 cuts PUT costs **2.1×–4.6×** | S3 Express is single-AZ (pair with periodic async snapshot copy to S3 Std for DR) |
+| **`BUCKET_URL`** | *(required)* | `r2://...` \| `s3://...` \| `az://...` | R2 first; provider-specific adapters required | S3 Express is single-AZ (pair with periodic async snapshot copy to S3 Std for DR) |
 | **`LEASE_TTL_S`** | `20` | `15` – `60` | Internally derives `RenewInterval = TTL/6`, `PeerListInterval = TTL/6`, and two-tier fences; raising to `36–60s` cuts fixed lease costs **2×–3×** | Longer unavailability after hard pod crash (`SIGKILL`) |
 | **`GROUP_COMMIT_WINDOW_MS`** | `0` | `0` – `20` | Coalesces concurrent/burst writes per actor into 1 LTX `PUT` (**2×–5×** fewer PUTs on hot DOs) | Adds up to `window` ms to write latency |
 | **`IDLE_DB_CLOSE_DELAY_S`** | `15` | `5` – `300` | Closes idle SQLite handles (+3 FDs) while keeping live streams & leadership intact | Shorter delay adds ~0.2ms reopen latency on intermittent messages |
@@ -580,7 +569,7 @@ Build a **Deterministic Simulation Test suite** in Go over pure state-machine pa
 | Phase | Scope | Exit Criteria |
 | :--- | :--- | :--- |
 | **Phase 1: Single-Node Actor Core** | `ActorManager` (`singleflight` + lifecycle states), decoupled turn goroutine (`BEGIN IMMEDIATE ... COMMIT`), `InputGate` (`PRAGMA user_version` migrations), `OutputGate` (caller-side wait), pure-Go post-commit WAL tail reader -> `superfly/ltx`, bounded mailbox (`Overloaded`), `ctx.Abort()`, optional `_do_kv`, unary gRPC + REST APIs. | Local CRUD/counter/panic/overload tests pass; `OutputGate` blocks responses on simulated flush errors; >500 single-actor RPS under bursty group commit. |
-| **Phase 2: Single-Cloud Consensus & Durability** | **One** target cloud `Store` adapter (AWS S3 *or* Azure Blob — 5 methods + 7-step startup probe), `PutIfSettled`, isolated Lease Keeper + two-tier self-fencing, `leader.json` (`epoch`, `from`, `schema_version`), LTX upload + post-upload `GET leader.json` proof, restore-on-takeover, `DeleteAll()`, phantom `leader.json` cleanup, `doctl export` CLI. | `SIGKILL` chaos test during continuous writes: 0 acknowledged writes lost across 10k ops; `doctl export` produces valid `.sqlite` offline. |
+| **Phase 2: Single-Cloud Consensus & Durability** | R2 `Store` adapter and probe (§3.1), `PutIfSettled`, isolated Lease Keeper, LTX upload + manifest CAS (§15.2), restore-on-takeover, `DeleteAll()` tombstone, `doctl export` CLI. | `SIGKILL` chaos test during continuous writes: 0 acknowledged writes lost across 10k ops; `doctl export` produces valid `.sqlite` offline. |
 | **Phase 3: Multi-Pod K8s Cluster & DST** | Internal gRPC proxy (`:7000`) with sharded peer pool (`1` unary/control + `K=4` stream conns, `MaxConcurrentStreams=10000`, keepalives) + `ForwardInvoke`/`ForwardStream`, $O(N)$ lease discovery (`LastModified` + immutable cache), `preferredOwner` rendezvous placement, strict retry classification (`RequestNotDelivered` vs `Overloaded` vs `Retryable: true`), `SIGTERM` hottest-first + schema-aware handoff (draining both local and proxied streams), K8s manifests (`Deployment`, headless `Service`, `PDB`, `NetworkPolicy`, Workload Identity), Go DST suite. | Zero-error `v1 -> v2` rolling deploy under load; DST passes across 50+ seeds including simulated GC/CFS pauses. |
 | **Phase 4: Streams, Alarms & Production Hardening** | Local-cache size-ratio LTX compaction + `data/` 7–30d PITR lifecycle rule, 16-shard distributed alarms (`_do_meta` + exponential backoff), `StreamHub` (bidirectional gRPC/WebSocket streams, tags, attachments, ping/pong auto-response, idle SQLite eviction while preserving leadership, ordered post-`OutputGate` `BroadcastDispatcher`, ephemeral broadcasts, slow-consumer eviction, staggered `SIGTERM` closes), OpenTelemetry + Prometheus, optional second cloud adapter. | 24h soak test at target scale with bounded RAM/FDs/disk; PITR restore verified via `doctl export --at-txid`; multi-replica chat broadcast soak passes with zero ghost or missing messages across leader & proxy restarts. |
 
