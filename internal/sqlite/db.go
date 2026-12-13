@@ -1,0 +1,270 @@
+// Package sqlite owns one actor's single-writer SQLite working copy. The actor
+// serializes all calls; bucket I/O and durability waits belong outside it.
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/mattn/go-sqlite3"
+	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
+)
+
+const checkpointBytes = 8 << 20
+
+var (
+	ErrBroken  = errors.New("SQLite incarnation must be discarded")
+	ErrPending = errors.New("durable position does not match captured WAL")
+)
+
+type DB struct {
+	path    string
+	pool    *sql.DB
+	conn    *sql.Conn
+	wal     *os.File
+	shm     *os.File
+	tail    tail
+	tracker *ltxlog.Tracker
+	inTurn  bool
+	broken  bool
+}
+
+// Open accepts an empty directory's new DB path or a verified restore/idle
+// copy. Never recover speculative state from a previous process's WAL.
+func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("unexpected or inaccessible SQLite sidecar %s", suffix)
+		}
+	}
+	tracker, err := ltxlog.Open(path, head)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_txlock=immediate&_busy_timeout=0&_foreign_keys=on&_synchronous=NORMAL"}
+	pool, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return nil, err
+	}
+	pool.SetMaxOpenConns(1)
+	d := &DB{path: path, pool: pool, tracker: tracker}
+	defer func() {
+		if err != nil {
+			d.Discard()
+		}
+	}()
+	if d.conn, err = pool.Conn(ctx); err != nil {
+		return nil, err
+	}
+	if head.IsZero() {
+		if _, err = d.conn.ExecContext(ctx, "PRAGMA page_size=4096; PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+			return nil, err
+		}
+	}
+	var mode string
+	if err = d.conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		return nil, err
+	}
+	if mode != "wal" {
+		return nil, fmt.Errorf("unexpected SQLite journal mode: %s", mode)
+	}
+	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-128"); err != nil {
+		return nil, err
+	}
+	var pageSize, maxPages int
+	if err = d.conn.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return nil, err
+	}
+	if err = d.conn.QueryRowContext(ctx, fmt.Sprintf("PRAGMA max_page_count=%d", ltxlog.MaxPages)).Scan(&maxPages); err != nil {
+		return nil, err
+	}
+	if pageSize != ltxlog.PageSize || maxPages != ltxlog.MaxPages {
+		return nil, errors.New("unsupported SQLite page size or page limit")
+	}
+	err = d.conn.Raw(func(driverConn any) error {
+		c := driverConn.(*sqlite3.SQLiteConn)
+		c.RegisterAuthorizer(d.authorize)
+		// An implicit rollback (e.g. INSERT OR ROLLBACK) must not let a
+		// handler continue with independent autocommit writes.
+		c.RegisterCommitHook(func() int {
+			if d.inTurn {
+				return 1
+			}
+			return 0
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *DB) authorize(op int, name, _, _ string) int {
+	if d.inTurn {
+		switch op {
+		case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH:
+			return sqlite3.SQLITE_DENY
+		case sqlite3.SQLITE_PRAGMA:
+			switch strings.ToLower(name) {
+			case "user_version", "optimize", "incremental_vacuum", "table_info", "integrity_check", "foreign_key_check":
+			default:
+				return sqlite3.SQLITE_DENY
+			}
+		}
+	}
+	return sqlite3.SQLITE_OK
+}
+
+// Tx intentionally does not expose Commit, Rollback or the connection.
+type Tx struct{ tx *sql.Tx }
+
+func (tx Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return tx.tx.ExecContext(ctx, query, args...)
+}
+
+func (tx Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return tx.tx.QueryContext(ctx, query, args...)
+}
+
+func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return tx.tx.QueryRowContext(ctx, query, args...)
+}
+
+func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
+
+// Turn runs one BEGIN IMMEDIATE transaction and writes its LTX to local dst
+// before another turn can run. Reads/no-ops emit nothing. The returned position
+// is speculative until the caller publishes it by manifest CAS.
+func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos ltx.Pos, err error) {
+	if d.broken || d.inTurn {
+		return ltx.Pos{}, ErrBroken
+	}
+	if err := ctx.Err(); err != nil {
+		return d.Pos(), err
+	}
+	// Keep rollback on this goroutine: automatic context rollback could
+	// otherwise race the transaction authorizer and post-commit capture.
+	tx, err := d.conn.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return d.Pos(), err
+	}
+	defer func() {
+		d.inTurn = false
+		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			d.broken = true
+			pos = ltx.Pos{}
+			err = errors.Join(ErrBroken, err, rollbackErr)
+		}
+	}()
+	d.inTurn = true
+	if err := fn(Tx{tx}); err != nil {
+		return d.Pos(), err
+	}
+	d.inTurn = false
+	if err := ctx.Err(); err != nil {
+		return d.Pos(), err
+	}
+	// Any error or panic from here on could leave an uncaptured commit.
+	d.broken = true
+	if err := tx.Commit(); err != nil {
+		return ltx.Pos{}, errors.Join(ErrBroken, err)
+	}
+	if err := d.capture(dst); err != nil {
+		return ltx.Pos{}, errors.Join(ErrBroken, err)
+	}
+	d.broken = false
+	return d.Pos(), nil
+}
+
+func (d *DB) capture(dst io.Writer) error {
+	if d.wal == nil {
+		var err error
+		if d.wal, err = os.Open(d.path + "-wal"); err != nil {
+			return err
+		}
+		if d.shm, err = os.Open(d.path + "-shm"); err != nil {
+			return err
+		}
+	}
+	pages, commit, err := d.tail.capture(d.wal, d.shm)
+	if err != nil || commit == 0 {
+		return err
+	}
+	return d.tracker.Encode(dst, commit, pages)
+}
+
+// Checkpoint is called with the latest manifest-confirmed position. A partial
+// group acknowledgement never permits truncation of later speculative frames.
+func (d *DB) Checkpoint(ctx context.Context, durable ltx.Pos) error {
+	if d.broken || d.inTurn {
+		return ErrBroken
+	}
+	if durable != d.Pos() {
+		return ErrPending
+	}
+	if d.tail.size() <= checkpointBytes {
+		return nil
+	}
+	var busy, frames, flushed int
+	if err := d.conn.QueryRowContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &flushed); err != nil {
+		d.broken = true
+		return errors.Join(ErrBroken, err)
+	}
+	if busy != 0 || frames != 0 || flushed != 0 {
+		d.broken = true
+		return fmt.Errorf("%w: incomplete WAL truncation", ErrBroken)
+	}
+	d.tail = tail{}
+	return nil
+}
+
+// Close performs a safe idle close. SQLite checkpoints on the last close.
+func (d *DB) Close(durable ltx.Pos) error {
+	if d.broken || d.inTurn {
+		return ErrBroken
+	}
+	if durable != d.Pos() {
+		return ErrPending
+	}
+	if err := d.Discard(); err != nil {
+		return err
+	}
+	if durable.IsZero() {
+		return os.Remove(d.path)
+	}
+	return nil
+}
+
+// Discard closes even a broken incarnation. Its caller must discard the
+// working directory and restore from the manifest before serving again.
+func (d *DB) Discard() error {
+	d.broken = true
+	var err error
+	if d.conn != nil {
+		err = d.conn.Close()
+		d.conn = nil
+	}
+	err = errors.Join(err, d.pool.Close())
+	if d.wal != nil {
+		err = errors.Join(err, d.wal.Close())
+		d.wal = nil
+	}
+	if d.shm != nil {
+		err = errors.Join(err, d.shm.Close())
+		d.shm = nil
+	}
+	return err
+}
