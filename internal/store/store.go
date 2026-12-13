@@ -1,0 +1,32 @@
+// Package store defines the conditional object storage protocol. Keys are
+// relative to the configured, versioned bucket prefix.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var (
+	ErrNotFound       = errors.New("object not found")
+	ErrOutcomeUnknown = errors.New("write may have been applied")
+)
+
+type ObjectMeta struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
+}
+
+// Store provides strongly consistent reads and conditional mutations. Get
+// returns ErrNotFound for an absent key. Versions are opaque and non-empty.
+// A rejected precondition returns false, nil; a lost write response must
+// preserve ErrOutcomeUnknown. List includes all pages, in any order.
+type Store interface {
+	Get(ctx context.Context, key string) (body []byte, version string, err error)
+	PutIfAbsent(ctx context.Context, key string, body []byte) (version string, applied bool, err error)
+	PutIfMatch(ctx context.Context, key string, body []byte, version string) (newVersion string, applied bool, err error)
+	DeleteIfMatch(ctx context.Context, key string, version string) (deleted bool, err error)
+	List(ctx context.Context, prefix string) ([]ObjectMeta, error)
+}

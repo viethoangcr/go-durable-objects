@@ -1,0 +1,54 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"time"
+)
+
+// PutIfSettled creates if version is empty, otherwise replaces that version.
+// The body must identify a unique operation (e.g. a manifest nonce or lease
+// sequence). After an ambiguous PUT, a different current body cannot prove
+// our operation never committed: callers must check durable history (§15.2).
+func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version string) (string, bool, error) {
+	const maxRetries = 3
+	for attempt := 0; ; attempt++ {
+		var next string
+		var applied bool
+		var err error
+		if version == "" {
+			next, applied, err = s.PutIfAbsent(ctx, key, body)
+		} else {
+			next, applied, err = s.PutIfMatch(ctx, key, body, version)
+		}
+		if err == nil && (applied || attempt == 0) {
+			return next, applied, nil
+		}
+		if err != nil && !errors.Is(err, ErrOutcomeUnknown) {
+			if attempt == 0 {
+				return "", false, err
+			}
+			return "", false, errors.Join(ErrOutcomeUnknown, err)
+		}
+
+		// A retry can lose its precondition to the first, delayed PUT.
+		current, observed, err := s.Get(ctx, key)
+		if err == nil && bytes.Equal(body, current) {
+			return observed, true, nil
+		}
+		missing := errors.Is(err, ErrNotFound)
+		if err != nil && !missing {
+			return "", false, errors.Join(ErrOutcomeUnknown, err)
+		}
+		unchanged := (version == "" && missing) || (version != "" && !missing && observed == version)
+		if !unchanged || attempt == maxRetries {
+			return "", false, ErrOutcomeUnknown
+		}
+		select {
+		case <-ctx.Done():
+			return "", false, errors.Join(ErrOutcomeUnknown, ctx.Err())
+		case <-time.After((10 * time.Millisecond) << attempt):
+		}
+	}
+}
