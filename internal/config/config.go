@@ -23,7 +23,7 @@ type Config struct {
 }
 
 type Bucket struct {
-	Scheme string
+	Scheme string // r2, s3 or az. Credentials and endpoints are adapter concerns.
 	Name   string
 	Prefix string // Store root, including the v1/ layout version and trailing slash.
 }
@@ -74,13 +74,19 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 func parseBucket(raw string) (Bucket, error) {
-	invalid := errors.New("BUCKET_URL must be s3://bucket[/prefix] or az://container[/prefix]")
+	invalid := errors.New("BUCKET_URL must be r2://bucket[/prefix], s3://bucket[/prefix] or az://container[/prefix]")
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "s3" && u.Scheme != "az") || u.User != nil ||
+	if err != nil || u.User != nil ||
 		!bucketName.MatchString(u.Host) || strings.Contains(u.Host, "..") || strings.ContainsAny(raw, "?#%\\") {
 		return Bucket{}, invalid
 	}
-	if u.Scheme == "az" && (strings.Contains(u.Host, ".") || strings.Contains(u.Host, "--")) {
+	switch u.Scheme {
+	case "r2", "az":
+		if strings.Contains(u.Host, ".") || (u.Scheme == "az" && strings.Contains(u.Host, "--")) {
+			return Bucket{}, invalid
+		}
+	case "s3":
+	default:
 		return Bucket{}, invalid
 	}
 	// Reject ambiguous paths rather than normalizing them into another tenant's prefix.

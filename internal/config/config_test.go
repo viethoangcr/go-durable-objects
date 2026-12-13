@@ -14,10 +14,14 @@ func fromEnv(env map[string]string) (Config, error) {
 }
 
 func TestSettings(t *testing.T) {
-	got, err := fromEnv(map[string]string{"BUCKET_URL": "s3://actors"})
-	want := Config{Bucket{"s3", "actors", "v1/"}, 20 * time.Second, 0, 15 * time.Second, 2500, 1}
+	got, err := fromEnv(map[string]string{"BUCKET_URL": "r2://actors-prod/cluster"})
+	want := Config{Bucket{"r2", "actors-prod", "cluster/v1/"}, 20 * time.Second, 0, 15 * time.Second, 2500, 1}
 	if err != nil || got != want {
 		t.Fatalf("defaults: %+v, %v", got, err)
+	}
+	got, err = fromEnv(map[string]string{"BUCKET_URL": "s3://actors"})
+	if err != nil || got.Bucket != (Bucket{"s3", "actors", "v1/"}) {
+		t.Fatalf("S3-compatible root: %+v, %v", got.Bucket, err)
 	}
 	got, err = fromEnv(map[string]string{
 		"BUCKET_URL": "az://actors/a/b/", "LEASE_TTL_S": "15", "GROUP_COMMIT_WINDOW_MS": "20",
@@ -35,6 +39,7 @@ func TestRejectInvalidSettings(t *testing.T) {
 			"", "file://bucket", "az:///x", "s3://user:pw@host", "s3://host:80", "s3://..",
 			"s3://host/?query", "s3://host#frag", "s3://host/../b", "s3://host//b", "az://host/b%2Fc",
 			"az://bad.name", "az://bad--name", "s3://host/.", "s3://host/./data",
+			"r2://bad.name", "r2://actors/../../other", "r2://user:pw@actors",
 		},
 		"LEASE_TTL_S":            {"", "14", "61", "20s"},
 		"GROUP_COMMIT_WINDOW_MS": {"-1", "21", "1.5"},
