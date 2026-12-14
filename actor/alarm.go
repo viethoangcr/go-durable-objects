@@ -147,6 +147,23 @@ var (
 	errAlarmAbort   = errors.New("alarm handler aborted")
 )
 
+// Recover inside the SQLite transaction so a panic rolls back and takes
+// the same retry-then-evict path as Turn.Abort, not an ordinary error.
+func (apply AlarmTurn) run(ctx context.Context, t *Turn) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errAlarmAbort
+		}
+	}()
+	if apply != nil && apply(ctx, t) != nil {
+		return errAlarmHandler
+	}
+	if ctx.Err() != nil {
+		return errAlarmHandler
+	}
+	return nil
+}
+
 // Run only as a separate mutation, fenced by the original hint and epoch.
 func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 	info, err := t.alarmInfo(ctx)
@@ -244,13 +261,7 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 			if e := t.DeleteAlarm(ctx); e != nil {
 				return nil, e
 			}
-			if apply != nil && runEffect(ctx, func(ctx context.Context) error { return apply(ctx, t) }) != nil {
-				return nil, errAlarmHandler
-			}
-			if ctx.Err() != nil {
-				return nil, errAlarmHandler
-			}
-			return nil, nil
+			return nil, apply.run(ctx, t)
 		}
 	}
 	// Bound application by the alarm deadline, but wait for publication

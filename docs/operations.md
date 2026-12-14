@@ -59,9 +59,10 @@ Return a short `AlarmTurn` for SQL and durable events. It runs under the
 ordinary pending deadline, only if the same epoch and schedule still match.
 The alarm is cleared before this callback; setting another one here commits
 it with the callback's writes. After a confirmed handler rollback, including
-a turn deadline or `Turn.Abort()`, the runtime uses a fresh transaction
-to publish retry state under the same epoch and hint. Abort then evicts
-the incarnation. A lost publication reply alone never proves rollback.
+a turn deadline, `Turn.Abort()` or a panic, the runtime uses a fresh
+transaction to publish retry state under the same epoch and hint. An abort
+or panic in `AlarmTurn` also evicts the incarnation and rejects queued
+calls. A lost publication reply alone never proves rollback.
 
 Delivery is **at least once**. Duplicate triggers are dropped while an
 attempt runs on the owner. A crash or lost response may repeat external

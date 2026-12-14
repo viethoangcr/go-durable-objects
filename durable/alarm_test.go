@@ -211,8 +211,17 @@ func checkAlarmRelease(t *testing.T, method string) {
 	})
 }
 
-func TestAlarmAbortRetriesBeforeEviction(t *testing.T) {
+func TestAlarmTurnFailureEvictsAfterRetry(t *testing.T) {
+	for _, mode := range []string{"abort", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			checkAlarmTurnEviction(t, mode)
+		})
+	}
+}
+
+func checkAlarmTurnEviction(t *testing.T, mode string) {
 	synctest.Test(t, func(t *testing.T) {
+		entered, proceed := make(chan struct{}), make(chan struct{})
 		attempts := 0
 		f := newAlarmFixture(t, func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
 			if info.RetryCount != attempts || info.IsRetry != (attempts > 0) {
@@ -223,6 +232,11 @@ func TestAlarmAbortRetriesBeforeEviction(t *testing.T) {
 				if _, err := turn.SQL.ExecContext(ctx, "UPDATE state SET n=99"); err != nil {
 					t.Error(err)
 				}
+				entered <- struct{}{}
+				<-proceed
+				if mode == "panic" {
+					panic("transaction failed")
+				}
 				turn.Abort()
 				return nil
 			}, nil
@@ -230,8 +244,26 @@ func TestAlarmAbortRetriesBeforeEviction(t *testing.T) {
 		f.call("set", "one")
 		for i := range 7 {
 			start := time.Now()
-			if f.scan() != 1 {
-				t.Fatal("missing attempt", i)
+			hint := f.hint()
+			alarm, read := make(chan error, 1), make(chan error, 1)
+			go func() { alarm <- f.m.TriggerAlarm(t.Context(), f.key, 0, hint) }()
+			select {
+			case <-entered:
+			case err := <-alarm:
+				t.Fatal("missing attempt", i, err)
+			}
+			go func() {
+				req := &actor.Request{Namespace: f.key.Namespace, ActorId: f.key.ID, Method: "get"}
+				_, err := f.m.InvokeAt(t.Context(), req, uint64(i+1))
+				read <- err
+			}()
+			synctest.Wait() // the old-epoch read is queued behind the failing turn
+			proceed <- struct{}{}
+			if err := <-alarm; err != nil {
+				t.Fatal("retry publication", err)
+			}
+			if err := <-read; !errors.Is(err, actor.ErrUnavailable) {
+				t.Errorf("queued old-epoch read: %v", err)
 			}
 			synctest.Wait()
 			owner, epoch, _, err := f.p.Owner(t.Context(), f.key)
