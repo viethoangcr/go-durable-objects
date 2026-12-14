@@ -23,6 +23,7 @@ type Manager struct {
 	loading     context.Context
 	stopLoading context.CancelFunc
 	fenced      <-chan struct{}
+	warming     chan struct{}
 
 	mu              sync.Mutex
 	actors          map[Key]*instance
@@ -55,6 +56,7 @@ type instance struct {
 	epoch, hits uint64
 	hub         streamHub
 	coldHint    string
+	warmSlot    bool // owned by run until activation succeeds or cleanup finishes
 	generation  store.ID
 	alarmWork   *alarmWork // protected by Manager.mu
 }
@@ -68,6 +70,7 @@ type call struct {
 	claimed atomic.Bool
 	result  chan result
 	stream  *subscription
+	warm    bool
 }
 
 type result struct {
@@ -98,6 +101,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	}
 	loading, cancel := context.WithCancel(context.Background())
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
+		warming: make(chan struct{}, 2),
 		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
 	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
 		m.fenced = p.Done()
@@ -147,19 +151,52 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 // Warm restores a released actor through normal admission without invoking
 // any application method or upgrading its schema.
 func (m *Manager) Warm(ctx context.Context, key Key) error {
+	return m.WarmIf(ctx, key, nil)
+}
+
+// WarmIf checks admission after waiting for restore capacity. The optional
+// check runs outside manager locks and must honor ctx.
+func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error {
 	if err := m.validateKey(ctx, key); err != nil {
 		return err
 	}
 	if _, ok := m.registry[key.Namespace]; !ok {
 		return ErrNotFound
 	}
+	// Two 2 GiB restore reservations leave room for a foreground cold
+	// activation under the default 7 GiB disk budget.
+	select {
+	case m.warming <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.stop:
+		return ErrUnavailable
+	}
+	c := &call{ctx: ctx, warm: true}
+	defer func() {
+		if c.warm {
+			<-m.warming
+		}
+	}()
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
-	_, err := m.invoke(ctx, key, req, Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}, 0, nil)
+	c.method = Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}
+	_, err := m.runCall(key, req, c, 0)
 	return err
 }
 
 func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Method, epoch uint64, stream *subscription) (*Response, error) {
-	c := &call{ctx: ctx, method: method, stream: stream, result: make(chan result, 1), expires: time.Now().Add(m.opts.MaxWait)}
+	return m.runCall(key, req, &call{ctx: ctx, method: method, stream: stream}, epoch)
+}
+
+func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Response, error) {
+	ctx := c.ctx
+	c.result = make(chan result, 1)
+	c.expires = time.Now().Add(m.opts.MaxWait)
 	if err := m.enqueue(key, c, req, epoch); err != nil {
 		return nil, err
 	}
@@ -237,9 +274,15 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		if !a.claimSlot() {
 			return ErrOverloaded
 		}
+		// A shared restore can outlive the initiating caller's deadline.
+		a.warmSlot, c.warm = c.warm, false
 		m.actors[key] = a
 		m.wg.Add(1)
 		go a.run()
+	} else if c.warm {
+		// Joining an existing activation consumes no new restore capacity.
+		c.warm = false
+		<-m.warming
 	}
 	if a.closed {
 		return ErrUnavailable
@@ -315,6 +358,7 @@ func (a *instance) finish(failure error) {
 	m.bytes -= a.bytes
 	telemetry.Pending.Sub(float64(a.bytes))
 	m.mu.Unlock()
+	a.releaseWarmSlot()
 	for c := range a.calls {
 		c.result <- result{err: failure}
 	}

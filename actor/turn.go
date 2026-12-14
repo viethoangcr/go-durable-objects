@@ -33,6 +33,13 @@ func (w *capture) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
+func (a *instance) releaseWarmSlot() {
+	if a.warmSlot {
+		a.warmSlot = false
+		<-a.m.warming
+	}
+}
+
 func (a *instance) run() {
 	failure := ErrUnavailable
 	defer func() { a.finish(failure) }()
@@ -136,6 +143,7 @@ func (a *instance) run() {
 		head = next
 	}
 	cancel()
+	a.releaseWarmSlot()
 	active := db
 	db = nil // loop owns this and any reopened handles
 	failure = a.loop(path, active, session, head)
