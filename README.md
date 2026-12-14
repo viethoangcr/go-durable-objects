@@ -20,6 +20,10 @@ history. It builds that version to seed a bucket and reopen it after a canary.
 CGO_ENABLED=1 go run ./cmd/godo -local
 ```
 
+Open [Beacon](http://127.0.0.1:8080/chat/) in two browser windows to chat.
+The [browser example](examples/chat/) includes a disconnect/replay exercise,
+distributed setup and a three-worker Chromium test.
+
 In a second terminal, repeat the first request to replay the original result:
 
 ```sh

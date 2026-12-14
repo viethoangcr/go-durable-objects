@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single|multi|mixed) limit=720 ;;
+  single|multi|mixed|chat) limit=720 ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
     [[ $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] && (( SOAK_SECONDS >= 60 && SOAK_SECONDS <= 86400 )) ||
@@ -25,7 +25,7 @@ case "$mode" in
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
       { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
     ;;
-  *) echo "usage: $0 single|multi|mixed|soak|fleet" >&2; exit 2 ;;
+  *) echo "usage: $0 single|multi|mixed|chat|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -151,5 +151,5 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-if [[ $mode == fleet ]]; then base=fleet; fi
+if [[ $mode == fleet || $mode == chat ]]; then base=$mode; fi
 timeout "$limit" python3 -I -B -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"

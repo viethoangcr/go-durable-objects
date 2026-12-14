@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, soak, fleet]
+        mode: [single, multi, mixed, chat, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -61,4 +61,11 @@ jobs:
         if: matrix.mode != 'single'
         with:
           go-version-file: go.mod
+      - name: Install browser driver
+        if: matrix.mode == 'chat'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/chat"
+          "$RUNNER_TEMP/chat/bin/pip" install playwright==1.66.0
+          echo "$RUNNER_TEMP/chat/bin" >> "$GITHUB_PATH"
+          echo "CHROME=$(which google-chrome)" >> "$GITHUB_ENV"
       - run: ./scripts/test-kind.sh ${{ matrix.mode }}
