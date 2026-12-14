@@ -9,7 +9,6 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
-	"google.golang.org/protobuf/proto"
 )
 
 type delivery struct {
@@ -50,7 +49,7 @@ func (b *batch) publish(ctx context.Context, s Session) error {
 	return s.Publish(ctx, b.base, b.next, data.Bytes())
 }
 
-func (a *instance) loop(db *sqlite.DB, session Session, head Head) {
+func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var publishing chan error
 	defer func() {
@@ -60,9 +59,17 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) {
 		}
 	}()
 	inbox := a.inbox
+	failure := ErrUnavailable
 	var pending, flight *batch
 	var flush <-chan time.Time
 	for inbox != nil || pending != nil || flight != nil {
+		// A continuous backlog can otherwise leave the acknowledged position
+		// permanently behind the SQLite WAL, preventing every checkpoint.
+		admit := inbox
+		if db.NeedsCheckpoint() {
+			admit = nil
+			flush = nil
+		}
 		if pending != nil && publishing == nil && (flush == nil || inbox == nil) {
 			flight, pending = pending, nil
 			publishing = make(chan error, 1)
@@ -71,7 +78,7 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) {
 			}(flight, publishing)
 		}
 		select {
-		case c, ok := <-inbox:
+		case c, ok := <-admit:
 			if !ok {
 				inbox = nil
 				continue
@@ -91,9 +98,19 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) {
 				}
 			}
 			r, data, next := a.execute(db, c, head, pending.deadline)
-			if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) ||
-				!a.reserve(c, len(data)+proto.Size(r.response)) {
-				return
+			if errors.Is(r.err, errCaptureBudget) {
+				// The new commit has no publishable LTX. Drain both earlier
+				// groups before discarding this incarnation. Only unpublished
+				// work remaining after that drain can be reported overloaded.
+				failure = ErrOverloaded
+				inbox = nil
+				if len(pending.results) == 0 {
+					pending = nil
+				}
+				continue
+			}
+			if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) {
+				return ErrUnavailable
 			}
 			if len(data) > 0 {
 				pending.files = append(pending.files, data)
@@ -105,15 +122,16 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) {
 		case err := <-publishing:
 			publishing = nil
 			if err != nil {
-				return
+				return ErrUnavailable
 			}
 			for _, d := range flight.results {
 				a.reply(d.call, d.result)
 			}
-			if flight.next.Pos == db.Pos() && db.Checkpoint(ctx, flight.next.Pos) != nil {
-				return
+			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.Checkpoint(ctx, flight.next.Pos) != nil {
+				return ErrUnavailable
 			}
 			flight = nil
 		}
 	}
+	return failure
 }

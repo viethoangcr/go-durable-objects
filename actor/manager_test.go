@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
 func fixture() Registry {
@@ -59,11 +61,15 @@ type instrumented struct {
 	acquisitions atomic.Int32
 	publish      func(context.Context, Head, Head) error
 	loseReply    atomic.Bool
+	onAcquire    func(string)
 	validate     func(context.Context, Head) error
 }
 
 func (p *instrumented) Acquire(ctx context.Context, k Key, path string, maxSchema uint32) (Session, Head, error) {
 	p.acquisitions.Add(1)
+	if p.onAcquire != nil {
+		p.onAcquire(path)
+	}
 	s, h, err := p.Publisher.Acquire(ctx, k, path, maxSchema)
 	return &observed{s, p}, h, err
 }
@@ -434,11 +440,47 @@ func TestEffectsRunOutsideTurnAndPinActor(t *testing.T) {
 		})
 		return add(ctx, turn, req)
 	}}
-	m = manager(t, defs, NewVolatile(16<<20), Options{})
+	effectErrors := make(chan error, 1)
+	m = manager(t, defs, NewVolatile(16<<20), Options{
+		MaxRequests:   1,
+		OnEffectError: func(_ Key, err error) { effectErrors <- err },
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	if _, err := m.Invoke(ctx, request("withEffect", "one")); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case err := <-effectErrors:
+		t.Fatal(err)
+	default:
+	}
+}
+
+func TestEffectsCannotChangeCommittedResponse(t *testing.T) {
+	defs := fixture()
+	add := defs["test"].Methods["add"].Handle
+	defs["test"].Methods["effect"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+		r, err := add(ctx, turn, req)
+		turn.AfterCommit(func(context.Context) error {
+			r.Metadata["source"] = "after"
+			r.Payload[0] = '9'
+			return ErrOverloaded
+		})
+		return r, err
+	}}
+	var failures []error
+	m := manager(t, defs, NewVolatile(16<<20), Options{
+		OnEffectError: func(_ Key, err error) { failures = append(failures, err) },
+	})
+	req := request("effect", "one")
+	first, err := m.Invoke(t.Context(), req)
+	if err != nil || first.GetMetadata()["source"] != "sql" || string(first.GetPayload()) != "1" {
+		t.Fatalf("response changed by effect: %v %v", first, err)
+	}
+	replay, err := m.Invoke(t.Context(), req)
+	if err != nil || !proto.Equal(first, replay) || len(failures) != 1 || failures[0] != ErrOverloaded {
+		t.Fatalf("replay: %v %v, effect errors: %v", replay, err, failures)
 	}
 }
 

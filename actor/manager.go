@@ -108,26 +108,23 @@ func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 			if r.err != nil {
 				return nil, r.err
 			}
-			if err := runEffects(ctx, r.effects); err != nil {
-				return nil, err
+			for _, effect := range r.effects {
+				if err := runEffect(ctx, effect); err != nil && m.opts.OnEffectError != nil {
+					m.opts.OnEffectError(key, err)
+				}
 			}
 			return r.response, nil
 		}
 	}
 }
 
-func runEffects(ctx context.Context, effects []func(context.Context) error) (err error) {
+func runEffect(ctx context.Context, effect func(context.Context) error) (err error) {
 	defer func() {
 		if recover() != nil {
 			err = ErrUnavailable
 		}
 	}()
-	for _, effect := range effects {
-		if err := effect(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
+	return effect(ctx)
 }
 
 // Insert the loading instance before opening SQLite. Concurrent cold calls
@@ -156,7 +153,9 @@ func (m *Manager) enqueue(key Key, c *call, req *Request) error {
 	if a.closed {
 		return ErrUnavailable
 	}
-	if len(a.calls) >= m.opts.MaxRequests || a.callers >= m.opts.MaxRequests || size > m.opts.MaxBytes-a.bytes {
+	// Publication frees a mailbox slot. Effects still pin eviction but may
+	// themselves call this actor, including with a single mailbox slot.
+	if len(a.calls) >= m.opts.MaxRequests || size > m.opts.MaxBytes-a.bytes {
 		return ErrOverloaded
 	}
 	c.req = proto.CloneOf(req)
@@ -176,7 +175,9 @@ func (a *instance) reserve(c *call, n int) bool {
 	if n > a.m.opts.MaxBytes-a.bytes || n > a.m.opts.MaxTotalBytes-a.m.bytes {
 		return false
 	}
-	a.calls[c] += n
+	if c != nil {
+		a.calls[c] += n
+	}
 	a.bytes += n
 	a.m.bytes += n
 	return true
@@ -193,14 +194,14 @@ func (a *instance) reply(c *call, r result) {
 
 // finish runs after all publication and local cleanup. A retry seeing the
 // failure can immediately start a fresh activation from committed history.
-func (a *instance) finish() {
+func (a *instance) finish(failure error) {
 	m := a.m
 	m.mu.Lock()
 	delete(m.actors, a.key)
 	m.bytes -= a.bytes
 	m.mu.Unlock()
 	for c := range a.calls {
-		c.result <- result{err: ErrUnavailable}
+		c.result <- result{err: failure}
 	}
 	close(a.done)
 	m.wg.Done()

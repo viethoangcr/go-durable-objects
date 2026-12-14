@@ -15,8 +15,26 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Once SQLite has committed, exceeding the capture budget
+// requires discarding the local copy, never publishing a partial LTX.
+var errCaptureBudget = errors.New("LTX exceeds the pending byte budget")
+
+type capture struct {
+	bytes.Buffer
+	actor *instance
+	call  *call // nil for activation
+}
+
+func (w *capture) Write(p []byte) (int, error) {
+	if !w.actor.reserve(w.call, len(p)) {
+		return 0, errCaptureBudget
+	}
+	return w.Buffer.Write(p)
+}
+
 func (a *instance) run() {
-	defer a.finish()
+	failure := ErrUnavailable
+	defer func() { a.finish(failure) }()
 	dir, err := os.MkdirTemp(a.m.opts.Dir, "actor-*")
 	if err != nil {
 		return
@@ -46,7 +64,7 @@ func (a *instance) run() {
 
 	// Input gate: initial schema and deduplication metadata must be published
 	// before any user turn. Merely opening an older actor does not migrate it.
-	var initial bytes.Buffer
+	initial := capture{actor: a}
 	pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
 		var version uint32
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != head.Schema {
@@ -63,6 +81,9 @@ func (a *instance) run() {
 		return a.migrate(ctx, tx, 0)
 	})
 	if err != nil {
+		if errors.Is(err, errCaptureBudget) {
+			failure = ErrOverloaded
+		}
 		return
 	}
 	if !head.Pos.IsZero() && pos != head.Pos {
@@ -70,13 +91,17 @@ func (a *instance) run() {
 	}
 	if head.Pos.IsZero() {
 		next := Head{pos, maxSchema}
-		if initial.Len() > a.m.opts.MaxBytes || session.Publish(ctx, head, next, initial.Bytes()) != nil {
+		if session.Publish(ctx, head, next, initial.Bytes()) != nil {
+			return
+		}
+		a.reserve(nil, -initial.Len())
+		if db.Checkpoint(ctx, pos) != nil {
 			return
 		}
 		head = next
 	}
 	cancel()
-	a.loop(db, session, head)
+	failure = a.loop(db, session, head)
 }
 
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {
@@ -102,7 +127,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	ctx, cancel := context.WithDeadline(c.ctx, deadline)
 	defer cancel()
 	next = base
-	var out bytes.Buffer
+	out := capture{actor: a, call: c}
 	var turn Turn
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
@@ -116,7 +141,11 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		if response == nil {
 			response = &Response{}
 		}
-		r.response, r.effects = response, turn.effects
+		if !a.reserve(c, proto.Size(response)) {
+			return ErrOverloaded
+		}
+		// The handler or its effect may retain and mutate the original.
+		r.response, r.effects = proto.CloneOf(response), turn.effects
 		return nil
 	}
 	if c.method.ReadOnly {
@@ -136,6 +165,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		if err == nil {
 			if !bytes.Equal(stored, sum[:]) {
 				return ErrConflict
+			}
+			if !a.reserve(c, len(payload)) {
+				return ErrOverloaded
 			}
 			r.response = &Response{}
 			return proto.Unmarshal(payload, r.response)

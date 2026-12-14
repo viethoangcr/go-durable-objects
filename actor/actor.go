@@ -55,8 +55,8 @@ func (t *Turn) Abort() {
 }
 
 // AfterCommit schedules best-effort I/O on the caller goroutine after the
-// output gate. A replay does not re-run effects. For guaranteed delivery,
-// persist an outbox entry in the turn instead.
+// output gate. An effect cannot change the committed response. A replay does
+// not re-run effects. For guaranteed delivery, persist an outbox entry instead.
 func (t *Turn) AfterCommit(effect func(context.Context) error) {
 	t.effects = append(t.effects, effect)
 }
@@ -91,6 +91,8 @@ type Options struct {
 	MaxTotalBytes int
 	MaxWait       time.Duration
 	MaxPendingAge time.Duration
+	// OnEffectError observes failed best-effort callbacks, not admission failures.
+	OnEffectError func(Key, error)
 }
 
 func (o *Options) defaults() {

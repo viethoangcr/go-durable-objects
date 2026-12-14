@@ -31,9 +31,11 @@ provides ordered SQL migrations and named handlers. Keep the registry
 immutable. Use `turn.SQL` only during the handler, for CPU and local SQLite
 work. The runtime owns transactions and the `_do_` tables. A handler error
 rolls back its turn; a panic or `turn.Abort()` also evicts the incarnation.
-Use `turn.AfterCommit` for best-effort I/O outside the turn loop. A callback
-can fail after commit, and replay does not execute it again. Persist an outbox
-in the transaction if delivery must survive cancellation or crashes.
+Use `turn.AfterCommit` for best-effort I/O outside the turn loop. The runtime
+snapshots the result before callbacks and reports callback failures separately
+to `Options.OnEffectError`. A replay returns the original result without
+repeating callbacks. Persist an outbox in the transaction if delivery must
+survive cancellation or crashes.
 
 Mutations require a key unique within the actor. A successful key, request
 fingerprint (including method, payload and metadata) and response are retained

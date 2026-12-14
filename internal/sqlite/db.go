@@ -154,6 +154,10 @@ func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 
 func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
 
+// NeedsCheckpoint tells the turn loop to drain speculation before another
+// transaction can push the WAL beyond the capture ceiling.
+func (d *DB) NeedsCheckpoint() bool { return d.tail.size() > checkpointBytes }
+
 // Read uses SQLite's authorizer rather than trusting the method declaration.
 func (d *DB) Read(ctx context.Context, fn func(Tx) error) (ltx.Pos, error) {
 	d.readOnly = true
@@ -231,7 +235,7 @@ func (d *DB) Checkpoint(ctx context.Context, durable ltx.Pos) error {
 	if durable != d.Pos() {
 		return ErrPending
 	}
-	if d.tail.size() <= checkpointBytes {
+	if !d.NeedsCheckpoint() {
 		return nil
 	}
 	var busy, frames, flushed int

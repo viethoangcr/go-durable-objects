@@ -22,7 +22,13 @@ import (
 func TestUnaryTransports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	m, err := actor.NewManager(counter(), actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), MaxActors: 1})
+	registry := counter()
+	increment := registry["counter"].Methods["increment"].Handle
+	registry["counter"].Methods["effect"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		turn.AfterCommit(func(context.Context) error { return actor.ErrOverloaded })
+		return increment(ctx, turn, req)
+	}}
+	m, err := actor.NewManager(registry, actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), MaxActors: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,8 +67,8 @@ func TestUnaryTransports(t *testing.T) {
 		if err != nil || res.StatusCode != want {
 			t.Fatalf("HTTP %s: %d %q %v, want %d", path, res.StatusCode, body, err, want)
 		}
-		if want == 429 && res.Header.Get("X-Actor-Overloaded") != "true" {
-			t.Fatal("missing overload signal")
+		if (want == 429) != (res.Header.Get("X-Actor-Overloaded") == "true") {
+			t.Fatal("incorrect overload signal")
 		}
 		return string(body)
 	}
@@ -83,6 +89,17 @@ func TestUnaryTransports(t *testing.T) {
 		t.Fatalf("gRPC mutation: %v %v", res, err)
 	}
 	if got := post("one/get", "", "", "", 200); got != "2" {
+		t.Fatal(got)
+	}
+	if got := post("one/effect", "effect-http", "", "", 200); got != "3" {
+		t.Fatal(got)
+	}
+	req.Method, req.IdempotencyKey = "effect", "effect-grpc"
+	var effectTrailers metadata.MD
+	if res, err := client.Invoke(ctx, req, grpc.Trailer(&effectTrailers)); err != nil || string(res.GetPayload()) != "4" || len(effectTrailers.Get("overloaded")) != 0 {
+		t.Fatalf("misclassified committed effect: %v %v %v", res, err, effectTrailers)
+	}
+	if got := post("one/effect", "effect-grpc", "", "", 200); got != "4" {
 		t.Fatal(got)
 	}
 	post("another/get", "", "", "", 429)
