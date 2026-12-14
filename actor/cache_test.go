@@ -1,0 +1,179 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+)
+
+func until(t *testing.T, m *Manager, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		m.mu.Lock()
+		ok := condition()
+		m.mu.Unlock()
+		if ok {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("cache did not settle")
+}
+
+func TestIdleCloseReopenAndEviction(t *testing.T) {
+	var path string
+	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { path = db }}
+	m := manager(t, fixture(), p, Options{IdleDBClose: 20 * time.Millisecond, IdleEvict: 500 * time.Millisecond})
+	expect(t, m, "add", "first", "1")
+	until(t, m, func() bool { return m.open == 0 && len(m.actors) == 1 })
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path + "-wal"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("WAL after close: %v", err)
+	}
+	expect(t, m, "add", "second", "2")
+	if p.acquisitions.Load() != 1 {
+		t.Fatal("idle close released ownership")
+	}
+	until(t, m, func() bool { return m.disk == 0 && m.open == 0 && len(m.actors) == 0 })
+	if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory after eviction: %v", err)
+	}
+	expect(t, m, "get", "", "2")
+	expect(t, m, "add", "first", "1")
+}
+
+func TestHandlePressureAndLostWorkingCopy(t *testing.T) {
+	var paths []string
+	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { paths = append(paths, db) }}
+	m := manager(t, fixture(), p, Options{MaxOpenDBs: 1})
+	expect(t, m, "add", "first", "1")
+	second := request("get", "")
+	second.ActorId = "two"
+	if _, err := m.Invoke(t.Context(), second); !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("should wait for first close: %v", err)
+	}
+	until(t, m, func() bool { return m.open == 0 })
+	if _, err := m.Invoke(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !m.Evict(Key{"test", "two"}) {
+		t.Fatal("second actor not idle")
+	}
+	if _, err := m.Invoke(t.Context(), request("get", "")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("trusted missing working copy: %v", err)
+	}
+	expect(t, m, "get", "", "1")
+}
+
+func TestRestoreReservationsPinLoadingActors(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(string) {
+		started <- struct{}{}
+		<-release
+	}}
+	m := manager(t, fixture(), p, Options{DiskHigh: maxWorkingSet})
+	var results []<-chan result
+	for _, id := range []string{"one", "two"} {
+		req := request("add", "key")
+		req.ActorId = id
+		results = append(results, invokeAsync(t.Context(), m, req))
+		await(t, started)
+	}
+	req := request("get", "")
+	req.ActorId = "three"
+	_, err := m.Invoke(t.Context(), req)
+	close(release)
+	if !errors.Is(err, ErrOverloaded) || p.acquisitions.Load() != 2 {
+		t.Fatalf("unreserved restore: %v", err)
+	}
+	for _, result := range results {
+		if r := await(t, result); r.err != nil || string(r.response.Payload) != "1" {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestDiskPressureReclaimsToLowWater(t *testing.T) {
+	m := manager(t, fixture(), NewVolatile(8<<20), Options{
+		DiskHigh: maxWorkingSet, DiskLow: 300 << 20,
+	})
+	var loaded int
+	for i := range 30 {
+		req := request("add", "once")
+		req.ActorId = strconv.Itoa(i)
+		if _, err := m.Invoke(t.Context(), req); errors.Is(err, ErrOverloaded) {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		loaded++
+	}
+	if loaded < 4 || loaded == 30 {
+		t.Fatalf("unexpected pressure at %d actors", loaded)
+	}
+	until(t, m, func() bool {
+		return m.disk <= m.opts.DiskLow && len(m.actors) < loaded &&
+			m.actors[Key{"test", "0"}] == nil && m.actors[Key{"test", strconv.Itoa(loaded - 1)}] != nil
+	})
+	req := request("get", "")
+	req.ActorId = "0"
+	if got, err := m.Invoke(t.Context(), req); err != nil || string(got.GetPayload()) != "1" {
+		t.Fatalf("evicted actor: %v, %v", got, err)
+	}
+}
+
+func TestRaceEvictionWithInvocation(t *testing.T) {
+	m := manager(t, fixture(), NewVolatile(8<<20), Options{MaxActors: 1})
+	for i := 1; i <= 32; i++ {
+		key := strconv.Itoa(i)
+		done := make(chan bool, 1)
+		go func() { done <- m.Evict(Key{"test", "one"}) }()
+		r, err := m.Invoke(t.Context(), request("add", key))
+		evicted := await(t, done)
+		if err != nil && !(evicted && errors.Is(err, ErrUnavailable)) {
+			t.Fatal(err)
+		}
+		if err == nil && string(r.Payload) != key {
+			t.Fatal("lost or repeated mutation", i, r)
+		}
+		expect(t, m, "add", key, key)
+	}
+}
+
+func TestPressureDoesNotDropPendingCommit(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p := &instrumented{Publisher: NewVolatile(1 << 20)}
+	p.publish = func(ctx context.Context, base, _ Head) error {
+		if !base.Pos.IsZero() {
+			close(started)
+			<-release
+		}
+		return nil
+	}
+	m := manager(t, fixture(), p, Options{MaxActors: 1})
+	done := invokeAsync(t.Context(), m, request("add", "first"))
+	await(t, started)
+	req := request("get", "")
+	req.ActorId = "two"
+	_, err := m.Invoke(t.Context(), req)
+	close(release)
+	if !errors.Is(err, ErrOverloaded) || await(t, done).err != nil {
+		t.Fatal("pending commit did not pin actor")
+	}
+	if _, err := m.Invoke(t.Context(), req); !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("reused slot before eviction: %v", err)
+	}
+	until(t, m, func() bool { return len(m.actors) == 0 })
+	expect(t, m, "get", "", "1")
+}

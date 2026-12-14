@@ -83,15 +83,20 @@ type Session interface {
 }
 
 type Options struct {
-	Dir           string
-	BucketPrefix  string
-	GroupWindow   time.Duration
-	MaxActors     int
-	MaxRequests   int
-	MaxBytes      int
-	MaxTotalBytes int
-	MaxWait       time.Duration
-	MaxPendingAge time.Duration
+	Dir          string
+	BucketPrefix string
+	GroupWindow  time.Duration
+	MaxActors    int
+	MaxOpenDBs   int
+	IdleDBClose  time.Duration
+	IdleEvict    time.Duration
+	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
+	DiskHigh, DiskLow int64
+	MaxRequests       int
+	MaxBytes          int
+	MaxTotalBytes     int
+	MaxWait           time.Duration
+	MaxPendingAge     time.Duration
 	// ActivationTimeout bounds cold restore independently of mailbox wait.
 	ActivationTimeout time.Duration
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
@@ -104,6 +109,21 @@ func (o *Options) defaults() {
 	}
 	if o.MaxActors == 0 {
 		o.MaxActors = 256
+	}
+	if o.MaxOpenDBs == 0 {
+		o.MaxOpenDBs = o.MaxActors
+	}
+	if o.IdleDBClose == 0 {
+		o.IdleDBClose = 15 * time.Second
+	}
+	if o.IdleEvict == 0 {
+		o.IdleEvict = 2 * o.IdleDBClose
+	}
+	if o.DiskHigh == 0 {
+		o.DiskHigh = 7 << 30
+	}
+	if o.DiskLow == 0 {
+		o.DiskLow = o.DiskHigh / 7 * 5
 	}
 	if o.MaxRequests == 0 {
 		o.MaxRequests = 128

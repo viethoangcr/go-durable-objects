@@ -20,6 +20,35 @@ import (
 
 const checkpointBytes = 8 << 20
 
+// A checkpointed database, a transaction dirtying every page once, and
+// headroom for the previous WAL prefix, frame headers, SHM and bootstrap.
+const MaxWorkingSet = 2*ltxlog.MaxPages*ltxlog.PageSize + 32<<20
+
+// ReserveGrowth runs on open and after each truncating checkpoint. Disable
+// dirty page spills so repeated updates cannot write unbounded WAL frames
+// within a turn. The WAL capture limit alone is a post-commit check.
+func (d *DB) ReserveGrowth(ctx context.Context, reserve func(int64) error) error {
+	var pages int64
+	if err := d.conn.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
+		return err
+	}
+	limit := min(ltxlog.MaxPages, pages+(32<<20)/ltxlog.PageSize)
+	if err := reserve(2*limit*ltxlog.PageSize + 32<<20); err != nil {
+		return err
+	}
+	if _, err := d.conn.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA cache_spill=OFF"); err != nil {
+		return err
+	}
+	var actual int64
+	if err := d.conn.QueryRowContext(ctx, fmt.Sprintf("PRAGMA max_page_count=%d", limit)).Scan(&actual); err != nil {
+		return err
+	}
+	if actual != limit {
+		return errors.New("failed to set reserved page ceiling")
+	}
+	return nil
+}
+
 var (
 	ErrBroken  = errors.New("SQLite incarnation must be discarded")
 	ErrPending = errors.New("durable position does not match captured WAL")

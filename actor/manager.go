@@ -22,6 +22,9 @@ type Manager struct {
 	mu     sync.Mutex
 	actors map[Key]*instance
 	bytes  int
+	disk   int64
+	open   int
+	stop   chan struct{}
 	closed bool
 	wg     sync.WaitGroup
 }
@@ -36,6 +39,11 @@ type instance struct {
 	callers int           // pins the actor through post-commit effects
 	bytes   int
 	closed  bool
+	last    time.Time
+	disk    int64
+	open    bool
+	closing bool
+	closeDB chan struct{}
 }
 
 type call struct {
@@ -58,6 +66,8 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	opts.defaults()
 	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
 		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
+		opts.MaxOpenDBs < 1 || opts.IdleDBClose <= 0 || opts.IdleEvict <= opts.IdleDBClose ||
+		opts.DiskHigh < maxWorkingSet || opts.DiskLow < 1 || opts.DiskLow >= opts.DiskHigh ||
 		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 {
 		return nil, errors.New("invalid actor configuration")
 	}
@@ -67,8 +77,10 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		}
 	}
 	loading, cancel := context.WithCancel(context.Background())
-	return &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
-		loading: loading, stopLoading: cancel}, nil
+	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
+		loading: loading, stopLoading: cancel, stop: make(chan struct{})}
+	m.wg.Go(m.sweep)
+	return m, nil
 }
 
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
@@ -93,6 +105,7 @@ func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	defer func() {
 		m.mu.Lock()
 		c.actor.callers--
+		c.actor.last = time.Now()
 		m.mu.Unlock()
 		m.wg.Done()
 	}()
@@ -146,16 +159,25 @@ func (m *Manager) enqueue(key Key, c *call, req *Request) error {
 	a := m.actors[key]
 	if a == nil {
 		if len(m.actors) >= m.opts.MaxActors {
+			if victim := m.oldest(false); victim != nil {
+				victim.drain()
+			}
 			return ErrOverloaded
 		}
 		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}),
-			inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
+			closeDB: make(chan struct{}, 1), inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
+		if !a.claimSlot() {
+			return ErrOverloaded
+		}
 		m.actors[key] = a
 		m.wg.Add(1)
 		go a.run()
 	}
 	if a.closed {
 		return ErrUnavailable
+	}
+	if a.closing || (!a.open && !a.claimSlot()) {
+		return ErrOverloaded
 	}
 	// Publication frees a mailbox slot. Effects still pin eviction but may
 	// themselves call this actor, including with a single mailbox slot.
@@ -192,6 +214,7 @@ func (a *instance) reply(c *call, r result) {
 	a.m.bytes -= a.calls[c]
 	a.bytes -= a.calls[c]
 	delete(a.calls, c)
+	a.last = time.Now()
 	a.m.mu.Unlock()
 	c.result <- r
 }
@@ -202,6 +225,10 @@ func (a *instance) finish(failure error) {
 	m := a.m
 	m.mu.Lock()
 	delete(m.actors, a.key)
+	if a.open {
+		m.open--
+	}
+	m.disk -= a.disk
 	m.bytes -= a.bytes
 	m.mu.Unlock()
 	for c := range a.calls {
@@ -222,7 +249,7 @@ func (a *instance) drain() {
 func (m *Manager) Evict(key Key) bool {
 	m.mu.Lock()
 	a := m.actors[key]
-	if a == nil || len(a.calls) != 0 || a.callers != 0 || a.closed {
+	if a == nil || !a.idle() {
 		m.mu.Unlock()
 		return false
 	}
@@ -235,7 +262,10 @@ func (m *Manager) Evict(key Key) bool {
 // Close stops admission and drains accepted calls through the output gate.
 func (m *Manager) Close() {
 	m.mu.Lock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		close(m.stop)
+	}
 	for _, a := range m.actors {
 		a.drain()
 	}

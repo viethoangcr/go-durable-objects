@@ -23,18 +23,22 @@ import (
 
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
+	pod := flag.Bool("pod", false, "serve on all interfaces; own /data/godo-cache on a private emptyDir")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx, *local); err != nil {
+	if err := serve(ctx, *local, *pod); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serve(ctx context.Context, local bool) error {
+func serve(ctx context.Context, local, pod bool) error {
 	if local {
+		if pod {
+			return fmt.Errorf("-pod requires durable mode")
+		}
 		log.Print("VOLATILE development server: all state lost on exit")
-		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, nil)
+		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, nil, nil)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -42,6 +46,18 @@ func serve(ctx context.Context, local bool) error {
 	}
 	if cfg.Bucket.Scheme != "r2" {
 		return fmt.Errorf("durable mode requires r2:// BUCKET_URL")
+	}
+	opts := actor.Options{
+		BucketPrefix: cfg.Bucket.Prefix, GroupWindow: cfg.GroupCommitWindow,
+		IdleDBClose: cfg.IdleDBCloseDelay, MaxOpenDBs: cfg.MaxOpenDBsPerPod,
+		ActivationTimeout: 6 * time.Hour,
+	}
+	if pod {
+		opts.Dir = "/data/godo-cache"
+		// A restarted container inherits the emptyDir, including speculative WALs.
+		if err := os.RemoveAll(opts.Dir); err != nil {
+			return err
+		}
 	}
 	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -55,13 +71,13 @@ func serve(ctx context.Context, local bool) error {
 	}
 	defer pub.Close()
 	cancel()
-	return listen(ctx, pub, actor.Options{
-		BucketPrefix: cfg.Bucket.Prefix, GroupWindow: cfg.GroupCommitWindow,
-		ActivationTimeout: 6 * time.Hour,
-	}, pub.Done())
+	if pod {
+		return listen(ctx, pub, opts, pub.Done(), pub.Live)
+	}
+	return listen(ctx, pub, opts, pub.Done(), nil)
 }
 
-func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced <-chan struct{}) error {
+func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced <-chan struct{}, live func() bool) error {
 	m, err := actor.NewManager(counter(), pub, opts)
 	if err != nil {
 		return err
@@ -70,19 +86,51 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced
 	api := actor.Server{Manager: m}
 	rpc := grpc.NewServer()
 	actorv1.RegisterActorServiceServer(rpc, api)
-	listener, err := net.Listen("tcp", "127.0.0.1:9090")
+	host := "127.0.0.1"
+	if live != nil {
+		host = ""
+	}
+	listener, err := net.Listen("tcp", host+":9090")
 	if err != nil {
 		return err
 	}
 	defer rpc.Stop()
-	web := &http.Server{Addr: "127.0.0.1:8080", Handler: api.HTTP(), ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
+	web := &http.Server{Addr: host + ":8080", Handler: api.HTTP(), ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
 	defer web.Close()
-	log.Print("HTTP 127.0.0.1:8080, gRPC 127.0.0.1:9090")
-	errs := make(chan error, 2)
-	go func() { errs <- web.ListenAndServe() }()
+	httpListener, err := net.Listen("tcp", web.Addr)
+	if err != nil {
+		return err
+	}
+	log.Printf("HTTP %s, gRPC %s", web.Addr, listener.Addr())
+	errs := make(chan error, 3)
+	go func() { errs <- web.Serve(httpListener) }()
 	go func() { errs <- rpc.Serve(listener) }()
+	if live != nil {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
+			if ctx.Err() != nil || !live() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		})
+		probe := &http.Server{Addr: ":7000", Handler: mux, ReadHeaderTimeout: 2 * time.Second}
+		defer probe.Close()
+		go func() { errs <- probe.ListenAndServe() }()
+	}
 	select {
 	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			rpc.GracefulStop()
+			close(done)
+		}()
+		web.Shutdown(drain)
+		select {
+		case <-done:
+		case <-drain.Done():
+			rpc.Stop()
+		}
 		return nil
 	case <-fenced:
 		return durable.ErrFenced
