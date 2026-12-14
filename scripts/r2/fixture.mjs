@@ -1,18 +1,12 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 
 const serve = process.argv.includes("--serve");
 const mf = new Miniflare({
   cf: false,
-  host: serve ? "0.0.0.0" : "127.0.0.1",
-  port: serve ? 8443 : 0,
-  ...(serve && {
-    unsafeCdnCgiAllowedHosts: ["miniflare"],
-    https: true,
-    httpsKey: readFileSync("/tls/tls.key", "utf8"),
-    httpsCert: readFileSync("/tls/tls.crt", "utf8"),
-  }),
+  host: "127.0.0.1",
+  port: 0,
+  ...(serve && { unsafeCdnCgiAllowedHosts: ["miniflare"] }),
   workers: [{
     config: {
       name: "",
@@ -46,6 +40,8 @@ const mf = new Miniflare({
 const endpoint = new URL("/cdn-cgi/local/r2/s3/", await mf.ready).href;
 console.log(`Node ${process.version}; local endpoint ${endpoint}`);
 if (serve) {
+  const { serveFixture } = await import("./barrier.mjs");
+  serveFixture(new URL(endpoint).port);
   process.once("SIGTERM", () => mf.dispose());
 } else {
   try {

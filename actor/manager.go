@@ -159,9 +159,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request) error {
 	a := m.actors[key]
 	if a == nil {
 		if len(m.actors) >= m.opts.MaxActors {
-			if victim := m.oldest(false); victim != nil {
-				victim.drain()
-			}
+			m.reclaimSlot(false)
 			return ErrOverloaded
 		}
 		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}),

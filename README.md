@@ -134,10 +134,14 @@ cluster with a dedicated kubeconfig, and binds a random loopback port. An
 independent Miniflare pod serves signed HTTPS with fresh fixture credentials
 and a per-run certificate. Its lifetime spans both application failures.
 
-The host client records 10,000 acknowledged increments under stable keys,
-injecting SIGKILL and forced pod deletion while requests are active. It checks
-restart identity, volume markers, stale cache removal, pressure rejection,
-and disk reclamation across 96 cold actors. After eviction it checks the
+The host client records 10,000 acknowledged increments under stable keys.
+For each fault the fixture holds a successful hot-actor manifest PUT response
+**after** Miniflare commits it. Without a pending mutation the barrier times
+out and the driver refuses to inject the fault. The driver checks that the
+targeted disconnect precedes the S3 timeout and the affected key is retried.
+It verifies SIGKILL against the exact prior container ID and restart count,
+forced pod replacement, volume markers, stale cache removal, pressure
+rejection, and disk reclamation across 96 cold actors. After eviction it checks the
 counter **before** retrying any acknowledged write, replays all 10,000 keys
 against the independent ledger, then checks the counter again. Disconnections
 and retryable errors are expected; this tests correctness, not availability

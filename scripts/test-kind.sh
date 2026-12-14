@@ -25,6 +25,7 @@ cleanup() {
       k get pods -o wide
       k get events --sort-by=.lastTimestamp | tail -50
       k logs miniflare --tail=40
+      k logs -l app=godo -c wait-storage --tail=20
       k logs -l app=godo --tail=60
       k logs -l app=godo --previous --tail=60
       if [[ -f $tmp/acks.tsv ]]; then tail "$tmp/acks.tsv"; fi
@@ -69,6 +70,8 @@ cat >"$tmp/kustomization.yaml" <<EOF
 resources: [base.yaml]
 images:
   - name: godo
+    newTag: $name
+  - name: miniflare
     newTag: $name
 patches:
   - path: patch.yaml

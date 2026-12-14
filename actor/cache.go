@@ -26,12 +26,27 @@ func (m *Manager) oldest(openOnly bool) *instance {
 	return oldest
 }
 
+// One rejected admission needs one slot. While a prior victim is still
+// releasing that resource, retries must not displace more idle actors.
+func (m *Manager) reclaimSlot(handle bool) {
+	for _, a := range m.actors {
+		if handle && a.open && (a.closed || a.closing) || !handle && a.closed {
+			return
+		}
+	}
+	if victim := m.oldest(handle); victim != nil {
+		if handle {
+			victim.requestClose()
+		} else {
+			victim.drain()
+		}
+	}
+}
+
 func (a *instance) claimSlot() bool {
 	m := a.m
 	if m.open >= m.opts.MaxOpenDBs {
-		if victim := m.oldest(true); victim != nil {
-			victim.requestClose()
-		}
+		m.reclaimSlot(true)
 		return false
 	}
 	// Restore writes a single temporary file, hard-linked into place. Never

@@ -177,3 +177,51 @@ func TestPressureDoesNotDropPendingCommit(t *testing.T) {
 	until(t, m, func() bool { return len(m.actors) == 0 })
 	expect(t, m, "get", "", "1")
 }
+
+func TestRetriesWaitForPendingReclamation(t *testing.T) {
+	fill := func(t *testing.T) (*Manager, *volatile) {
+		p := NewVolatile(8 << 20).(*volatile)
+		m := manager(t, fixture(), p, Options{MaxActors: 4, MaxOpenDBs: 4})
+		for i := range 4 {
+			req := request("get", "")
+			req.ActorId = strconv.Itoa(i)
+			if _, err := m.Invoke(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return m, p
+	}
+	t.Run("actor", func(t *testing.T) {
+		m, p := fill(t)
+		p.mu.Lock() // block release
+		defer p.mu.Unlock()
+		for range 4 {
+			if _, err := m.Invoke(t.Context(), request("get", "")); !errors.Is(err, ErrOverloaded) {
+				t.Fatalf("reused unreleased slot: %v", err)
+			}
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for key, a := range m.actors {
+			if a.closed != (key.ID == "0") {
+				t.Fatalf("actor %v: drained=%t", key, a.closed)
+			}
+		}
+	})
+	t.Run("handle", func(t *testing.T) {
+		m, _ := fill(t)
+		m.mu.Lock() // prevent accounting the completed close
+		defer m.mu.Unlock()
+		next := &instance{m: m}
+		for range 4 {
+			if next.claimSlot() {
+				t.Fatal("reused a handle before close")
+			}
+		}
+		for key, a := range m.actors {
+			if a.closing != (key.ID == "0") {
+				t.Fatalf("actor %v: closing=%t", key, a.closing)
+			}
+		}
+	})
+}

@@ -15,6 +15,7 @@ clients = 32
 local = threading.local()
 lock = threading.Lock()
 retries = collections.Counter()
+disconnects = {}
 
 
 def run(*args):
@@ -33,15 +34,20 @@ def pod(label="godo"):
     return {}
 
 
-def ready(old_uid, replacement):
+def ready(old_uid, prior, replacement):
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         p = pod()
         if p and (p["metadata"]["uid"] != old_uid) == replacement:
             for s in p["status"].get("containerStatuses", []):
-                if s["ready"] and s["restartCount"] == int(not replacement):
+                if s["ready"] and s["containerID"] != prior["containerID"]:
                     if not replacement:
-                        assert s["lastState"]["terminated"]["exitCode"] == 137
+                        assert s["restartCount"] == prior["restartCount"] + 1, s
+                        terminated = s["lastState"]["terminated"]
+                        assert terminated["containerID"] == prior["containerID"], terminated
+                        assert terminated["exitCode"] == 137, terminated
+                        print("target exit 137, restarts", prior["restartCount"], "->", s["restartCount"],
+                              prior["containerID"], "->", s["containerID"])
                     return p["metadata"]["name"]
         time.sleep(0.5)
     raise TimeoutError("expected a ready replacement" if replacement else "expected restart")
@@ -70,35 +76,64 @@ def invoke(actor, key=None):
             code = "disconnect"
         with lock:
             retries[code] += 1
+            if code == "disconnect" and key:
+                disconnects.setdefault(key, time.monotonic())
         time.sleep(random.uniform(delay / 2, delay))
         delay = min(0.5, 2 * delay)
     raise TimeoutError((actor, key, retries))
 
 
+def barrier(action):
+    return json.loads(k("exec", "miniflare", "--", "node", "-e",
+                        f"fetch('http://127.0.0.1:8888/{action}').then(r=>r.text()).then(console.log)"))
+
+
 def fault(replace):
     p = pod()
     name, uid = p["metadata"]["name"], p["metadata"]["uid"]
+    prior = p["status"]["containerStatuses"][0]
+    assert prior["ready"]
+    if prior["restartCount"] and not replace:
+        print("pre-fault termination:", prior["lastState"])
+        print(k("logs", name, "--previous", "--tail=30"))
     cache = "/data/godo-cache"
     if not replace:
         k("exec", name, "--", "sh", "-ec",
           f"test -s {cache}/actor-*/db.sqlite; touch {cache}/stale /data/volume")
-        cid = p["status"]["containerStatuses"][0]["containerID"].split("://")[1]
+    else:
+        k("exec", name, "--", "test", "-e", "/data/volume")
+
+    held = barrier("arm")
+    assert held and held["pending"], "no successful mutation CAS outstanding; refusing fault"
+    # One baseline transaction, then one TXID per increment. This identifies
+    # a specific lost response, independently of the ledger's expected values.
+    last = int(held["txid"], 16) - 1
+    print("holding successful manifest response", held, "counter", last)
+    start = time.monotonic()
+    if not replace:
+        cid = prior["containerID"].split("://")[1]
         run("docker", "exec", node, "ctr", "-n", "k8s.io", "tasks", "kill",
             "--signal", "SIGKILL", cid)
     else:
-        k("exec", name, "--", "test", "-e", "/data/volume")
         k("delete", "pod", name, "--force", "--grace-period=0", "--wait=false")
-    new = ready(uid, replace)
+    new = ready(uid, prior, replace)
+    lost = barrier("status")
+    assert lost["operation"] == held["operation"] and not lost["pending"], lost
+    assert lost["disconnectMs"] < 8000, lost  # before the 10s S3 timeout
     check = "! -e" if replace else "-e"
     k("exec", new, "--", "sh", "-ec",
       f"test {check} /data/volume; test ! -e {cache}/stale")
     print("forced replacement, fresh volume" if replace else "SIGKILL, same volume, cache reset",
-          name, "->", new)
+          name, "->", new, "CAS disconnect ms", lost["disconnectMs"])
+    return last, start
 
 
 def writes():
     # Only the external client records success. No server-side sequence,
     # request table or log is used to construct the expected result.
+    assert barrier("arm") is None, "idle fixture falsely reported a pending publication"
+    print("negative control: no barrier hit with writers stopped")
+    interrupted = []
     with open(ledger, "x", buffering=1) as log:
         def write(i):
             key = f"op-{i}"
@@ -111,12 +146,15 @@ def writes():
             for count, done in enumerate(concurrent.futures.as_completed(work), 1):
                 done.result()
                 if count in (2000, 6000):
-                    assert sum(f.running() for f in work) > 0
-                    before = sum(retries.values())
-                    print("injecting fault after", count, "acknowledgments")
-                    fault(count == 6000)
-                    assert sum(retries.values()) > before, "fault missed active writers"
+                    print("arming after", count, "acknowledgments")
+                    interrupted.append(fault(count == 6000))
     print(operations, "writes acknowledged;", dict(retries))
+    with open(ledger) as log:
+        keys = {int(n): key for key, n in (line.split() for line in log)}
+    for n, start in interrupted:
+        key = keys[n]
+        assert start <= disconnects[key] < start + 8, (key, n, start, disconnects[key])
+        print("ambiguous mutation retried and acknowledged:", key, n)
 
 
 def usage():
