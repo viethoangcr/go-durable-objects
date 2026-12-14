@@ -152,6 +152,6 @@ func (o *Options) defaults() {
 		o.MaxPendingAge = 30 * time.Second
 	}
 	if o.ActivationTimeout == 0 {
-		o.ActivationTimeout = 30 * time.Second
+		o.ActivationTimeout = 15 * time.Minute
 	}
 }

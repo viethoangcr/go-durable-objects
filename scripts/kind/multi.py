@@ -10,6 +10,7 @@ import pathlib
 import re
 import select
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -296,7 +297,24 @@ def drain(nodes, victim):
 
 
 # Independent payloads, stable keys and expected positions live on the host.
-messages = {i: os.urandom(32) for i in range(1, 12)}
+messages = {i: os.urandom(16384 if i <= 5 else 32) for i in range(1, 12)}
+
+
+def export_room(pod, count, *target):
+    path = f"/data/room-{count}.sqlite"
+    result = k("exec", pod, "--", "doctl", "export", "chatroom", "room", *target, "-o", path)
+    assert f"TXID {count+1} schema 1" in result, result
+    data = subprocess.check_output(["kubectl", "exec", pod, "--", "cat", path], timeout=30)
+    local = pathlib.Path(ledger).with_name(f"room-{count}.sqlite")
+    local.write_bytes(data)
+    with contextlib.closing(sqlite3.connect(local)) as db:
+        assert db.execute("pragma integrity_check").fetchone() == ("ok",)
+        expected = [(n, messages[n]) for n in range(1, count+1)]
+        assert db.execute("select seq,body from messages order by seq").fetchall() == expected
+        assert db.execute("select seq,payload from _do_events order by seq").fetchall() == expected
+        assert db.execute("select key from _do_requests order by key").fetchall() == [
+            (f"post-{n}",) for n, _ in expected]
+    print(result, "verified messages, events and idempotency ledger")
 
 
 def chat(addr, n):
@@ -397,13 +415,16 @@ def streams(nodes):
         kill(nodes[proxy])
         remote_grpc.disconnected()
         remote_ws.disconnected()
-        assert manifest("room") == before
+        assert manifest("room")["latest"] == before["latest"]
         direct_ws.post(4, [direct_grpc, direct_ws])
         assert manifest("room")["owner"] == old and manifest("room")["epoch"] == before["epoch"]
         nodes = members(exclude=proxy)
         joined = Stream(stack, nodes[other], "grpc", 3, 4)
         observer = Stream(stack, nodes[other], "ws", 2, 4)
         direct_grpc.post(5, [joined, observer, direct_grpc, direct_ws])
+        wait(lambda: manifest("room")["snapshot"]["batch"] > 1, 15)
+        snap = manifest("room")["snapshot"]
+        print("verified compacted snapshot", snap["batch"], snap["bytes"], snap["source_sha256"])
         print("slow reader dropped after", count, "frames; proxy SIGKILL isolated, unchanged epoch, replayed through 5")
         before = manifest("room")
         start = time.monotonic()
@@ -418,6 +439,9 @@ def streams(nodes):
     nodes = members(exclude=old)
     after = manifest("room")
     assert after["owner"] != old and after["epoch"] == before["epoch"]+1
+    assert after["snapshot"]["batch"] >= snap["batch"]
+    export_room(nodes[other]["name"], 2, "--at-txid", "3")
+    export_room(nodes[other]["name"], 6)
     nonowner = next(n for n in nodes if n not in (after["owner"], other))
     with contextlib.ExitStack() as stack:
         via = Stream(stack, nodes[nonowner], "ws", 5, 6)

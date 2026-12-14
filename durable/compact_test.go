@@ -1,0 +1,681 @@
+package durable
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+)
+
+func init() {
+	configureCanary = func(p *Publisher) { p.runMaintenance(1) }
+}
+
+func resident(t *testing.T, p *Publisher) *session {
+	t.Helper()
+	_, k := current(t, p)
+	v, ok := p.active.Load(k)
+	if !ok {
+		t.Fatal("missing session")
+	}
+	return v.(*session)
+}
+
+func compact(ctx context.Context, s *session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.compact(ctx)
+}
+
+func confirmedAt(t *testing.T, p *Publisher, r reference) time.Time {
+	t.Helper()
+	m, k := current(t, p)
+	at, err := p.confirmedBy(t.Context(), k, m.Generation, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func checkExport(t *testing.T, p *Publisher, at Point, now time.Time, want int) {
+	t.Helper()
+	path := dbPath(t)
+	head, err := p.export(t.Context(), testKey, at, path, now)
+	if err != nil || int(head.Pos.TXID) != want+1 {
+		t.Fatalf("export %v: %v %v, want %d", at, head, err, want)
+	}
+	db, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&immutable=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var count, requests int
+	if err := db.QueryRow("SELECT n, (SELECT count(*) FROM _do_requests) FROM t").Scan(&count, &requests); err != nil || count != want || requests != want {
+		t.Fatalf("ledger %d/%d, want %d: %v", count, requests, want, err)
+	}
+	if _, err := p.export(t.Context(), testKey, at, path, now); !errors.Is(err, os.ErrExist) {
+		t.Fatal("overwrote existing file", err)
+	}
+}
+
+func rejectExport(t *testing.T, p *Publisher, at Point, now time.Time) {
+	t.Helper()
+	path := dbPath(t)
+	if _, err := p.export(t.Context(), testKey, at, path, now); err == nil {
+		t.Fatal("unexpected export", at)
+	}
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 0 {
+		t.Fatal("partial output", files, err)
+	}
+}
+
+func TestRetentionLedger(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(func() time.Time { return time.Unix(1, 0) })
+	p := node(t, mem, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	early := time.Now().Add(-time.Second)
+	var points []reference
+	// The window will begin between answers 3 and 4, with snapshot 2
+	// and delta 3 both older than the cutoff.
+	for i := 1; i <= 7; i++ {
+		if i == 5 {
+			m.Close()
+			m = manager(t, p, 2)
+		}
+		n := strconv.Itoa(i)
+		expect(t, m, n, n)
+		r, _ := current(t, p)
+		points = append(points, r.Latest)
+		if i == 2 || i == 5 || i == 6 {
+			if err := compact(ctx, resident(t, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	before, k := current(t, p)
+	for i, r := range points {
+		checkExport(t, p, Point{TXID: r.Head.Pos.TXID}, time.Now(), i+1)
+		checkExport(t, p, Point{Time: confirmedAt(t, p, r)}, time.Now(), i+1)
+	}
+	rejectExport(t, p, Point{Time: early}, time.Now())
+	rejectExport(t, p, Point{Time: time.Now().Add(time.Hour)}, time.Now())
+	rejectExport(t, p, Point{TXID: 99}, time.Now())
+	if after, _ := current(t, p); after != before {
+		t.Fatal("export mutated actor")
+	}
+	cutoff := confirmedAt(t, p, points[2]).Add(time.Nanosecond)
+	now := cutoff.Add(retention)
+	if err := p.collect(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Get(ctx, points[1].key(k, before.Generation)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("superseded log not collected", err)
+	}
+	rejectExport(t, p, Point{Time: cutoff.Add(-1)}, now)
+	rejectExport(t, p, Point{TXID: points[0].Head.Pos.TXID}, now)
+	checkExport(t, p, Point{Time: cutoff}, now, 3)
+	for i := 3; i < len(points); i++ {
+		checkExport(t, p, Point{TXID: points[i].Head.Pos.TXID}, now, i+1)
+	}
+	now = now.Add(24 * time.Hour)
+	if err := p.collect(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	checkExport(t, p, Point{Time: now.Add(-time.Hour)}, now, 7)
+	if !resident(t, p).committed(ctx, points[0]) {
+		t.Fatal("lost original commit proof")
+	}
+	m.Close()
+	cold := manager(t, p, 2)
+	expect(t, cold, "", "7")
+	for i := 1; i <= 7; i++ {
+		expect(t, cold, strconv.Itoa(i), strconv.Itoa(i))
+	}
+	if after, _ := current(t, p); after.Latest.Head.Schema != 2 {
+		t.Fatal("lost effective schema")
+	}
+}
+
+func TestIdleSmallTailAndLateUpload(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(func() time.Time { return time.Unix(1, 0) })
+	p := node(t, mem, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	expect(t, m, "only", "1")
+	before, k := current(t, p)
+	if before.Latest.Size >= 128<<10 {
+		t.Fatal("expected small tail")
+	}
+	pending := k.Log(before.Generation, before.Epoch, 3, store.NewID())
+	if _, ok, err := mem.PutIfAbsent(ctx, pending, []byte("unconfirmed")); err != nil || !ok {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(30 * 24 * time.Hour)
+	if err := p.collect(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Get(ctx, pending); err != nil {
+		t.Fatal("collected a potentially publishable operation", err)
+	}
+	m.Close()
+	checkExport(t, p, Point{Time: now.Add(-retention)}, now, 1)
+	cold := manager(t, p, 1)
+	expect(t, cold, "", "1")
+	if err := p.collect(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mem.Get(ctx, pending); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("unreachable prior epoch suffix survived", err)
+	}
+	expect(t, cold, "only", "1")
+}
+
+func TestTailBoundForcesSnapshot(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	p := node(t, mem, 20*time.Second)
+	p.ratio = 4
+	ss, base, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tr ltxlog.Tracker
+	page := make([]byte, ltxlog.PageSize)
+	for i := range 514 {
+		page[0] = byte(i)
+		var b bytes.Buffer
+		if err := tr.Encode(&b, 1, map[uint32][]byte{1: page}); err != nil {
+			t.Fatal(err)
+		}
+		next := actor.Head{Pos: tr.Pos()}
+		if err := ss.Publish(ctx, base, next, b.Bytes()); err != nil {
+			t.Fatal(i, err)
+		}
+		base = next
+	}
+	if err := ss.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m, k := current(t, p)
+	if m.Snapshot.Batch != 513 || m.Latest.Batch != 514 {
+		t.Fatal(m)
+	}
+	// Activation must not walk the pre-snapshot chain.
+	link, err := p.previous(ctx, k, m.Generation, m.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mem.DeleteImmutable(ctx, parentKey(link.Source.key(k, m.Generation))); err != nil {
+		t.Fatal(err)
+	}
+	cold, head, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil || head != base {
+		t.Fatal(head, err)
+	}
+	cold.Close(ctx)
+}
+
+type slowSnapshot struct {
+	*storetest.Memory
+	started chan struct{}
+}
+
+func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeeker, size int64) (bool, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(500 * time.Millisecond):
+		return s.Memory.PutSnapshot(ctx, key, r, size)
+	}
+}
+
+func TestReadLeadingLegacyGroup(t *testing.T) {
+	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 2)}
+	p := node(t, st, 20*time.Second)
+	p.legacyWrites = true
+	first := manager(t, p, 1)
+	for i := 1; i <= 512; i++ {
+		n := strconv.Itoa(i)
+		expect(t, first, n, n)
+	}
+	first.Close()
+	before, _ := current(t, p)
+	if before.Latest.Batch != 513 || before.Latest.Started != 0 {
+		t.Fatal("expected full legacy history", before)
+	}
+	q := node(t, st, 20*time.Second)
+	q.runMaintenance(1)
+	reg := counterRegistry(1)
+	get := reg[testKey.Namespace].Methods["get"]
+	started := make(chan struct{})
+	read := get.Handle
+	get.Handle = func(ctx context.Context, tx *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		close(started)
+		return read(ctx, tx, req)
+	}
+	reg[testKey.Namespace].Methods["get"] = get
+	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, MaxPendingAge: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	result := make(chan string, 1)
+	go func() {
+		got, err := invoke(t, m, "")
+		if err != nil {
+			t.Error(err)
+		}
+		result <- got
+	}()
+	select {
+	case <-started:
+	case <-result:
+		t.Fatal("read not executed")
+	}
+	expect(t, m, "next", "513")
+	if got := <-result; got != "512" {
+		t.Fatal("leading read", got)
+	}
+	expect(t, m, "next", "513")
+	after, _ := current(t, q)
+	if after.Epoch != before.Epoch+1 || !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || len(st.started) != 1 {
+		t.Fatal("unexpected upgrade", after)
+	}
+}
+
+func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
+	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	opts := actor.Options{MaxPendingAge: 100 * time.Millisecond}
+	first := managerWithOptions(t, p, 1, opts)
+	for i := 1; i <= 512; i++ {
+		n := strconv.Itoa(i)
+		expect(t, first, n, n)
+	}
+	first.Close()
+	before, _ := current(t, p)
+	if before.Latest.Batch != 513 || before.Snapshot.Batch != 1 {
+		t.Fatal("unexpected hot tail", before)
+	}
+	q := node(t, st, 20*time.Second)
+	q.runMaintenance(1)
+	m := managerWithOptions(t, q, 1, opts)
+	done := make(chan error, 1)
+	go func() {
+		_, err := invoke(t, m, "next")
+		done <- err
+	}()
+	select {
+	case <-st.started:
+	case err := <-done:
+		t.Fatal("snapshot never started", err)
+	}
+	// Sustained retries must not cancel the shared activation. No turn
+	// advances the tail beyond 512 while required maintenance is pending.
+	for range 6 {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		_, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "add", IdempotencyKey: "next"})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if during, _ := current(t, q); during.Latest != before.Latest || during.Epoch != before.Epoch+1 {
+			t.Fatal("head advanced or session churned", during)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m, "next", "513")
+	expect(t, m, "", "513")
+	after, _ := current(t, q)
+	if !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || after.Epoch != before.Epoch+1 {
+		t.Fatal("required compaction did not progress", after)
+	}
+	// Exercise the same limit on the hot path with a snapshot already
+	// uploading when the next request arrives.
+	hot := resident(t, q)
+	hot.mu.Lock()
+	hot.logBytes = 240 << 20
+	hot.mu.Unlock()
+	go func() { done <- compact(t.Context(), hot) }()
+	select {
+	case <-st.started:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	expect(t, m, "hot", "514")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m, "hot", "514")
+}
+
+type pauseSnapshot struct {
+	*storetest.Memory
+	held   chan string
+	resume chan struct{}
+}
+
+func (p *pauseSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeeker, size int64) (bool, error) {
+	p.held <- key
+	<-p.resume
+	return p.Memory.PutSnapshot(ctx, key, r, size)
+}
+
+func TestPausedSnapshot(t *testing.T) {
+	for _, action := range []string{"append", "recreate", "successor"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			mem := storetest.New(time.Now)
+			pause := &pauseSnapshot{mem, make(chan string), make(chan struct{})}
+			resume := sync.OnceFunc(func() { close(pause.resume) })
+			defer resume()
+			p := node(t, pause, 20*time.Second)
+			p.ratio = 1
+			m := manager(t, p, 1)
+			expect(t, m, "original", "1")
+			before, _ := current(t, p)
+			s := resident(t, p)
+			done := make(chan error, 1)
+			go func() { done <- compact(ctx, s) }()
+			var delayed string
+			select {
+			case delayed = <-pause.held:
+			case err := <-done:
+				t.Fatal(err)
+			}
+			if err := compact(ctx, s); !errors.Is(err, actor.ErrOverloaded) {
+				t.Fatal("overlapping compaction", err)
+			}
+			if action == "append" {
+				expect(t, m, "later", "2")
+				resume()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				after, _ := current(t, p)
+				if !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 3 {
+					t.Fatal("rollback", after)
+				}
+				m.Close()
+				checkExport(t, p, Point{}, time.Now(), 2)
+				return
+			}
+			// Simulate a competing owner without waiting for lease expiry.
+			if action == "recreate" {
+				if err := p.DeleteAll(ctx, testKey, before.Generation.String()); err != nil {
+					t.Fatal(err)
+				}
+				rejectExport(t, p, Point{}, time.Now())
+				if err := p.collect(ctx, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := s.release(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q := node(t, mem, 20*time.Second)
+			q.ratio = 1
+			next := manager(t, q, 1)
+			want := 2
+			if action == "recreate" {
+				want = 1
+			}
+			expect(t, next, "fresh", strconv.Itoa(want))
+			if err := compact(ctx, resident(t, q)); err != nil {
+				t.Fatal(err)
+			}
+			currentHead, _ := current(t, q)
+			resume()
+			if err := <-done; !errors.Is(err, ErrFenced) {
+				t.Fatal("stale snapshot installed", err)
+			}
+			if err := q.collect(ctx, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if after, _ := current(t, q); after != currentHead {
+				t.Fatal("overwrote successor")
+			}
+			if action == "recreate" {
+				if _, _, err := mem.Get(ctx, delayed); !errors.Is(err, store.ErrNotFound) {
+					t.Fatal("late deleted-generation upload survived sweep", err)
+				}
+				rejectExport(t, q, Point{Time: time.Unix(0, before.Latest.Started)}, time.Now())
+			}
+			checkExport(t, q, Point{}, time.Now(), want)
+		})
+	}
+}
+
+type damageSnapshot struct {
+	*storetest.Memory
+	corrupt bool
+}
+
+// Apply a replacement but lose both the CAS reply and settlement read.
+type lostReplacement struct {
+	*storetest.Memory
+	lost bool
+}
+
+func (d *lostReplacement) PutIfMatch(ctx context.Context, key string, body []byte, guard string) (string, bool, error) {
+	v, ok, err := d.Memory.PutIfMatch(ctx, key, body, guard)
+	var m manifest
+	if ok && strings.HasSuffix(key, "leader.json") && json.Unmarshal(body, &m) == nil && m.Snapshot.Batch > 1 && m.Owner != (store.ID{}) {
+		d.lost = true
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return v, ok, err
+}
+
+func (d *lostReplacement) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if strings.HasSuffix(key, "leader.json") && d.lost {
+		d.lost = false
+		return nil, "", errors.New("settlement read failed")
+	}
+	return d.Memory.Get(ctx, key)
+}
+
+func TestAmbiguousSnapshotRelease(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	p := node(t, &lostReplacement{Memory: mem}, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	expect(t, m, "one", "1")
+	if err := compact(ctx, resident(t, p)); !errors.Is(err, store.ErrOutcomeUnknown) {
+		t.Fatal("expected uncertain installation", err)
+	}
+	m.Close()
+	after, _ := current(t, p)
+	if after.Owner != (store.ID{}) || !after.Snapshot.covers(after.Latest) || after.Snapshot.Batch != 2 {
+		t.Fatal("lost replacement during cleanup", after)
+	}
+	cold := manager(t, node(t, mem, 20*time.Second), 1)
+	expect(t, cold, "one", "1")
+	expect(t, cold, "two", "2")
+}
+
+func (d *damageSnapshot) Get(ctx context.Context, key string) ([]byte, string, error) {
+	b, v, err := d.Memory.Get(ctx, key)
+	if d.corrupt && strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx") && len(b) > 0 {
+		b[len(b)-1] ^= 1
+	}
+	return b, v, err
+}
+
+func TestVerifyBeforePublishAndCollect(t *testing.T) {
+	ctx := t.Context()
+	st := &damageSnapshot{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	expect(t, m, "one", "1")
+	s := resident(t, p)
+	before, k := current(t, p)
+	st.corrupt = true
+	if err := compact(ctx, s); err == nil {
+		t.Fatal("installed corrupt snapshot")
+	}
+	if after, _ := current(t, p); after != before {
+		t.Fatal("moved manifest")
+	}
+	st.corrupt = false
+	if err := compact(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ := current(t, p)
+	st.corrupt = true
+	rejectExport(t, p, Point{}, time.Now())
+	if err := p.collect(ctx, time.Now().Add(retention)); err == nil {
+		t.Fatal("trusted damaged floor")
+	}
+	st.corrupt = false
+	checkExport(t, p, Point{TXID: before.Snapshot.Head.Pos.TXID + 1}, time.Now(), 1)
+	for _, key := range []string{before.Latest.key(k, before.Generation), before.Snapshot.key(k, before.Generation)} {
+		if _, _, err := st.Get(ctx, key); err != nil {
+			t.Fatal("lost original", err)
+		}
+	}
+	if err := st.DeleteImmutable(ctx, indexKey(snapshot.Snapshot.key(k, before.Generation))); err != nil {
+		t.Fatal(err)
+	}
+	rejectExport(t, p, Point{TXID: 1}, time.Now())
+}
+
+func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
+	// Model the end of a long generation without allocating 65K log files.
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio = 1
+	ctx := t.Context()
+	ss, base, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close(ctx)
+	s := ss.(*session)
+	var buf bytes.Buffer
+	enc, err := ltx.NewEncoder(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.EncodeHeader(ltx.Header{Version: ltx.Version, MinTXID: 1, MaxTXID: 65536, PageSize: ltxlog.PageSize, Commit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	page := make([]byte, ltxlog.PageSize)
+	if err := enc.EncodePage(ltx.PageHeader{Pgno: 1}, page); err != nil {
+		t.Fatal(err)
+	}
+	enc.SetPostApplyChecksum(ltx.ChecksumPage(1, page))
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	head := actor.Head{Pos: enc.PostApplyPos()}
+	if err := s.Publish(ctx, base, head, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.boundary(ctx, s.key, Point{TXID: 65535}, time.Now()); err == nil {
+		t.Fatal("mid-batch PITR")
+	}
+	r := s.m.Latest
+	r.Batch, r.ParentHash = 65536, digest(nil)
+	s.m.Latest = r
+	encoded, _ := json.Marshal(r)
+	s.m.Snapshot.Batch, s.m.Snapshot.SourceHash, s.m.Snapshot.ParentHash = r.Batch, digest(encoded), digest(nil)
+	s.version, err = p.transition(ctx, s.key, &s.m, s.version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next ltxlog.Tracker
+	if err := next.Verify(ctx, bytes.NewReader(buf.Bytes()), head.Pos); err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	page[1] = 42
+	if err := next.Encode(&buf, 1, map[uint32][]byte{1: page}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Publish(ctx, head, actor.Head{Pos: next.Pos()}, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cold, got, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil || got.Pos != next.Pos() {
+		t.Fatal(got, err)
+	}
+	cold.Close(ctx)
+}
+
+func TestSignedR2(t *testing.T) {
+	endpoint := os.Getenv("MINIFLARE_S3")
+	if endpoint == "" {
+		t.Skip("run ./scripts/test-r2.sh")
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.Path != "/cdn-cgi/local/r2/s3/" {
+		t.Fatal("expected local Miniflare")
+	}
+	ctx := t.Context()
+	cfg := Config{Endpoint: endpoint, Bucket: "proof-bucket", Prefix: "pitr/v1/", LeaseTTL: 20 * time.Second, EnablePITR: true,
+		AccessKeyID: strings.Repeat("L", 32), SecretAccessKey: "local-only-proof-secret"}
+	p, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	m := manager(t, p, 1)
+	expect(t, m, "first", "1")
+	before, k := current(t, p)
+	expect(t, m, "second", "2")
+	if err := compact(ctx, resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m, "third", "3")
+	m.Close()
+	checkExport(t, p, Point{TXID: before.Latest.Head.Pos.TXID}, time.Now(), 1)
+	at := confirmedAt(t, p, before.Latest)
+	checkExport(t, p, Point{Time: at}, at.Add(time.Second), 1)
+	if err := p.collect(ctx, time.Now().Add(retention+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := p.data.Get(ctx, before.Latest.key(k, before.Generation)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("not collected", err)
+	}
+	cold := manager(t, p, 1)
+	expect(t, cold, "", "3")
+	expect(t, cold, "second", "2")
+	cold.Close()
+	p.Close()
+	if head, err := Export(ctx, cfg, testKey, Point{}, dbPath(t)); err != nil || head.Pos.TXID != 4 {
+		t.Fatal(head, err)
+	}
+	t.Log("signed snapshot + tail: TXID 4, 3 increments, historical export and physical collection")
+}

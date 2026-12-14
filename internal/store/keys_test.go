@@ -58,3 +58,21 @@ func TestKeyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionCandidates(t *testing.T) {
+	k, _ := NewActorKey("v1/", "ns", "a/b")
+	g, op := NewID(), NewID()
+	key := k.Snapshot(g, 3, 17, op)
+	for _, valid := range []string{key, strings.TrimSuffix(key, "ltx") + "idx", k.Log(g, 3, 17, op)} {
+		d, ok := ParseDataKey(valid)
+		if !ok || d.Actor != k || d.Generation != g || d.Epoch != 3 || d.TXID != 17 {
+			t.Fatalf("bad parse: %s %+v", valid, d)
+		}
+	}
+	for _, invalid := range []string{k.Leader(), key + "/", key + ".tmp", strings.TrimSuffix(key, "ltx") + "json",
+		strings.Replace(key, "snapshot", "other", 1), strings.Replace(key, op.String(), "../x", 1), k.Log(g, 3, 0, op)} {
+		if _, ok := ParseDataKey(invalid); ok {
+			t.Fatal("unsafe deletion candidate", invalid)
+		}
+	}
+}

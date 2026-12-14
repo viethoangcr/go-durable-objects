@@ -19,6 +19,10 @@ import (
 
 func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
 	t.Helper()
+	return managerWithOptions(t, p, schema, actor.Options{})
+}
+
+func counterRegistry(schema int) actor.Registry {
 	method := func(query string, read bool) actor.Method {
 		return actor.Method{ReadOnly: read, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
 			var n int
@@ -27,14 +31,19 @@ func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
 		}}
 	}
 	migrations := []string{"CREATE TABLE t(n); INSERT INTO t VALUES(0)", "ALTER TABLE t ADD COLUMN x"}
-	reg := actor.Registry{testKey.Namespace: {
+	return actor.Registry{testKey.Namespace: {
 		Migrations: migrations[:schema],
 		Methods: map[string]actor.Method{
 			"get": method("SELECT n FROM t", true),
 			"add": method("UPDATE t SET n=n+1 RETURNING n", false),
 		},
 	}}
-	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
+}
+
+func managerWithOptions(t *testing.T, p *Publisher, schema int, opts actor.Options) *actor.Manager {
+	t.Helper()
+	opts.Dir = t.TempDir()
+	m, err := actor.NewManager(counterRegistry(schema), p, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +229,12 @@ func TestCommittedThenSuperseded(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := node(t, mem, 20*time.Second)
+			q.ratio = 1
 			second := manager(t, q, 1)
 			expect(t, second, "next", "2")
+			if err := compact(ctx, resident(t, q)); err != nil {
+				t.Fatal(err)
+			}
 			resume()
 			err := <-result
 			if (broken && !errors.Is(err, actor.ErrUnavailable)) || (!broken && err != nil) {

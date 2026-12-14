@@ -61,8 +61,9 @@ func (a *instance) run() {
 		return
 	}
 	if owned, ok := session.(interface{ Epoch() uint64 }); ok {
+		epoch := owned.Epoch()
 		a.m.mu.Lock()
-		a.epoch = owned.Epoch()
+		a.epoch = epoch
 		a.m.mu.Unlock()
 	}
 	defer func() {

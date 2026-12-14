@@ -88,10 +88,19 @@ func limit(key string) int64 {
 	return 16 << 10
 }
 
+func objectTimeout(key string) func(*s3.Options) {
+	return func(o *s3.Options) {
+		if strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx") {
+			client := o.HTTPClient.(*http.Client)
+			o.HTTPClient = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: 5 * time.Minute}
+		}
+	}
+}
+
 // Open streams an object; the caller must close it and enforce the byte limit.
 func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	out, err := request(ctx, func() (*s3.GetObjectOutput, error) {
-		return c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)})
+		return c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)}, objectTimeout(key))
 	})
 	if err != nil {
 		var api smithy.APIError
@@ -122,25 +131,46 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 }
 
 func (c *Client) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
-	return c.put(ctx, key, body, nil, aws.String("*"))
+	return c.put(ctx, key, bytes.NewReader(body), int64(len(body)), nil, aws.String("*"))
 }
 
 func (c *Client) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	if !etag.MatchString(version) {
 		return "", false, errors.New("invalid R2 If-Match ETag")
 	}
-	return c.put(ctx, key, body, &version, nil)
+	return c.put(ctx, key, bytes.NewReader(body), int64(len(body)), &version, nil)
 }
 
-func (c *Client) put(ctx context.Context, key string, body []byte, match, absent *string) (string, bool, error) {
-	if len(c.prefix)+len(key) > 1024 || int64(len(body)) > limit(key) {
+// PutSnapshot streams a seekable, create-only object. The caller verifies
+// the stored bytes before publishing any reference, even on a lost reply.
+func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	if !strings.HasPrefix(key, "data/do/") || !strings.Contains(key, "/snapshot/") || !strings.HasSuffix(key, ".ltx") ||
+		size <= 0 || size > store.MaxSnapshotBytes {
+		return false, errors.New("invalid snapshot")
+	}
+	_, ok, err := c.sendPut(ctx, key, body, size, nil, aws.String("*"))
+	return ok, err
+}
+
+func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent *string) (string, bool, error) {
+	if size > limit(key) {
+		return "", false, errors.New("oversized R2 object")
+	}
+	return c.sendPut(ctx, key, body, size, match, absent)
+}
+
+func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent *string) (string, bool, error) {
+	if len(c.prefix)+len(key) > 1024 {
 		return "", false, errors.New("oversized R2 key or object")
 	}
 	out, err := request(ctx, func() (*s3.PutObjectOutput, error) {
+		if _, err := body.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
 		return c.s3.PutObject(ctx, &s3.PutObjectInput{
-			Bucket: &c.bucket, Key: aws.String(c.prefix + key), Body: bytes.NewReader(body),
+			Bucket: &c.bucket, Key: aws.String(c.prefix + key), Body: body, ContentLength: &size,
 			IfMatch: match, IfNoneMatch: absent,
-		})
+		}, objectTimeout(key))
 	})
 	if err != nil {
 		code := status(err)
@@ -160,32 +190,54 @@ func (c *Client) put(ctx context.Context, key string, body []byte, match, absent
 }
 
 func (c *Client) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
+	var items []store.ObjectMeta
+	err := c.Walk(ctx, prefix, func(item store.ObjectMeta) error {
+		items = append(items, item)
+		return nil
+	})
+	return items, err
+}
+
+func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
 	full := c.prefix + prefix
 	in := s3.ListObjectsV2Input{Bucket: &c.bucket, Prefix: &full}
-	var items []store.ObjectMeta
 	for {
 		out, err := request(ctx, func() (*s3.ListObjectsV2Output, error) {
 			return c.s3.ListObjectsV2(ctx, &in)
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, entry := range out.Contents {
 			key := aws.ToString(entry.Key)
 			if !strings.HasPrefix(key, full) || entry.Size == nil || entry.LastModified == nil {
-				return nil, errors.New("invalid R2 listing")
+				return errors.New("invalid R2 listing")
 			}
-			items = append(items, store.ObjectMeta{
+			if err := visit(store.ObjectMeta{
 				Key: strings.TrimPrefix(key, c.prefix), Size: *entry.Size, LastModified: *entry.LastModified,
-			})
+			}); err != nil {
+				return err
+			}
 		}
 		if !aws.ToBool(out.IsTruncated) {
-			return items, nil
+			return nil
 		}
 		token := aws.ToString(out.NextContinuationToken)
 		if token == "" || token == aws.ToString(in.ContinuationToken) {
-			return nil, errors.New("invalid R2 continuation token")
+			return errors.New("invalid R2 continuation token")
 		}
 		in.ContinuationToken = &token
 	}
+}
+
+// DeleteImmutable is never a consensus primitive. Its caller must prove
+// permanent unreachability; repeating a delayed DELETE must always be safe.
+func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
+	if !strings.HasPrefix(key, "data/do/") {
+		return errors.New("not actor data")
+	}
+	_, err := request(ctx, func() (*s3.DeleteObjectOutput, error) {
+		return c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)})
+	})
+	return err
 }

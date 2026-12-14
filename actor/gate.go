@@ -65,6 +65,11 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	failure := ErrUnavailable
 	var pending, flight *batch
 	var flush <-chan time.Time
+	maint, _ := session.(interface {
+		WriteBarrier() bool
+		PrepareWrite(context.Context) error
+	})
+	var barrier bool
 	for inbox != nil || pending != nil || flight != nil {
 		// A continuous backlog can otherwise leave the acknowledged position
 		// permanently behind the SQLite WAL, preventing every checkpoint.
@@ -72,6 +77,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 		if db != nil && db.NeedsCheckpoint() {
 			admit = nil
 			flush = nil
+		}
+		// Near the replay bound, publish leading reads on their own and
+		// drain the group that might fill the tail. The next mutation then
+		// always gets a preparation window without an existing deadline.
+		if publishing == nil && maint != nil {
+			barrier = maint.WriteBarrier()
+			if barrier && pending != nil && len(pending.files) == 0 {
+				flush = nil
+			}
 		}
 		if pending != nil && publishing == nil && (flush == nil || inbox == nil) {
 			flight, pending = pending, nil
@@ -89,6 +103,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				}
 				done <- err
 			}(flight, publishing)
+		}
+		if barrier && publishing != nil {
+			admit = nil
 		}
 		select {
 		case <-a.closeDB:
@@ -121,6 +138,23 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if err := c.ctx.Err(); err != nil {
 				a.reply(c, result{err: err})
 				continue
+			}
+			// Between groups, perform required maintenance before starting
+			// the pending clock or making any speculative SQLite changes.
+			if maint != nil && pending == nil && flight == nil && !c.method.ReadOnly {
+				work, stop := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
+				err := maint.PrepareWrite(work)
+				stop()
+				if errors.Is(err, ErrOverloaded) {
+					return ErrOverloaded
+				}
+				if err != nil {
+					return ErrUnavailable
+				}
+				if err := c.ctx.Err(); err != nil {
+					a.reply(c, result{err: err})
+					continue
+				}
 			}
 			if pending == nil {
 				pending = &batch{base: head, deadline: time.Now().Add(a.m.opts.MaxPendingAge)}

@@ -15,8 +15,9 @@ var (
 	ErrThrottled      = errors.New("object store throttled")
 )
 
-// The v1 baseline and each subsequent batch are bounded single PUTs.
+// Compacted snapshots allow the entire 1 GiB DB plus LTX framing and index.
 const MaxBatchBytes = 16 << 20
+const MaxSnapshotBytes = 1152 << 20
 
 type ObjectMeta struct {
 	Key          string

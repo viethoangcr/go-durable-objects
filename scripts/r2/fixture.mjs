@@ -45,7 +45,7 @@ if (serve) {
   process.once("SIGTERM", () => mf.dispose());
 } else {
   try {
-    const child = spawn("go", ["test", "-count=1", "-race", "-v", "-run", "^TestSignedR2$", "./cmd/godo"], {
+    const child = spawn("go", ["test", "-count=1", "-race", "-v", "-run", "^TestSignedR2$", "./cmd/godo", "./durable"], {
       env: { ...process.env, MINIFLARE_S3: endpoint },
       stdio: "inherit",
     });

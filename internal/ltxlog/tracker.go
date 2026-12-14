@@ -2,6 +2,7 @@
 package ltxlog
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +57,38 @@ func Open(path string, head ltx.Pos) (*Tracker, error) {
 }
 
 func (t *Tracker) Pos() ltx.Pos { return t.pos }
+
+// Snapshot streams the folded LTX cache in page order, checking the image
+// against the published tracker rather than reading speculative SQLite state.
+func (t *Tracker) Snapshot(ctx context.Context, w io.Writer, image *os.File, at time.Time) error {
+	enc, err := ltx.NewEncoder(w)
+	if err != nil {
+		return err
+	}
+	defer enc.Cleanup()
+	if err := enc.EncodeHeader(ltx.Header{Version: ltx.Version, PageSize: PageSize,
+		Commit: uint32(len(t.pages)), MinTXID: 1, MaxTXID: t.pos.TXID, Timestamp: at.UnixMilli()}); err != nil {
+		return err
+	}
+	page := make([]byte, PageSize)
+	for i, sum := range t.pages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := image.ReadAt(page, int64(i)*PageSize); err != nil {
+			return err
+		}
+		pgno := uint32(i + 1)
+		if ltx.ChecksumPage(pgno, page) != sum {
+			return ltx.ErrChecksumMismatch
+		}
+		if err := enc.EncodePage(ltx.PageHeader{Pgno: pgno}, page); err != nil {
+			return err
+		}
+	}
+	enc.SetPostApplyChecksum(t.pos.PostApplyChecksum)
+	return enc.Close()
+}
 
 // replace incorporates one page in ascending order. Growth must supply every
 // new page; accepting gaps would let a partial snapshot create a sparse DB.
