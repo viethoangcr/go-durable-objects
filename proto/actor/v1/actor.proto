@@ -12,6 +12,7 @@ service ActorService {
 // Only registered on the authenticated peer listener.
 service InternalActorService {
   rpc ForwardInvoke(InvokeRequest) returns (InvokeResponse);
+  rpc ForwardStream(stream StreamMessage) returns (stream StreamMessage);
   rpc Handoff(HandoffRequest) returns (InvokeResponse);
 }
 
@@ -39,4 +40,12 @@ message StreamMessage {
   string actor_id = 2; // Required on first frame.
   string type = 3;
   bytes payload = 4;
+  uint64 after_seq = 5; // subscribe: last contiguous event applied, exclusive.
+  uint64 seq = 6; // Positive only on persisted events.
+  string tag = 7; // Durable timeline or ephemeral audience.
+  repeated string tags = 8; // Additional ephemeral audiences.
+  bytes attachment = 9;
+  string method = 10;
+  string idempotency_key = 11;
+  uint64 head_seq = 12; // subscribed: replay boundary, never a client cursor.
 }

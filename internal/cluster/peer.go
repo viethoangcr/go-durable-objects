@@ -45,6 +45,8 @@ func Credentials(dir string) (credentials.TransportCredentials, error) {
 
 func (r *Router) Server(opts ...grpc.ServerOption) *grpc.Server {
 	s := grpc.NewServer(append(opts, grpc.Creds(r.creds.Clone()), grpc.MaxConcurrentStreams(10000),
+		grpc.InitialConnWindowSize(16<<20), grpc.InitialWindowSize(1<<20),
+		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 15 * time.Second, Timeout: 5 * time.Second}),
 		grpc.MaxRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxSendMsgSize(actor.DefaultMaxBytes),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}))...)
 	pb.RegisterInternalActorServiceServer(s, r)
@@ -58,37 +60,65 @@ type peerConn struct {
 	active int
 }
 
-func (r *Router) retireLocked(id store.ID) *grpc.ClientConn {
-	c := r.conns[id]
-	delete(r.conns, id)
-	if c != nil && c.active == 0 {
-		return c.ClientConn
+const maxStreamPeers = 64
+
+func (r *Router) retireLocked(id store.ID) (idle []*grpc.ClientConn) {
+	if c := r.streams[id]; c != nil && c.active == 0 {
+		r.streamPeers--
 	}
-	return nil
+	for _, pool := range []map[store.ID]*peerConn{r.conns, r.streams} {
+		c := pool[id]
+		delete(pool, id)
+		if c != nil && c.active == 0 {
+			idle = append(idle, c.ClientConn)
+		}
+	}
+	return idle
 }
 
 func (r *Router) borrow(p durable.Peer) (pb.InternalActorServiceClient, func(), error) {
+	return r.borrowPeer(p, false)
+}
+
+func (r *Router) borrowPeer(p durable.Peer, stream bool) (pb.InternalActorServiceClient, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.conns == nil || r.wrong[p.Node] {
 		return nil, nil, actor.ErrMoved
 	}
-	c := r.conns[p.Node]
+	pool := r.conns
+	if stream {
+		pool = r.streams
+	}
+	c := pool[p.Node]
 	if c == nil {
+		if stream && r.streamPeers >= maxStreamPeers {
+			return nil, nil, actor.ErrOverloaded
+		}
 		conn, err := grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
+			grpc.WithInitialConnWindowSize(16<<20), grpc.WithInitialWindowSize(1<<20),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxCallSendMsgSize(actor.DefaultMaxBytes)),
 			grpc.WithDisableRetry(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}))
 		if err != nil {
 			return nil, nil, actor.ErrMoved
 		}
 		c = &peerConn{ClientConn: conn}
-		r.conns[p.Node] = c
+		pool[p.Node] = c
+		if stream {
+			r.streamPeers++
+		}
 	}
 	c.active++
 	release := func() {
 		r.mu.Lock()
 		c.active--
-		retired := c.active == 0 && r.conns[p.Node] != c
+		if stream && c.active == 0 && pool[p.Node] == c && r.streamPeers >= maxStreamPeers/2 {
+			delete(pool, p.Node)
+		}
+		retired := c.active == 0 && pool[p.Node] != c
+		if stream && retired {
+			r.streamPeers--
+		}
 		r.mu.Unlock()
 		if retired {
 			c.Close()
@@ -205,19 +235,7 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	case codes.AlreadyExists:
 		return nil, actor.ErrConflict
 	case codes.FailedPrecondition:
-		var idle *grpc.ClientConn
-		r.mu.Lock()
-		if st.Message() == "WrongNode" {
-			r.wrong[id] = true
-			idle = r.retireLocked(id)
-		}
-		if st.Message() == "WrongNode" || len(trailers.Get(drainHeader)) > 0 {
-			r.markDrainingLocked(id)
-		}
-		r.mu.Unlock()
-		if idle != nil {
-			idle.Close()
-		}
+		r.rejected(id, st.Message(), trailers)
 		switch st.Message() {
 		case "WrongNode", "ActorMoved", "RequestNotDelivered":
 			return nil, actor.ErrMoved
@@ -225,4 +243,18 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	}
 	// Transport errors (including Unavailable) are ambiguous after send.
 	return nil, actor.ErrUnavailable
+}
+
+func (r *Router) rejected(id store.ID, reason string, trailers metadata.MD) {
+	var idle []*grpc.ClientConn
+	r.mu.Lock()
+	if reason == "WrongNode" {
+		r.wrong[id] = true
+		idle = r.retireLocked(id)
+	}
+	if reason == "WrongNode" || len(trailers.Get(drainHeader)) > 0 {
+		r.markDrainingLocked(id)
+	}
+	r.mu.Unlock()
+	closeIdle(idle)
 }

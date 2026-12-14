@@ -1,4 +1,4 @@
-// Package cluster routes unary calls. Membership is advisory; durable sessions
+// Package cluster routes calls and streams. Membership is advisory; durable sessions
 // are the only authority for admission to an epoch and publication.
 package cluster
 
@@ -41,20 +41,22 @@ type Router struct {
 	pb.UnimplementedInternalActorServiceServer
 	// Borrow and Jitter are replaceable before first use for deterministic
 	// simulations. Each successful borrow requires one release after the RPC.
-	Borrow   func(durable.Peer) (pb.InternalActorServiceClient, func(), error)
-	Jitter   func(time.Duration) time.Duration
-	pub      directory
-	manager  *actor.Manager
-	registry actor.Registry
-	creds    credentials.TransportCredentials
-	draining atomic.Bool
-	mu       sync.Mutex
-	peers    map[store.ID]durable.Peer
-	routes   map[actor.Key]route
-	conns    map[store.ID]*peerConn
-	wrong    map[store.ID]bool
-	cancel   context.CancelFunc
-	done     chan struct{}
+	Borrow      func(durable.Peer) (pb.InternalActorServiceClient, func(), error)
+	Jitter      func(time.Duration) time.Duration
+	pub         directory
+	manager     *actor.Manager
+	registry    actor.Registry
+	creds       credentials.TransportCredentials
+	draining    atomic.Bool
+	mu          sync.Mutex
+	peers       map[store.ID]durable.Peer
+	routes      map[actor.Key]route
+	conns       map[store.ID]*peerConn
+	streams     map[store.ID]*peerConn
+	streamPeers int // includes detached connections with active borrowers
+	wrong       map[store.ID]bool
+	cancel      context.CancelFunc
+	done        chan struct{}
 }
 
 func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) (*Router, error) {
@@ -66,7 +68,8 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	r := &Router{
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), conns: make(map[store.ID]*peerConn),
-		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
+		streams: make(map[store.ID]*peerConn),
+		wrong:   make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
 	go r.discover(run, ttl/6)
@@ -79,6 +82,7 @@ func (r *Router) Close() {
 	r.mu.Lock()
 	idle := r.detachMissingLocked(nil)
 	r.conns = nil
+	r.streams = nil
 	r.mu.Unlock()
 	closeIdle(idle)
 }
@@ -87,10 +91,10 @@ func (r *Router) Close() {
 // but never interrupt a forward or handoff already using one.
 func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.ClientConn {
 	var idle []*grpc.ClientConn
-	for id := range r.conns {
-		if _, ok := next[id]; !ok {
-			if c := r.retireLocked(id); c != nil {
-				idle = append(idle, c)
+	for _, pool := range []map[store.ID]*peerConn{r.conns, r.streams} {
+		for id := range pool {
+			if _, ok := next[id]; !ok {
+				idle = append(idle, r.retireLocked(id)...)
 			}
 		}
 	}
@@ -313,13 +317,21 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 
 func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
-	id, current, schema, err := r.pub.Owner(ctx, key)
+	epoch, err := r.localEpoch(ctx, key, epoch)
 	if err != nil {
 		return nil, err
 	}
+	return r.manager.InvokeAt(ctx, req, epoch)
+}
+
+func (r *Router) localEpoch(ctx context.Context, key actor.Key, epoch uint64) (uint64, error) {
+	id, current, schema, err := r.pub.Owner(ctx, key)
+	if err != nil {
+		return 0, err
+	}
 	self := r.pub.Self()
 	if schema > self.MaxSchema || epoch != 0 && (id != self.Node || current != epoch) {
-		return nil, actor.ErrMoved
+		return 0, actor.ErrMoved
 	}
 	// A cold placement may already have raced another claim. Pin a local
 	// winner; do not enqueue against a known live remote owner.
@@ -328,20 +340,26 @@ func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64)
 	} else if id != (store.ID{}) {
 		_, expired, err := r.pub.Observe(ctx, id)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
 		if !expired {
-			return nil, actor.ErrMoved
+			return 0, actor.ErrMoved
 		}
 	}
-	return r.manager.InvokeAt(ctx, req, epoch)
+	return epoch, nil
 }
 
-func (r *Router) Drain(ctx context.Context) {
-	r.draining.Store(true)
+func (r *Router) BeginDrain(ctx context.Context) {
+	if r.draining.Swap(true) {
+		return
+	}
 	if err := r.pub.AnnounceDrain(ctx, false); err != nil {
 		log.Printf("announce drain: %v", err)
 	}
+}
+
+func (r *Router) Drain(ctx context.Context) {
+	r.BeginDrain(ctx)
 	self := r.pub.Self()
 	r.manager.Drain(func(key actor.Key) {
 		if ctx.Err() != nil {

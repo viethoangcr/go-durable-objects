@@ -1,6 +1,6 @@
 # Go Durable Objects
 
-`godo` serves a SQLite counter backed by Cloudflare R2. For volatile local
+`godo` serves SQLite counters and [resumable chat rooms](docs/streams.md) backed by Cloudflare R2. For volatile local
 development, use `-local`; stopping the process loses all state in this mode.
 
 Use the Go version in `go.mod`, a C compiler, and `protoc`. The Go protobuf
@@ -24,8 +24,9 @@ curl -X POST http://127.0.0.1:8080/v1/actors/counter/demo/get
 
 HTTP accepts raw payload bytes and an optional `X-Request-Timeout-Ms`.
 [`ActorService.Invoke`](proto/actor/v1/actor.proto) is available on
-`127.0.0.1:9090` via plaintext gRPC. `Stream` is reserved, not implemented yet.
-Public and peer gRPC allow 8 MiB per serialized message, including the
+`127.0.0.1:9090` via plaintext gRPC. Use bidirectional `ActorService.Stream`
+or `GET /v1/actors/chatroom/{room}/ws` for subscriptions.
+Public and peer unary gRPC allow 8 MiB per serialized message, including the
 envelope and metadata. A Go client receiving more than 4 MiB must set
 `grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`. The actor's combined
 budget for requests, results and captured changes still applies.
@@ -95,7 +96,7 @@ retry with backoff. Shutdown allows 30s for pending activations to drain.
   without dropping the session. A missing or corrupt idle copy fails the
   request; retry to activate from the manifest.
 * Twice the handle delay, resident pressure or disk pressure triggers eviction.
-  Only idle actors qualify; queued calls, turns, publication and callbacks pin
+  Only idle actors qualify; streams, queued calls, turns, publication and callbacks pin
   them. Admission stops under the same lock as victim selection. Retry 429/503
   with backoff and the original key during reclamation. Each actor retains
   its slot until release and local cleanup; eviction never deletes bucket data.
@@ -175,10 +176,11 @@ Spread replicas across workers with enough capacity for a rolling surge.
   with six seconds left and the distributed
   lease fences with five seconds left, measured on the local monotonic clock.
   The manifest CAS still decides ownership and commits after a pause.
-* Every pod accepts unary HTTP and gRPC. A live owner stays pinned; cold
+* Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned; cold
   placement uses rendezvous hashing among compatible peers. Routes cache
   for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
-  pooled connection per boot ID. If LIST omits a boot, it immediately
+  pooled control connection per boot ID plus a separate bounded stream pool.
+  If LIST omits a boot, it immediately
   leaves placement. Its detached connection closes only after all borrowers
   finish; an authoritative route can still reach the owner.
   The destination checks the expected ID
@@ -194,7 +196,8 @@ Spread replicas across workers with enough capacity for a rolling surge.
   preserve rollback. Keep a v2 pool while any migrated actors exist:
   rollback to v1 alone leaves those actors unavailable, by design.
 * SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
-  drains accepted calls, announces drain and releases actors hottest first
+  announces drain, staggers stream disconnects across five seconds,
+  drains accepted calls and releases actors hottest first
   (up to 32 in parallel). A compatible successor attempts a normal claim
   and warm restore. Handoff is best effort; a racing claimant can win.
   An unreleased actor still needs a full unchanged-heartbeat observation.
@@ -212,7 +215,9 @@ PUTs separately on a test actor's manifest. The PUT test requires successful
 GETs during interruption and verifies recovery with the same mutation key.
 Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
-and after replay. See the [implementation plan](docs/implementation-plan.md)
+and after replay. `multi` also drives gRPC and WebSocket streams through
+targeted owner and proxy failures and drain, checking payloads and sequences
+from an independent host ledger. See the [implementation plan](docs/implementation-plan.md)
 for observed counts and scope.
 
 `go test ./durable -run TestDistributedSimulation` runs 50 deterministic

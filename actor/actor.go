@@ -38,6 +38,7 @@ type Registry map[string]Definition
 type Definition struct {
 	Migrations []string
 	Methods    map[string]Method
+	Streams    *StreamConfig
 }
 
 type Method struct {
@@ -47,9 +48,11 @@ type Method struct {
 }
 
 type Turn struct {
-	SQL     SQL
-	effects []func(context.Context) error
-	aborted bool
+	SQL          SQL
+	effects      []func(context.Context) error
+	events       []*Frame
+	reserveEvent func(int) bool
+	aborted      bool
 }
 
 // Abort rolls back the current turn and evicts this incarnation.
@@ -97,6 +100,7 @@ type Options struct {
 	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
 	DiskHigh, DiskLow int64
 	MaxRequests       int
+	MaxStreams        int
 	MaxBytes          int
 	MaxTotalBytes     int
 	MaxWait           time.Duration
@@ -131,6 +135,9 @@ func (o *Options) defaults() {
 	}
 	if o.MaxRequests == 0 {
 		o.MaxRequests = 128
+	}
+	if o.MaxStreams == 0 {
+		o.MaxStreams = 256
 	}
 	if o.MaxBytes == 0 {
 		o.MaxBytes = DefaultMaxBytes

@@ -21,15 +21,18 @@ type Manager struct {
 	opts        Options
 	loading     context.Context
 	stopLoading context.CancelFunc
+	fenced      <-chan struct{}
 
-	mu     sync.Mutex
-	actors map[Key]*instance
-	bytes  int
-	disk   int64
-	open   int
-	stop   chan struct{}
-	closed bool
-	wg     sync.WaitGroup
+	mu              sync.Mutex
+	actors          map[Key]*instance
+	streams         map[*streamSlot]struct{}
+	drainingStreams bool
+	bytes           int
+	disk            int64
+	open            int
+	stop            chan struct{}
+	closed          bool
+	wg              sync.WaitGroup
 }
 
 type instance struct {
@@ -48,6 +51,7 @@ type instance struct {
 	closing     bool
 	closeDB     chan struct{}
 	epoch, hits uint64
+	hub         streamHub
 }
 
 type call struct {
@@ -58,18 +62,25 @@ type call struct {
 	expires time.Time
 	claimed atomic.Bool
 	result  chan result
+	stream  *subscription
 }
 
 type result struct {
 	response *Response
 	err      error
 	effects  []func(context.Context) error
+	events   []*Frame
 }
 
 func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error) {
 	opts.defaults()
+	for _, def := range registry {
+		if cfg := def.Streams; cfg != nil && !cfg.valid() {
+			return nil, errors.New("invalid auto-response frame types")
+		}
+	}
 	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
-		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
+		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxStreams < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
 		opts.MaxOpenDBs < 1 || opts.IdleDBClose <= 0 || opts.IdleEvict <= opts.IdleDBClose ||
 		opts.DiskHigh < maxWorkingSet || opts.DiskLow < 1 || opts.DiskLow >= opts.DiskHigh ||
 		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 {
@@ -82,7 +93,10 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	}
 	loading, cancel := context.WithCancel(context.Background())
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
-		loading: loading, stopLoading: cancel, stop: make(chan struct{})}
+		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{})}
+	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
+		m.fenced = p.Done()
+	}
 	m.wg.Go(m.sweep)
 	return m, nil
 }
@@ -104,6 +118,10 @@ func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 // InvokeAt pins a known route to an already acquired incarnation. Zero
 // permits ordinary cold activation, including the publisher's ownership CAS.
 func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Response, error) {
+	return m.invokeAt(ctx, req, epoch, nil)
+}
+
+func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stream *subscription) (*Response, error) {
 	key := Key{req.GetNamespace(), req.GetActorId()}
 	if err := m.validateKey(ctx, key); err != nil {
 		return nil, err
@@ -118,7 +136,7 @@ func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Re
 	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
-	return m.invoke(ctx, key, req, method, epoch)
+	return m.invoke(ctx, key, req, method, epoch, stream)
 }
 
 // Warm restores a released actor through normal admission without invoking
@@ -131,12 +149,12 @@ func (m *Manager) Warm(ctx context.Context, key Key) error {
 		return ErrNotFound
 	}
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
-	_, err := m.invoke(ctx, key, req, Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}, 0)
+	_, err := m.invoke(ctx, key, req, Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}, 0, nil)
 	return err
 }
 
-func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Method, epoch uint64) (*Response, error) {
-	c := &call{ctx: ctx, method: method, result: make(chan result, 1), expires: time.Now().Add(m.opts.MaxWait)}
+func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Method, epoch uint64, stream *subscription) (*Response, error) {
+	c := &call{ctx: ctx, method: method, stream: stream, result: make(chan result, 1), expires: time.Now().Add(m.opts.MaxWait)}
 	if err := m.enqueue(key, c, req, epoch); err != nil {
 		return nil, err
 	}
@@ -188,10 +206,16 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	size := proto.Size(req)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
 	if m.closed {
 		return ErrUnavailable
 	}
 	a := m.actors[key]
+	if s := c.stream; s != nil && s.actor != nil && s.actor != a {
+		return ErrMoved
+	}
 	if epoch != 0 && (a == nil || a.closed || a.epoch != epoch) {
 		return ErrMoved
 	}
@@ -225,6 +249,10 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	}
 	c.req = proto.CloneOf(req)
 	c.actor = a
+	if s := c.stream; s != nil && s.actor == nil {
+		s.actor = a
+		a.hub.accept(s)
+	}
 	a.callers++
 	a.hits++
 	m.wg.Add(1)
@@ -289,7 +317,7 @@ func (a *instance) drain() {
 func (m *Manager) Evict(key Key) bool {
 	m.mu.Lock()
 	a := m.actors[key]
-	if a == nil || !a.idle() {
+	if a == nil || !a.evictable() {
 		m.mu.Unlock()
 		return false
 	}
@@ -307,6 +335,7 @@ func (m *Manager) Close() {
 // Drain stops admission, then releases the hottest instances first. A
 // successor still has to win its own conditional claim after release.
 func (m *Manager) Drain(handoff func(Key)) {
+	m.DrainStreams(context.Background(), 0)
 	m.mu.Lock()
 	if !m.closed {
 		m.closed = true

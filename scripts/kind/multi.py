@@ -1,4 +1,5 @@
 """Host-side clients, independent acknowledgment ledger and targeted faults."""
+import base64
 import collections
 import concurrent.futures
 import contextlib
@@ -153,6 +154,8 @@ def contention(nodes):
                 assert "CERTIFICATE_REQUIRED" in str(err), err
         assert direct(addrs[0], ids[1], "never", "forbidden") == "FailedPrecondition WrongNode"
         assert direct(addrs[0], ids[0], "never", "forbidden", 7) == "FailedPrecondition ActorMoved"
+        assert direct(addrs[0], ids[1], "never", "stream") == "FailedPrecondition WrongNode"
+        assert direct(addrs[0], ids[0], "never", "stream", 7) == "FailedPrecondition ActorMoved"
         assert "never" not in state()["actors"]
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda i: direct(addrs[i], ids[i], "race", "first"), range(2)))
@@ -262,8 +265,7 @@ def seed(nodes, node, actor):
     assert manifest(actor)["owner"] == node
 
 
-def drain(nodes):
-    victim = next(n for n,p in nodes.items() if p["schema"] == 1)
+def drain(nodes, victim):
     seed(nodes, victim, "handoff")
     before = manifest("handoff")
     name = nodes[victim]["name"]
@@ -291,6 +293,183 @@ def drain(nodes):
     reject(current, "handoff", before)
     print("unready -> released -> warm successor", after["owner"], "read preserved schema 1")
     return current
+
+
+# Independent payloads, stable keys and expected positions live on the host.
+messages = {i: os.urandom(32) for i in range(1, 12)}
+
+
+def chat(addr, n):
+    def post():
+        c = http.client.HTTPConnection(addr, timeout=10)
+        try:
+            c.request("POST", "/v1/actors/chatroom/room/send_message", messages[n],
+                      {"Idempotency-Key": "post-"+str(n)})
+            response = c.getresponse()
+            body = response.read()
+            if response.status in (429, 503, 504):
+                return False
+            assert response.status == 200 and body == str(n).encode(), (response.status, body)
+            return True
+        except (OSError, http.client.HTTPException):
+            return False
+        finally:
+            c.close()
+    wait(post, 80)
+
+
+class Stream:
+    def __init__(self, stack, pod, protocol, after, head, tags=()):
+        self.protocol = protocol
+        address = stack.enter_context(forward(pod["name"], 9090 if protocol == "grpc" else 8080))
+        self.proc = stack.enter_context(subprocess.Popen([probe, protocol, address],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        stack.callback(self.proc.stdin.close)
+        self.send("subscribe", namespace="chatroom", actor_id="room", after_seq=after, tags=tags)
+        ready = self.recv()
+        assert ready["type"] == "subscribed" and ready.get("head_seq", 0) == head, ready
+        for n in range(after+1, head+1):
+            self.event(n)
+
+    def send(self, kind, payload=b"", **fields):
+        data = dict(type=kind, payload=base64.b64encode(payload).decode(), **fields)
+        self.proc.stdin.write(json.dumps(data).encode()+b"\n")
+        self.proc.stdin.flush()
+
+    def recv(self, timeout=12):
+        self.proc.stdin.write(b"recv\n")
+        self.proc.stdin.flush()
+        assert select.select([self.proc.stdout], [], [], timeout)[0], "stream timed out"
+        return json.loads(self.proc.stdout.readline())
+
+    def event(self, n):
+        f = self.recv()
+        assert f["type"] == "message.created" and f["seq"] == n, f
+        assert base64.b64decode(f["payload"]) == messages[n], f
+
+    def post(self, n, readers):
+        self.send("invoke", messages[n], method="send_message", idempotency_key="post-"+str(n))
+        for client in readers:
+            client.event(n)
+        result = self.recv()
+        assert result["type"] == "result" and result["idempotency_key"] == "post-"+str(n), result
+        assert base64.b64decode(result["payload"]) == str(n).encode()
+
+    def disconnected(self, graceful=False):
+        f = self.recv(45)
+        if self.protocol == "grpc":
+            assert f == {"closed": "Unavailable"}, f
+        else:
+            assert f["closed"] in (["1012"] if graceful else ["1012", "1006"]), f
+        return time.monotonic()
+
+
+def kill(pod):
+    run("docker", "exec", pod["worker"], "ctr", "-n", "k8s.io", "tasks", "kill",
+        "--signal", "SIGKILL", pod["cid"])
+
+
+def streams(nodes):
+    chat(service, 1)
+    old = manifest("room")["owner"]
+    proxy, other = [n for n in nodes if n != old]
+    with contextlib.ExitStack() as stack:
+        direct_grpc, direct_ws, remote_grpc, remote_ws = clients = [
+            Stream(stack, nodes[node], protocol, 0, 1)
+            for node in (old, proxy) for protocol in ("grpc", "ws")]
+        remote_ws.post(2, clients)
+        remote_grpc.post(3, clients)
+        chat(service, 3)
+        # A non-reading client on the owner sees only a bounded prefix even
+        # as the proxy continues to write to the same room.
+        slow = Stream(stack, nodes[old], "grpc", 3, 3, ["slow"])
+        for _ in range(96):
+            remote_ws.send("ephemeral.broadcast", b"x"*16384, tag="slow")
+        remote_ws.send("ping")
+        assert remote_ws.recv()["type"] == "pong"
+        for count in range(96):
+            frame = slow.recv()
+            if "closed" in frame:
+                break
+            assert frame["type"] == "ephemeral.broadcast" and "seq" not in frame
+        assert frame == {"closed": "Unavailable"} and count < 32, count
+        before = manifest("room")
+        kill(nodes[proxy])
+        remote_grpc.disconnected()
+        remote_ws.disconnected()
+        assert manifest("room") == before
+        direct_ws.post(4, [direct_grpc, direct_ws])
+        assert manifest("room")["owner"] == old and manifest("room")["epoch"] == before["epoch"]
+        nodes = members(exclude=proxy)
+        joined = Stream(stack, nodes[other], "grpc", 3, 4)
+        observer = Stream(stack, nodes[other], "ws", 2, 4)
+        direct_grpc.post(5, [joined, observer, direct_grpc, direct_ws])
+        print("slow reader dropped after", count, "frames; proxy SIGKILL isolated, unchanged epoch, replayed through 5")
+        before = manifest("room")
+        start = time.monotonic()
+        kill(nodes[old])
+        joined.disconnected(True)
+        observer.disconnected(True)
+        direct_grpc.disconnected()
+        direct_ws.disconnected()
+        with forward(nodes[other]["name"], 8080) as ingress:
+            chat(ingress, 6)
+            chat(ingress, 3)
+    nodes = members(exclude=old)
+    after = manifest("room")
+    assert after["owner"] != old and after["epoch"] == before["epoch"]+1
+    nonowner = next(n for n in nodes if n not in (after["owner"], other))
+    with contextlib.ExitStack() as stack:
+        via = Stream(stack, nodes[nonowner], "ws", 5, 6)
+        full = Stream(stack, nodes[after["owner"]], "grpc", 0, 6)
+        print("owner SIGKILL, recovered and replayed through 6 in", round(time.monotonic()-start, 2), "s")
+        via.post(7, [via, full])
+        with forward(nodes[after["owner"]]["name"], 7000) as addr:
+            assert direct(addr, after["owner"], "room", "stream", before["epoch"]) == "FailedPrecondition ActorMoved"
+        full.post(8, [via, full])
+    return nodes
+
+
+def stream_drain(nodes):
+    owner = manifest("room")["owner"]
+    proxy = next(n for n in nodes if n != owner)
+    with contextlib.ExitStack() as stack, concurrent.futures.ThreadPoolExecutor(4) as pool:
+        clients = [Stream(stack, nodes[n], protocol, 8, 8)
+                   for n in (owner, proxy) for protocol in ("ws", "grpc")]
+        stops = [pool.submit(c.disconnected, True) for c in clients]
+        nodes = drain(nodes, owner)
+        closed = [job.result() for job in stops]
+        spread = max(closed)-min(closed)
+        assert 3.5 <= spread < 12, spread
+    assert manifest("room")["owner"] not in (zero, owner)
+    chat(service, 9)
+    with contextlib.ExitStack() as stack:
+        ws = Stream(stack, nodes[proxy], "ws", 8, 9)
+        grpc = Stream(stack, nodes[manifest("room")["owner"]], "grpc", 0, 9)
+        ws.post(10, [grpc, ws])
+        before = manifest("room")
+        start = state("block-room")
+        try:
+            ws.send("invoke", messages[11], method="send_message", idempotency_key="post-11")
+            # Independent subscriber: a speculative event instead of a close
+            # fails the test, even if the sender reports the write failed.
+            grpc.disconnected()
+            end = state()
+            assert end["rejected"]["PUT"] > start["rejected"]["PUT"]
+            assert end["accepted"]["PUT"] == start["accepted"]["PUT"]
+            assert manifest("room") == before
+        finally:
+            state("up")
+    wait(lambda: manifest("room")["owner"] == zero, 30)
+    with contextlib.ExitStack() as stack:
+        watcher = Stream(stack, nodes[proxy], "grpc", 9, 10)
+        chat(service, 11)
+        watcher.event(11)
+        watcher.send("ping")
+        assert watcher.recv()["type"] == "pong"
+    print("owner drain: 1012/Unavailable spread", round(spread, 2), "s, exact replay and live through 10")
+    print("rejected signed room publication, no speculative delivery, cold replay then exact retry through 11")
+    return nodes
 
 
 def canary():
@@ -391,7 +570,9 @@ with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as lo
     if not mixed:
         nodes = loss(nodes, False)
         nodes = loss(nodes, True)
-    nodes = drain(nodes)
-    if mixed:
+        nodes = streams(nodes)
+        nodes = stream_drain(nodes)
+    else:
+        nodes = drain(nodes, next(n for n,p in nodes.items() if p["schema"] == 1))
         rollout(nodes)
     verify()

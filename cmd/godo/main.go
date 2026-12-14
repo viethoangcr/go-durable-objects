@@ -1,4 +1,4 @@
-// Command godo serves a SQLite counter backed by R2 or volatile local storage.
+// Command godo serves SQLite counters and chat rooms backed by R2 or volatile local storage.
 package main
 
 import (
@@ -120,6 +120,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		defer router.Close()
 		api.Route = router.Invoke
+		api.RouteStream = router.Stream
 		health = ":7001"
 		peers := router.Server()
 		defer peers.Stop()
@@ -172,6 +173,10 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		drain, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
+		if router != nil {
+			router.BeginDrain(drain)
+		}
+		m.DrainStreams(drain, 5*time.Second)
 		done := make(chan struct{})
 		go func() {
 			rpc.GracefulStop()
@@ -209,11 +214,32 @@ func counter() actor.Registry {
 			return &actor.Response{Payload: []byte(strconv.FormatInt(value, 10))}, nil
 		}}
 	}
-	return actor.Registry{"counter": {
+	return actor.Registry{"chatroom": chatroom(), "counter": {
 		Migrations: []string{"CREATE TABLE counter(n INTEGER NOT NULL); INSERT INTO counter VALUES(0)"},
 		Methods: map[string]actor.Method{
 			"get":       method("SELECT n FROM counter", true),
 			"increment": method("UPDATE counter SET n=n+1 RETURNING n", false),
 		},
 	}}
+}
+
+func chatroom() actor.Definition {
+	send := actor.Method{Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		if len(req.Payload) == 0 {
+			return nil, actor.ErrInvalid
+		}
+		seq, err := t.EmitBroadcast(ctx, "", "message.created", req.Payload)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := t.SQL.ExecContext(ctx, "INSERT INTO messages VALUES(?,?)", seq, req.Payload); err != nil {
+			return nil, err
+		}
+		return &actor.Response{Payload: []byte(strconv.FormatUint(seq, 10))}, nil
+	}}
+	return actor.Definition{
+		Migrations: []string{"CREATE TABLE messages(seq INTEGER PRIMARY KEY, body BLOB NOT NULL)"},
+		Methods:    map[string]actor.Method{"send_message": send},
+		Streams:    &actor.StreamConfig{},
+	}
 }
