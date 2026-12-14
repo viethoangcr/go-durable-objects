@@ -320,9 +320,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
   rollback to schema 1 alone leaves those actors unavailable, by design.
 * SIGTERM fails readiness and allows 15 seconds for endpoint propagation.
   Peer unary calls continue during the five-second stagger of stream
-  disconnects and public shutdown. The node then announces drain,
-  drains accepted peer calls and releases actors hottest first
-  (up to 32 in parallel). Each successor limits handoff restores to two,
+  disconnects and public shutdown. The node then announces drain.
+  The manager drains peer calls already enqueued and releases actors
+  hottest first (up to 32 in parallel). RPCs still resolving ownership
+  can fail before enqueue. Each successor limits handoff restores to two,
   leaving room for a foreground cold restore under the default disk budget.
   After waiting, the successor checks admission and ownership before a
   normal claim. The handoff RPC stops waiting after five seconds. A shared

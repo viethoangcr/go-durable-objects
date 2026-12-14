@@ -82,9 +82,18 @@ def check_traffic(samples, baseline, start, end):
     for group in (writes, reads):
         assert sum(start <= s <= end for s, _, _ in group) >= 60
     assert sorted(v for _, _, v in writes) == list(range(baseline+1, baseline+1+len(writes)))
-    for s, e, v in reads:
-        floor = max((value for _, done, value in writes if done < s), default=baseline)
-        assert floor <= v <= baseline+sum(sent <= e for sent, _, _ in writes), (floor, v)
+    # The increment returning n precedes all reads of n, which must precede
+    # increment n+1. Equal reads commute, so order them by start. Place each
+    # operation as early as possible within its own invocation/response window.
+    def order(sample):
+        sent, _, value, key = sample
+        return value, not key, sent
+
+    point = 0
+    for sent, done, value, key in sorted(samples, key=order):
+        assert baseline <= value <= baseline+len(writes), value
+        point = max(point, sent)
+        assert point <= done, ("impossible counter history", key, value, sent, done, point)
     return gap
 
 

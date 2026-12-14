@@ -43,6 +43,23 @@ class RollingTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             rolling.check_traffic(samples, 1, 0, 64)
 
+    def test_one_real_time_order_must_explain_all_results(self):
+        samples = [(i*.4, i*.4+.01, 2+i//2, None if i % 2 else str(i)) for i in range(160)]
+        # Overlapping increments may return out of invocation order. The read
+        # overlaps both and sees just the second caller's increment.
+        samples[:3] = [(0, 1, 3, "0"), (.4, .9, 2, None), (.8, .81, 2, "2")]
+        rolling.check_traffic(samples, 1, 0, 64)
+        for first, second in [
+            ((0, 1, 3, "0"), (.4, .41, 2, None)),  # increment 2 hasn't started
+            ((0, .01, 3, "0"), (.4, .9, 3, None)),  # 3 finished before 2 started
+        ]:
+            with self.subTest(first=first), self.assertRaises(AssertionError):
+                rolling.check_traffic([first, second]+samples[2:], 1, 0, 64)
+        # Two non-overlapping reads cannot go backwards during a slow write.
+        samples[:4] = [(0, .01, 2, "0"), (.4, .9, 3, None), (.8, 1.4, 3, "2"), (1.2, 1.21, 2, None)]
+        with self.assertRaises(AssertionError):
+            rolling.check_traffic(samples, 1, 0, 64)
+
     def test_correct_counter_does_not_hide_wrong_receipts(self):
         with contextlib.closing(sqlite3.connect(":memory:")) as db:
             db.executescript("""

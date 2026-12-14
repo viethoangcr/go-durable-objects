@@ -56,7 +56,7 @@ func main() {
 	for len(ready) < len(want) {
 		ready[get()] = true
 	}
-	counts := map[string]int{}
+	var subscriptions []pb.ActorService_StreamClient
 	for i := range 4 {
 		room := fmt.Sprintf("shard-%d", i)
 		streams := map[string]pb.ActorService_StreamClient{}
@@ -82,8 +82,10 @@ func main() {
 			if f.Type != "ephemeral.broadcast" || string(f.Payload) != room {
 				log.Fatalf("wrong broadcast: %v", f)
 			}
+			subscriptions = append(subscriptions, s)
 		}
 	}
+	counts := map[string]int{}
 	for range 12 {
 		counts[get()]++
 	}
@@ -92,5 +94,13 @@ func main() {
 			log.Fatalf("unbalanced unary calls: %v", counts)
 		}
 	}
-	fmt.Println(host, "four room broadcasts on each pod; concurrent unary distribution", counts)
+	for _, s := range subscriptions {
+		check(s.Send(&pb.StreamMessage{Type: "ping"}))
+		f, err := s.Recv()
+		check(err)
+		if f.Type != "pong" {
+			log.Fatalf("subscription did not survive unary calls: %v", f)
+		}
+	}
+	fmt.Println(host, "four room broadcasts on each pod; unary distribution", counts, "live subscriptions", len(subscriptions))
 }

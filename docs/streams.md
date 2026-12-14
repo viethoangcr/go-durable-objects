@@ -123,16 +123,17 @@ the admission cap before scaling.
 Use the existing single or multi manifests. Route HTTP/1.1 upgrades on 8080
 and HTTP/2 gRPC on 9090 through a trusted gateway with suitable idle timeouts.
 The command checks WebSocket origins by default. Enforce application identity
-and room access at the gateway. For gRPC fan-out, use endpoint discovery or
-an L7 load balancer to avoid pinning all rooms to a single ClusterIP connection.
+and room access at the gateway. For gRPC fan-out, use the headless
+`godo-grpc` Service with client-side round robin or an L7 load balancer
+to avoid pinning all rooms to a single ClusterIP connection.
 
 In multi mode, the proxy resolves the owner, replaces client routing metadata
 and opens mTLS `ForwardStream` on private port 7000. The recipient checks its
 boot ID, hop count and known epoch and never re-proxies. Only the subscription
-handshake retries internally. A separate stream connection per peer keeps
-unary traffic off busy sockets; the pool caps stream connections at 64,
-counting detached connections and retiring them after their
-last user. Additional sharding is deferred per proposal §15.3.
+handshake retries internally. Each peer has one dedicated unary/control
+connection and four lazy stream connections, selected by hashing the actor's
+namespace and ID. The limit is 64 stream pools, including detached pools
+with active borrowers. Each detached connection closes after its last user.
 
 SIGTERM stops stream admission after endpoint propagation and staggers
 disconnects over five seconds before release. Losing a proxy leaves direct
