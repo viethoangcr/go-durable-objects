@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/cryptotest"
 	"testing/synctest"
 	"time"
 
@@ -86,15 +87,15 @@ type room struct {
 	history string
 }
 
-func TestDistributedSimulation(t *testing.T) {
-	for seed := uint64(1); seed <= 50; seed++ {
-		t.Run(fmt.Sprintf("seed-%02d", seed), func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { simulate(t, seed) })
-		})
-	}
+type SimulationRoom struct {
+	Key     actor.Key
+	History string
+	Epoch   uint64
 }
 
-func simulate(t *testing.T, seed uint64) {
+// Simulate passes the surviving store, via fresh publishers, to the external
+// package test so recovery can use the real router without an import cycle.
+func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []SimulationRoom)) {
 	random := rand.New(rand.NewPCG(seed, 99))
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -204,7 +205,8 @@ func simulate(t *testing.T, seed uint64) {
 		schema := r.owner.maxSchema
 		pos, err := r.db.Turn(ctx, &buf, func(tx sqlite.Tx) error {
 			if r.head.Pos.IsZero() {
-				if _, err := tx.ExecContext(ctx, "CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('')"); err != nil {
+				if _, err := tx.ExecContext(ctx, `CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('');
+					CREATE TABLE _do_requests(key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL) WITHOUT ROWID`); err != nil {
 					return err
 				}
 			}
@@ -278,31 +280,26 @@ func simulate(t *testing.T, seed uint64) {
 		synctest.Wait()
 	}
 	data.enabled = false
-	skew.Store(0)
-	for i := range rooms {
-		r := &rooms[i]
-		if r.owner != nil && r.owner.p.Live() {
-			closeRoom(r, true)
-		}
-		// Observe crashed owners before the final retry.
-		id, _, _, err := pods[0].pub.Owner(ctx, r.key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if id != (store.ID{}) {
-			pods[0].pub.Observe(ctx, id)
-		}
-	}
-	time.Sleep(16 * time.Second)
-	for i := range rooms {
-		step++
-		r := &rooms[i]
-		if !acquire(r, pods[0].pub) || !write(r) {
-			t.Fatal("no progress after healing", r.key)
-		}
-		closeRoom(r, true)
-	}
-	if writes <= len(rooms) || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
+	if writes == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
 		t.Fatalf("insufficient fault coverage: writes %d restores %d schema refusals %d stale %d faults %v", writes, takeovers, refused, stale, data.counts)
 	}
+	// Simultaneous process loss. No releases or pre-observation: route
+	// resolution itself must establish takeover eligibility after restart.
+	var expected []SimulationRoom
+	for _, r := range rooms {
+		expected = append(expected, SimulationRoom{r.key, r.history, r.epoch})
+	}
+	for _, pod := range pods {
+		pod.pub.Close()
+	}
+	time.Sleep(16 * time.Second)
+	// Seed the replacement identities that drive rendezvous. Skew hides
+	// them from the first LIST until renewals and discovery converge.
+	cryptotest.SetGlobalRandom(t, seed)
+	skew.Store(int64(-48 * time.Hour))
+	boot(0, 1)
+	boot(1, 2)
+	boot(2, 2)
+	skew.Store(0)
+	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected)
 }

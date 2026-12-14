@@ -7,17 +7,17 @@ import https from "node:https";
 export function serveFixture(port) {
   let waiter;
   let held;
-  let interrupted = false;
-  let rejected = 0;
+  let interrupted = "";
+  const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
   const nodes = {}, actors = {}, releases = {};
   const claims = [];
   let release;
   const race = new Promise(resolve => { release = resolve; });
   // Control is accessible only inside the fixture pod via kubectl exec.
   http.createServer((req, res) => {
-    if (req.url === "/state" || req.url === "/down" || req.url === "/up") {
-      if (req.url !== "/state") interrupted = req.url === "/down";
-      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected}));
+    if (["/state", "/block-GET", "/block-PUT", "/up"].includes(req.url)) {
+      if (req.url !== "/state") interrupted = req.url.slice(7);
+      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
     } else if (req.url === "/arm" && !waiter && !held?.pending) {
@@ -35,14 +35,17 @@ export function serveFixture(port) {
   const tls = { key: readFileSync("/tls/tls.key"), cert: readFileSync("/tls/tls.crt") };
   https.createServer(tls, (req, res) => {
     const { method, headers, url: path } = req;
-    if (interrupted) {
-      rejected++;
+    const key = path.split("?")[0];
+    // Count only the test actor's signed manifest operations, not discovery,
+    // probes, heartbeats or unrelated traffic. "bucket" is base64url encoded.
+    const target = key.endsWith("/YnVja2V0/leader.json") && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ");
+    if (target && interrupted === method) {
+      rejected[method]++;
       req.resume();
       res.writeHead(503).end();
       return;
     }
-    const key = path.split("?")[0];
-    const member = key.includes("/meta/nodes/");
+    const member = key.includes("/meta/nodes/") && key.endsWith(".json");
     const actor = key.endsWith("/leader.json");
     const observe = process.env.DISTRIBUTED && method === "PUT" && (member || actor);
     const chunks = [];
@@ -51,6 +54,7 @@ export function serveFixture(port) {
       req.on("data", (chunk) => chunks.push(chunk));
     }
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
+      if (target && reply.statusCode === 200) accepted[method]++;
       if (observe && reply.statusCode === 200) {
         const value = JSON.parse(Buffer.concat(chunks));
         if (member) nodes[value.node] = value;

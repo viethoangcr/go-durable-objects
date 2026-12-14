@@ -93,6 +93,10 @@ func (p *Publisher) AnnounceDrain(ctx context.Context, stopped bool) error {
 	if stopped && len(p.releases) > 0 {
 		return errors.New("unresolved actor releases; leaving heartbeat to expire")
 	}
+	// Make this monotonic change visible to LIST without an all-to-all
+	// heartbeat GET on every renewal. A repeated announcement is harmless.
+	key := drainKey(p.lease.node)
+	_, _, noticeErr := store.PutIfSettled(ctx, p.data, key, []byte(p.lease.node.String()), "")
 	u := leaseUpdate{stopped, make(chan error, 1)}
 	select {
 	case p.lease.update <- u:
@@ -103,13 +107,21 @@ func (p *Publisher) AnnounceDrain(ctx context.Context, stopped bool) error {
 	}
 	select {
 	case err := <-u.result:
-		return err
+		return errors.Join(err, noticeErr)
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-p.Done():
-		return ErrFenced
+		// The keeper sends the final result before closing Done.
+		select {
+		case err := <-u.result:
+			return errors.Join(err, noticeErr)
+		default:
+			return ErrFenced
+		}
 	}
 }
+
+func drainKey(id store.ID) string { return "meta/nodes/" + id.String() + ".draining" }
 
 // Reserve the last five seconds for stopping a distributed process. Both
 // fences use elapsed time; wall-clock expiry never grants ownership.
@@ -241,10 +253,16 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 		return nil, err
 	}
 	peers := map[store.ID]Peer{p.lease.node: p.Self()}
+	draining := make(map[string]bool)
+	for _, item := range items {
+		if strings.HasSuffix(item.Key, ".draining") {
+			draining[item.Key] = true
+		}
+	}
 	for _, item := range items {
 		var id store.ID
 		s := strings.TrimSuffix(strings.TrimPrefix(item.Key, prefix), ".json")
-		if time.Since(item.LastModified) > p.lease.ttl || id.UnmarshalText([]byte(s)) != nil ||
+		if time.Since(item.LastModified).Abs() > p.lease.ttl || id.UnmarshalText([]byte(s)) != nil ||
 			item.Key != store.NodeKey(id) || id == p.lease.node {
 			continue
 		}
@@ -257,6 +275,7 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 			peer = beat.Peer
 		}
 		if peer.Address != "" {
+			peer.Draining = peer.Draining || draining[drainKey(id)]
 			peers[id] = peer
 		}
 	}

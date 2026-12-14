@@ -18,8 +18,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
-	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -132,8 +130,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		go func() { errs <- peers.Serve(l) }()
 		log.Printf("peer %s %s schema=%d", p.Self().Node, p.Self().Address, p.Self().MaxSchema)
 	}
-	rpc := grpc.NewServer()
-	actorv1.RegisterActorServiceServer(rpc, api)
+	rpc := api.GRPC()
 	host := "127.0.0.1"
 	if opts.Dir != "" {
 		host = ""

@@ -39,6 +39,10 @@ type directory interface {
 
 type Router struct {
 	pb.UnimplementedInternalActorServiceServer
+	// Dial and Jitter are replaceable before first use for deterministic
+	// simulations. Normal routers use pooled gRPC and random backoff.
+	Dial     func(durable.Peer) (pb.InternalActorServiceClient, error)
+	Jitter   func(time.Duration) time.Duration
 	pub      directory
 	manager  *actor.Manager
 	registry actor.Registry
@@ -64,6 +68,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 		routes: make(map[actor.Key]route), conns: make(map[store.ID]*grpc.ClientConn),
 		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
+	r.Dial, r.Jitter = r.client, rand.N[time.Duration]
 	go r.discover(run, ttl/6)
 	return r, nil
 }
@@ -144,7 +149,7 @@ func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, ex
 	return best
 }
 
-func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool) (route, error) {
+func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[store.ID]bool) (route, error) {
 	r.mu.Lock()
 	cached, ok := r.routes[key]
 	r.mu.Unlock()
@@ -184,9 +189,12 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool) (rout
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	peers := r.peers
-	if id != (store.ID{}) {
+	if id != (store.ID{}) || len(failed) > 0 {
 		peers = maps.Clone(peers)
 		delete(peers, id)
+		for node := range failed {
+			delete(peers, node)
+		}
 	}
 	peer := preferred(key, peers, schema, store.ID{})
 	if peer.Address == "" {
@@ -214,11 +222,13 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	failed := make(map[store.ID]bool)
+	unknown := false
 	for attempt := 0; ; attempt++ {
 		if !r.pub.Ready() || r.draining.Load() {
 			return nil, actor.ErrUnavailable
 		}
-		target, err := r.resolve(ctx, key, attempt > 0)
+		target, err := r.resolve(ctx, key, attempt > 0, failed)
 		var response *actor.Response
 		if err == nil {
 			if target.peer.Node == r.pub.Self().Node {
@@ -226,11 +236,18 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			} else {
 				response, err = r.forward(ctx, req, target)
 			}
+			if errors.Is(err, actor.ErrUnavailable) && !errors.Is(err, actor.ErrMoved) {
+				unknown = true
+			}
 		}
 		if err == nil {
 			return response, nil
 		}
 		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {
+			// Rejection on a later attempt cannot settle a lost response.
+			if unknown {
+				return nil, actor.ErrUnavailable
+			}
 			if errors.Is(err, store.ErrThrottled) {
 				return nil, actor.ErrOverloaded
 			}
@@ -245,11 +262,29 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 		if attempt >= 4 || !retry(err, method) {
 			return nil, actor.ErrUnavailable
 		}
+		if target.epoch == 0 && target.peer.Node != (store.ID{}) && target.peer.Node != r.pub.Self().Node {
+			// Skip this cold candidate only. A real owner on the next
+			// manifest read still wins, even if this attempt timed out.
+			id := target.peer.Node
+			failed[id] = true
+			peer, _, e := r.pub.Observe(ctx, id)
+			if errors.Is(e, actor.ErrOverloaded) || errors.Is(e, store.ErrThrottled) {
+				if unknown {
+					return nil, actor.ErrUnavailable
+				}
+				return nil, actor.ErrOverloaded
+			}
+			if e == nil && peer.Draining {
+				r.mu.Lock()
+				r.peers[id] = peer
+				r.mu.Unlock()
+			}
+		}
 		delay := 250 * time.Millisecond << attempt
 		select {
 		case <-ctx.Done():
 			return nil, actor.ErrUnavailable
-		case <-time.After(delay + rand.N(delay)):
+		case <-time.After(delay + r.Jitter(delay)):
 		}
 	}
 }
@@ -296,7 +331,7 @@ func (r *Router) Drain(ctx context.Context) {
 		if target.Address == "" {
 			return
 		}
-		client, err := r.client(target)
+		client, err := r.Dial(target)
 		if err == nil {
 			call, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()

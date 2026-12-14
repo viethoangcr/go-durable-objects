@@ -235,17 +235,24 @@ def loss(nodes, worker):
 def bucket():
     assert invoke(service, "bucket", "before") == 1
     before = manifest("bucket")
-    start = state("down")
-    try:
-        for key in (None, "blocked"):
-            prior = state()["rejected"]
-            assert attempt(service, "bucket", key, 1) is None
-            assert state()["rejected"] > prior
-        assert manifest("bucket") == before
-    finally:
-        end = state("up")
+    for method, key in (("GET", None), ("PUT", "blocked")):
+        start = state("block-" + method)
+        try:
+            assert attempt(service, "bucket", key, 12) is None
+            end = state()
+            count = end["rejected"][method] - start["rejected"][method]
+            assert count > 0 and end["accepted"][method] == start["accepted"][method]
+            if method == "PUT":
+                assert end["accepted"]["GET"] > start["accepted"]["GET"]
+            assert manifest("bucket") == before
+            print("rejected signed bucket manifest", method, count)
+        finally:
+            state("up")
+        assert invoke(service, "bucket") == 1
     assert invoke(service, "bucket", "blocked") == 2
-    print("bucket interruption, failed closed on read and write;", end["rejected"]-start["rejected"], "signed requests rejected")
+    assert state()["accepted"]["PUT"] > end["accepted"]["PUT"]
+    assert invoke(service, "bucket", "blocked", False) == 2
+    print("bucket GET and PUT recovered, exact blocked-key replay")
 
 
 def seed(nodes, node, actor):

@@ -25,6 +25,10 @@ curl -X POST http://127.0.0.1:8080/v1/actors/counter/demo/get
 HTTP accepts raw payload bytes and an optional `X-Request-Timeout-Ms`.
 [`ActorService.Invoke`](proto/actor/v1/actor.proto) is available on
 `127.0.0.1:9090` via plaintext gRPC. `Stream` is reserved, not implemented yet.
+Public and peer gRPC allow 8 MiB per serialized message, including the
+envelope and metadata. A Go client receiving more than 4 MiB must set
+`grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`. The actor's combined
+budget for requests, results and captured changes still applies.
 
 ## R2 mode
 
@@ -165,7 +169,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * Discovery lists `meta/nodes/` every TTL/6. Each boot publishes a new
   128-bit ID, immutable address and counter schema capability. LIST times
   only filter placement candidates; skew can delay routing, never justify a
-  takeover. Admission closes with six seconds left and the distributed
+  takeover. An immutable `<boot>.draining` marker updates cached membership
+  through LIST. A failed cold forward refreshes the heartbeat and skips that
+  candidate on retry unless the manifest names an owner. Admission closes
+  with six seconds left and the distributed
   lease fences with five seconds left, measured on the local monotonic clock.
   The manifest CAS still decides ownership and commits after a pause.
 * Every pod accepts unary HTTP and gRPC. A live owner stays pinned; cold
@@ -176,8 +183,9 @@ Spread replicas across workers with enough capacity for a rolling surge.
   Forwarding ends there; the receiver never recursively proxies.
 * The router retries confirmed pre-dispatch rejections with jitter, at
   most four retries within 30 seconds or the caller's shorter deadline.
-  Ambiguous errors require a registered `Retryable` method. Overload
-  returns immediately. Keep the original idempotency key across retries.
+  Ambiguous errors require a registered `Retryable` method. Overload stops
+  retries immediately. If a previous attempt may have committed, a later
+  rejection still returns 503/`Aborted`. Keep the original key for replay.
 * `COUNTER_SCHEMA=1` (default) or `2` selects the example migration set.
   Version two adds a column on the first new mutation. Read-only handoffs
   preserve rollback. Keep a v2 pool while any migrated actors exist:
@@ -196,7 +204,9 @@ three-worker kind clusters with signed Miniflare on the control plane.
 The mixed driver creates a separate canary Deployment from the rendered
 stable template with a disjoint selector. They share the service and bucket.
 The fixture holds two conditional creates until both requests reach storage,
-observes successful PUTs for fault targeting, and can interrupt bucket access.
+observes successful PUTs for fault targeting, and rejects signed GETs and
+PUTs separately on a test actor's manifest. The PUT test requires successful
+GETs during interruption and verifies recovery with the same mutation key.
 Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
 and after replay. See the [implementation plan](docs/implementation-plan.md)
@@ -208,8 +218,10 @@ It uses virtual time, the production lease/claim/publication code, native
 SQLite and real LTX restores. Data PUTs inject 8% pre-apply 503, 4% lost
 response and 4% post-apply 503; control faults pause renewals separately.
 Checks include stale CAS and read rejection, committed checksums, SQLite
-history prefixes, version fencing and progress after healing. This covers
-unary actors only. It does not simulate the network stack, future alarms
+history prefixes and version fencing. After a fleet restart, the production
+routers must rediscover compatible owners and restore all eight actors
+through a simulated unary transport that drops requests and committed replies.
+This covers unary actors only. It does not simulate the network stack, future alarms
 or streams. The kind tests exercise the actual transport; a frozen Docker
 worker is not an AZ outage. No production R2, SLA or failover bound is implied.
 

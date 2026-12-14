@@ -1,9 +1,12 @@
 package cluster
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -48,6 +51,9 @@ type endpoint struct {
 
 func (e *endpoint) ForwardInvoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 	if e.calls.Add(1) == 1 && e.first != nil {
+		if status.Convert(e.first).Message() == "Overloaded" {
+			grpc.SetTrailer(ctx, metadata.Pairs("overloaded", "true"))
+		}
 		return nil, e.first
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
@@ -66,6 +72,7 @@ func TestForwardingPolicy(t *testing.T) {
 		calls     int32
 	}{
 		{"overload", status.Error(codes.ResourceExhausted, "Overloaded"), true, actor.ErrOverloaded, 1},
+		{"transport limit", status.Error(codes.ResourceExhausted, "message too large"), true, actor.ErrUnavailable, 1},
 		{"ambiguous", status.Error(codes.Unavailable, "lost reply"), false, actor.ErrUnavailable, 1},
 		{"replay", status.Error(codes.Unavailable, "lost reply"), true, nil, 2},
 		{"reused IP", status.Error(codes.FailedPrecondition, "WrongNode"), false, nil, 2},
@@ -81,24 +88,216 @@ func TestForwardingPolicy(t *testing.T) {
 			end := &endpoint{first: tc.first}
 			pb.RegisterInternalActorServiceServer(s, end)
 			go s.Serve(l)
-			d := testDirectory{old: durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1}, current: durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2}}
-			reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": {Retryable: tc.retryable, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) { panic("local dispatch") }}}}}
+			d := testDirectory{
+				old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
+				current: durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2},
+			}
+			add := actor.Method{Retryable: tc.retryable, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) { panic("local dispatch") }}
+			reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
 			r, err := New(t.Context(), d, nil, reg, insecure.NewCredentials(), time.Minute)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer r.Close()
 			key := actor.Key{Namespace: "counter", ID: "a"}
+			r.mu.Lock()
 			r.routes[key] = route{d.old, 7, time.Now()}
+			r.mu.Unlock()
 			ctx := metadata.NewOutgoingContext(t.Context(), metadata.Pairs(nodeHeader, "forged", epochHeader, "9"))
 			got, err := r.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "add", IdempotencyKey: "once"})
 			if !errors.Is(err, tc.want) || end.calls.Load() != tc.calls || err == nil && string(got.Payload) != "ok" {
 				t.Fatalf("response %v, err %v, calls %d", got, err, end.calls.Load())
 			}
+			r.mu.Lock()
+			defer r.mu.Unlock()
 			if tc.name == "reused IP" && (r.conns[d.old.Node] != nil || r.conns[d.current.Node] == nil) {
 				t.Fatal("retired wrong connection")
 			}
 		})
+	}
+}
+
+type localDirectory struct{ testDirectory }
+
+func (d localDirectory) Self() durable.Peer { return d.current }
+
+type epochPublisher struct{ actor.Publisher }
+type epochSession struct{ actor.Session }
+
+func (epochSession) Epoch() uint64 { return 8 }
+func (p epochPublisher) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
+	s, head, err := p.Publisher.Acquire(ctx, key, path, maxSchema)
+	return epochSession{s}, head, err
+}
+
+func TestProxyCommitAndWireLimits(t *testing.T) {
+	ctx := t.Context()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := testDirectory{current: durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2}}
+	var turns, attempts atomic.Int32
+	large := bytes.Repeat([]byte("x"), 5<<20)
+	add := actor.Method{Retryable: true, Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		turns.Add(1)
+		var n int
+		err := turn.SQL.QueryRowContext(ctx, "UPDATE c SET n=n+1 RETURNING n").Scan(&n)
+		if req.IdempotencyKey == "response" {
+			return &actor.Response{Payload: large}, err
+		}
+		if req.IdempotencyKey == "request" && !bytes.Equal(req.Payload, large) {
+			return nil, actor.ErrInvalid
+		}
+		return &actor.Response{Payload: []byte{byte(n)}}, err
+	}}
+	reg := actor.Registry{"counter": {Migrations: []string{"CREATE TABLE c(n); INSERT INTO c VALUES(0)"}, Methods: map[string]actor.Method{"add": add}}}
+	m, err := actor.NewManager(reg, epochPublisher{actor.NewVolatile(64 << 20)}, actor.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := m.Warm(ctx, actor.Key{Namespace: "counter", ID: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := New(ctx, localDirectory{d}, m, reg, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	server := owner.Server(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+		if key := req.(*actor.Request).IdempotencyKey; key == "lost" || key == "http-lost" {
+			switch attempts.Add(1) {
+			case 1:
+				if _, err := h(ctx, req); err != nil {
+					return nil, err
+				}
+				return nil, status.Error(codes.Unavailable, "reply lost after commit")
+			case 2:
+				grpc.SetTrailer(ctx, metadata.Pairs("overloaded", "true"))
+				return nil, status.Error(codes.ResourceExhausted, "Overloaded")
+			}
+		}
+		return h(ctx, req)
+	}))
+	defer server.Stop()
+	go server.Serve(l)
+	proxy, err := New(ctx, d, m, reg, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxy.Close()
+	api := actor.Server{Manager: m, Route: proxy.Invoke}
+	public := api.GRPC()
+	defer public.Stop()
+	ingress, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go public.Serve(ingress)
+	conn, err := grpc.NewClient(ingress.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	client := pb.NewActorServiceClient(conn)
+	for i, key := range []string{"lost", "request", "response"} {
+		req := &actor.Request{Namespace: "counter", ActorId: "a", Method: "add", IdempotencyKey: key}
+		if key == "request" {
+			req.Payload = large
+		}
+		if key == "lost" {
+			_, err := client.Invoke(ctx, req)
+			if status.Code(err) != codes.Aborted || attempts.Load() != 2 || turns.Load() != 1 {
+				t.Fatalf("unknown commit: %v, attempts=%d turns=%d", err, attempts.Load(), turns.Load())
+			}
+		}
+		want := []byte{byte(i + 1)}
+		if key == "response" {
+			want = large
+		}
+		for range 2 {
+			res, err := client.Invoke(ctx, req, grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes))
+			if err != nil || !bytes.Equal(res.Payload, want) || turns.Load() != int32(i+1) {
+				t.Fatalf("%s: err=%v bytes=%d turns=%d", key, err, len(res.GetPayload()), turns.Load())
+			}
+		}
+	}
+	attempts.Store(0)
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/actors/counter/a/add", nil)
+	r.Header.Set("Idempotency-Key", "http-lost")
+	w := httptest.NewRecorder()
+	api.HTTP().ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("X-Actor-Overloaded") != "" || turns.Load() != 4 || attempts.Load() != 2 {
+		t.Fatalf("HTTP unknown outcome: status=%d turns=%d attempts=%d", w.Code, turns.Load(), attempts.Load())
+	}
+}
+
+type staleDirectory struct {
+	testDirectory
+	observed int
+	owned    bool
+	draining bool
+}
+
+func (d *staleDirectory) Self() durable.Peer { return d.current }
+func (d *staleDirectory) Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
+	if d.owned {
+		return d.old.Node, 7, 1, nil
+	}
+	return store.ID{}, 0, 0, nil
+}
+func (d *staleDirectory) Observe(context.Context, store.ID) (durable.Peer, bool, error) {
+	d.observed++
+	peer := d.old
+	peer.Draining = d.draining
+	return peer, false, nil
+}
+
+func TestStoppedColdPeer(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	d := &staleDirectory{testDirectory: testDirectory{
+		old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+	}}
+	get := actor.Method{ReadOnly: true, Retryable: true, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		return &actor.Response{Payload: []byte("ok")}, nil
+	}}
+	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"get": get}}}
+	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	key := actor.Key{Namespace: "counter", ID: "a"}
+	for i := range 2 {
+		d.draining = i == 1
+		r.mu.Lock()
+		for preferred(key, r.peers, 0, store.ID{}).Node != d.old.Node {
+			key.ID += "a"
+		}
+		r.mu.Unlock()
+		got, err := r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
+		r.mu.Lock()
+		drained := r.peers[d.old.Node].Draining
+		r.mu.Unlock()
+		if err != nil || string(got.Payload) != "ok" || d.observed != i+1 || drained != d.draining {
+			t.Fatalf("fallback: %v observed=%d draining=%v", err, d.observed, drained)
+		}
+		key.ID += "a"
+	}
+	d.owned = true
+	if _, err := r.resolve(t.Context(), key, true, map[store.ID]bool{d.old.Node: true}); !errors.Is(err, actor.ErrMoved) {
+		t.Fatal("bypassed still-owned manifest", err)
 	}
 }
 

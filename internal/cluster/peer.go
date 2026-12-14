@@ -43,9 +43,10 @@ func Credentials(dir string) (credentials.TransportCredentials, error) {
 	}), nil
 }
 
-func (r *Router) Server() *grpc.Server {
-	s := grpc.NewServer(grpc.Creds(r.creds.Clone()), grpc.MaxConcurrentStreams(10000),
-		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}))
+func (r *Router) Server(opts ...grpc.ServerOption) *grpc.Server {
+	s := grpc.NewServer(append(opts, grpc.Creds(r.creds.Clone()), grpc.MaxConcurrentStreams(10000),
+		grpc.MaxRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxSendMsgSize(actor.DefaultMaxBytes),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}))...)
 	pb.RegisterInternalActorServiceServer(s, r)
 	return s
 }
@@ -60,6 +61,7 @@ func (r *Router) client(p durable.Peer) (pb.InternalActorServiceClient, error) {
 	if c == nil {
 		var err error
 		c, err = grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
+			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxCallSendMsgSize(actor.DefaultMaxBytes)),
 			grpc.WithDisableRetry(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}))
 		if err != nil {
 			return nil, actor.ErrMoved
@@ -116,6 +118,7 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (*actor.
 	case err == nil:
 		return res, nil
 	case errors.Is(err, actor.ErrOverloaded):
+		grpc.SetTrailer(ctx, metadata.Pairs("overloaded", "true"))
 		return nil, status.Error(codes.ResourceExhausted, "Overloaded")
 	case errors.Is(err, actor.ErrMoved):
 		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
@@ -147,7 +150,7 @@ func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Re
 }
 
 func (r *Router) forward(ctx context.Context, req *actor.Request, target route) (*actor.Response, error) {
-	client, err := r.client(target.peer)
+	client, err := r.Dial(target.peer)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +165,12 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	st := status.Convert(err)
 	switch st.Code() {
 	case codes.ResourceExhausted:
-		return nil, actor.ErrOverloaded
+		if tag := trailers.Get("overloaded"); len(tag) == 1 && tag[0] == "true" {
+			return nil, actor.ErrOverloaded
+		}
+		// A transport limit can discard a committed response. Stop here
+		// without asserting non-delivery or replaying an oversized message.
+		return nil, errors.New("peer transport limit")
 	case codes.InvalidArgument:
 		return nil, actor.ErrInvalid
 	case codes.NotFound:

@@ -23,6 +23,12 @@ type Server struct {
 	Route   func(context.Context, *Request) (*Response, error)
 }
 
+func (s Server) GRPC() *grpc.Server {
+	rpc := grpc.NewServer(grpc.MaxRecvMsgSize(s.Manager.opts.MaxBytes), grpc.MaxSendMsgSize(s.Manager.opts.MaxBytes))
+	actorv1.RegisterActorServiceServer(rpc, s)
+	return rpc
+}
+
 func (s Server) invoke(ctx context.Context, req *Request) (*Response, error) {
 	if s.Route != nil {
 		return s.Route(ctx, req)
