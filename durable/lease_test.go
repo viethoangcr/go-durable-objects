@@ -74,6 +74,48 @@ func (s *stalled) PutIfMatch(ctx context.Context, key string, data []byte, versi
 	return s.Store.PutIfMatch(ctx, key, data, version)
 }
 
+type lostHeartbeat struct {
+	*storetest.Memory
+	missing bool
+}
+
+func (s lostHeartbeat) PutIfMatch(ctx context.Context, key string, data []byte, version string) (string, bool, error) {
+	if !strings.HasPrefix(key, "meta/nodes/") {
+		return s.Memory.PutIfMatch(ctx, key, data, version)
+	}
+	if s.missing {
+		_ = s.DeleteImmutable(ctx, key)
+	} else {
+		_, _, _ = s.Memory.PutIfMatch(ctx, key, []byte("replacement"), version)
+	}
+	return "", false, store.ErrOutcomeUnknown
+}
+
+func TestAmbiguousHeartbeatGuardLoss(t *testing.T) {
+	for _, mode := range []string{"missing", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mem := storetest.New(time.Now)
+				p, err := startPeer(t.Context(), mem, lostHeartbeat{mem, mode == "missing"}, "v1/", time.Minute, Peer{Address: "peer"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+				time.Sleep(10 * time.Second)
+				synctest.Wait()
+				if p.Live() || p.Ready() {
+					t.Fatalf("after first renewal live=%v ready=%v", p.Live(), p.Ready())
+				}
+				select {
+				case <-p.Done():
+				default:
+					t.Fatal("keeper did not signal guard loss")
+				}
+			})
+		})
+	}
+}
+
 func TestDistributedLeaseFence(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

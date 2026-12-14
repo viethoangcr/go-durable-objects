@@ -114,19 +114,24 @@ func serve(ctx context.Context, local, pod bool) error {
 		return fmt.Errorf("R2 startup: %w", err)
 	}
 	cancel()
+	defer pub.Close()
 	if creds == nil {
-		defer pub.Close()
 		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL)
 	}
-	// SIGTERM disarms the watchdog before drain. On unexpected lease loss
-	// keep it armed through every cleanup hook, including Publisher.Close.
+	return superviseLease(ctx, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL, func() error {
+		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL)
+	})
+}
+
+func superviseLease(ctx context.Context, done <-chan struct{}, deadline func() time.Time, ttl time.Duration, serve func() error) error {
 	watch, disarm := context.WithCancel(ctx)
 	defer disarm()
-	defer pub.Close()
-	go watchLease(watch, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL)
-	err = listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL)
-	if !errors.Is(err, durable.ErrFenced) {
-		disarm()
+	go watchLease(watch, done, deadline, ttl)
+	err := serve()
+	// If listen won the race, exit before disarming the watchdog or running
+	// any outer cleanup. A normal SIGTERM has already cancelled ctx.
+	if errors.Is(err, durable.ErrFenced) && ctx.Err() == nil {
+		os.Exit(1)
 	}
 	return err
 }

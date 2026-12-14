@@ -266,6 +266,41 @@ func TestLeaseExpiresDuringPublication(t *testing.T) {
 	expect(t, fresh, "add", "committed", "1")
 }
 
+func TestLeaseExpiresDuringEffect(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			store := NewVolatile(16 << 20)
+			p := &expiringPublisher{instrumented: &instrumented{Publisher: store}}
+			defs := fixture()
+			methods := defs["test"].Methods
+			add := methods["add"]
+			calls := 0
+			methods["add"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+				for range count {
+					turn.AfterCommit(func(context.Context) error {
+						calls++
+						p.expired.Store(true)
+						return nil
+					})
+				}
+				return add.Handle(ctx, turn, req)
+			}}
+			m := manager(t, defs, p, Options{})
+			r, err := m.Invoke(t.Context(), request("add", "committed"))
+			if r != nil || !errors.Is(err, ErrUnavailable) || calls != 1 {
+				t.Errorf("after expiry: response=%v err=%v effects=%d", r, err, calls)
+			}
+			m.Close()
+			fresh := manager(t, defs, store, Options{})
+			expect(t, fresh, "add", "committed", "1")
+			expect(t, fresh, "get", "", "1")
+			if calls != 1 {
+				t.Fatal("unexpected effect count after retry", calls)
+			}
+		})
+	}
+}
+
 func TestOutputGate(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed=%t", fail), func(t *testing.T) {

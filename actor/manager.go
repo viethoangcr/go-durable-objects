@@ -233,6 +233,11 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 				if err := runEffect(ctx, effect); err != nil && m.opts.OnEffectError != nil {
 					m.opts.OnEffectError(key, err)
 				}
+				// An effect may outlive the lease. Gate the next effect or
+				// final reply without undoing the committed receipt.
+				if !m.live() {
+					return nil, ErrUnavailable
+				}
 			}
 			return r.response, nil
 		}

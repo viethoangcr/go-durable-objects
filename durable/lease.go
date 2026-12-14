@@ -167,7 +167,8 @@ func (l *lease) keep(ctx context.Context, version string) {
 		left := time.Until(*until)
 		// Never revive an expired boot, even on a delayed success. On a
 		// failed round a distributed peer needs room for a full next attempt.
-		stop := u.stop || left <= 0 || errors.Is(err, ErrFenced) || errors.Is(err, store.ErrNotFound) ||
+		stop := u.stop || left <= 0 || errors.Is(err, ErrFenced) ||
+			errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrGuardLost) ||
 			(err != nil && l.self.Address != "" && left <= timeout)
 		if !stop && err == nil {
 			l.extend(start)

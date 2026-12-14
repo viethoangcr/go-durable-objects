@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/viethoangcr/go-durable-objects/durable"
 )
 
 func TestLeaseWatchdog(t *testing.T) {
@@ -18,7 +20,7 @@ func TestLeaseWatchdog(t *testing.T) {
 		watchdogChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"stalled", "cleanup", "paused", "scheduler", "drain"} {
+	for _, mode := range []string{"stalled", "cleanup", "paused", "scheduler", "drain", "return", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 			defer cancel()
@@ -48,7 +50,7 @@ func TestLeaseWatchdog(t *testing.T) {
 			err = cmd.Wait()
 			elapsed := time.Since(start)
 			want := 1
-			if mode == "drain" {
+			if mode == "drain" || mode == "cancel" {
 				want = 0
 			}
 			if cmd.ProcessState.ExitCode() != want || elapsed > 2*time.Second ||
@@ -67,6 +69,32 @@ func watchdogChild(t *testing.T, mode string) {
 	armed := make(chan struct{})
 	start := time.Now()
 	ttl := 20 * time.Second
+	if mode == "return" || mode == "cancel" {
+		// Force listen to win the race with the watchdog, then block in
+		// outer cleanup just as a stalled telemetry shutdown would.
+		resume := make(chan struct{})
+		err := superviseLease(ctx, done, func() time.Time {
+			close(armed)
+			<-resume
+			return start.Add(15 * time.Second)
+		}, ttl, func() error {
+			<-armed
+			fmt.Println(mode)
+			if mode == "cancel" {
+				cancel()
+			}
+			close(done)
+			return durable.ErrFenced
+		})
+		close(resume)
+		if mode == "return" {
+			time.Sleep(time.Minute)
+		}
+		if err != durable.ErrFenced {
+			panic(err)
+		}
+		return
+	}
 	if mode == "scheduler" {
 		ttl = 200 * time.Millisecond
 	}
