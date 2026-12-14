@@ -284,11 +284,18 @@ func (a *instance) reserve(c *call, n int) bool {
 	return true
 }
 
+// releaseLocked drops discarded work while retaining any live request.
+func (a *instance) releaseLocked(c *call, keep int) {
+	n := a.calls[c] - keep
+	a.calls[c] = keep
+	a.bytes -= n
+	a.m.bytes -= n
+	telemetry.Pending.Sub(float64(n))
+}
+
 func (a *instance) reply(c *call, r result) {
 	a.m.mu.Lock()
-	a.m.bytes -= a.calls[c]
-	telemetry.Pending.Sub(float64(a.calls[c]))
-	a.bytes -= a.calls[c]
+	a.releaseLocked(c, 0)
 	delete(a.calls, c)
 	a.last = time.Now()
 	a.m.mu.Unlock()

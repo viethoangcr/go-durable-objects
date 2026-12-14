@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -289,6 +290,109 @@ func TestAlarmApplyDeadlineAndLostCommit(t *testing.T) {
 			t.Fatal("lost CAS reply mistaken for rollback", err)
 		}
 	})
+}
+
+type alarmObserver struct {
+	first  *actor.Frame
+	frames []*actor.Frame
+}
+
+func (w *alarmObserver) Recv() (*actor.Frame, error) {
+	if w.first == nil {
+		return nil, io.EOF
+	}
+	first := w.first
+	w.first = nil
+	return first, nil
+}
+
+func (w *alarmObserver) Send(frame *actor.Frame) error {
+	w.frames = append(w.frames, frame)
+	return nil
+}
+
+func TestAlarmRollbackReclaimsBroadcastBudget(t *testing.T) {
+	for _, mode := range []string{"error", "abort", "deadline", "default"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				opts := actor.Options{Dir: t.TempDir(), MaxBytes: 64 << 10, MaxTotalBytes: 64 << 10}
+				frames := 4
+				if mode == "default" {
+					opts.MaxBytes, opts.MaxTotalBytes = 0, 0
+					frames = 512
+				}
+				attempts := 0
+				handler := func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
+					if info.RetryCount != attempts {
+						t.Errorf("expected retry %d, got %d", attempts, info.RetryCount)
+					}
+					attempts++
+					return func(ctx context.Context, turn *actor.Turn) error {
+						// Fill the budget in 16 KiB reservations. Leave only
+						// enough for the internal request, not a retry LTX.
+						payload := make([]byte, (16<<10)-257)
+						for i := range frames {
+							if i == frames-1 {
+								payload = payload[:len(payload)-28]
+							}
+							if _, err := turn.EmitBroadcast(ctx, "", "x", payload); err != nil {
+								t.Errorf("event %d: %v", i, err)
+								return err
+							}
+						}
+						switch mode {
+						case "abort":
+							turn.Abort()
+						case "deadline":
+							<-ctx.Done()
+							return ctx.Err()
+						}
+						return errors.New("discard events")
+					}, nil
+				}
+				f := newAlarmFixture(t, handler)
+				f.call("set", "one")
+				f.m.Close()
+				reg := actor.Registry{"test": {Alarm: handler, Streams: &actor.StreamConfig{}, Migrations: []string{""}}}
+				m, err := actor.NewManager(reg, f.p, opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.Close()
+				f.m = m
+				for i := range 8 {
+					// Reconnect after abort eviction and check cold replay
+					// once more after the seventh attempt clears the hint.
+					ctx, cancel := context.WithCancel(t.Context())
+					w := &alarmObserver{first: &actor.Frame{Namespace: f.key.Namespace, ActorId: f.key.ID, Type: "subscribe"}}
+					go m.ServeStream(ctx, w, nil)
+					synctest.Wait()
+					if len(w.frames) != 1 || w.frames[0].Type != "subscribed" || w.frames[0].HeadSeq != 0 {
+						cancel()
+						t.Fatal("unexpected replay", i, len(w.frames))
+					}
+					if i < 7 && f.scan() != 1 {
+						t.Error("missing alarm", i)
+					}
+					synctest.Wait()
+					cancel()
+					synctest.Wait()
+					if len(w.frames) != 1 {
+						t.Fatal("rolled back broadcast escaped", i)
+					}
+					if i < 6 {
+						time.Sleep(2 * time.Second << i)
+					}
+					if i == 6 {
+						m.Evict(f.key)
+					}
+				}
+				if attempts != 7 || f.hint() != "" {
+					t.Fatal("retry budget not exhausted", attempts)
+				}
+			})
+		})
+	}
 }
 
 type blockedAlarmRouter struct{ started chan struct{} }

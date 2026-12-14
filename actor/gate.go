@@ -11,6 +11,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
 )
 
 type delivery struct {
@@ -194,12 +195,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				// The isolated attempt rolled back cleanly. A fresh transaction
 				// consumes the retry under the same epoch and exact hint. An
 				// abort publishes only this bookkeeping before releasing.
+				a.m.mu.Lock()
+				// Discard the failed attempt's event reservations before
+				// capturing the retry LTX on this same internal request.
+				a.releaseLocked(c, proto.Size(c.req))
 				if r.err == errAlarmAbort {
-					a.m.mu.Lock()
 					a.drain()
-					a.m.mu.Unlock()
 					inbox = nil
 				}
+				a.m.mu.Unlock()
 				flush = nil
 				pending.deadline = time.Now().Add(a.m.opts.MaxPendingAge)
 				c.method.Handle = retryAlarm
