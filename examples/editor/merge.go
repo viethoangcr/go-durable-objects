@@ -36,6 +36,18 @@ func (p patch) rebase(ctx context.Context, tx actor.SQL, head int) (bool, error)
 	if head-*p.Base > history {
 		return false, nil
 	}
+	// Count code points once per target, not once per intervening span.
+	type target struct {
+		start *int
+		size  int
+	}
+	targets := make([]target, 0, len(p.Edits)+1)
+	for _, e := range p.Edits {
+		targets = append(targets, target{e.Start, utf8.RuneCountInString(*e.Before)})
+	}
+	if c := p.Comment; c != nil {
+		targets = append(targets, target{c.Start, utf8.RuneCountInString(c.Quote)})
+	}
 	rows, err := tx.QueryContext(ctx, "SELECT spans FROM changes WHERE revision>? ORDER BY revision", *p.Base)
 	if err != nil {
 		return false, err
@@ -53,13 +65,10 @@ func (p patch) rebase(ctx context.Context, tx actor.SQL, head int) (bool, error)
 		}
 		// Apply rightmost first so earlier coordinates are still valid.
 		for _, s := range slices.Backward(spans) {
-			for _, e := range p.Edits {
-				if !s.shift(e.Start, utf8.RuneCountInString(*e.Before)) {
+			for _, t := range targets {
+				if !s.shift(t.start, t.size) {
 					return false, nil
 				}
-			}
-			if c := p.Comment; c != nil && !s.shift(c.Start, utf8.RuneCountInString(c.Quote)) {
-				return false, nil
 			}
 		}
 		count++
@@ -67,16 +76,17 @@ func (p patch) rebase(ctx context.Context, tx actor.SQL, head int) (bool, error)
 	return count == head-*p.Base && p.valid(), rows.Err()
 }
 
-func (d *document) merge(p patch) ([]span, bool) {
+func (d *document) merge(p patch) ([]span, string) {
+	const changed = "The selected text or thread changed."
 	text := []rune(d.Markdown)
 	next := d.Revision + 1
 	if c := p.Comment; c != nil {
 		if *c.Start > len(text) || !strings.HasPrefix(string(text[*c.Start:]), c.Quote) {
-			return nil, false
+			return nil, changed
 		}
 		d.Threads = append(d.Threads, thread{ID: next, Updated: next, Start: *c.Start, Quote: c.Quote,
 			Messages: []message{{Author: p.Author, Body: c.Body}}})
-		return nil, true
+		return nil, ""
 	}
 	for _, a := range p.Actions {
 		var target *thread
@@ -87,7 +97,7 @@ func (d *document) merge(p patch) ([]span, bool) {
 			}
 		}
 		if target == nil || target.Resolved || target.Updated > *p.Base {
-			return nil, false
+			return nil, changed
 		}
 		if a.Reply != "" {
 			target.Messages = append(target.Messages, message{Author: p.Author, Body: a.Reply})
@@ -98,29 +108,51 @@ func (d *document) merge(p patch) ([]span, bool) {
 	for i, e := range slices.Backward(p.Edits) {
 		s := span{*e.Start, *e.Start + utf8.RuneCountInString(*e.Before), utf8.RuneCountInString(*e.Text)}
 		if s.End > len(text) || string(text[s.Start:s.End]) != *e.Before {
-			return nil, false
+			return nil, changed
 		}
 		spans[i] = s
 		text = slices.Replace(text, s.Start, s.End, []rune(*e.Text)...)
-		for j := range d.Threads {
-			d.Threads[j].move(s, text, next)
-		}
 	}
 	d.Markdown = string(text)
-	return spans, true
+	// Many threads can cover the same insertion. Move coordinates first and
+	// materialize each final quote once, within the remaining snapshot budget.
+	budget := maxSnapshot - len(d.Markdown)
+	if budget < 0 {
+		return nil, tooLarge
+	}
+	for i := range d.Threads {
+		t := &d.Threads[i]
+		size := t.move(spans, next)
+		if size > budget {
+			return nil, tooLarge
+		}
+		if t.Start >= 0 && t.Updated == next {
+			t.Quote = string(text[t.Start : t.Start+size])
+		}
+		budget -= len(t.Quote)
+		if budget < 0 {
+			return nil, tooLarge
+		}
+	}
+	return spans, ""
 }
 
-func (t *thread) move(s span, text []rune, revision int) {
+func (t *thread) move(spans []span, revision int) int {
 	size := utf8.RuneCountInString(t.Quote)
-	if t.Start < 0 || s.shift(&t.Start, size) {
-		return
+	if t.Start < 0 {
+		return size
 	}
-	t.Updated = revision
-	end := t.Start + size
-	if s.Start < t.Start || s.End > end || s.End-s.Start == size && s.Added == 0 {
-		// Keep the old quote as context; don't attach to a different occurrence.
-		t.Start = -1
-		return
+	for _, s := range slices.Backward(spans) {
+		if s.shift(&t.Start, size) {
+			continue
+		}
+		t.Updated = revision
+		if s.Start < t.Start || s.End > t.Start+size || s.End-s.Start == size && s.Added == 0 {
+			// Keep the original quote; never guess at another occurrence.
+			t.Start = -1
+			return 0
+		}
+		size += s.Added - (s.End - s.Start)
 	}
-	t.Quote = string(text[t.Start : end+s.Added-(s.End-s.Start)])
+	return size
 }

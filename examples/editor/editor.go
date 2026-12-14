@@ -19,6 +19,7 @@ var Files embed.FS
 const (
 	maxSnapshot = 16 << 10 // one complete state per durable stream frame
 	history     = 256
+	tooLarge    = "Document and feedback exceed 16 KiB."
 )
 
 func Definition() actor.Definition {
@@ -134,9 +135,9 @@ func apply(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Respo
 	if !ok {
 		return refuse("Overlapping edits or expired base.")
 	}
-	spans, ok := d.merge(p)
-	if !ok {
-		return refuse("The selected text or thread changed.")
+	spans, conflict := d.merge(p)
+	if conflict != "" {
+		return refuse(conflict)
 	}
 	d.Revision++
 	d.Author = p.Author
@@ -145,7 +146,7 @@ func apply(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Respo
 		return nil, err
 	}
 	if len(data) > maxSnapshot {
-		return refuse("Document and feedback exceed 16 KiB.")
+		return refuse(tooLarge)
 	}
 	changes, err := json.Marshal(spans)
 	if err != nil {

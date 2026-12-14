@@ -75,11 +75,28 @@ func TestAgentTurn(t *testing.T) {
 
 func TestStaleFeedback(t *testing.T) {
 	d := document{Revision: 2, Markdown: "abc", Threads: []thread{{ID: 1, Updated: 1, Quote: "abc"}}}
-	_, ok := d.merge(patch{Base: new(2), Edits: []edit{{new(0), new("abc"), new("")}}})
-	if !ok || d.Threads[0].Start != -1 || d.Threads[0].Quote != "abc" {
+	_, conflict := d.merge(patch{Base: new(2), Edits: []edit{{new(0), new("abc"), new("")}}})
+	if conflict != "" || d.Threads[0].Start != -1 || d.Threads[0].Quote != "abc" {
 		t.Fatalf("missing detached quote: %+v", d)
 	}
-	if _, ok := d.merge(patch{Base: new(2), Actions: []action{{ID: 1, Resolve: true}}}); ok {
+	if _, conflict := d.merge(patch{Base: new(2), Actions: []action{{ID: 1, Resolve: true}}}); conflict == "" {
 		t.Fatal("resolved a stale thread")
+	}
+}
+
+func TestOverlappingQuotes(t *testing.T) {
+	const passage = "☀ dawn"
+	d := document{Revision: 1, Markdown: passage}
+	for range 80 {
+		d.Threads = append(d.Threads, thread{Quote: passage})
+	}
+	p := patch{Edits: []edit{{new(0), new("☀"), new("🌊🌊")}, {new(2), new("dawn"), new("dusk")}}}
+	if _, conflict := d.merge(p); conflict != "" || d.Threads[79].Quote != "🌊🌊 dusk" {
+		t.Fatalf("unexpected quote %q or conflict %q", d.Threads[79].Quote, conflict)
+	}
+	// The Markdown fits, but even a small insertion expands every quote.
+	p = patch{Edits: []edit{{new(3), new(""), new(strings.Repeat("x", 256))}}}
+	if _, conflict := d.merge(p); conflict != tooLarge {
+		t.Fatalf("oversized feedback was not rejected before serialization: %q", conflict)
 	}
 }
