@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, soak]
+        mode: [single, multi, mixed, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

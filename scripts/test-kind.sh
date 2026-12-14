@@ -11,13 +11,32 @@ case "$mode" in
       { echo "SOAK_SECONDS must be 60..86400" >&2; exit 2; }
     limit=$((SOAK_SECONDS + 1200))
     ;;
-  *) echo "usage: $0 single|multi|mixed|soak" >&2; exit 2 ;;
+  fleet)
+    export SOAK_SECONDS=${SOAK_SECONDS:-300}
+    case "$SOAK_SECONDS" in
+      300|1800|86400) ;;
+      *) echo "fleet SOAK_SECONDS must be 300, 1800 or 86400" >&2; exit 2 ;;
+    esac
+    limit=$((SOAK_SECONDS + 1800))
+    export DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}')
+    [[ -n $DOCKER_ROOT ]]
+    export FREE_GIB=50
+    if [[ $SOAK_SECONDS == 300 && ${GITHUB_ACTIONS:-} == true ]]; then export FREE_GIB=5; fi
+    (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
+      { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
+    ;;
+  *) echo "usage: $0 single|multi|mixed|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
 umask 077
 name=godo-$(openssl rand -hex 10)
 tmp=$(mktemp -d)
+if [[ $mode == fleet ]]; then
+  artifacts=$(mktemp -d "${SOAK_ARTIFACTS:-${TMPDIR:-/tmp}}/godo-fleet.XXXXXXXX")
+  echo "Fleet evidence: $artifacts"
+  exec > >(tee "$artifacts/run.log") 2>&1
+fi
 export KUBECONFIG="$tmp/kubeconfig"
 owned=false
 app=godo:$name
@@ -45,6 +64,12 @@ cleanup() {
     timeout 90 kind delete cluster --name "$name" || status=1
   fi
   timeout 30 docker image rm "$app" "$fixture" >/dev/null 2>&1
+  if [[ $mode == fleet ]]; then
+    for file in "$tmp"/*.tsv; do
+      if [[ -f $file ]]; then cp "$file" "$artifacts/" || status=1; fi
+    done
+    echo "Fleet exit: $status; evidence: $artifacts"
+  fi
   rm -rf "$tmp"
   exit "$status"
 }
@@ -90,12 +115,18 @@ if [[ $mode != single ]]; then
   k create secret generic godo-peer --from-file="$tmp/tls.key" --from-file="$tmp/tls.crt" --from-file="$tmp/ca.crt"
 fi
 k create secret generic godo-r2 --from-env-file="$tmp/env"
-sed "s/miniflare:fixture/$fixture/" scripts/kind/storage.yaml | k apply -f -
+sed "s/miniflare:fixture/$fixture/" scripts/kind/storage.yaml >"$tmp/storage.yaml"
+if [[ $mode == fleet ]]; then
+  sed -i '/^      imagePullPolicy:/a\      resources: {requests: {cpu: 250m}, limits: {cpu: "2"}}' "$tmp/storage.yaml"
+fi
+k apply -f "$tmp/storage.yaml"
 k wait --for=condition=Ready pod/miniflare --timeout=90s
 
 cp "deploy/$base.yaml" "$tmp/base.yaml"
 cp scripts/kind/single.yaml "$tmp/patch.yaml"
-if [[ $mode != single ]]; then
+if [[ $mode == fleet ]]; then
+  sed -i 's/limits: {memory:/limits: {cpu: "1", memory:/' "$tmp/base.yaml"
+elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then
@@ -115,4 +146,5 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-timeout "$limit" python3 -I -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"
+if [[ $mode == fleet ]]; then base=fleet; fi
+timeout "$limit" python3 -I -B -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"
