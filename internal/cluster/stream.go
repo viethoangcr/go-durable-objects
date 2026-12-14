@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"io"
 	"time"
 
@@ -138,7 +139,9 @@ func streamError(err error) error {
 }
 
 func (r *Router) proxy(ctx context.Context, first *actor.Frame, target route) (actor.Endpoint, error) {
-	client, release, err := r.borrowPeer(target.peer, true)
+	hash := fnv.New32a()
+	hash.Write([]byte(first.Namespace + "\x00" + first.ActorId))
+	client, release, err := r.borrowPeer(target.peer, int(hash.Sum32()%streamShards))
 	if err != nil {
 		return nil, err
 	}

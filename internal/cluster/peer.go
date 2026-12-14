@@ -61,15 +61,26 @@ type peerConn struct {
 	active int
 }
 
-const maxStreamPeers = 64
+const (
+	maxStreamPeers = 64
+	streamShards   = 4
+)
 
-func (r *Router) retireLocked(id store.ID) (idle []*grpc.ClientConn) {
-	if c := r.streams[id]; c != nil && c.active == 0 {
+type streamPool struct {
+	shards [streamShards]*peerConn
+	active int
+}
+
+func (r *Router) retireStreamsLocked(id store.ID) (idle []*grpc.ClientConn) {
+	pool := r.streams[id]
+	if pool == nil {
+		return nil
+	}
+	delete(r.streams, id)
+	if pool.active == 0 {
 		r.streamPeers--
 	}
-	for _, pool := range []map[store.ID]*peerConn{r.conns, r.streams} {
-		c := pool[id]
-		delete(pool, id)
+	for _, c := range pool.shards {
 		if c != nil && c.active == 0 {
 			idle = append(idle, c.ClientConn)
 		}
@@ -77,25 +88,38 @@ func (r *Router) retireLocked(id store.ID) (idle []*grpc.ClientConn) {
 	return idle
 }
 
-func (r *Router) borrow(p durable.Peer) (pb.InternalActorServiceClient, func(), error) {
-	return r.borrowPeer(p, false)
+func (r *Router) retireLocked(id store.ID) (idle []*grpc.ClientConn) {
+	idle = r.retireStreamsLocked(id)
+	if c := r.conns[id]; c != nil && c.active == 0 {
+		idle = append(idle, c.ClientConn)
+	}
+	delete(r.conns, id)
+	return idle
 }
 
-func (r *Router) borrowPeer(p durable.Peer, stream bool) (pb.InternalActorServiceClient, func(), error) {
+func (r *Router) borrow(p durable.Peer) (pb.InternalActorServiceClient, func(), error) {
+	return r.borrowPeer(p, -1)
+}
+
+func (r *Router) borrowPeer(p durable.Peer, shard int) (pb.InternalActorServiceClient, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.conns == nil || r.wrong[p.Node] {
 		return nil, nil, actor.ErrMoved
 	}
-	pool := r.conns
-	if stream {
-		pool = r.streams
-	}
-	c := pool[p.Node]
-	if c == nil {
-		if stream && r.streamPeers >= maxStreamPeers {
-			return nil, nil, actor.ErrOverloaded
+	c := r.conns[p.Node]
+	var pool *streamPool
+	if shard >= 0 {
+		pool = r.streams[p.Node]
+		if pool == nil {
+			if r.streamPeers >= maxStreamPeers {
+				return nil, nil, actor.ErrOverloaded
+			}
+			pool = new(streamPool)
 		}
+		c = pool.shards[shard]
+	}
+	if c == nil {
 		conn, err := grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
 			grpc.WithInitialConnWindowSize(16<<20), grpc.WithInitialWindowSize(1<<20),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxCallSendMsgSize(actor.DefaultMaxBytes)),
@@ -104,26 +128,41 @@ func (r *Router) borrowPeer(p durable.Peer, stream bool) (pb.InternalActorServic
 			return nil, nil, actor.ErrMoved
 		}
 		c = &peerConn{ClientConn: conn}
-		pool[p.Node] = c
-		if stream {
-			r.streamPeers++
+		if pool == nil {
+			r.conns[p.Node] = c
+		} else {
+			if r.streams[p.Node] == nil {
+				r.streams[p.Node] = pool
+				r.streamPeers++
+			}
+			pool.shards[shard] = c
 		}
 	}
 	c.active++
+	if pool != nil {
+		pool.active++
+	}
 	release := func() {
+		var idle []*grpc.ClientConn
 		r.mu.Lock()
 		c.active--
-		if stream && c.active == 0 && pool[p.Node] == c && r.streamPeers >= maxStreamPeers/2 {
-			delete(pool, p.Node)
+		detached := r.conns[p.Node] != c
+		if pool != nil {
+			pool.active--
+			detached = r.streams[p.Node] != pool
+			if pool.active == 0 {
+				if detached {
+					r.streamPeers--
+				} else if r.streamPeers >= maxStreamPeers/2 {
+					idle = r.retireStreamsLocked(p.Node)
+				}
+			}
 		}
-		retired := c.active == 0 && pool[p.Node] != c
-		if stream && retired {
-			r.streamPeers--
+		if detached && c.active == 0 {
+			idle = append(idle, c.ClientConn)
 		}
 		r.mu.Unlock()
-		if retired {
-			c.Close()
-		}
+		closeIdle(idle)
 	}
 	return pb.NewInternalActorServiceClient(c), release, nil
 }

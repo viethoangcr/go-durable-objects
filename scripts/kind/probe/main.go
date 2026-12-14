@@ -45,7 +45,11 @@ func main() {
 			log.Fatal(err)
 		}
 		_ = s.Send(&pb.StreamMessage{Namespace: "chatroom", ActorId: os.Args[4], Type: "subscribe"})
-		_, err = s.Recv()
+		frame, err := s.Recv()
+		if err == nil {
+			fmt.Println(frame.Type)
+			return
+		}
 		fmt.Println(status.Code(err), status.Convert(err).Message())
 		return
 	}

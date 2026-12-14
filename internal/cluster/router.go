@@ -52,8 +52,8 @@ type Router struct {
 	peers       map[store.ID]durable.Peer
 	routes      map[actor.Key]route
 	conns       map[store.ID]*peerConn
-	streams     map[store.ID]*peerConn
-	streamPeers int // includes detached connections with active borrowers
+	streams     map[store.ID]*streamPool
+	streamPeers int // includes detached pools with active borrowers
 	wrong       map[store.ID]bool
 	cancel      context.CancelFunc
 	done        chan struct{}
@@ -68,7 +68,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	r := &Router{
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), conns: make(map[store.ID]*peerConn),
-		streams: make(map[store.ID]*peerConn),
+		streams: make(map[store.ID]*streamPool),
 		wrong:   make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
@@ -91,11 +91,14 @@ func (r *Router) Close() {
 // but never interrupt a forward or handoff already using one.
 func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.ClientConn {
 	var idle []*grpc.ClientConn
-	for _, pool := range []map[store.ID]*peerConn{r.conns, r.streams} {
-		for id := range pool {
-			if _, ok := next[id]; !ok {
-				idle = append(idle, r.retireLocked(id)...)
-			}
+	for id := range r.conns {
+		if _, ok := next[id]; !ok {
+			idle = append(idle, r.retireLocked(id)...)
+		}
+	}
+	for id := range r.streams {
+		if _, ok := next[id]; !ok {
+			idle = append(idle, r.retireLocked(id)...)
 		}
 	}
 	return idle
@@ -163,12 +166,19 @@ func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, ex
 			continue
 		}
 		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
-		if exclude != (store.ID{}) && best.Address != "" && p.Binary != best.Binary {
-			if p.Binary < best.Binary {
+		if best.Address != "" {
+			wins := bytes.Compare(h[:], score[:]) > 0
+			if exclude != (store.ID{}) {
+				switch {
+				case p.Binary != best.Binary:
+					wins = p.Binary > best.Binary
+				case p.MaxSchema != best.MaxSchema:
+					wins = p.MaxSchema > best.MaxSchema
+				}
+			}
+			if !wins {
 				continue
 			}
-		} else if best.Address != "" && bytes.Compare(h[:], score[:]) <= 0 {
-			continue
 		}
 		best, score = p, h
 	}
@@ -178,8 +188,9 @@ func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, ex
 func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[store.ID]bool) (route, error) {
 	r.mu.Lock()
 	cached, ok := r.routes[key]
+	draining := r.peers[cached.peer.Node].Draining
 	r.mu.Unlock()
-	if ok && !refresh && time.Since(cached.at) < 5*time.Second {
+	if ok && !refresh && !draining && time.Since(cached.at) < 5*time.Second {
 		return cached, nil
 	}
 	id, epoch, schema, err := r.pub.Owner(ctx, key)

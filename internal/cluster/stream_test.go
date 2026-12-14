@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -13,10 +14,127 @@ import (
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
+
+// Echo the transport observed by the receiving server, not a client pool index.
+type socketPeer struct {
+	pb.UnimplementedInternalActorServiceServer
+}
+
+func (socketPeer) ForwardInvoke(ctx context.Context, _ *actor.Request) (*actor.Response, error) {
+	p, _ := peer.FromContext(ctx)
+	return &actor.Response{Payload: []byte(p.Addr.String())}, nil
+}
+
+func (socketPeer) ForwardStream(s pb.InternalActorService_ForwardStreamServer) error {
+	p, _ := peer.FromContext(s.Context())
+	for {
+		if _, err := s.Recv(); err != nil {
+			return err
+		}
+		if err := s.Send(&actor.Frame{Type: "subscribed", Payload: []byte(p.Addr.String())}); err != nil {
+			return err
+		}
+	}
+}
+
+func TestShardedLiveStreams(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	defer server.Stop()
+	pb.RegisterInternalActorServiceServer(server, socketPeer{})
+	go server.Serve(l)
+	p := durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 2}
+	r, err := New(ctx, testDirectory{current: p}, nil, nil, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	open := func(id int) (actor.Endpoint, string) {
+		t.Helper()
+		first := &actor.Frame{Namespace: "chat", ActorId: fmt.Sprintf("room-%d", id), Type: "subscribe"}
+		s, err := r.Stream(ctx, first, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := s.Recv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, string(f.Payload)
+	}
+	counts := map[string]int{}
+	var live []actor.Endpoint
+	for i := range 8 {
+		s, addr := open(i)
+		live = append(live, s)
+		second, again := open(i)
+		second.Close()
+		if again != addr {
+			t.Fatal("actor changed shard", addr, again)
+		}
+		counts[addr]++
+	}
+	if len(counts) != 4 {
+		t.Fatal(counts)
+	}
+	for _, count := range counts {
+		if count != 2 {
+			t.Fatal(counts)
+		}
+	}
+	ctrl, err := r.forward(ctx, &actor.Request{}, route{peer: p})
+	if err != nil || counts[string(ctrl.GetPayload())] != 0 {
+		t.Fatal("control shared a stream connection", ctrl, err)
+	}
+	r.mu.Lock()
+	old, control := r.streams[p.Node], r.conns[p.Node]
+	idle := r.detachMissingLocked(nil)
+	r.mu.Unlock()
+	closeIdle(idle)
+	if control.GetState() != connectivity.Shutdown {
+		t.Fatal("idle control leaked")
+	}
+	replacement, addr := open(0)
+	if counts[addr] != 0 {
+		t.Fatal("detached connection reused")
+	}
+	for i, s := range live {
+		if err := s.Send(&actor.Frame{Type: "ping"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Recv(); err != nil {
+			t.Fatal("detached active stream interrupted", i, err)
+		}
+		s.Close()
+	}
+	for _, c := range old.shards {
+		if c.GetState() != connectivity.Shutdown {
+			t.Fatal("detached shard leaked")
+		}
+	}
+	r.Close()
+	if r.streamPeers != 1 {
+		t.Fatal("detached budget", r.streamPeers)
+	}
+	replacement.Close()
+	if r.streamPeers != 0 {
+		t.Fatal("replacement leaked")
+	}
+	if _, _, err := r.borrowPeer(p, 0); !errors.Is(err, actor.ErrMoved) {
+		t.Fatal("borrow after close", err)
+	}
+}
 
 func TestStreamPoolBoundsDetachedConnections(t *testing.T) {
 	d := testDirectory{current: durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:7000"}}
@@ -26,7 +144,7 @@ func TestStreamPoolBoundsDetachedConnections(t *testing.T) {
 	}
 	defer r.Close()
 	for range maxStreamPeers {
-		_, release, err := r.borrowPeer(d.current, true)
+		_, release, err := r.borrowPeer(d.current, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +156,7 @@ func TestStreamPoolBoundsDetachedConnections(t *testing.T) {
 			t.Fatal("closed an active stream connection")
 		}
 	}
-	if _, _, err := r.borrowPeer(d.current, true); !errors.Is(err, actor.ErrOverloaded) {
+	if _, _, err := r.borrowPeer(d.current, 0); !errors.Is(err, actor.ErrOverloaded) {
 		t.Fatalf("detached streams escaped the bound: %v", err)
 	}
 	_, release, err := r.Borrow(d.current)
@@ -93,7 +211,7 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 	go server.Serve(peers)
 	r := newRouter(d, proxy)
 	first := &actor.Frame{Namespace: key.Namespace, ActorId: key.ID, Type: "subscribe"}
-	peer, release, err := r.borrowPeer(d.current, true)
+	peer, release, err := r.borrowPeer(d.current, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

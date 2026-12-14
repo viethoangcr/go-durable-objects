@@ -4,7 +4,9 @@ metadata:
   name: godo
 spec:
   replicas: 3
-  minReadySeconds: 10
+  # Allow the preceding owner's 15s endpoint drain and handoff before
+  # taking another replica out of Service.
+  minReadySeconds: 25
   strategy:
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
   selector:
@@ -75,6 +77,16 @@ spec:
   selector: {app: godo}
   ports:
     - {name: http, port: 8080, targetPort: http}
+    - {name: grpc, port: 9090, targetPort: grpc}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: godo-grpc
+spec:
+  clusterIP: None
+  selector: {app: godo}
+  ports:
     - {name: grpc, port: 9090, targetPort: grpc}
 ---
 apiVersion: v1
