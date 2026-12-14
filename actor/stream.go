@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -66,7 +67,9 @@ func validFrame(f *Frame) bool {
 
 // ServeStream bounds admission before the first frame, including proxy-only
 // streams and clients that never finish the handshake.
-func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRoute) error {
+func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRoute) (err error) {
+	parent, done := telemetry.Start(parent, "stream")
+	defer func() { done(err) }()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	slot := &streamSlot{cancel}
@@ -80,6 +83,8 @@ func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRou
 		return ErrOverloaded
 	}
 	m.streams[slot] = struct{}{}
+	telemetry.Streams.Inc()
+	defer telemetry.Streams.Dec()
 	m.wg.Add(1)
 	m.mu.Unlock()
 	defer func() {
@@ -226,5 +231,5 @@ func StreamStatus(err error) error {
 }
 
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
-	return StreamStatus(s.Manager.ServeStream(w.Context(), w, s.RouteStream))
+	return StreamStatus(s.Manager.ServeStream(telemetry.Incoming(w.Context()), w, s.RouteStream))
 }

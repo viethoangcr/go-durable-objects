@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 // R2 deployments require UTC clocks within one second. Add that uncertainty
@@ -30,7 +31,9 @@ func confirmationHash(r reference, observed int64) string {
 
 // A timestamp in the CAS body necessarily predates the commit. Record a
 // separate immutable observation only AFTER positive proof of publication.
-func (s *session) confirm(ctx context.Context, start time.Time) error {
+func (s *session) confirm(ctx context.Context, start time.Time) (err error) {
+	ctx, done := telemetry.Start(ctx, "receipt")
+	defer func() { done(err) }()
 	r := s.m.Latest
 	now := time.Now()
 	observed := max(r.Started, now.UnixNano(), start.Add(now.Sub(start)).UnixNano())

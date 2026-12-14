@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -29,7 +32,9 @@ func (s Server) GRPC() *grpc.Server {
 	return rpc
 }
 
-func (s Server) invoke(ctx context.Context, req *Request) (*Response, error) {
+func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err error) {
+	ctx, done := telemetry.Start(ctx, "invoke")
+	defer func() { done(err) }()
 	if s.Route != nil {
 		return s.Route(ctx, req)
 	}
@@ -37,7 +42,7 @@ func (s Server) invoke(ctx context.Context, req *Request) (*Response, error) {
 }
 
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	r, err := s.invoke(ctx, req)
+	r, err := s.invoke(telemetry.Incoming(ctx), req)
 	if err == nil {
 		return r, nil
 	}
@@ -56,7 +61,7 @@ func (s Server) HTTP() http.Handler {
 }
 
 func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
 	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
 		ms, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || ms == 0 {

@@ -47,8 +47,7 @@ func NewActorKey(prefix, namespace, actorID string) (ActorKey, error) {
 	if namespace == "" || actorID == "" {
 		return ActorKey{}, errors.New("namespace and actor ID are required")
 	}
-	sum := sha256.Sum256([]byte("go-do-ns-v1\x00" + namespace))
-	ns := base64.RawURLEncoding.EncodeToString(sum[:16])
+	ns := NamespaceHash(namespace)
 	k := ActorKey{path: ns + "/"}
 	// desc(0) is the widest epoch/frame encoding. Snapshot also has the
 	// longest directory name and both fixed-width generation and operation IDs.
@@ -59,6 +58,49 @@ func NewActorKey(prefix, namespace, actorID string) (ActorKey, error) {
 	k.path += base64.RawURLEncoding.EncodeToString([]byte(actorID))
 	k.shard = actorShard(ns, actorID)
 	return k, nil
+}
+
+func NamespaceHash(namespace string) string {
+	sum := sha256.Sum256([]byte("go-do-ns-v1\x00" + namespace))
+	return base64.RawURLEncoding.EncodeToString(sum[:16])
+}
+
+func ParseLeader(key string) (ActorKey, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 5 || p[0] != "meta" || p[1] != "do" || p[4] != "leader.json" {
+		return ActorKey{}, false
+	}
+	return parseActor(p[2], p[3])
+}
+
+// Each schedule gets a unique suffix. Delayed DELETEs cannot remove a
+// replacement, even at the same millisecond or after recreation.
+func (k ActorKey) Hint(atMillis uint64, generation, nonce ID) string {
+	return k.Alarm(atMillis) + "/" + generation.String() + "-" + nonce.String()
+}
+
+type AlarmHint struct {
+	Actor             ActorKey
+	NamespaceHash, ID string
+	Generation        ID
+	Millis            uint64
+}
+
+func ParseHint(key string) (AlarmHint, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 7 || len(p[3]) < 3 {
+		return AlarmHint{}, false
+	}
+	k, ok := parseActor(p[4], p[5])
+	g, n, _ := strings.Cut(p[6], "-")
+	var generation, nonce ID
+	ms, err := strconv.ParseUint(p[3][2:], 16, 63)
+	if !ok || err != nil || generation.UnmarshalText([]byte(g)) != nil || nonce.UnmarshalText([]byte(n)) != nil ||
+		key != k.Hint(ms, generation, nonce) {
+		return AlarmHint{}, false
+	}
+	id, _ := base64.RawURLEncoding.DecodeString(p[5])
+	return AlarmHint{k, p[4], string(id), generation, ms}, true
 }
 
 func actorShard(ns, actorID string) uint32 {
@@ -102,20 +144,27 @@ type DataKey struct {
 	Extension   string
 }
 
+func parseActor(hash, encoded string) (ActorKey, bool) {
+	ns, err := base64.RawURLEncoding.DecodeString(hash)
+	if err != nil || len(ns) != 16 || base64.RawURLEncoding.EncodeToString(ns) != hash {
+		return ActorKey{}, false
+	}
+	id, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || len(id) == 0 || base64.RawURLEncoding.EncodeToString(id) != encoded {
+		return ActorKey{}, false
+	}
+	return ActorKey{path: hash + "/" + encoded, shard: actorShard(hash, string(id))}, true
+}
+
 func ParseDataKey(key string) (DataKey, bool) {
 	p := strings.Split(key, "/")
 	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" {
 		return DataKey{}, false
 	}
-	ns, err := base64.RawURLEncoding.DecodeString(p[2])
-	if err != nil || len(ns) != 16 || base64.RawURLEncoding.EncodeToString(ns) != p[2] {
+	actor, ok := parseActor(p[2], p[3])
+	if !ok {
 		return DataKey{}, false
 	}
-	id, err := base64.RawURLEncoding.DecodeString(p[3])
-	if err != nil || len(id) == 0 || base64.RawURLEncoding.EncodeToString(id) != p[3] {
-		return DataKey{}, false
-	}
-	actor := ActorKey{path: p[2] + "/" + p[3], shard: actorShard(p[2], string(id))}
 	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot"}
 	frame, tail, _ := strings.Cut(p[7], "-")
 	op, ext, _ := strings.Cut(tail, ".")

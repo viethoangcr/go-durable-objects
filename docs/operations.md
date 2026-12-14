@@ -1,0 +1,184 @@
+# Alarms and operations
+
+## Rollout
+
+Use [single](../README.md#single-replica-on-kubernetes) for a standalone
+`Recreate` deployment or [multi](../README.md#multiple-replicas) for three
+peers, never both against one prefix. Build the versioned image, pin its
+digest, and mount the R2 and (for multi) peer Secrets described there.
+Use an exclusive bucket prefix and least privilege: signed GET/LIST and
+conditional PUT, plus exact-key DELETE on immutable data and alarm hints.
+Protect the bucket from lifecycle expiration. Keep client ports private,
+enforce NetworkPolicy and use the same TTL on every boot. Check `/ready`
+and a keyed write, read and identical retry through each ingress. Verify
+worker spread, certificate expiry and space for a rolling surge before
+draining a pod. Monitor the replacement through activation and stream replay.
+
+1. Deploy compatible readers everywhere first. `PITR_ENABLED` and
+   `ALARMS_ENABLED` default off and are independent. Set each to `1` in
+   the Deployment environment and roll all pods before using the feature.
+   For a fresh prefix enable both from boot. Do not route schedules while
+   some pods lack the handler or scanner. Disabling alarms pauses delivery;
+   pending work survives. Old binaries reject manifests containing alarm
+   references or upgraded PITR history. Roll back only to compatible readers.
+2. Keep counter schema at `1` until the migration is intentional. Keep
+   compatible owners for all committed schemas. New mutations, **including
+   alarm completion and retry turns**, can migrate SQLite. Roll back a
+   release by keeping the compatible pool serving migrated actors.
+3. Follow [retention and export](../README.md#offline-export-and-retention).
+   Keep independent, consistent backups of both metadata and data. Rehearse
+   `doctl export` at the latest and selected retained batch boundaries on
+   an isolated copy. Check SQLite integrity, `user_version`, idempotency
+   keys, stream sequences and pending alarms against the client ledger.
+   Do not start a second fleet on the live prefix or serve a restored copy
+   with active alarms until external effects have been reconciled.
+
+## One alarm per durable actor
+
+With alarms enabled the counter accepts `POST /v1/actors/counter/{id}/set_alarm`
+with JSON `{"at_ms":1893456000000,"minimum":0}`. Use UTC Unix milliseconds
+and a new `Idempotency-Key`. The alarm increments once when the counter is
+at least `minimum` (default zero); otherwise the attempt fails and retries.
+`get_alarm` returns decimal milliseconds or an empty body. `delete_alarm`
+requires a mutation key. The same methods work over `Invoke`. These methods
+are unavailable in `-local`.
+
+For Go handlers, see [the counter](../cmd/godo/alarm.go). Standalone embedders
+start `go pub.RunAlarms(ctx, manager, registry, nil)` and cancel and join the
+scanner before closing the manager. Multi-pod `godo` provides an `AlarmRouter`.
+`Turn.SetAlarm`, `GetAlarm` and `DeleteAlarm` share the user transaction.
+Setting an alarm replaces the previous schedule and resets retries. Store
+multiple tasks in your own table and schedule the minimum due time.
+`Definition.Alarm` receives `AlarmInfo{Key, At, RetryCount, IsRetry}` after
+a fenced read. External work runs outside SQLite, so calls may replace or
+cancel the alarm concurrently. Honor cancellation and the **15-minute**
+context deadline; Go cannot forcibly interrupt arbitrary handler code.
+On local teardown the runtime cancels and joins the external callback
+before voluntarily releasing ownership.
+Return a short `AlarmTurn` for SQL and durable events. It runs under the
+ordinary pending deadline, only if the same epoch and schedule still match.
+The alarm is cleared before this callback; setting another one here commits
+it with the callback's writes. After a confirmed handler rollback, including
+a turn deadline, `Turn.Abort()` or a panic, the runtime uses a fresh
+transaction to publish retry state under the same epoch and hint. An abort
+or panic in `AlarmTurn` also evicts the incarnation and rejects queued
+calls. A lost publication reply alone never proves rollback.
+
+Delivery is **at least once**. Duplicate triggers are dropped while an
+attempt runs on the owner. A crash or lost response may repeat external
+work; use durable business IDs, an outbox and recipient deduplication.
+Handler failure schedules up to six retries after 2, 4, 8, 16, 32 and 64
+seconds. After failure seven the schedule is cleared. Dispatch and storage
+failures leave unconfirmed work for rediscovery. Deadlines are due times,
+not start-time guarantees. Cancellation cannot retract an external effect.
+`DeleteAll` fences the whole generation, including its pending alarm.
+
+### Discovery, repair and cost
+
+SQLite `_do_meta` stores the millisecond time, retry count and unique hint.
+The same published head projects the hint for repair. Before manifest CAS,
+both earlier and later replacements stage a key under
+`meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}`.
+The suffix prevents a delayed unconditional DELETE from removing a new
+schedule. A scanner leaves a precommit wake alone while its CAS guard is
+still live. Replaced keys are queued for cleanup and rechecked when due.
+
+Each healthy peer computes shard ownership from the current non-draining
+membership by rendezvous hash. Every five seconds owners walk their shards
+(16 first-page LISTs per fleet round plus pagination; temporary overlap
+during discovery). Four delivery slots per shard bound concurrency. The
+shard owner routes `TriggerAlarm` to the actor owner via the authenticated
+control connection. The owner validates identity, epoch, generation, exact
+hint and SQLite due time. A standalone instance scans all shards.
+
+The shard-zero owner also walks `meta/do/` at startup and every minute,
+independent of the index and cache. Each pass costs a GET per manifest and
+one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
+cost before enabling alarms at high cardinality. Long walks, outages, clock
+error, saturation and lease takeover can delay delivery. Monitor actual
+bucket traffic rather than treating the proposal's example prices as quotes.
+For the six tuning settings and their limits see [R2 mode](../README.md#r2-mode).
+
+## Observe and recover
+
+Scrape `GET /metrics` on the pod readiness listener (7001 multi, 7000
+single), separate from the public Service. The multi policy permits a
+same-namespace `app=prometheus` scraper. Set `OTEL_SERVICE_NAME=godo` and
+`OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318` for batched
+OTLP/HTTP traces, or give `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` the full
+`/v1/traces` URL. Configure sampling with the SDK's `OTEL_TRACES_SAMPLER`
+and `OTEL_TRACES_SAMPLER_ARG`. Without an endpoint trace export is off.
+Metrics and spans use bounded operation names, never actor IDs or payloads.
+
+- `godo_operation_seconds` labels are `operation` and `outcome=ok|error`.
+  Compare `invoke`, `forward`, `validate`, `publish`, `receipt`, `compact`,
+  `lease.renew`, `stream`, `alarm.scan`, `alarm.repair`, `alarm.dispatch`
+  and `alarm`. These are internal attempts. Compare logical successes and
+  stream replay cursors with an external ledger.
+- On rising `godo_pending_bytes`, overload or stream loss, inspect
+  `godo_streams`, `process_resident_memory_bytes`, `process_open_fds`,
+  container restarts, disk usage and R2 throttling. Back off with jitter,
+  reuse request keys and resume streams from the last contiguous sequence.
+  Watch for hot actors before adding replicas. Never delete an active cache.
+- If readiness or lease renewals fail, check network, credentials, UTC
+  offset, certificate trust and CPU throttling. Restore access and allow
+  normal takeover. Never edit `leader.json`, delete heartbeats or bypass
+  epoch checks. Keep UTC within one second on all hosts.
+- During `.ack` failure, a successful manifest CAS remains committed.
+  Time export can fail closed. Strong reads can still validate. At 512
+  deltas or the byte limit, required compaction runs before idempotency
+  lookup, so even an exact mutation retry can fail. Repair receipt access,
+  retry the **same** key, verify the head and re-run export. Never fabricate
+  a receipt or shorten retention to unblock a writer.
+- Alert on `increase(godo_alarm_events_total{event="exhausted"}[5m]) > 0`,
+  scanner/repair errors or missing rounds, and increasing
+  `godo_alarm_lag_seconds`. Check `retry`, `peer`, `repaired` and
+  `cleanup_error` events. Verify all pods have the handler and flag, then
+  compare an offline export with the manifest. Restore LIST/GET/PUT access
+  for automatic repair. For exhausted work, reconcile effects, correct
+  the failed dependency and schedule with a fresh key. Never replay raw hints.
+
+## Local bounded chat soak
+
+Use the [kind prerequisites](../README.md#distributed-verification). No cloud
+credentials are used. Run `./scripts/test-kind.sh soak` for the CI smoke
+(90 seconds) or `SOAK_SECONDS=180 ./scripts/test-kind.sh soak` for a short
+run. For the full day:
+
+```sh
+SOAK_SECONDS=86400 SOAK_INTERVAL_MS=5000 ./scripts/test-kind.sh soak
+```
+
+Use a dedicated host with spare disk for growing Miniflare history. Keep
+stdout and exit status; the temporary cluster and ledger are deleted at exit.
+The profile is one room, one sequential HTTP writer, one direct gRPC reader
+and one proxied WebSocket reader on three workers. Set 60–86,400 seconds
+and 50–10,000 ms between starts (default 250 ms below one hour, 5,000 ms
+otherwise). The driver alternates proxy and owner `SIGKILL` at one fifth
+of the run or hourly, whichever is sooner. It checks every sequence and
+64-byte random payload, live delivery, exact retries, disconnect and replay
+through the missing message. A final offline SQLite export checks all
+messages, events and keys. Failures, extra frames, gaps and unexpected
+results fail the run. Retryable HTTP attempts are counted separately.
+
+At least three samples are required, every tenth of the run or minute.
+Each app container must remain below 1.5 GiB RSS, 4,096 FDs and 9 GiB
+allocated `/data` (including open unlinked images) at each sample. Samples
+can miss transient spikes. Report achieved throughput; require at least
+40% of the nominal count, minimum five. This measures the configured chat
+profile, not the proposal's illustrative 100k-actor economics. A full
+24-hour run and representative target-load acceptance remain separate gates.
+
+### Phase 4 acceptance
+
+[RFC §13](go-durable-objects-proposal.md#13-phased-implementation-roadmap-simplified)
+also requires a 24-hour bounded-resource test **at target scale**. §14
+leaves peak writes, read/write ratio and concurrent stream count open;
+§10's 100,000 actors at 1,000 RPS is a cost scenario. `test-kind.sh multi`
+checks PITR via `doctl export --at-txid` and failure recovery. `soak`
+checks chat integrity across both restart types and measures resources
+for the single-room profile. Increasing its duration alone cannot establish
+fleet capacity. Agree on actor cardinality and sizes, streams, traffic mix,
+pod count and limits, then provision a representative environment and a
+multi-actor load generator, sustain that profile for 24 hours and retain
+throughput, failure and RSS/FD/disk evidence. That test is still outstanding.

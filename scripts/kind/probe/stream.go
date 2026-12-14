@@ -21,7 +21,7 @@ import (
 // The Python ledger controls every send and receive. In particular, withholding
 // a receive applies real HTTP/2 backpressure, without a client buffering loop.
 func pump(protocol, addr string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Hour)
 	defer cancel()
 	var send func(*pb.StreamMessage) error
 	var recv func() (*pb.StreamMessage, error)

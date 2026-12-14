@@ -16,6 +16,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 // The manager budgets the folded LTX image with the working copy. Bound
@@ -88,6 +89,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 	p.ratio = ratio
 	ctx, cancel := context.WithCancel(context.Background())
 	p.maintenance = cancel
+	p.workers.Go(func() { p.cleanHints(ctx) })
 	p.workers.Go(func() {
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
@@ -210,7 +212,9 @@ func (s *session) makeRoom(ctx context.Context) error {
 // compact enters and leaves with s.mu held. Freeze one confirmed boundary,
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
-func (s *session) compact(ctx context.Context) error {
+func (s *session) compact(ctx context.Context) (err error) {
+	ctx, done := telemetry.Start(ctx, "compact")
+	defer func() { done(err) }()
 	if s.compacting != nil || s.image == nil || s.closed || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded
 	}

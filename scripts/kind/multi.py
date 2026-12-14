@@ -3,6 +3,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -211,13 +212,20 @@ def loss(nodes, worker):
             assert manifest(actor) == before
             assert invoke(addr, actor, "after") == 2
             elapsed = time.monotonic()-start
-            after = manifest(actor)
-            assert 15 <= elapsed < 85 and after["epoch"] == before["epoch"]+1
-            assert state()["nodes"][old]["write_seq"] == seq
+            observed = state()
+            after = observed["actors"][actor]
+            # The proxy may already have observed this boot before SIGKILL.
+            # Measure the lease interval on one fixture monotonic clock, from
+            # the last accepted renewal to the takeover CAS, not kill return.
+            quiet_ms = observed["claimed"][actor] - observed["renewed"][old]
+            assert quiet_ms >= 15000 and elapsed < 85 and after["epoch"] == before["epoch"]+1, (
+                actor, quiet_ms, elapsed, before["epoch"], after["epoch"])
+            assert observed["nodes"][old]["write_seq"] == seq
             if worker:
                 assert run("docker", "inspect", "-f", "{{.State.Paused}}", victim["worker"]) == "true"
                 assert nodes[after["owner"]]["worker"] != victim["worker"]
-            print(actor, "unavailable then recovered on", after["owner"], "in", round(elapsed, 2), "s")
+            print(actor, "unavailable then recovered on", after["owner"], "in", round(elapsed, 2),
+                  "s; renewal to takeover", round(quiet_ms/1000, 2), "s")
         finally:
             if worker:
                 run("docker", "unpause", victim["worker"])
@@ -312,8 +320,8 @@ def export_room(pod, count, *target):
         expected = [(n, messages[n]) for n in range(1, count+1)]
         assert db.execute("select seq,body from messages order by seq").fetchall() == expected
         assert db.execute("select seq,payload from _do_events order by seq").fetchall() == expected
-        assert db.execute("select key from _do_requests order by key").fetchall() == [
-            (f"post-{n}",) for n, _ in expected]
+        keys = sorted((f"post-{n}",) for n, _ in expected)
+        assert db.execute("select key from _do_requests order by key").fetchall() == keys
     print(result, "verified messages, events and idempotency ledger")
 
 
@@ -326,10 +334,12 @@ def chat(addr, n):
             response = c.getresponse()
             body = response.read()
             if response.status in (429, 503, 504):
+                errors[response.status] += 1
                 return False
             assert response.status == 200 and body == str(n).encode(), (response.status, body)
             return True
         except (OSError, http.client.HTTPException):
+            errors["disconnect"] += 1
             return False
         finally:
             c.close()
@@ -385,6 +395,85 @@ class Stream:
 def kill(pod):
     run("docker", "exec", pod["worker"], "ctr", "-n", "k8s.io", "tasks", "kill",
         "--signal", "SIGKILL", pod["cid"])
+
+
+def alarms(nodes):
+    def change(actor, key, at=None, minimum=0):
+        method = "set_alarm" if at else "delete_alarm"
+        body = json.dumps(dict(at_ms=at, minimum=minimum))
+        conn = http.client.HTTPConnection(service, timeout=15)
+        try:
+            conn.request("POST", f"/v1/actors/counter/{actor}/{method}", body, {"Idempotency-Key": key})
+            response = conn.getresponse()
+            assert response.status == 200, (response.status, response.read())
+        finally:
+            conn.close()
+        return manifest(actor)["latest"]["head"].get("alarm")
+
+    def due(actor):
+        return manifest(actor)["latest"]["head"].get("alarm")
+
+    def metrics(node):
+        with forward(nodes[node]["name"], 7001) as address:
+            conn = http.client.HTTPConnection(address, timeout=6)
+            try:
+                conn.request("GET", "/metrics")
+                data = conn.getresponse().read().decode()
+                assert "godo_operation_seconds_count" in data and "process_open_fds" in data
+                return data
+            finally:
+                conn.close()
+
+    now = lambda: int(time.time()*1000)
+    # Force the actor and its shard onto different peers.
+    def preferred(ns, key):
+        return max(nodes, key=lambda n: hashlib.sha256(f"{ns}\0{key}\0{n}".encode()).digest())
+    for i in range(128):
+        actor = f"defer-{i}"
+        shard = 2166136261
+        ns = base64.urlsafe_b64encode(hashlib.sha256(b"go-do-ns-v1\0counter").digest()[:16]).rstrip(b"=")
+        for b in ns + actor.encode():
+            shard = (shard ^ b)*16777619 & 15
+        scanner = preferred("_do_alarms", f"{shard:02x}")
+        if preferred("counter", actor) != scanner:
+            break
+    change(actor, "later", now()+600000)
+    early = change(actor, "earlier", now(), 1)
+    owner = manifest(actor)["owner"]
+    assert owner != scanner
+    # An unsuccessful handler must publish a new retry, not an increment.
+    wait(lambda: due(actor) != early, 25)
+    assert due(actor) and invoke(service, actor) == 0
+    assert invoke(service, actor, "unlock", False) == 1
+    wait(lambda: not due(actor), 30)
+    assert invoke(service, actor) == 2
+    data = metrics(owner)
+    assert 'godo_alarm_events_total{event="peer"}' in data and 'event="retry"' in data
+    print("remote alarm", scanner, "->", owner, "failed, retried and applied once")
+    past = now()+5000
+    change("cancel", "arm", past)
+    assert not change("cancel", "cancel")
+    change("later", "arm", past)
+    future = now()+14500
+    change("later", "move", future)
+    wait(lambda: now() >= past+5500)
+    assert invoke(service, "cancel") == invoke(service, "later") == 0
+    wait(lambda: not due("later"), 25)
+    assert now() >= future and invoke(service, "later") == 1
+    print("cancellation and delayed replacement verified")
+    start = time.monotonic()
+    change("missing", "arm", now()+8000)
+    before = manifest("missing")
+    victim = before["owner"]
+    assert state("drop-hint") == {"removed": True}
+    kill(nodes[victim])
+    # Only inspect fixture metadata until the scanner publishes the result.
+    wait(lambda: not due("missing"), 190)
+    after = manifest("missing")
+    assert after["owner"] not in (zero, victim) and after["epoch"] > before["epoch"]
+    assert invoke(service, "missing") == 1 and invoke(service, "cancel") == 0
+    print("missing hint, SIGKILL and idle recovery in", round(time.monotonic()-start, 2), "s")
+    return members(exclude=victim)
 
 
 def streams(nodes):
@@ -582,11 +671,114 @@ def verify():
           {a:len(w) for a,w in expected.items()}, "attempt failures", dict(errors))
 
 
+def resources(nodes):
+    # Account for unlinked LTX images and staging files as well as /data.
+    sample = """
+    awk '/VmRSS/ {print $2}' /proc/1/status
+    ls /proc/1/fd | wc -l
+    du -sk /data | cut -f1
+    for f in /proc/1/fd/*; do
+        case $(readlink "$f") in
+            /data/*" (deleted)") stat -Lc %b "$f" || true ;;
+        esac
+    done
+    """
+    results = []
+    for node, pod in nodes.items():
+        rss, fds, disk, *blocks = map(int, k("exec", pod["name"], "-c", "godo", "--", "sh", "-ec", sample).split())
+        disk += (sum(blocks)+1)//2
+        assert 0 < rss < 1536*1024 and 0 < fds < 4096 and 0 <= disk < 9*1024*1024, (node, rss, fds, disk)
+        results.append((rss, fds, disk))
+    peak = tuple(map(max, zip(*results)))
+    assert peak[2] > 0, "no actor storage measured"
+    return peak
+
+
+def soak(nodes):
+    seconds = int(os.environ["SOAK_SECONDS"])
+    interval = int(os.getenv("SOAK_INTERVAL_MS", "5000" if seconds >= 3600 else "250")) / 1000
+    assert .05 <= interval <= 10
+    fault_period = min(seconds/5, 3600)
+    start = time.monotonic()
+    fault_at, sample_at = start+fault_period, start
+    count = faults = samples = 0
+    peak = (0, 0, 0)
+
+    def post():
+        nonlocal count
+        count += 1
+        messages[count] = os.urandom(64)
+        chat(service, count)
+        print(count, messages[count].hex(), sep="\t", file=log)
+
+    post()
+    cursors = [0, 0]
+    while True:
+        owner = manifest("room")["owner"]
+        proxy = next(n for n in nodes if n != owner)
+        with contextlib.ExitStack() as stack:
+            readers = [Stream(stack, nodes[owner], "grpc", cursors[0], count),
+                       Stream(stack, nodes[proxy], "ws", cursors[1], count)]
+            if faults:
+                print("reconnected and replayed through", count, "in", round(time.monotonic()-lost, 2), "s")
+            while True:
+                tick = time.monotonic()
+                post()
+                for client in readers:
+                    client.event(count)
+                cursors = [count, count]
+                if tick >= sample_at:
+                    current = resources(nodes)
+                    samples += 1
+                    peak = tuple(map(max, zip(peak, current)))
+                    print("sample", samples, "elapsed", round(tick-start, 1), "acks", count, "max RSS KiB/FDs/disk KiB", current)
+                    sample_at = tick + min(60, seconds/10)
+                if tick >= start+seconds and faults >= 2:
+                    break
+                if tick >= fault_at and (faults < 2 or tick+120 < start+seconds):
+                    victim = owner if faults % 2 else proxy
+                    lost = time.monotonic()
+                    kill(nodes[victim])
+                    readers[1].disconnected()
+                    if victim == owner:
+                        readers[0].disconnected()
+                    post()
+                    chat(service, count)  # exact retry during recovery
+                    if victim == proxy:
+                        readers[0].event(count)
+                        cursors[0] = count
+                        assert manifest("room")["owner"] == owner
+                    else:
+                        assert manifest("room")["owner"] != owner
+                    previous = nodes.keys() - {victim}
+                    nodes = members(exclude=victim)
+                    assert previous <= nodes.keys(), "unexpected peer restart"
+                    faults += 1
+                    fault_at = lost + fault_period
+                    break
+                time.sleep(max(0, tick+interval-time.monotonic()))
+            if min(cursors) == count:
+                for client in readers:
+                    client.send("ping")
+                    assert client.recv()["type"] == "pong", "unexpected trailing frame"
+                break
+    elapsed = time.monotonic()-start
+    assert samples >= 3 and count >= max(5, int(seconds/interval*.4)), (samples, count)
+    assert set(nodes) == set(members()), "unexpected pod restart"
+    peak = tuple(map(max, zip(peak, resources(nodes))))
+    export_room(nodes[owner]["name"], count)
+    print("soak passed: seconds", round(elapsed, 2), "interval", interval, "acks", count,
+          "SIGKILLs", faults, "attempt failures", dict(errors), "peak RSS KiB/FDs/disk KiB", peak)
+
+
 with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as log:
     if mixed:
         canary()
     nodes = members()
     assert len({p["worker"] for p in nodes.values()}) == 3
+    if os.environ["KIND_MODE"] == "soak":
+        soak(nodes)
+        sys.exit(0)
     if mixed:
         assert sorted(p["schema"] for p in nodes.values()) == [1, 1, 2]
     contention(nodes)
@@ -596,6 +788,7 @@ with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as lo
         nodes = loss(nodes, True)
         nodes = streams(nodes)
         nodes = stream_drain(nodes)
+        nodes = alarms(nodes)
     else:
         nodes = drain(nodes, next(n for n,p in nodes.items() if p["schema"] == 1))
         rollout(nodes)

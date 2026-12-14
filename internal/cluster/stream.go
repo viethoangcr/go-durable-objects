@@ -8,6 +8,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -17,7 +18,7 @@ import (
 const hopsHeader = "x-forwarded-hops"
 
 func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) error {
-	ctx := w.Context()
+	ctx := telemetry.Incoming(w.Context())
 	epoch, err := r.admit(ctx)
 	if err != nil {
 		return err

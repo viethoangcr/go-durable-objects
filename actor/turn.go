@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -51,7 +52,7 @@ func (a *instance) run() {
 	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
-	session, head, err := a.m.pub.Acquire(ctx, a.key, path, maxSchema)
+	session, head, err := a.acquire(ctx, path, maxSchema)
 	if err != nil {
 		if errors.Is(err, ErrOverloaded) {
 			failure = ErrOverloaded
@@ -66,7 +67,11 @@ func (a *instance) run() {
 		a.epoch = epoch
 		a.m.mu.Unlock()
 	}
+	if gen, ok := session.(interface{ AlarmGeneration() store.ID }); ok {
+		a.generation = gen.AlarmGeneration()
+	}
 	defer func() {
+		a.stopAlarm(failure)
 		a.hub.stop()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -161,6 +166,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next = base
 	out := capture{actor: a, call: c}
 	var turn Turn
+	if a.def.Alarm != nil && a.generation != (store.ID{}) {
+		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
+	}
 	if a.def.Streams != nil && !c.method.ReadOnly {
 		turn.reserveEvent = func(n int) bool { return a.reserve(c, n) }
 	}
@@ -171,6 +179,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrUnavailable // admission errors must never originate in user code
 		}
 		if turn.aborted {
+			if c.method.alarmHint != "" {
+				return errAlarmAbort
+			}
 			return ErrUnavailable
 		}
 		if err != nil {
@@ -196,7 +207,31 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		}
 		return r, nil, base
 	}
+	mutate := func(tx sqlite.Tx) error {
+		// Upgrade on the first new mutation, never on a read or key replay.
+		if base.Schema < uint32(len(a.def.Migrations)) {
+			if err := a.migrate(ctx, tx, base.Schema); err != nil {
+				return ErrUnavailable
+			}
+			next.Schema = uint32(len(a.def.Migrations))
+		}
+		if err := invoke(tx); err != nil {
+			return err
+		}
+		var actual uint32
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
+			return ErrUnavailable
+		}
+		return nil
+	}
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
+		if c.method.alarmHint != "" {
+			// Completing this exact schedule is its own idempotency check.
+			if base.Alarm != c.method.alarmHint {
+				return errStaleAlarm
+			}
+			return mutate(tx)
+		}
 		// Include method, payload and canonicalized metadata, not just the key.
 		raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(c.req)
 		if err != nil {
@@ -219,19 +254,8 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		// Upgrade on the first new mutation, never on a read or key replay.
-		if base.Schema < uint32(len(a.def.Migrations)) {
-			if err := a.migrate(ctx, tx, base.Schema); err != nil {
-				return ErrUnavailable
-			}
-			next.Schema = uint32(len(a.def.Migrations))
-		}
-		if err := invoke(tx); err != nil {
+		if err := mutate(tx); err != nil {
 			return err
-		}
-		var actual uint32
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
-			return ErrUnavailable
 		}
 		payload, err = proto.Marshal(r.response)
 		if err != nil {
@@ -249,4 +273,15 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+func (a *instance) acquire(ctx context.Context, path string, schema uint32) (Session, Head, error) {
+	if a.coldHint == "" {
+		return a.m.pub.Acquire(ctx, a.key, path, schema)
+	}
+	p, ok := a.m.pub.(alarmPublisher)
+	if !ok {
+		return nil, Head{}, ErrUnavailable
+	}
+	return p.AcquireAlarm(ctx, a.key, path, schema, a.coldHint)
 }

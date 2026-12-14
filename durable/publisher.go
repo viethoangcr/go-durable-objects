@@ -38,6 +38,7 @@ type Publisher struct {
 	budget            stagingBudget
 	legacyWrites      bool
 	clockError        time.Duration
+	retiredHints      chan string
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
@@ -83,7 +84,8 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 		return nil, err
 	}
 	p := &Publisher{
-		data: data, prefix: prefix, lease: lease{store: control, ttl: ttl, self: peer},
+		retiredHints: make(chan string, 256),
+		data:         data, prefix: prefix, lease: lease{store: control, ttl: ttl, self: peer},
 		restores: make(chan struct{}, 4), uploads: make(chan struct{}, 16), releases: make(chan struct{}, 256),
 	}
 	if err := p.lease.start(ctx); err != nil {
@@ -154,6 +156,12 @@ func (p *Publisher) read(ctx context.Context, k store.ActorKey) (manifest, strin
 	if err != nil || !bytes.Equal(body, canonical) || v == "" || !m.valid() {
 		return manifest{}, "", errors.New("invalid actor manifest")
 	}
+	if key := m.Latest.Head.Alarm; key != "" {
+		h, ok := store.ParseHint(key)
+		if !ok || h.Actor != k || h.Generation != m.Generation {
+			return manifest{}, "", errors.New("invalid alarm reference")
+		}
+	}
 	return m, v, nil
 }
 
@@ -169,6 +177,17 @@ func (p *Publisher) transition(ctx context.Context, key store.ActorKey, m *manif
 }
 
 func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
+	return p.acquire(ctx, key, path, maxSchema, "")
+}
+
+func (p *Publisher) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
+	if hint == "" {
+		return nil, actor.Head{}, actor.ErrInvalid
+	}
+	return p.acquire(ctx, key, path, maxSchema, hint)
+}
+
+func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
 	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
 	if err != nil {
 		return nil, actor.Head{}, err
@@ -176,7 +195,7 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	if _, busy := p.active.LoadOrStore(k, true); busy {
 		return nil, actor.Head{}, ErrOwned
 	}
-	s, err := p.claim(ctx, k, maxSchema)
+	s, err := p.claim(ctx, k, maxSchema, hint)
 	if s == nil {
 		p.active.Delete(k)
 		if errors.Is(err, ErrOwned) || errors.Is(err, ErrFenced) {
@@ -206,10 +225,15 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	return s, head, nil
 }
 
-func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint32) (*session, error) {
+func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint32, hint string) (*session, error) {
 	m, v, err := p.read(ctx, k)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
+	}
+	// Unlike an ordinary call, a delayed wake must never recreate a
+	// tombstoned actor or claim an unrelated schedule.
+	if hint != "" && (m.Deleted || m.Latest.Head.Alarm != hint) {
+		return nil, ErrFenced
 	}
 	prior := m
 	if m.Deleted || err != nil {
@@ -261,6 +285,12 @@ func (s *session) Epoch() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.m.Epoch
+}
+
+func (s *session) AlarmGeneration() store.ID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m.Generation
 }
 
 // Owner reads the current route, never a LIST result. A cold route still
@@ -406,5 +436,8 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 	m.Owner, m.Deleted = store.ID{}, true
 	m.Epoch++
 	_, err = p.transition(ctx, k, &m, v)
+	if err == nil {
+		p.retireHint(m.Latest.Head.Alarm)
+	}
 	return err
 }

@@ -156,6 +156,7 @@ const (
 	InternalActorService_ForwardInvoke_FullMethodName = "/actor.v1.InternalActorService/ForwardInvoke"
 	InternalActorService_ForwardStream_FullMethodName = "/actor.v1.InternalActorService/ForwardStream"
 	InternalActorService_Handoff_FullMethodName       = "/actor.v1.InternalActorService/Handoff"
+	InternalActorService_TriggerAlarm_FullMethodName  = "/actor.v1.InternalActorService/TriggerAlarm"
 )
 
 // InternalActorServiceClient is the client API for InternalActorService service.
@@ -167,6 +168,7 @@ type InternalActorServiceClient interface {
 	ForwardInvoke(ctx context.Context, in *InvokeRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
 	ForwardStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamMessage, StreamMessage], error)
 	Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
+	TriggerAlarm(ctx context.Context, in *AlarmRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
 }
 
 type internalActorServiceClient struct {
@@ -210,6 +212,16 @@ func (c *internalActorServiceClient) Handoff(ctx context.Context, in *HandoffReq
 	return out, nil
 }
 
+func (c *internalActorServiceClient) TriggerAlarm(ctx context.Context, in *AlarmRequest, opts ...grpc.CallOption) (*InvokeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokeResponse)
+	err := c.cc.Invoke(ctx, InternalActorService_TriggerAlarm_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalActorServiceServer is the server API for InternalActorService service.
 // All implementations must embed UnimplementedInternalActorServiceServer
 // for forward compatibility.
@@ -219,6 +231,7 @@ type InternalActorServiceServer interface {
 	ForwardInvoke(context.Context, *InvokeRequest) (*InvokeResponse, error)
 	ForwardStream(grpc.BidiStreamingServer[StreamMessage, StreamMessage]) error
 	Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error)
+	TriggerAlarm(context.Context, *AlarmRequest) (*InvokeResponse, error)
 	mustEmbedUnimplementedInternalActorServiceServer()
 }
 
@@ -237,6 +250,9 @@ func (UnimplementedInternalActorServiceServer) ForwardStream(grpc.BidiStreamingS
 }
 func (UnimplementedInternalActorServiceServer) Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Handoff not implemented")
+}
+func (UnimplementedInternalActorServiceServer) TriggerAlarm(context.Context, *AlarmRequest) (*InvokeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TriggerAlarm not implemented")
 }
 func (UnimplementedInternalActorServiceServer) mustEmbedUnimplementedInternalActorServiceServer() {}
 func (UnimplementedInternalActorServiceServer) testEmbeddedByValue()                              {}
@@ -302,6 +318,24 @@ func _InternalActorService_Handoff_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalActorService_TriggerAlarm_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AlarmRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalActorServiceServer).TriggerAlarm(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalActorService_TriggerAlarm_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalActorServiceServer).TriggerAlarm(ctx, req.(*AlarmRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalActorService_ServiceDesc is the grpc.ServiceDesc for InternalActorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -316,6 +350,10 @@ var InternalActorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Handoff",
 			Handler:    _InternalActorService_Handoff_Handler,
+		},
+		{
+			MethodName: "TriggerAlarm",
+			Handler:    _InternalActorService_TriggerAlarm_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

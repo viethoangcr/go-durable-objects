@@ -9,6 +9,9 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
 )
 
 type delivery struct {
@@ -25,7 +28,16 @@ type batch struct {
 	results    []delivery
 }
 
-func (b *batch) publish(ctx context.Context, s Session) error {
+func (b *batch) publish(ctx context.Context, s Session) (err error) {
+	name := "publish"
+	if len(b.files) == 0 {
+		name = "validate"
+	}
+	if len(b.results) > 0 {
+		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(b.results[0].call.ctx))
+	}
+	ctx, done := telemetry.Start(ctx, name)
+	defer func() { done(err) }()
 	ctx, cancel := context.WithDeadline(ctx, b.deadline)
 	defer cancel()
 	if len(b.files) == 0 {
@@ -64,6 +76,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	inbox := a.inbox
 	failure := ErrUnavailable
 	var pending, flight *batch
+	var held chan *call
 	var flush <-chan time.Time
 	maint, _ := session.(interface {
 		WriteBarrier() bool
@@ -74,6 +87,12 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 		// A continuous backlog can otherwise leave the acknowledged position
 		// permanently behind the SQLite WAL, preventing every checkpoint.
 		admit := inbox
+		if held != nil {
+			admit = nil
+			if pending == nil && flight == nil {
+				admit = held
+			}
+		}
 		if db != nil && db.NeedsCheckpoint() {
 			admit = nil
 			flush = nil
@@ -118,6 +137,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				inbox = nil
 				continue
 			}
+			// An alarm callback may use its entire turn deadline. Do not
+			// let that expire another caller's unpublished group.
+			if c.method.alarmHint != "" && !c.method.ReadOnly && (pending != nil || flight != nil) {
+				held = make(chan *call, 1)
+				held <- c
+				flush = nil
+				continue
+			}
+			held = nil
 			if db == nil {
 				var err error
 				db, err = sqlite.Open(ctx, path, head.Pos)
@@ -163,6 +191,24 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				}
 			}
 			r, data, next := a.execute(db, c, head, pending.deadline)
+			if r.err == errAlarmHandler || r.err == errAlarmAbort {
+				// The isolated attempt rolled back cleanly. A fresh transaction
+				// consumes the retry under the same epoch and exact hint. An
+				// abort publishes only this bookkeeping before releasing.
+				a.m.mu.Lock()
+				// Discard the failed attempt's event reservations before
+				// capturing the retry LTX on this same internal request.
+				a.releaseLocked(c, proto.Size(c.req))
+				if r.err == errAlarmAbort {
+					a.drain()
+					inbox = nil
+				}
+				a.m.mu.Unlock()
+				flush = nil
+				pending.deadline = time.Now().Add(a.m.opts.MaxPendingAge)
+				c.method.Handle = retryAlarm
+				r, data, next = a.execute(db, c, head, pending.deadline)
+			}
 			if errors.Is(r.err, errCaptureBudget) {
 				// The new commit has no publishable LTX. Drain both earlier
 				// groups before discarding this incarnation. Only unpublished
