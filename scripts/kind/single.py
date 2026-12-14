@@ -59,11 +59,14 @@ def invoke(actor, key=None):
     headers = {"Idempotency-Key": key} if key else {}
     deadline = time.monotonic() + 120
     delay = 0.03
+    first = True
     while time.monotonic() < deadline:
         if not hasattr(local, "conn"):
             local.conn = http.client.HTTPConnection(address, timeout=8)
+        sent = None
         try:
             local.conn.request("POST", path, headers=headers)
+            sent = time.monotonic()
             response = local.conn.getresponse()
             body = response.read()
             code = response.status
@@ -71,13 +74,24 @@ def invoke(actor, key=None):
                 return int(body)
             if code not in (429, 503, 504):
                 raise RuntimeError((path, code, body))
-        except (OSError, http.client.HTTPException):
+        except (ConnectionResetError, ConnectionAbortedError, http.client.IncompleteRead):
+            # Only a completed send awaiting its response can prove the
+            # affected attempt disconnected. A failed reconnect cannot.
+            ended = time.monotonic()
+            if first and sent is not None and actor == "hot" and key:
+                with lock:
+                    disconnects[key] = (sent, ended)
             local.conn.close()
             code = "disconnect"
+        except TimeoutError:
+            local.conn.close()
+            code = "timeout"
+        except (OSError, http.client.HTTPException):
+            local.conn.close()
+            code = "transport"
         with lock:
             retries[code] += 1
-            if code == "disconnect" and key:
-                disconnects.setdefault(key, time.monotonic())
+        first = False
         time.sleep(random.uniform(delay / 2, delay))
         delay = min(0.5, 2 * delay)
     raise TimeoutError((actor, key, retries))
@@ -116,10 +130,18 @@ def fault(replace):
             "--signal", "SIGKILL", cid)
     else:
         k("delete", "pod", name, "--force", "--grace-period=0", "--wait=false")
-    new = ready(uid, prior, replace)
-    lost = barrier("status")
-    assert lost["operation"] == held["operation"] and not lost["pending"], lost
+    # A force delete can start a ready replacement while the old container
+    # is still terminating. Observe the original connection independently.
+    while True:
+        lost = barrier("status")
+        assert lost and lost["operation"] == held["operation"], (held, lost)
+        if not lost["pending"]:
+            break
+        if time.monotonic() >= start + 8:
+            raise TimeoutError(("held CAS still connected", name, prior["containerID"], lost))
+        time.sleep(.1)
     assert lost["disconnectMs"] < 8000, lost  # before the 10s S3 timeout
+    new = ready(uid, prior, replace)
     check = "! -e" if replace else "-e"
     k("exec", new, "--", "sh", "-ec",
       f"test {check} /data/volume; test ! -e {cache}/stale")
@@ -153,8 +175,9 @@ def writes():
         keys = {int(n): key for key, n in (line.split() for line in log)}
     for n, start in interrupted:
         key = keys[n]
-        assert start <= disconnects[key] < start + 8, (key, n, start, disconnects[key])
-        print("ambiguous mutation retried and acknowledged:", key, n)
+        sent, ended = disconnects.get(key, (0, 0))
+        assert 0 < sent <= start <= ended < start + 8, (key, n, sent, start, ended, retries)
+        print("ambiguous mutation retried and acknowledged:", key, n, "disconnect ms", round((ended-start)*1000, 1))
 
 
 def usage():

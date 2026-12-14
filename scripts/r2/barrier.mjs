@@ -26,7 +26,7 @@ export function serveFixture(port, bucket) {
       })().catch(err => res.writeHead(500).end(JSON.stringify({error: String(err)})));
     } else if (["/state", "/block-GET", "/block-PUT", "/block-room", "/up"].includes(req.url)) {
       if (req.url !== "/state") interrupted = req.url.slice(7);
-      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed}));
+      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed, armed: !!waiter}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
     } else if (req.url === "/arm" && !waiter && !held?.pending) {

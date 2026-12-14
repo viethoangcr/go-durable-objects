@@ -1,6 +1,7 @@
 # Go Durable Objects
 
-`godo` serves SQLite counters and [resumable chat rooms](docs/streams.md) backed by Cloudflare R2. For volatile local
+`godo` serves SQLite counters, [resumable chat rooms](docs/streams.md) and
+[collaborative documents](examples/editor/) backed by Cloudflare R2. For volatile local
 development, use `-local`; stopping the process loses all state in this mode.
 See [alarms and operations](docs/operations.md) for rollout gates, telemetry,
 incident response and the reproducible kind chat soak.
@@ -23,6 +24,11 @@ CGO_ENABLED=1 go run ./cmd/godo -local
 Open [Beacon](http://127.0.0.1:8080/chat/) in two browser windows to chat.
 The [browser example](examples/chat/) includes a disconnect/replay exercise,
 distributed setup and a three-worker Chromium test.
+
+Open [Folio](http://127.0.0.1:8080/editor/) to co-edit Markdown. Try a
+sample request, post it, then review the local agent's changes and apply
+them. The [editor guide](examples/editor/) includes the agent API, conflict
+recovery and a three-worker owner-loss test.
 
 In a second terminal, repeat the first request to replay the original result:
 
@@ -226,8 +232,11 @@ and a per-run certificate. Its lifetime spans both application failures.
 The host client records 10,000 acknowledged increments under stable keys.
 For each fault the fixture holds a successful hot-actor manifest PUT response
 **after** Miniflare commits it. Without a pending mutation the barrier times
-out and the driver refuses to inject the fault. The driver checks that the
-targeted disconnect precedes the S3 timeout and the affected key is retried.
+out and the driver refuses to inject the fault. The driver observes the
+held connection closing independently of replacement readiness. It requires
+the matching CAS and the affected key's first request to disconnect within
+eight seconds, before the S3 timeout. That request must have completed its
+send before the fault; a timeout or failed reconnect cannot count as proof.
 It verifies SIGKILL against the exact prior container ID and restart count,
 forced pod replacement, volume markers, stale cache removal, pressure
 rejection, and disk reclamation across 96 cold actors. After eviction it checks the
@@ -282,8 +291,12 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
   announces drain, staggers stream disconnects across five seconds,
   drains accepted calls and releases actors hottest first
-  (up to 32 in parallel). A compatible successor attempts a normal claim
-  and warm restore. Handoff is best effort; a racing claimant can win.
+  (up to 32 in parallel). Each successor limits handoff restores to two,
+  leaving room for a foreground cold restore under the default disk budget.
+  After waiting, the successor checks admission and ownership before a
+  normal claim. The handoff RPC stops waiting after five seconds. A shared
+  restore retains its slot until activation succeeds or cleanup finishes,
+  even if the RPC times out. Handoff is best effort; a racing claimant can win.
   An unreleased actor still needs a full unchanged-heartbeat observation.
 
 ### Distributed verification
@@ -301,7 +314,9 @@ Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
 and after replay. `multi` also drives gRPC and WebSocket streams through
 targeted owner and proxy failures and drain, checking payloads and sequences
-from an independent host ledger. It requires a published replacement snapshot
+from an independent host ledger. It checks release, epoch, successor and
+unchanged head for ten counters before sending traffic after drain.
+It requires a published replacement snapshot
 before killing the owner and compares historical and current `doctl` exports
 against the ledger after failover. See the [implementation plan](docs/implementation-plan.md)
 for observed counts and scope.

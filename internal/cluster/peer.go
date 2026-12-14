@@ -194,16 +194,25 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 }
 
 func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
-	epoch, err := r.admit(ctx)
-	if err != nil {
-		return nil, err
-	}
 	key := actor.Key{Namespace: req.Namespace, ID: req.ActorId}
-	owner, _, schema, err := r.pub.Owner(ctx, key)
-	if err != nil || owner != (store.ID{}) || epoch != 0 || schema > r.pub.Self().MaxSchema {
-		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
-	}
-	if err := r.manager.Warm(ctx, key); err != nil {
+	err := r.manager.WarmIf(ctx, key, func() error {
+		epoch, err := r.admit(ctx)
+		if err != nil {
+			return err
+		}
+		owner, _, schema, err := r.pub.Owner(ctx, key)
+		if err != nil || owner != (store.ID{}) || epoch != 0 || schema > r.pub.Self().MaxSchema {
+			return status.Error(codes.FailedPrecondition, "ActorMoved")
+		}
+		return nil
+	})
+	if err != nil {
+		if status.Code(err) == codes.FailedPrecondition {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
 		return nil, status.Error(codes.Aborted, "handoff failed")
 	}
 	return &actor.Response{}, nil

@@ -1,4 +1,4 @@
-// Command godo serves SQLite counters and chat rooms backed by R2 or volatile local storage.
+// Command godo serves example actors backed by R2 or volatile local storage.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/examples/chat"
+	"github.com/viethoangcr/go-durable-objects/examples/editor"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
@@ -173,6 +174,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	defer rpc.Stop()
 	public := http.NewServeMux()
 	public.Handle("GET /chat/", http.StripPrefix("/chat", http.FileServerFS(chat.Files)))
+	public.Handle("GET /editor/", http.StripPrefix("/editor", http.FileServerFS(editor.Files)))
 	public.Handle("/", api.HTTP())
 	web := &http.Server{Addr: host + ":8080", Handler: public, ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
 	defer web.Close()
@@ -248,7 +250,7 @@ func counter() actor.Registry {
 			return &actor.Response{Payload: []byte(strconv.FormatInt(value, 10))}, nil
 		}}
 	}
-	return actor.Registry{"chatroom": chatroom(), "counter": {
+	return actor.Registry{"document": editor.Definition(), "chatroom": chatroom(), "counter": {
 		Migrations: []string{"CREATE TABLE counter(n INTEGER NOT NULL); INSERT INTO counter VALUES(0)"},
 		Methods: map[string]actor.Method{
 			"get":       method("SELECT n FROM counter", true),

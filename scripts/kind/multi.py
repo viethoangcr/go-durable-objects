@@ -281,8 +281,12 @@ def seed(nodes, node, actor):
 
 
 def drain(nodes, victim):
-    seed(nodes, victim, "handoff")
-    before = manifest("handoff")
+    # Ten simultaneous releases must send at least four cold restores to
+    # one of the three successors, independent of rendezvous hashing.
+    targets = ["handoff"] if mixed else ["handoff", *(f"warm-{i}" for i in range(9))]
+    for actor in targets:
+        seed(nodes, victim, actor)
+    before = state()["actors"]
     name = nodes[victim]["name"]
     with forward(name, 7001) as addr:
         k("delete", "pod", name, "--wait=false")
@@ -295,18 +299,29 @@ def drain(nodes, victim):
                 conn.close()
         wait(unready, 10)
     # No client may activate the successor until warm handoff is proven.
-    wait(lambda: state()["nodes"][victim]["stopped"], 45)
-    after = manifest("handoff")
-    assert state()["releases"]["handoff"] == before["epoch"]
-    assert after["epoch"] == before["epoch"]+1 and after["owner"] not in (zero, victim)
-    assert after["latest"] == before["latest"]
+    def stopped():
+        observed = state()
+        if observed["nodes"][victim]["stopped"]:
+            return observed
+
+    observed = wait(stopped, 45)
+    after = observed["actors"]
+    for actor in targets:
+        previous, current = before[actor], after[actor]
+        released = observed["releases"].get(actor)
+        proof = (actor, victim, previous["epoch"], released, current["epoch"], current["owner"])
+        assert previous["owner"] == victim and released == previous["epoch"], proof
+        assert current["epoch"] == previous["epoch"]+1 and current["owner"] not in (zero, victim), proof
+        assert current["latest"] == previous["latest"], proof
+    print("verified warm transfers before client traffic", dict(collections.Counter(
+        after[actor]["owner"] for actor in targets)))
     current = members(exclude=victim)
     if mixed:
-        assert current[after["owner"]]["schema"] == 2
+        assert current[after["handoff"]["owner"]]["schema"] == 2
     assert invoke(service, "handoff") == 1
     assert manifest("handoff")["latest"]["head"]["Schema"] == 1
-    reject(current, "handoff", before)
-    print("unready -> released -> warm successor", after["owner"], "read preserved schema 1")
+    reject(current, "handoff", before["handoff"])
+    print("unready -> released -> warm successor", after["handoff"]["owner"], "read preserved schema 1")
     return current
 
 

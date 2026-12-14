@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Folio · Collaborative Markdown</title>
+  <link rel="stylesheet" href="editor.css">
+  <script type="module" src="editor.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <h1><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M3 27c9-2 15 3 15 3s6-5 15-3V8c-9 0-15 4-15 4S12 8 3 8zM18 12v18M8 4l10 3 10-3"/></svg>Folio</h1>
+      <span id="status" role="status">Connecting…</span>
+      <label>You <input id="author" maxlength="28" autocomplete="off" aria-label="Your name"></label>
+      <button id="copy">Copy link</button>
+    </div>
+    <svg id="shore" viewBox="0 0 420 90" aria-hidden="true">
+      <circle cx="252" cy="58" r="36" fill="#ffbb80"/>
+      <path fill="#46726a" d="M0 90Q60 75 94 78T173 65T258 69T350 62L420 90Z"/>
+      <path fill="#20504b" d="M67 90L172 72L198 76L255 66L281 68L335 48L355 53L372 72L420 90Z"/>
+      <path fill="#faf8ef" d="M316 58l5-31h8l4 25zM322 24v-7h6v7z"/>
+      <path fill="#ffbb80" d="M317 16l8-8 8 8zM318 24h14v4h-14zM319 37h12v6h-12z"/>
+      <path fill="none" stroke="#faf8ef" stroke-width="1.5" d="M150 39q8-1 11 6q4-7 13-6m-46 18q6-1 9 4q4-5 9-4"/>
+    </svg>
+  </header>
+  <main>
+    <section aria-label="Document">
+      <div class="heading">
+        <h2 id="filename">Markdown</h2>
+        <button id="pause">Pause sync</button>
+      </div>
+      <div class="page">
+        <div class="toolbar">
+          <button id="write" aria-pressed="true">Write</button>
+          <button id="preview" aria-pressed="false">Preview</button>
+          <button id="comment" disabled>+ Comment</button>
+        </div>
+        <textarea id="markdown" aria-label="Markdown" disabled placeholder="# Start writing here…" spellcheck="true"></textarea>
+        <div id="rendered" hidden tabindex="0" aria-label="Markdown preview"></div>
+        <footer><span id="revision"></span><span id="saved" role="status"></span></footer>
+      </div>
+      <p id="notice" role="status"></p>
+      <section id="conflict" hidden>
+        <h3>Review your draft</h3>
+        <p id="reason" role="alert"></p>
+        <p>Your draft is above. Edit the latest version below to merge your changes.</p>
+        <label for="merge" id="mergeLabel">Latest version</label>
+        <textarea id="merge"></textarea>
+        <button id="saveMerge" class="primary" disabled>Save merge</button>
+        <button id="discard">Discard my draft</button>
+      </section>
+    </section>
+    <aside aria-label="Review">
+      <div class="heading"><h2>Feedback <span id="count"></span></h2></div>
+      <form id="compose" hidden>
+        <blockquote id="quote"></blockquote>
+        <label for="body">Comment</label>
+        <textarea id="body" required maxlength="1000" rows="3"></textarea>
+        <button class="primary" id="post">Post comment</button>
+        <button type="button" id="cancel">Cancel</button>
+      </form>
+      <p id="empty">Select a passage in Write mode, then choose <b>+ Comment</b> to start a thread.</p>
+      <div id="threads"></div>
+      <details id="closed" hidden><summary>Resolved</summary><div id="archive"></div></details>
+      <section class="agent">
+        <h3><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M15 2l3 10 10 3-10 3-3 10-3-10-10-3 10-3zM26 2v7m-3-4h6"/></svg> Copy desk</h3>
+        <p>This local agent reads open requests. Comment <b>Replace with: new text</b> to suggest a change.</p>
+        <button id="sample" hidden>Try a sample request</button>
+        <button id="review" class="primary" disabled>Review agent edits</button>
+        <p id="agentStatus" role="status"></p>
+        <div id="proposal" hidden>
+          <div id="changes"></div>
+          <button id="apply" class="primary">Apply &amp; resolve</button>
+          <button id="dismiss">Dismiss</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
