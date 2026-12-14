@@ -112,7 +112,7 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 	data := &faultStore{Store: mem, random: random, enabled: true}
 	var pods [3]replica
 	boot := func(i int, schema uint32) {
-		control := &stalled{Store: mem}
+		control := &stalled{Store: mem, renew: make(chan struct{})}
 		p, err := startPeer(ctx, data, control, "v1/", 15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema})
 		if err != nil {
 			t.Fatal(err)
@@ -257,10 +257,7 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 		case 2:
 			victim := pods[2]
 			victim.control.block.Store(true)
-			victim.pub.lease.mu.Lock()
-			elapsed := time.Since(victim.pub.lease.until.Add(-15 * time.Second))
-			victim.pub.lease.mu.Unlock()
-			time.Sleep(9500*time.Millisecond - elapsed)
+			time.Sleep(time.Until(victim.pub.LeaseDeadline()) - 500*time.Millisecond)
 			synctest.Wait()
 			if victim.pub.Ready() || !victim.pub.Live() {
 				t.Fatal("soft fence")
@@ -269,6 +266,11 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 			synctest.Wait()
 			if victim.pub.Live() {
 				t.Fatal("hard fence")
+			}
+			close(victim.control.renew)
+			synctest.Wait()
+			if victim.pub.Live() {
+				t.Fatal("late renewal revived an expired boot")
 			}
 			victim.pub.Close()
 			boot(2, 1+random.Uint32N(2))

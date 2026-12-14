@@ -52,7 +52,12 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 			return "", false, errors.Join(ErrOutcomeUnknown, err)
 		}
 		unchanged := (version == "" && missing) || (version != "" && !missing && observed == version)
-		if !unchanged || attempt == maxRetries {
+		if !unchanged {
+			// The original PUT may have committed, but its guard is now
+			// unusable. Lease keepers must stop even while history is unknown.
+			return "", false, errors.Join(ErrOutcomeUnknown, ErrGuardLost)
+		}
+		if attempt == maxRetries {
 			return "", false, ErrOutcomeUnknown
 		}
 		select {

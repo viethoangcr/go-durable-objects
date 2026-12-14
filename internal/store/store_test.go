@@ -221,7 +221,7 @@ func TestSettleLostCreate(t *testing.T) {
 }
 
 func TestSettleUpdate(t *testing.T) {
-	for _, mode := range []string{"applied", "retry", "superseded", "unchanged", "canceled"} {
+	for _, mode := range []string{"applied", "retry", "superseded", "missing", "unchanged", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -237,6 +237,10 @@ func TestSettleUpdate(t *testing.T) {
 					v, _, _ := base.PutIfMatch(ctx, key, got, version)
 					if mode == "superseded" {
 						base.PutIfMatch(ctx, key, []byte("next"), v)
+					}
+				case "missing":
+					if err := base.DeleteImmutable(ctx, key); err != nil {
+						t.Fatal(err)
 					}
 				case "canceled":
 					cancel()
@@ -256,6 +260,9 @@ func TestSettleUpdate(t *testing.T) {
 			}
 			if ok || !errors.Is(err, store.ErrOutcomeUnknown) || (mode == "canceled" && !errors.Is(err, context.Canceled)) {
 				t.Fatalf("ambiguous: %v, %v", ok, err)
+			}
+			if errors.Is(err, store.ErrGuardLost) != (mode == "missing" || mode == "superseded") {
+				t.Fatalf("wrong guard status: %v", err)
 			}
 			if mode == "unchanged" && s.attempts != 4 || mode != "unchanged" && s.attempts != 1 {
 				t.Errorf("unexpected attempts: %d", s.attempts)

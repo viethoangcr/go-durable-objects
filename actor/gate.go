@@ -111,6 +111,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			publishing = make(chan error, 1)
 			go func(b *batch, done chan<- error) {
 				err := b.publish(ctx, session)
+				if err == nil && !a.m.live() {
+					err = ErrUnavailable
+				}
 				// There is only one publisher per incarnation. Dispatch here,
 				// before waking callers or starting the next publication.
 				if err == nil {
@@ -189,6 +192,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if a.m.opts.GroupWindow > 0 {
 					flush = time.After(a.m.opts.GroupWindow)
 				}
+			}
+			if !a.m.live() {
+				return ErrUnavailable
 			}
 			r, data, next := a.execute(db, c, head, pending.deadline)
 			if r.err == errAlarmHandler || r.err == errAlarmAbort {

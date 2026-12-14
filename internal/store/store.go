@@ -12,6 +12,7 @@ import (
 var (
 	ErrNotFound       = errors.New("object not found")
 	ErrOutcomeUnknown = errors.New("write may have been applied")
+	ErrGuardLost      = errors.New("conditional write guard no longer holds")
 	ErrThrottled      = errors.New("object store throttled")
 )
 
