@@ -45,15 +45,54 @@ function controls() {
   }
 }
 
-function diff(previous, current) {
+// Track unchanged margins through every input, including edits batched while
+// a request is outstanding. A longest prefix alone loses which "red" was cut.
+function margins(previous, current, target) {
   const a = Array.from(previous), b = Array.from(current);
-  let start = 0, end = a.length, last = b.length;
-  while (start < end && start < last && a[start] === b[start]) start++;
-  while (end > start && last > start && a[end-1] === b[last-1]) {
-    end--;
-    last--;
+  const limit = Math.min(a.length, b.length);
+  let left = 0, right = 0;
+  while (left < limit && a[left] === b[left]) left++;
+  while (right < limit && a.at(-1-right) === b.at(-1-right)) right++;
+  if (target) {
+    let {start, end, type} = target;
+    if (start === end && type.endsWith("Backward")) start -= a.length - b.length;
+    if (start === end && type.endsWith("Forward")) end += a.length - b.length;
+    const tail = a.length - end;
+    if (start >= 0 && tail >= 0 && start <= left && tail <= right && start + tail <= limit) {
+      return {left: start, right: tail};
+    }
   }
-  return {start, before: a.slice(start, end).join(""), text: b.slice(start, last).join("")};
+  // Unknown input (e.g. undo): cover every possible placement. Any stale
+  // edit touching the ambiguous region must conflict, not silently retarget.
+  return {left: Math.min(left, limit - right), right: Math.min(right, limit - left)};
+}
+
+function diff(previous, current, edges = margins(previous, current)) {
+  const {left, right} = edges;
+  const middle = value => Array.from(value).slice(left, right ? -right : undefined).join("");
+  return {start: left, before: middle(previous), text: middle(current)};
+}
+
+function track(el, draft) {
+  const previous = draft.value ?? draft.original;
+  const target = targets.get(el);
+  targets.delete(el);
+  if (previous !== el.value) {
+    const edges = margins(previous, el.value, target);
+    const {left, right} = draft.edges ?? edges;
+    draft.edges = {left: Math.min(left, edges.left), right: Math.min(right, edges.right)};
+  }
+  draft.value = el.value;
+}
+
+const targets = new WeakMap();
+for (const el of [text, $("merge")]) {
+  el.onbeforeinput = ({inputType: type}) => {
+    targets.delete(el);
+    if (!/^(insertText|insertLineBreak|insertFromPaste|deleteByCut|delete\w+(Backward|Forward))$/.test(type)) return;
+    const offset = n => Array.from(el.value.slice(0, n)).length;
+    targets.set(el, {start: offset(el.selectionStart), end: offset(el.selectionEnd), type});
+  };
 }
 
 function display(value) {
@@ -62,7 +101,9 @@ function display(value) {
     const {start, before, text: added} = diff(text.value, value);
     const from = Array.from(text.value).slice(0, start).join("").length;
     const move = n => n <= from ? n : Math.max(from + added.length, n + added.length - before.length);
-    const [a, b] = [text.selectionStart, text.selectionEnd].map(move);
+    const a = move(text.selectionStart);
+    const touched = text.selectionStart < from + before.length && text.selectionEnd > from;
+    const b = touched ? a : move(text.selectionEnd);
     text.value = value;
     text.setSelectionRange(a, b);
   }
@@ -93,6 +134,7 @@ function queue(kind, patch) {
     kind, key: token(), body: JSON.stringify(patch),
     submitted: local.draft?.value,
   };
+  if (kind === "text") delete local.draft.edges;
   controls();
   transmit();
 }
@@ -132,7 +174,7 @@ function settle() {
       draft.base = revision;
       draft.original = entry.submitted;
       if (revision !== sent.base + 1) {
-        const edit = diff(entry.submitted, draft.value);
+        const edit = diff(entry.submitted, draft.value, draft.edges);
         const previous = sent.edits[0];
         const size = Array.from(edit.before).length;
         if (revision !== doc.revision || edit.start < previous.start ||
@@ -140,7 +182,9 @@ function settle() {
           problem("The document moved while you were typing.");
         } else {
           const chars = Array.from(doc.markdown);
-          chars.splice(start + edit.start - previous.start, size, edit.text);
+          const left = start + edit.start - previous.start;
+          draft.edges = {left, right: chars.length - left - size};
+          chars.splice(left, size, edit.text);
           draft.original = doc.markdown;
           draft.value = chars.join("");
           display(draft.value);
@@ -185,7 +229,7 @@ function showProblem() {
 }
 
 $("merge").oninput = () => {
-  local.problem.value = $("merge").value;
+  track($("merge"), local.problem);
   $("saveMerge").disabled = local.problem.value === local.problem.original;
   persist();
 };
@@ -215,12 +259,12 @@ function save() {
     controls();
     return;
   }
-  queue("text", {base: draft.base, author: local.author, edits: [diff(draft.original, draft.value)]});
+  queue("text", {base: draft.base, author: local.author, edits: [diff(draft.original, draft.value, draft.edges)]});
 }
 
 function input() {
   local.draft ??= {base: doc.revision, original: doc.markdown};
-  local.draft.value = text.value;
+  track(text, local.draft);
   persist();
   controls();
   clearTimeout(timer);

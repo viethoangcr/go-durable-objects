@@ -31,13 +31,17 @@ def saved(page, revision, text):
     assert not page.page_errors(), page.page_errors()
 
 
-def feedback(page, quote, replacement):
+def select(page, quote):
     page.locator("#markdown").evaluate("""(el, quote) => {
         const i = el.value.indexOf(quote);
         if (i < 0) throw new Error(quote);
         el.focus();
         el.setSelectionRange(i, i + quote.length);
     }""", quote)
+
+
+def feedback(page, quote, replacement):
+    select(page, quote)
     page.locator("#comment").click()
     page.locator("#body").fill("Replace with: " + replacement)
     page.locator("#post").click()
@@ -68,7 +72,8 @@ def smoke(browser, address):
     capture(b, "mobile")
     # While the agent thinks, move its target by more than one UTF-16 unit.
     new = "⛵ é\n" + initial
-    b.locator("#markdown").fill(new)
+    b.locator("#markdown").press("Control+Home")
+    b.keyboard.insert_text("⛵ é\n")
     saved(a, 3, new)
     attempts = []
 
@@ -94,7 +99,8 @@ def smoke(browser, address):
     saved(a, 5, new)
     review(a, "sketchbook")
     edited = new.replace("notebook", "journal")
-    b.locator("#markdown").fill(edited)
+    select(b, "notebook")
+    b.keyboard.insert_text("journal")
     saved(a, 6, edited)
     a.locator("#apply").click()
     expect(a.locator("#agentStatus")).to_contain_text("Nothing applied")
@@ -105,9 +111,11 @@ def smoke(browser, address):
     # Two overlapping human drafts: explicit recovery survives a reload.
     b.locator("#pause").click()
     mine = edited.replace("journal", "pencil")
-    b.locator("#markdown").fill(mine)
+    select(b, "journal")
+    b.keyboard.insert_text("pencil")
     theirs = edited.replace("journal", "pen")
-    a.locator("#markdown").fill(theirs)
+    select(a, "journal")
+    a.keyboard.insert_text("pen")
     saved(a, 7, theirs)
     b.locator("#pause").click()
     expect(b.locator("#merge")).to_have_value(theirs)
@@ -128,11 +136,13 @@ def smoke(browser, address):
     # Type through two delayed requests after a compatible concurrent prefix.
     b.locator("#pause").click()
     prefixed = "📔 " + merged
-    a.locator("#markdown").fill(prefixed)
+    a.locator("#markdown").press("Control+Home")
+    a.keyboard.insert_text("📔 ")
     saved(a, 9, prefixed)
     pending = []
     b.route("**/apply", pending.append, times=2)
-    b.locator("#markdown").fill(merged + "X")
+    b.locator("#markdown").press("Control+End")
+    b.keyboard.insert_text("X")
     with b.expect_request("**/apply"):
         b.locator("#pause").click()
     for i, letter in enumerate("YZ"):
@@ -145,6 +155,61 @@ def smoke(browser, address):
     a.context.close()
     b.context.close()
     print("Two contexts converged through revision 12; lost receipt retry, stale agent refusal, human merge and queued typing passed")
+
+
+def repeated_passage(browser, address):
+    doc = "repeat-" + uuid4().hex[:5]
+    a = open_doc(browser, address, doc, "An")
+    b = open_doc(browser, address, doc, "Mai")
+    a.locator("#markdown").fill("red red")
+    saved(b, 1, "red red")
+    feedback(b, "red", "blue")
+    saved(a, 2, "red red")
+    review(a, "blue")
+    saved(b, 2, "red red")
+    select(b, "red ")
+    with b.expect_request("**/apply") as deletion:
+        b.keyboard.press("Backspace")
+    saved(a, 3, "red")
+    a.locator("#apply").click()
+    expect(a.locator("#saved")).to_have_text("Saved")
+    assert deletion.value.post_data_json["edits"] == [{"start": 0, "before": "red ", "text": ""}]
+    expect(a.locator("#agentStatus")).to_contain_text("Nothing applied")
+    for page in (a, b):
+        saved(page, 3, "red")
+        expect(page.locator("#threads blockquote")).to_have_text("Removed: red")
+        expect(page.locator("#threads p")).to_have_count(1)
+        expect(page.locator("#archive article")).to_have_count(0)
+    # An insertion at the first occurrence must carry the original right.
+    feedback(b, "red", "gold")
+    saved(a, 4, "red")
+    review(a, "gold")
+    saved(b, 4, "red")
+    b.locator("#markdown").press("Control+Home")
+    b.keyboard.insert_text("red ")
+    saved(a, 5, "red red")
+    a.locator("#apply").click()
+    for page in (a, b):
+        saved(page, 6, "red gold")
+    # No beforeinput range: the browser must treat every possible deletion
+    # as touched, rather than silently picking the last occurrence.
+    b.locator("#markdown").fill("🌊 red red")
+    saved(a, 7, "🌊 red red")
+    feedback(a, "red", "green")
+    saved(b, 8, "🌊 red red")
+    review(a, "green")
+    b.locator("#markdown").evaluate("""el => {
+        el.value = '🌊 red';
+        el.dispatchEvent(new InputEvent('input', {inputType: 'historyUndo'}));
+    }""")
+    saved(a, 9, "🌊 red")
+    a.locator("#apply").click()
+    expect(a.locator("#agentStatus")).to_contain_text("Nothing applied")
+    for page in (a, b):
+        saved(page, 9, "🌊 red")
+        expect(page.locator("#threads blockquote")).to_have_count(2)
+        page.context.close()
+    print("Repeated passages: selected deletion, compatible insertion and ambiguous undo passed")
 
 
 def faults(browser):
@@ -193,7 +258,8 @@ def faults(browser):
             saved(a, 2, first)
             review(a, "train")
             second = first + "\n\nBring a map."
-            b.locator("#markdown").fill(second)
+            b.locator("#markdown").press("Control+End")
+            b.keyboard.insert_text("\n\nBring a map.")
             saved(a, 3, second)
             saved(b, 3, second)
             # Hold the successful signed manifest response, not the browser's HTTP reply.
@@ -262,6 +328,7 @@ if __name__ == "__main__":
         browser = driver.chromium.launch(executable_path=os.getenv("CHROME"))
         try:
             smoke(browser, sys.argv[1])
+            repeated_passage(browser, sys.argv[1])
             if os.getenv("KIND_MODE") == "editor":
                 faults(browser)
         finally:

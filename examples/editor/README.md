@@ -18,7 +18,8 @@ Only `harbor` starts with sample text. Change `?doc=` to open a blank document
 (1–64 ASCII letters, digits, `_` or `-`, case-sensitive). **Copy link** shares it.
 
 1. Type in either window. Each brief pause saves one replacement spanning
-   the changed text. **Preview** shows headings, quotes and dash bullets;
+   the edited ranges. Selecting and replacing the whole document counts as
+   one whole-document edit. **Preview** shows headings, quotes and dash bullets;
    raw HTML is text. The saved source stays Markdown.
 2. Select `old pier` in **Write**, choose **+ Comment**, type
    `Replace with: east jetty` and post. Or choose **Try a sample request**
@@ -71,7 +72,10 @@ curl -fsS -X POST "$api/read"
   increasing starts, nonoverlapping exact `before` strings and replacement
   `text`. Empty `before` inserts; empty `text` deletes. No normalization.
   Intervening edits shift unaffected ranges. Insertions at passage edges
-  stay outside; concurrent insertions at the same point conflict.
+  stay outside; concurrent insertions at the same point conflict. The browser
+  captures the selection before an edit. For changes without a reliable
+  range (such as undo), it covers all ambiguous occurrences so a stale
+  proposal cannot silently switch targets.
 - Success: HTTP 200 with `{revision}` and, for one edit, its rebased `start`.
   **Check for `conflict` even on HTTP 200**: `{revision, conflict}` is a
   durable refusal with no document, feedback or event changes. An overlap,
