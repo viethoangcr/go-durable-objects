@@ -6,6 +6,7 @@ COPY actor/ actor/
 COPY cmd/ cmd/
 COPY durable/ durable/
 COPY examples/chat/ examples/chat/
+COPY examples/editor/ examples/editor/
 COPY internal/ internal/
 COPY proto/ proto/
 RUN CGO_ENABLED=1 go build -trimpath -o /bin-out/ ./cmd/...

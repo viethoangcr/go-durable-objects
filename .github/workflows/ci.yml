@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, chat, soak, fleet]
+        mode: [single, multi, mixed, chat, editor, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -62,7 +62,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install browser driver
-        if: matrix.mode == 'chat'
+        if: matrix.mode == 'chat' || matrix.mode == 'editor'
         run: |
           python3 -m venv "$RUNNER_TEMP/chat"
           "$RUNNER_TEMP/chat/bin/pip" install playwright==1.66.0

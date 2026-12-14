@@ -1,6 +1,7 @@
 # Go Durable Objects
 
-`godo` serves SQLite counters and [resumable chat rooms](docs/streams.md) backed by Cloudflare R2. For volatile local
+`godo` serves SQLite counters, [resumable chat rooms](docs/streams.md) and
+[collaborative documents](examples/editor/) backed by Cloudflare R2. For volatile local
 development, use `-local`; stopping the process loses all state in this mode.
 See [alarms and operations](docs/operations.md) for rollout gates, telemetry,
 incident response and the reproducible kind chat soak.
@@ -23,6 +24,11 @@ CGO_ENABLED=1 go run ./cmd/godo -local
 Open [Beacon](http://127.0.0.1:8080/chat/) in two browser windows to chat.
 The [browser example](examples/chat/) includes a disconnect/replay exercise,
 distributed setup and a three-worker Chromium test.
+
+Open [Folio](http://127.0.0.1:8080/editor/) to co-edit Markdown. Try a
+sample request, post it, then review the local agent's changes and apply
+them. The [editor guide](examples/editor/) includes the agent API, conflict
+recovery and a three-worker owner-loss test.
 
 In a second terminal, repeat the first request to replay the original result:
 
