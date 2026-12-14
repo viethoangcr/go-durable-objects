@@ -18,6 +18,11 @@ import (
 // until io.EOF, closing one reader before requesting another. Only expose a
 // complete database at the expected head, never overwrite an existing file.
 func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.ReadCloser, error)) error {
+	return new(Tracker).Restore(ctx, path, head, next)
+}
+
+// Restore retains the verified page checksums for checking subsequent batches.
+func (t *Tracker) Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.ReadCloser, error)) error {
 	if head.TXID == 0 {
 		return errors.New("missing restore head")
 	}
@@ -27,7 +32,7 @@ func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.Rea
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	t := Tracker{sum: ltx.ChecksumFlag}
+	*t = Tracker{sum: ltx.ChecksumFlag}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -93,16 +98,21 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		} else if err != nil {
 			return err
 		}
-		if ph.Pgno <= prev || ph.Pgno > h.Commit {
+		if ph.Pgno <= prev || ph.Pgno > h.Commit || (h.IsSnapshot() && ph.Pgno != prev+1) {
 			return fmt.Errorf("invalid LTX page order or number: %d", ph.Pgno)
 		}
 		if err := t.replace(ph.Pgno, page); err != nil {
 			return err
 		}
-		if _, err := f.WriteAt(page, int64(ph.Pgno-1)*PageSize); err != nil {
-			return err
+		if f != nil {
+			if _, err := f.WriteAt(page, int64(ph.Pgno-1)*PageSize); err != nil {
+				return err
+			}
 		}
 		prev = ph.Pgno
+	}
+	if h.IsSnapshot() && prev != h.Commit {
+		return errors.New("incomplete LTX snapshot")
 	}
 	if err := dec.Close(); err != nil {
 		return err
@@ -114,5 +124,20 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		return ltx.ErrChecksumMismatch
 	}
 	t.pos = dec.PostApplyPos()
+	if f == nil {
+		return nil
+	}
 	return f.Truncate(int64(h.Commit) * PageSize)
+}
+
+// Verify advances the publication tracker exactly as restore would, including
+// page growth, truncation and resulting database checksum. Discard on failure.
+func (t *Tracker) Verify(ctx context.Context, r io.Reader, next ltx.Pos) error {
+	if err := t.apply(ctx, nil, r, next.TXID); err != nil {
+		return err
+	}
+	if t.pos != next {
+		return ltx.NewPosMismatchError(t.pos)
+	}
+	return nil
 }

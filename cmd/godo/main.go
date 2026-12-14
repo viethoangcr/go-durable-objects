@@ -1,4 +1,4 @@
-// Command godo currently serves a process-local counter for development only.
+// Command godo serves a SQLite counter backed by R2 or volatile local storage.
 package main
 
 import (
@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/config"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 )
@@ -22,18 +24,45 @@ import (
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
 	flag.Parse()
-	if !*local {
-		log.Fatal("no durable publisher configured; use -local for a volatile development server")
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := serve(ctx); err != nil {
+	if err := serve(ctx, *local); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func serve(ctx context.Context) error {
-	m, err := actor.NewManager(counter(), actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond})
+func serve(ctx context.Context, local bool) error {
+	if local {
+		log.Print("VOLATILE development server: all state lost on exit")
+		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, nil)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Bucket.Scheme != "r2" {
+		return fmt.Errorf("durable mode requires r2:// BUCKET_URL")
+	}
+	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	pub, err := durable.Open(startup, durable.Config{
+		Endpoint: os.Getenv("R2_ENDPOINT"), Bucket: cfg.Bucket.Name, Prefix: cfg.Bucket.Prefix,
+		AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
+		LeaseTTL: cfg.LeaseTTL,
+	})
+	if err != nil {
+		return fmt.Errorf("R2 startup: %w", err)
+	}
+	defer pub.Close()
+	cancel()
+	return listen(ctx, pub, actor.Options{
+		BucketPrefix: cfg.Bucket.Prefix, GroupWindow: cfg.GroupCommitWindow,
+		ActivationTimeout: 6 * time.Hour,
+	}, pub.Done())
+}
+
+func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced <-chan struct{}) error {
+	m, err := actor.NewManager(counter(), pub, opts)
 	if err != nil {
 		return err
 	}
@@ -48,13 +77,15 @@ func serve(ctx context.Context) error {
 	defer rpc.Stop()
 	web := &http.Server{Addr: "127.0.0.1:8080", Handler: api.HTTP(), ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
 	defer web.Close()
-	log.Print("VOLATILE development server: HTTP 127.0.0.1:8080, gRPC 127.0.0.1:9090; all state lost on exit")
+	log.Print("HTTP 127.0.0.1:8080, gRPC 127.0.0.1:9090")
 	errs := make(chan error, 2)
 	go func() { errs <- web.ListenAndServe() }()
 	go func() { errs <- rpc.Serve(listener) }()
 	select {
 	case <-ctx.Done():
 		return nil
+	case <-fenced:
+		return durable.ErrFenced
 	case err := <-errs:
 		return fmt.Errorf("serve: %w", err)
 	}

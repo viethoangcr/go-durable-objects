@@ -74,7 +74,8 @@ type Publisher interface {
 
 // Session.Publish must atomically advance the expected head after staging an
 // immutable LTX. Validate fences strong reads. Errors, including ambiguous
-// results, invalidate the session. Methods must honor cancellation.
+// results, invalidate the session. Return ErrOverloaded only for a definite
+// rejection before commit. Methods must honor cancellation.
 type Session interface {
 	Publish(ctx context.Context, base, next Head, data []byte) error
 	Validate(ctx context.Context, expected Head) error
@@ -91,6 +92,8 @@ type Options struct {
 	MaxTotalBytes int
 	MaxWait       time.Duration
 	MaxPendingAge time.Duration
+	// ActivationTimeout bounds cold restore independently of mailbox wait.
+	ActivationTimeout time.Duration
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -116,5 +119,8 @@ func (o *Options) defaults() {
 	}
 	if o.MaxPendingAge == 0 {
 		o.MaxPendingAge = 30 * time.Second
+	}
+	if o.ActivationTimeout == 0 {
+		o.ActivationTimeout = 30 * time.Second
 	}
 }

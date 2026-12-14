@@ -165,6 +165,27 @@ func (d *DB) Read(ctx context.Context, fn func(Tx) error) (ltx.Pos, error) {
 	return d.Turn(ctx, io.Discard, fn)
 }
 
+// Preview lets a first read see initialized tables without committing the
+// application schema. Only the setup runs with write permission.
+func (d *DB) Preview(ctx context.Context, setup, read func(Tx) error) error {
+	rollback := errors.New("discard preview")
+	_, err := d.Turn(ctx, io.Discard, func(tx Tx) error {
+		if err := setup(tx); err != nil {
+			return err
+		}
+		d.readOnly = true
+		defer func() { d.readOnly = false }()
+		if err := read(tx); err != nil {
+			return err
+		}
+		return rollback
+	})
+	if err == rollback {
+		return ctx.Err()
+	}
+	return err
+}
+
 // Turn runs one BEGIN IMMEDIATE transaction and writes its LTX to local dst
 // before another turn can run. Reads/no-ops emit nothing. The returned position
 // is speculative until the caller publishes it by manifest CAS.

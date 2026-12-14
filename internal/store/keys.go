@@ -21,6 +21,16 @@ func NewID() (id ID) {
 
 func (id ID) String() string { return hex.EncodeToString(id[:]) }
 
+func (id ID) MarshalText() ([]byte, error) { return []byte(id.String()), nil }
+
+func (id *ID) UnmarshalText(text []byte) error {
+	if len(text) != hex.EncodedLen(len(id)) {
+		return errors.New("invalid ID length")
+	}
+	_, err := hex.Decode(id[:], text)
+	return err
+}
+
 func NodeKey(node ID) string { return "meta/nodes/" + node.String() + ".json" }
 
 // ActorKey keeps arbitrary actor IDs in a single, reversible path segment.

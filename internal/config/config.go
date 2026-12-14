@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 type Config struct {
@@ -98,5 +100,9 @@ func parseBucket(raw string) (Bucket, error) {
 		}
 		prefix += "/"
 	}
-	return Bucket{Scheme: u.Scheme, Name: u.Host, Prefix: prefix + "v1/"}, nil
+	prefix += "v1/"
+	if _, err := store.NewActorKey(prefix, "x", "x"); err != nil {
+		return Bucket{}, errors.New("BUCKET_URL prefix leaves no space for actor keys")
+	}
+	return Bucket{Scheme: u.Scheme, Name: u.Host, Prefix: prefix}, nil
 }

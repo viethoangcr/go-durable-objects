@@ -121,6 +121,9 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
 			flush = nil
 		case err := <-publishing:
 			publishing = nil
+			if errors.Is(err, ErrOverloaded) {
+				return ErrOverloaded
+			}
 			if err != nil {
 				return ErrUnavailable
 			}

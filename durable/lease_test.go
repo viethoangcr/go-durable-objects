@@ -1,0 +1,179 @@
+package durable
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+)
+
+var testKey = actor.Key{Namespace: "counter", ID: "a/b"}
+
+func node(t *testing.T, st store.Store, ttl time.Duration) *Publisher {
+	t.Helper()
+	p, err := start(t.Context(), st, st, "v1/", ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
+func dbPath(t *testing.T) string { return filepath.Join(t.TempDir(), "db") }
+
+type stalled struct {
+	store.Store
+	block           atomic.Bool
+	started, resume chan struct{}
+}
+
+func (s *stalled) PutIfMatch(ctx context.Context, key string, data []byte, version string) (string, bool, error) {
+	if s.block.Load() && strings.HasPrefix(key, "meta/nodes/") {
+		return "", false, store.ErrThrottled
+	}
+	return s.Store.PutIfMatch(ctx, key, data, version)
+}
+
+func (s *stalled) PutIfAbsent(ctx context.Context, key string, data []byte) (string, bool, error) {
+	if s.block.Load() && strings.HasSuffix(key, ".ltx") {
+		close(s.started)
+		<-s.resume
+	}
+	return s.Store.PutIfAbsent(ctx, key, data)
+}
+
+func compete(t *testing.T, a, b *Publisher) *session {
+	t.Helper()
+	winners := make(chan *session, 2)
+	for _, p := range []*Publisher{a, b} {
+		path := dbPath(t)
+		go func() {
+			s, _, err := p.Acquire(t.Context(), testKey, path, 1)
+			if err != nil {
+				if !errors.Is(err, ErrOwned) && !errors.Is(err, ErrFenced) {
+					t.Errorf("unexpected acquisition error: %v", err)
+				}
+				winners <- nil
+				return
+			}
+			winners <- s.(*session)
+		}()
+	}
+	first, second := <-winners, <-winners
+	if (first == nil) == (second == nil) {
+		t.Fatal("expected exactly one owner")
+	}
+	if first != nil {
+		return first
+	}
+	return second
+}
+
+func TestTakeoverAndDelayedUpload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		// Timestamps are deliberately unrelated to local elapsed time. A
+		// longer owner TTL keeps its local fence open throughout takeover.
+		mem := storetest.New(func() time.Time { return time.Unix(1, 0) })
+		fault := &stalled{Store: mem, started: make(chan struct{}), resume: make(chan struct{})}
+		old := compete(t, node(t, fault, time.Minute), node(t, fault, time.Minute))
+		b, c := node(t, mem, 15*time.Second), node(t, mem, 15*time.Second)
+		denied := func(p *Publisher) {
+			t.Helper()
+			if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); !errors.Is(err, ErrOwned) {
+				t.Fatalf("premature claim: %v", err)
+			}
+		}
+		denied(b)
+		time.Sleep(16 * time.Second)
+		fault.block.Store(true)
+		denied(b) // fresh recheck observes renewal, restarting the TTL
+		denied(c)
+
+		data, head := snapshot(t, 1)
+		done := make(chan error, 1)
+		go func() { done <- old.Publish(ctx, actor.Head{}, head, data) }()
+		select {
+		case <-fault.started:
+		case err := <-done:
+			t.Fatal("upload not reached", err)
+		}
+		time.Sleep(15*time.Second - time.Nanosecond)
+		denied(b)
+		time.Sleep(time.Nanosecond)
+		winner := compete(t, b, c)
+		if winner.m.Epoch != old.m.Epoch+1 || winner.m.Generation != old.m.Generation {
+			t.Fatal("takeover changed generation or failed to advance epoch")
+		}
+		newData, newHead := snapshot(t, 2)
+		if err := winner.Publish(ctx, actor.Head{}, newHead, newData); err != nil {
+			t.Fatal(err)
+		}
+		close(fault.resume)
+		if err := <-done; !errors.Is(err, ErrFenced) {
+			t.Fatalf("late publish: %v", err)
+		}
+		if !old.p.lease.live() || !errors.Is(old.Validate(ctx, actor.Head{}), ErrFenced) ||
+			!errors.Is(old.Close(ctx), ErrFenced) {
+			t.Fatal("paused former owner was not fenced by the manifest")
+		}
+		if err := winner.Validate(ctx, newHead); err != nil {
+			t.Fatal(err)
+		}
+		if err := winner.Close(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, head, err := b.Acquire(ctx, testKey, dbPath(t), 1)
+		if err != nil || head != newHead {
+			t.Fatalf("restored orphan: %+v, %v", head, err)
+		}
+		time.Sleep(time.Minute)
+		if old.p.lease.live() {
+			t.Fatal("expired lease recovered")
+		}
+	})
+}
+
+func snapshot(t *testing.T, value byte) ([]byte, actor.Head) {
+	t.Helper()
+	tracker, err := ltxlog.Open(dbPath(t), actor.Head{}.Pos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := tracker.Encode(&out, 1, map[uint32][]byte{1: bytes.Repeat([]byte{value}, ltxlog.PageSize)}); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes(), actor.Head{Pos: tracker.Pos()}
+}
+
+func TestLeaseCASLoss(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		p := node(t, mem, 15*time.Second)
+		ctx := t.Context()
+		s, head, err := p.Acquire(ctx, testKey, dbPath(t), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := store.NodeKey(p.lease.node)
+		_, v, _ := mem.Get(ctx, key)
+		if _, ok, err := mem.PutIfMatch(ctx, key, []byte("replaced"), v); !ok || err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * time.Second)
+		if !errors.Is(s.Validate(ctx, head), ErrFenced) {
+			t.Fatal("served with a replaced heartbeat")
+		}
+	})
+}
