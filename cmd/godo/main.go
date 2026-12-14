@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/chat"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
@@ -170,7 +171,10 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		return err
 	}
 	defer rpc.Stop()
-	web := &http.Server{Addr: host + ":8080", Handler: api.HTTP(), ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
+	public := http.NewServeMux()
+	public.Handle("GET /chat/", http.StripPrefix("/chat", http.FileServerFS(chat.Files)))
+	public.Handle("/", api.HTTP())
+	web := &http.Server{Addr: host + ":8080", Handler: public, ReadTimeout: 10 * time.Second, WriteTimeout: 35 * time.Second}
 	defer web.Close()
 	httpListener, err := net.Listen("tcp", web.Addr)
 	if err != nil {

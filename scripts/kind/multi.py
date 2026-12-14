@@ -45,9 +45,9 @@ def wait(check, seconds=90):
 
 
 @contextlib.contextmanager
-def forward(pod, port):
+def forward(pod, port, local=""):
     with subprocess.Popen(["kubectl", "port-forward", "--address=127.0.0.1", "pod/"+pod,
-                           ":"+str(port)], stdout=subprocess.PIPE, text=True) as child:
+                           f"{local}:{port}"], stdout=subprocess.PIPE, text=True) as child:
         try:
             assert select.select([child.stdout], [], [], 12)[0], pod
             line = child.stdout.readline()
