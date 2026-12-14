@@ -9,7 +9,8 @@ editing the contract; `./scripts/verify.sh` checks generated files, formatting,
 module tidiness, vet, race tests, and the build. `./scripts/test-r2.sh`
 requires Node 24 and npm. It exercises the signed adapter against a temporary
 Miniflare bucket on loopback using fixture credentials, including invalid
-signature rejection, startup probe, restart, replay and deletion.
+signature rejection, startup probe, restart, replay, snapshot publication,
+retention, deletion and offline SQLite export.
 
 ```sh
 CGO_ENABLED=1 go run ./cmd/godo -local
@@ -64,8 +65,52 @@ update and tombstone semantics before opening listeners.
   manifests or heartbeat records. Back up the prefix independently. Logical
   `Publisher.DeleteAll` takes a token from `Publisher.Generation`; retry only
   with that same token. The next activation creates a fresh generation.
-  Idempotency does not cross deletion. Old bytes and orphan uploads are
-  retained indefinitely; physical erasure and compaction are not implemented.
+  Idempotency and recovery points do not cross deletion.
+
+### Offline export and retention
+
+Use the same bucket settings and read credentials, even with all pods stopped:
+
+```sh
+go build -o doctl ./cmd/doctl
+./doctl export counter demo -o latest.sqlite
+./doctl export counter demo --at-txid 2 -o first.sqlite
+./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o prior.sqlite
+```
+
+`doctl` reads the manifest, follows exact hash-bound references and checks
+the LTX positions, SQLite `user_version` and `integrity_check`. It runs no
+migrations, probes or claims. Output includes the idempotency and stream
+tables. Use a fresh destination on a filesystem supporting hard links.
+An existing file or SQLite sidecar, missing history, tombstone or generation
+change fails the export.
+
+* TXIDs are decimal and scoped to the current generation. Only published
+  batch ends are valid, including the initial runtime baseline. A grouped
+  write cannot be split. The latest head remains available even after years
+  of inactivity. Historical TXIDs have a seven-day window.
+* `--at-time` selects the last boundary at or before an RFC3339 timestamp
+  within the last seven days, including a still-current value written before
+  the window. Times are monotone labels sampled immediately before the
+  publication CAS, not server-side commit timestamps. Keep clocks synchronized
+  for time selection and retention; ownership never depends on them.
+  Pre-upgrade history lacks time labels; use TXIDs while retained.
+  Upgrade all readers before publishing the new fields: older binaries
+  reject unfamiliar manifests.
+* `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
+  check whether the encoded tail reaches both 128 KiB and the ratio times
+  the snapshot size. Compaction streams a private, folded LTX page image,
+  reads back the new snapshot and index and moves the snapshot pointer by
+  manifest CAS. A new tail can commit during upload. No compaction input is
+  discovered by LIST or taken from the live SQLite file.
+* With delete permission on immutable actor data, collection runs after one
+  hour and daily thereafter. LIST supplies candidates only. Keep the newest
+  verified snapshot at or before the window start and every necessary delta
+  since then. Keep live-generation predecessor receipts for ambiguous
+  outcomes. A tombstone retires its generation immediately; subsequent
+  passes can collect late uploads. Exact-key deletes may repeat. Collection
+  is best effort: unproven orphans, receipts, interrupted scans, soft deletes
+  and independent backups have **no physical erasure deadline**.
 
 ### Current bounds
 
@@ -73,16 +118,20 @@ The command admits 256 resident actors, 128 outstanding requests per actor,
 8 MiB per actor and 128 MiB total request/result/captured data, with a 5s
 mailbox wait and 30s pending batch deadline. These are admission budgets, not
 RSS limits. There are at most 16 simultaneous publications and four restores
-per publisher. Each LTX object is limited to 16 MiB, metadata to 16 KiB, and
+per publisher. Batches are limited to 16 MiB, compacted snapshots to
+1,152 MiB including framing and index, metadata objects to 16 KiB, and
 SQLite to 1 GiB per actor. Recovery streams each signed R2 object through the
 LTX decoder into a temporary file, checking its hash and intermediate position
 before advancing. The final file is hard-linked in place only at the exact head.
 The publication and SQLite trackers each retain one checksum per database
 page (2 MiB of checksums each at the actor limit).
 
-Until compaction is available, each generation supports **65,536 published
-batches including the baseline**. Further writes are rejected. Restore needs
-one GET per LTX and one per link; long histories can take hours. The command
+Before accepting another batch at 512 trailing batches or 240 MiB, the
+publisher requires successful compaction, bounding new tails to 512 deltas
+and less than 256 MiB. Batch numbers continue across snapshots. Activation
+reads one snapshot and one link and LTX per trailing delta. Historical export
+skips older segments via one index per crossed snapshot. Legacy uncompacted
+chains of up to 65,536 batches may still take hours on first restore. The command
 allows 6h for cold activation (`actor.Options.ActivationTimeout` defaults to
 30s when embedding). A caller may time out while the shared restore continues;
 retry with backoff. Shutdown allows 30s for pending activations to drain.
@@ -101,16 +150,18 @@ retry with backoff. Shutdown allows 30s for pending activations to drain.
   with backoff and the original key during reclamation. Each actor retains
   its slot until release and local cleanup; eviction never deletes bucket data.
 * On a **dedicated 10 GiB disk**, reserve up to 7 GiB, targeting 5 GiB after
-  pressure. A cold open first reserves 1 GiB plus bootstrap overhead for the
-  largest intermediate restore. On open and after WAL truncation, reserve the
+  pressure. A durable cold open first reserves 2 GiB plus bootstrap overhead
+  for restore and the private image. On open and after WAL truncation, reserve the
   DB plus up to 32 MiB growth, a full rewrite in the WAL, and 32 MiB for the
   prior WAL prefix, frame headers, SHM and bootstrap. `max_page_count` enforces
   the granted DB ceiling. Dirty pages stay in memory until commit; keep turns
-  small. No LTX or compaction files are cached locally. Idle close reduces the
-  charge to the checkpointed file size. These conservative reservations can
+  small. Charge an additional half of this working set for the folded image
+  (one descriptor per resident actor). Idle close charges two checkpointed
+  file sizes. Snapshot staging reserves at most 2 GiB separately across
+  the publisher. These conservative reservations can
   reject concurrent restores long before actual disk usage reaches 7 GiB.
   Embedders can set `Options.DiskHigh`, `DiskLow`, `MaxOpenDBs`, `IdleDBClose`
-  and `IdleEvict`; reserve at least 2 GiB + 32 MiB for a maximum-size actor.
+  and `IdleEvict`; reserve at least 3 GiB + 48 MiB for a maximum-size durable actor.
 
 ## Single replica on Kubernetes
 
@@ -217,7 +268,9 @@ Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
 and after replay. `multi` also drives gRPC and WebSocket streams through
 targeted owner and proxy failures and drain, checking payloads and sequences
-from an independent host ledger. See the [implementation plan](docs/implementation-plan.md)
+from an independent host ledger. It requires a published replacement snapshot
+before killing the owner and compares historical and current `doctl` exports
+against the ledger after failover. See the [implementation plan](docs/implementation-plan.md)
 for observed counts and scope.
 
 `go test ./durable -run TestDistributedSimulation` runs 50 deterministic

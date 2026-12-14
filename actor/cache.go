@@ -61,7 +61,7 @@ func (a *instance) claimSlot() bool {
 	// assume a small final head means the intermediate database was small.
 	size := a.disk
 	if size == 0 {
-		size = ltxlog.MaxPages * ltxlog.PageSize
+		size = a.withImage(ltxlog.MaxPages * ltxlog.PageSize)
 	}
 	if !a.resize(size + 1<<20) {
 		return false
@@ -69,6 +69,15 @@ func (a *instance) claimSlot() bool {
 	a.open = true
 	m.open++
 	return true
+}
+
+// A durable publisher may maintain a second, folded LTX image. Reserve it
+// before restore and growth, and keep it charged while SQLite is closed.
+func (a *instance) withImage(size int64) int64 {
+	if p, ok := a.m.pub.(interface{ CachesImage() bool }); ok && p.CachesImage() {
+		return 2 * size
+	}
+	return size
 }
 
 func (a *instance) resize(n int64) bool {
@@ -99,7 +108,8 @@ func (a *instance) resize(n int64) bool {
 func (a *instance) reserveDisk(n int64) error {
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
-	if !a.resize(n) {
+	// ReserveGrowth includes the DB and a full WAL rewrite plus overhead.
+	if !a.resize(n/2 + a.withImage(n/2)) {
 		return ErrOverloaded
 	}
 	return nil
@@ -119,7 +129,7 @@ func (a *instance) closedDB(path string) error {
 	defer a.m.mu.Unlock()
 	a.m.open--
 	a.open, a.closing = false, false
-	if !a.resize(fi.Size()) {
+	if !a.resize(a.withImage(fi.Size())) {
 		return ErrUnavailable
 	}
 	return nil

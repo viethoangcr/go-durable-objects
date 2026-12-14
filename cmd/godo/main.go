@@ -86,7 +86,7 @@ func serve(ctx context.Context, local, pod bool) error {
 	pub, err := durable.Open(startup, durable.Config{
 		Endpoint: os.Getenv("R2_ENDPOINT"), Bucket: cfg.Bucket.Name, Prefix: cfg.Bucket.Prefix,
 		AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
-		LeaseTTL: cfg.LeaseTTL, Peer: peer,
+		LeaseTTL: cfg.LeaseTTL, Peer: peer, CompactionRatio: cfg.CompactionRatio,
 	})
 	if err != nil {
 		return fmt.Errorf("R2 startup: %w", err)

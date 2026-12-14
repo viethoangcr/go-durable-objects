@@ -220,8 +220,12 @@ func TestCommittedThenSuperseded(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := node(t, mem, 20*time.Second)
+			q.ratio = 1
 			second := manager(t, q, 1)
 			expect(t, second, "next", "2")
+			if err := compact(ctx, resident(t, q)); err != nil {
+				t.Fatal(err)
+			}
 			resume()
 			err := <-result
 			if (broken && !errors.Is(err, actor.ErrUnavailable)) || (!broken && err != nil) {

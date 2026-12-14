@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ type Config struct {
 	Endpoint, Bucket, Prefix     string // Prefix includes the layout version and trailing slash.
 	AccessKeyID, SecretAccessKey string
 	LeaseTTL                     time.Duration
+	CompactionRatio              float64
 	Peer                         Peer
 }
 
@@ -29,11 +31,21 @@ type Publisher struct {
 	active            sync.Map // one local activation per actor, including during restore
 	restores, uploads chan struct{}
 	releases          chan struct{}
+	ratio             float64
+	maintenance       context.CancelFunc
+	workers           sync.WaitGroup
+	budget            stagingBudget
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
 // before returning. Stop serving on Done; drain the manager before Close.
 func Open(ctx context.Context, cfg Config) (*Publisher, error) {
+	if cfg.CompactionRatio == 0 {
+		cfg.CompactionRatio = 1
+	}
+	if !(cfg.CompactionRatio >= 1 && cfg.CompactionRatio <= 4) {
+		return nil, errors.New("compaction ratio must be in [1, 4]")
+	}
 	client := func() (*r2.Client, error) {
 		return r2.New(cfg.Endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
 	}
@@ -46,7 +58,12 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return startPeer(ctx, data, control, cfg.Prefix, cfg.LeaseTTL, cfg.Peer)
+	p, err := startPeer(ctx, data, control, cfg.Prefix, cfg.LeaseTTL, cfg.Peer)
+	if err != nil {
+		return nil, err
+	}
+	p.runMaintenance(cfg.CompactionRatio)
+	return p, nil
 }
 
 func start(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration) (*Publisher, error) {
@@ -76,6 +93,10 @@ func (p *Publisher) Done() <-chan struct{} { return p.lease.done }
 func (p *Publisher) Live() bool { return p.lease.live() }
 
 func (p *Publisher) Close() {
+	if p.maintenance != nil {
+		p.maintenance()
+		p.workers.Wait()
+	}
 	p.lease.cancel()
 	<-p.Done()
 }
@@ -162,6 +183,9 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	if err == nil && !head.Pos.IsZero() {
 		err = s.restore(ctx, path)
 	}
+	if err == nil && p.CachesImage() {
+		err = s.cache(path)
+	}
 	if err == nil {
 		err = s.Validate(ctx, head)
 	}
@@ -171,6 +195,7 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 		s.Close(cleanup)
 		return nil, actor.Head{}, classify(err)
 	}
+	p.active.Store(k, s)
 	return s, head, nil
 }
 
@@ -207,19 +232,27 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	return &session{p: p, key: k, m: m, version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}, nil
 }
 
-// Session methods run serially on the actor's publication lane.
+// The publication lane and snapshot installation share the same CAS guard.
 type session struct {
-	p         *Publisher
-	key       store.ActorKey
-	m         manifest
-	version   string
-	maxSchema uint32
-	tracker   *ltxlog.Tracker
-	attempted *manifest // exact bytes of an unresolved claim or publication
-	closed    bool
+	mu                      sync.Mutex
+	p                       *Publisher
+	key                     store.ActorKey
+	m                       manifest
+	version                 string
+	maxSchema               uint32
+	tracker                 *ltxlog.Tracker
+	attempted               *manifest // exact bytes of an unresolved claim or publication
+	closed                  bool
+	image                   *os.File
+	snapshotBytes, logBytes int64
+	compacting              chan struct{}
 }
 
-func (s *session) Epoch() uint64 { return s.m.Epoch }
+func (s *session) Epoch() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m.Epoch
+}
 
 // Owner reads the current route, never a LIST result. A cold route still
 // needs Acquire to recheck eligibility and CAS the exact manifest.
@@ -244,6 +277,8 @@ func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error
 }
 
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
 		return ErrFenced
 	}
@@ -260,10 +295,15 @@ func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 const releaseTimeout = 5 * time.Second
 
 func (s *session) Close(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
 	s.closed = true
+	if s.image != nil {
+		s.image.Close()
+	}
 	s.tracker = nil
 	defer s.p.active.Delete(s.key)
 	err := s.release(ctx)

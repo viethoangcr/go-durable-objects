@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -47,6 +48,41 @@ func (m *Memory) Get(ctx context.Context, key string) ([]byte, string, error) {
 
 func (m *Memory) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	return m.put(ctx, key, body, "", true)
+}
+
+func (m *Memory) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(body, size))
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := m.PutIfAbsent(ctx, key, b)
+	return ok, err
+}
+
+func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	delete(m.objects, key)
+	return nil
+}
+
+func (m *Memory) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	items, err := m.List(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if err := visit(item); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (m *Memory) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {

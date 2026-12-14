@@ -7,6 +7,7 @@ import https from "node:https";
 export function serveFixture(port) {
   let waiter;
   let held;
+  let hotHead;
   let interrupted = "";
   const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
   const nodes = {}, actors = {}, releases = {};
@@ -50,8 +51,8 @@ export function serveFixture(port) {
     const actor = key.endsWith("/leader.json");
     const observe = process.env.DISTRIBUTED && method === "PUT" && (member || actor);
     const chunks = [];
-    if (observe || (waiter && method === "PUT" && headers["if-match"] &&
-        key.endsWith("/aG90/leader.json"))) { // base64url("hot")
+    const hot = method === "PUT" && headers["if-match"] && key.endsWith("/aG90/leader.json");
+    if (observe || hot) {
       req.on("data", (chunk) => chunks.push(chunk));
     }
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
@@ -65,10 +66,12 @@ export function serveFixture(port) {
           if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
         }
       }
-      if (waiter && chunks.length && reply.statusCode === 200 && !res.destroyed) {
+      if (hot && reply.statusCode === 200 && !res.destroyed) {
         const { latest, owner, epoch } = JSON.parse(Buffer.concat(chunks));
-        // Exclude baseline, claim (older head epoch), and owner release.
-        if (latest.batch > 1 && latest.epoch === epoch && !/^0+$/.test(owner)) {
+        // A snapshot CAS can retain an existing head with newer trailing logs.
+        const changed = hotHead !== latest.operation;
+        hotHead = latest.operation;
+        if (waiter && changed && latest.batch > 1 && latest.epoch === epoch && !/^0+$/.test(owner)) {
           reply.resume();
           const start = performance.now();
           held = { operation: latest.operation, txid: latest.head.Pos.TXID, pending: true };

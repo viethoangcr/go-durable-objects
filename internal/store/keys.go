@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"strconv"
+	"strings"
 )
 
 // ID is a boot, generation or operation nonce, never a pod address.
@@ -87,3 +88,50 @@ func asc(n uint64) string {
 }
 
 func desc(n uint64) string { return asc(^n) }
+
+// DataKey is a canonical immutable object, never an arbitrary LIST prefix.
+type DataKey struct {
+	Actor       ActorKey
+	Generation  ID
+	Epoch, TXID uint64
+	Snapshot    bool
+	Extension   string
+}
+
+func ParseDataKey(key string) (DataKey, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" {
+		return DataKey{}, false
+	}
+	for i, part := range p[2:4] {
+		raw, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil || len(raw) == 0 || i == 0 && len(raw) != 16 || base64.RawURLEncoding.EncodeToString(raw) != part {
+			return DataKey{}, false
+		}
+	}
+	d := DataKey{Actor: ActorKey{path: p[2] + "/" + p[3]}, Snapshot: p[5] == "snapshot"}
+	frame, tail, _ := strings.Cut(p[7], "-")
+	op, ext, _ := strings.Cut(tail, ".")
+	var operation ID
+	if len(frame) < 3 || len(p[6]) < 3 || d.Generation.UnmarshalText([]byte(p[4])) != nil || operation.UnmarshalText([]byte(op)) != nil {
+		return DataKey{}, false
+	}
+	epoch, err := strconv.ParseUint(p[6][2:], 16, 64)
+	if err != nil {
+		return DataKey{}, false
+	}
+	tx, err := strconv.ParseUint(frame[2:], 16, 64)
+	if err != nil {
+		return DataKey{}, false
+	}
+	d.Epoch, d.TXID, d.Extension = ^epoch, tx, ext
+	expected := d.Actor.Log(d.Generation, d.Epoch, tx, operation)
+	if d.Snapshot {
+		d.TXID = ^tx
+		expected = d.Actor.Snapshot(d.Generation, d.Epoch, d.TXID, operation)
+	}
+	if ext == "idx" && d.Snapshot || ext == "json" && !d.Snapshot {
+		expected = strings.TrimSuffix(expected, "ltx") + ext
+	}
+	return d, key == expected && d.Epoch != 0 && d.TXID != 0 && d.Generation != (ID{}) && operation != (ID{})
+}

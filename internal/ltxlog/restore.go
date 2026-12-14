@@ -133,7 +133,13 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 // Verify advances the publication tracker exactly as restore would, including
 // page growth, truncation and resulting database checksum. Discard on failure.
 func (t *Tracker) Verify(ctx context.Context, r io.Reader, next ltx.Pos) error {
-	if err := t.apply(ctx, nil, r, next.TXID); err != nil {
+	return t.Apply(ctx, nil, r, next)
+}
+
+// Apply also folds the verified pages into a private compaction image. It
+// must not be read until publication succeeds. Discard both on failure.
+func (t *Tracker) Apply(ctx context.Context, image *os.File, r io.Reader, next ltx.Pos) error {
+	if err := t.apply(ctx, image, r, next.TXID); err != nil {
 		return err
 	}
 	if t.pos != next {
