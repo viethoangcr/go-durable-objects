@@ -238,9 +238,8 @@ def loss(nodes, worker):
     current = members(exclude=old)
     new = next(n for n, p in current.items() if p["name"] == victim["name"])
     assert current[new]["cid"] != victim["cid"]
-    if not worker:
-        status = json.loads(k("get", "pod", victim["name"], "-ojson"))["status"]["containerStatuses"][0]
-        assert status["lastState"]["terminated"]["exitCode"] == 137
+    status = json.loads(k("get", "pod", victim["name"], "-ojson"))["status"]["containerStatuses"][0]
+    assert status["lastState"]["terminated"]["exitCode"] == (1 if worker else 137), status
     with forward(victim["name"], 7000) as addr:
         assert direct(addr, old, actor, "wrong-boot", before["epoch"]) == "FailedPrecondition WrongNode"
     with forward(victim["name"], 8080) as addr:
@@ -441,6 +440,103 @@ class Stream:
 def kill(pod):
     run("docker", "exec", pod["worker"], "ctr", "-n", "k8s.io", "tasks", "kill",
         "--signal", "SIGKILL", pod["cid"])
+
+
+def takeover_receipts(pod, stage):
+    path = f"/data/takeover-{stage}.sqlite"
+    result = k("exec", pod, "--", "doctl", "export", "counter", "takeover", "-o", path)
+    local = pathlib.Path(ledger).with_name(pathlib.Path(path).name)
+    local.write_bytes(subprocess.check_output(["kubectl", "exec", pod, "--", "cat", path], timeout=30))
+    with contextlib.closing(sqlite3.connect(local)) as db:
+        assert db.execute("pragma integrity_check").fetchone() == ("ok",), result
+        assert db.execute("select n from counter").fetchall() == [(3,)], result
+        rows = db.execute("select key,fingerprint,result from _do_requests order by key").fetchall()
+        assert [row[0] for row in rows] == ["one", "three", "two"], rows
+        return rows
+
+
+def mid_restore(nodes):
+    actor = "takeover"
+    first, second, third = nodes
+    keys = ["one", "two", "three"]
+    with forward(nodes[first]["name"], 7000) as addr:
+        for value, key in enumerate(keys, 1):
+            assert direct(addr, first, actor, key) == str(value)
+            acknowledge(actor, key, value)
+    receipts = takeover_receipts(nodes[third]["name"], "before")
+    before = manifest(actor)
+    assert before["owner"] == first and before["epoch"] == 1, before
+    assert state("arm-restore")["epoch"] == 2
+
+    # Force a specific boot to do both TTL observations and the claim.
+    def claim(addr, node, key):
+        def call():
+            result = direct(addr, node, actor, key)
+            if result != "FailedPrecondition ActorMoved":
+                return result
+        return wait(call, 55)
+
+    def check_claim(observed, old, new, epoch):
+        current = observed["actors"][actor]
+        quiet = observed["claimed"][actor] - observed["renewed"][old]
+        proof = (old, new, quiet, current)
+        assert (current["owner"], current["epoch"]) == (new, epoch) and quiet >= 15000, proof
+        assert current["generation"] == before["generation"] and current["latest"] == before["latest"], proof
+        assert actor not in observed["releases"], proof
+        print("takeover", old, "->", new, "epoch", epoch, "quiet ms", round(quiet),
+              "head", current["latest"]["operation"])
+        return current
+
+    kill(nodes[first])
+    victim = nodes[second]
+    with forward(victim["name"], 7000) as addr, concurrent.futures.ThreadPoolExecutor(1) as pool:
+        job = pool.submit(claim, addr, second, "interrupted")
+
+        def restoring():
+            observed = state()
+            assert not job.done(), (job.result(), observed["restore"], observed["actors"][actor])
+            if observed["restore"].get("pending"):
+                return observed
+
+        observed = wait(restoring, 50)
+        during = check_claim(observed, first, second, 2)
+        barrier = observed["restore"]
+        assert barrier["claim"] == during and barrier["published"] <= barrier["started"], barrier
+        assert barrier["source"]+":7000" == observed["nodes"][second]["address"], barrier
+        assert barrier["requests"] == 1, barrier
+        armed = state("kill-restore")
+        kill(victim)
+        result = job.result(timeout=10)
+        assert result.startswith("Unavailable "), (result, armed)
+    wait(lambda: state()["restore"].get("disconnected"), 8)
+    lost = state()
+    barrier = lost["restore"]
+    assert not barrier["pending"] and barrier["requests"] == 1, barrier
+    assert 0 <= barrier["disconnected"] - armed["killStart"] < 8000, barrier
+    assert lost["actors"][actor] == during, lost
+    print("SIGKILL during snapshot", barrier["key"], "container", victim["cid"],
+          "disconnect ms", round(barrier["disconnected"] - armed["killStart"]))
+    with forward(nodes[third]["name"], 7000) as addr:
+        assert claim(addr, third, keys[0]) == "1"
+        after = check_claim(state(), second, third, 3)
+        for value, key in enumerate(keys, 1):
+            assert direct(addr, third, actor, key) == str(value)
+        assert manifest(actor) == after
+    current = members()
+    assert current[third] == nodes[third] and not {first, second}.intersection(current), current
+    for old in (first, second):
+        pod = nodes[old]
+        status = json.loads(k("get", "pod", pod["name"], "-ojson"))["status"]["containerStatuses"][0]
+        death = status["lastState"]["terminated"]
+        assert death["exitCode"] == 137 and death["containerID"].endswith(pod["cid"]), status
+    reject(current, actor, before)
+    reject(current, actor, during)
+    assert takeover_receipts(nodes[third]["name"], "after") == receipts
+    assert invoke(service, actor, "interrupted") == 4
+    assert invoke(service, actor, "interrupted", False) == 4
+    assert invoke(service, actor) == 4
+    print("third boot restored exact head and three byte-identical receipts; interrupted key applied once")
+    return current
 
 
 def alarms(nodes):
@@ -859,6 +955,7 @@ def main():
     if not mixed:
         nodes = loss(nodes, False)
         nodes = loss(nodes, True)
+        nodes = mid_restore(nodes)
         nodes = streams(nodes)
         nodes = stream_drain(nodes)
         nodes = alarms(nodes)

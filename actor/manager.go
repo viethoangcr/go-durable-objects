@@ -194,6 +194,9 @@ func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Meth
 }
 
 func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Response, error) {
+	if !m.live() {
+		return nil, ErrUnavailable
+	}
 	ctx := c.ctx
 	c.result = make(chan result, 1)
 	c.expires = time.Now().Add(m.opts.MaxWait)
@@ -220,6 +223,9 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 			}
 			timeout = nil
 		case r := <-c.result:
+			if !m.live() {
+				return nil, ErrUnavailable
+			}
 			if r.err != nil {
 				return nil, r.err
 			}

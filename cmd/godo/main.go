@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -112,9 +113,55 @@ func serve(ctx context.Context, local, pod bool) error {
 	if err != nil {
 		return fmt.Errorf("R2 startup: %w", err)
 	}
-	defer pub.Close()
 	cancel()
-	return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL)
+	if creds == nil {
+		defer pub.Close()
+		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL)
+	}
+	// SIGTERM disarms the watchdog before drain. On unexpected lease loss
+	// keep it armed through every cleanup hook, including Publisher.Close.
+	watch, disarm := context.WithCancel(ctx)
+	defer disarm()
+	defer pub.Close()
+	go watchLease(watch, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL)
+	err = listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL)
+	if !errors.Is(err, durable.ErrFenced) {
+		disarm()
+	}
+	return err
+}
+
+// Never wait for the keeper, gRPC, logs, or a graceful shutdown here. A
+// process pause stops the watchdog too: sample the clock, not the timer value.
+func watchLease(ctx context.Context, done <-chan struct{}, deadline func() time.Time, ttl time.Duration) {
+	last := time.Now()
+	for {
+		until := deadline()
+		alarm := time.After(time.Until(until))
+		now := time.Now()
+		// Check after arming too: we may have paused during timer setup.
+		if now.Sub(last) >= 3*ttl {
+			break
+		}
+		if !now.Before(until) {
+			if now.Before(deadline()) {
+				continue
+			}
+			break
+		}
+		last = now
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+		case <-alarm:
+			continue // a successful renewal may have advanced the deadline
+		}
+		break
+	}
+	if ctx.Err() == nil {
+		os.Exit(1)
+	}
 }
 
 func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) error {

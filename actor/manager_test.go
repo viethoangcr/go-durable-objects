@@ -227,6 +227,45 @@ func TestSingleflightAndIdempotency(t *testing.T) {
 	expect(t, m, "get", "", "1")
 }
 
+type expiringPublisher struct {
+	*instrumented
+	expired atomic.Bool
+}
+
+func (p *expiringPublisher) Live() bool { return !p.expired.Load() }
+
+func TestLeaseExpiresDuringPublication(t *testing.T) {
+	store := NewVolatile(16 << 20)
+	p := &expiringPublisher{instrumented: &instrumented{Publisher: store}}
+	p.publish = func(_ context.Context, base, _ Head) error {
+		if !base.Pos.IsZero() {
+			p.expired.Store(true) // keeper blocked; no Done notification
+		}
+		return nil
+	}
+	defs := fixture()
+	methods := defs["test"].Methods
+	add := methods["add"]
+	var effects atomic.Int32
+	methods["add"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+		turn.AfterCommit(func(context.Context) error { effects.Add(1); return nil })
+		return add.Handle(ctx, turn, req)
+	}}
+	m := manager(t, defs, p, Options{})
+	for _, key := range []string{"committed", "stale"} {
+		if r, err := m.Invoke(t.Context(), request("add", key)); !errors.Is(err, ErrUnavailable) || r != nil {
+			t.Fatalf("%s: %v, %v", key, r, err)
+		}
+	}
+	m.Close()
+	if effects.Load() != 0 || p.acquisitions.Load() != 1 {
+		t.Fatal("released an effect or admitted another activation after expiry")
+	}
+	fresh := manager(t, defs, store, Options{})
+	expect(t, fresh, "get", "", "1")
+	expect(t, fresh, "add", "committed", "1")
+}
+
 func TestOutputGate(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("failed=%t", fail), func(t *testing.T) {

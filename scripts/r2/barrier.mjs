@@ -8,6 +8,7 @@ export function serveFixture(port, bucket) {
   let waiter;
   let held;
   let recipient, resume;
+  let restore;
   let hotHead;
   let interrupted = "";
   const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
@@ -25,9 +26,15 @@ export function serveFixture(port, bucket) {
         await bucket.delete(path);
         res.end(JSON.stringify({removed: !await bucket.head(path)}));
       })().catch(err => res.writeHead(500).end(JSON.stringify({error: String(err)})));
+    } else if (req.url === "/arm-restore" && !restore) {
+      restore = { epoch: actors.takeover.epoch + 1, requests: 0 };
+      res.end(JSON.stringify(restore));
+    } else if (req.url === "/kill-restore" && restore?.pending) {
+      restore.killStart = performance.now();
+      res.end(JSON.stringify(restore));
     } else if (["/state", "/block-GET", "/block-PUT", "/block-room", "/up"].includes(req.url)) {
       if (req.url !== "/state") interrupted = req.url.slice(7);
-      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed, armed: !!waiter}));
+      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed, restore, armed: !!waiter}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
     } else if (/^\/arm\/[A-Za-z0-9_-]{16,64}$/.test(req.url) && !held?.pending) {
@@ -84,6 +91,11 @@ export function serveFixture(port, bucket) {
           const intercept = recipient === id && actors[id]?.latest.operation !== value.latest.operation;
           if (actors[id]?.epoch !== value.epoch) claimed[id] = start;
           actors[id] = value;
+          if (id === "takeover" && restore?.epoch === value.epoch && !restore.claim &&
+              headers["if-match"] && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ")) {
+            restore.claim = value;
+            restore.published = performance.now();
+          }
           if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
           // ACP: the recipient's new head is durable, but its owner cannot
           // release the response to the sender until the test kills it.
@@ -98,6 +110,28 @@ export function serveFixture(port, bucket) {
             return;
           }
         }
+      }
+      // Hold the claimant inside an actual snapshot read, after the signed
+      // conditional claim succeeded. Never unblock a retry in the same epoch.
+      const claim = restore?.claim;
+      if (claim && actors.takeover.epoch === claim.epoch && method === "GET" &&
+          key.includes(`/dGFrZW92ZXI/${claim.generation}/snapshot/`) &&
+          key.endsWith(`-${claim.snapshot.operation}.ltx`) && reply.statusCode === 200 &&
+          headers.authorization?.startsWith("AWS4-HMAC-SHA256 ")) {
+        restore.requests++;
+        restore.source = req.socket.remoteAddress.replace(/^::ffff:/, "");
+        restore.key = key;
+        restore.started = start;
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.once("data", chunk => {
+          res.write(chunk.subarray(0, 1));
+          restore.pending = true;
+        });
+        res.once("close", () => {
+          restore.pending = false;
+          restore.disconnected = performance.now();
+        });
+        return;
       }
       if (hot && reply.statusCode === 200 && !res.destroyed) {
         const { latest, owner, epoch } = JSON.parse(Buffer.concat(chunks));

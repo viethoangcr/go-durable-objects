@@ -271,10 +271,24 @@ Spread replicas across workers with enough capacity for a rolling surge.
   only filter placement candidates; skew can delay routing, never justify a
   takeover. An immutable `<boot>.draining` marker updates cached membership
   through LIST. A failed cold forward refreshes the heartbeat and skips that
-  candidate on retry unless the manifest names an owner. Admission closes
-  with six seconds left and the distributed
-  lease fences with five seconds left, measured on the local monotonic clock.
-  The manifest CAS still decides ownership and commits after a pause.
+  candidate on retry unless the manifest names an owner.
+* Distributed `godo` charges each successful heartbeat from the **start** of
+  its PUT. With TTL 20s (allowed 15–60s), admission closes at 14s and a
+  separate goroutine calls `os.Exit(1)` at 15s (TTL minus 6s and 5s).
+  The 5s reserve includes a 4s safety margin and 1s scheduling allowance.
+  Each renewal context gets `min(4s, TTL/5)`, capped at the hard deadline;
+  even if I/O ignores cancellation the watchdog does not wait for it.
+  A failed round with at most one round left before that
+  deadline, a lost heartbeat CAS or a watchdog stall of at least three
+  TTLs also fences the process. SIGTERM disarms process exit for drain;
+  lease checks still apply. Libraries never exit the process.
+* These are local Go monotonic-clock bounds, assuming the clock advances
+  during pauses and the watchdog can run. A frozen process exits only when
+  scheduled again; host suspend can also stop the monotonic clock. Admission
+  and output checks consult lease validity synchronously. Neither bucket
+  `Date` nor a wall-clock skew estimate establishes validity. Strong reads
+  still validate the manifest and the manifest CAS decides ownership and
+  commits, including after a pause.
 * Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned; cold
   placement uses rendezvous hashing among compatible peers. Routes cache
   for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
@@ -322,6 +336,10 @@ and after replay. `multi` also drives gRPC and WebSocket streams through
 targeted owner and proxy failures and drain, checking payloads and sequences
 from an independent host ledger. It checks release, epoch, successor and
 unchanged head for ten counters before sending traffic after drain.
+It also kills a second boot after its takeover CAS, with the signed
+snapshot GET held after one byte. A third boot must claim the next epoch,
+restore the unchanged head, replay every original result and match the
+exported SQLite receipts byte for byte before retrying the interrupted key.
 It requires a published replacement snapshot
 before killing the owner and compares historical and current `doctl` exports
 against the ledger after failover. See the [implementation plan](docs/implementation-plan.md)

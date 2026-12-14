@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -46,8 +47,8 @@ type lease struct {
 	self   Peer
 	update chan leaseUpdate
 
+	until  atomic.Pointer[time.Time] // hard deadline; never wait on discovery or renewal I/O
 	mu     sync.Mutex
-	until  time.Time
 	seen   map[store.ID]observation
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -67,8 +68,8 @@ func (l *lease) start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	l.until = start.Add(l.ttl)
-	if !time.Now().Before(l.until) {
+	l.extend(start)
+	if !l.live() {
 		return ErrFenced
 	}
 	run, cancel := context.WithCancel(context.Background())
@@ -124,20 +125,25 @@ func (p *Publisher) AnnounceDrain(ctx context.Context, stopped bool) error {
 
 func drainKey(id store.ID) string { return "meta/nodes/" + id.String() + ".draining" }
 
-// Reserve the last five seconds for stopping a distributed process. Both
-// fences use elapsed time; wall-clock expiry never grants ownership.
-func (l *lease) remaining(now time.Time) time.Duration {
-	left := l.until.Sub(now)
+// Charge the complete round to the lease, including any scheduler pause.
+func (l *lease) extend(start time.Time) {
+	until := start.Add(l.ttl)
 	if l.self.Address != "" {
-		left -= 5 * time.Second
+		until = until.Add(-5 * time.Second)
 	}
-	return left
+	l.until.Store(&until)
 }
 
+// LeaseDeadline returns the current local monotonic hard fence. A process
+// watchdog must also watch Done and recheck this value on timer expiry.
+func (p *Publisher) LeaseDeadline() time.Time { return *p.lease.until.Load() }
+
 func (l *lease) keep(ctx context.Context, version string) {
-	defer close(l.done)
+	fence := sync.OnceFunc(func() { close(l.done) })
+	defer fence()
 	ticker := time.NewTicker(l.ttl / 6)
 	defer ticker.Stop()
+	timeout := min(4*time.Second, l.ttl/5)
 	draining := false
 	for seq := uint64(2); ; seq++ {
 		var u leaseUpdate
@@ -147,44 +153,50 @@ func (l *lease) keep(ctx context.Context, version string) {
 		case <-ticker.C:
 		case u = <-l.update:
 			draining = true
-		case <-time.After(l.remaining(time.Now())):
+		case <-time.After(time.Until(*l.until.Load())):
 			return
 		}
 		start := time.Now()
-		if l.remaining(start) <= 0 {
+		until := l.until.Load()
+		if !start.Before(*until) {
 			return
 		}
-		round, cancel := context.WithTimeout(ctx, min(l.remaining(start), 4*time.Second, l.ttl/5))
+		round, cancel := context.WithDeadline(ctx, start.Add(min(until.Sub(start), timeout)))
 		round, done := telemetry.Start(round, "lease.renew")
 		next, err := l.write(round, seq, version, draining, u.stop)
-		done(err)
-		cancel()
+		left := time.Until(*until)
+		// Never revive an expired boot, even on a delayed success. On a
+		// failed round a distributed peer needs room for a full next attempt.
+		stop := u.stop || left <= 0 || errors.Is(err, ErrFenced) || errors.Is(err, store.ErrNotFound) ||
+			(err != nil && l.self.Address != "" && left <= timeout)
+		if !stop && err == nil {
+			l.extend(start)
+			version = next
+		}
 		if u.result != nil {
 			u.result <- err
 		}
-		l.mu.Lock()
-		// A lost response does not extend local validity. If it actually
-		// committed, the next CAS on the old guard will fence this process.
-		if u.stop || l.remaining(time.Now()) <= 0 || errors.Is(err, ErrFenced) {
-			l.mu.Unlock()
+		if stop {
+			fence()
+		}
+		cancel()
+		done(err)
+		if stop {
 			return
 		}
-		if err == nil {
-			l.until = start.Add(l.ttl)
-			version = next
-		}
-		l.mu.Unlock()
 	}
 }
 
 func (l *lease) live() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	return l.validFor(0)
+}
+
+func (l *lease) validFor(reserve time.Duration) bool {
 	select {
 	case <-l.done:
 		return false
 	default:
-		return l.remaining(time.Now()) > 0
+		return time.Until(*l.until.Load()) > reserve
 	}
 }
 
@@ -236,15 +248,7 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 func (p *Publisher) Self() Peer { return p.lease.self }
 
 func (p *Publisher) Ready() bool {
-	l := &p.lease
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	select {
-	case <-l.done:
-		return false
-	default:
-		return l.remaining(time.Now()) > time.Second
-	}
+	return p.lease.validFor(time.Second)
 }
 
 // Discover uses LIST timestamps only to filter placement hints. Cache only

@@ -60,13 +60,51 @@ type stalled struct {
 	store.Store
 	block           atomic.Bool
 	started, resume chan struct{}
+	renew           chan struct{}
 }
 
 func (s *stalled) PutIfMatch(ctx context.Context, key string, data []byte, version string) (string, bool, error) {
 	if s.block.Load() && strings.HasPrefix(key, "meta/nodes/") {
+		if s.renew != nil {
+			<-s.renew // a stuck transport may ignore the round's context
+			return s.Store.PutIfMatch(context.WithoutCancel(ctx), key, data, version)
+		}
 		return "", false, store.ErrThrottled
 	}
 	return s.Store.PutIfMatch(ctx, key, data, version)
+}
+
+func TestDistributedLeaseFence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ttl    time.Duration
+		failed time.Duration
+	}{
+		{"minimum", 15 * time.Second, 7500 * time.Millisecond},
+		{"default", 20 * time.Second, 4 * (20 * time.Second / 6)},
+		{"maximum", 60 * time.Second, 55 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mem := storetest.New(func() time.Time { return time.Unix(0, 0) })
+				control := &stalled{Store: mem}
+				p, err := startPeer(t.Context(), mem, control, "v1/", tc.ttl, Peer{Address: "peer"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer p.Close()
+				start := time.Now()
+				if p.LeaseDeadline().Sub(start) != tc.ttl-5*time.Second {
+					t.Fatal("wrong hard deadline", p.LeaseDeadline())
+				}
+				control.block.Store(true)
+				<-p.Done()
+				if elapsed := time.Since(start); elapsed != tc.failed || p.Ready() || p.Live() {
+					t.Fatalf("fenced after %v, want %v", elapsed, tc.failed)
+				}
+			})
+		})
+	}
 }
 
 func (s *stalled) PutIfAbsent(ctx context.Context, key string, data []byte) (string, bool, error) {
