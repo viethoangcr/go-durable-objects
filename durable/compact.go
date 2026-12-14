@@ -58,7 +58,7 @@ func scratch(dir string) (*os.File, error) {
 	return f, nil
 }
 
-func (s *session) cache(path string) error {
+func (s *session) cache(ctx context.Context, path string) error {
 	image, err := scratch(filepath.Dir(path))
 	if err != nil {
 		return err
@@ -74,8 +74,14 @@ func (s *session) cache(path string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(image, f)
-	return err
+	for ctx.Err() == nil {
+		if _, err := io.CopyN(image, f, 1<<20); err == io.EOF {
+			return ctx.Err()
+		} else if err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (p *Publisher) runMaintenance(ratio float64) {
@@ -137,12 +143,46 @@ func (p *Publisher) runMaintenance(ratio float64) {
 }
 
 func (s *session) full() bool {
-	return s.m.Latest.Batch-s.m.Snapshot.Batch >= 512 || s.logBytes >= 240<<20
+	return s.prepared == nil && s.upgradedWrites() &&
+		(s.m.Latest.Batch-s.m.Snapshot.Batch >= 512 || s.logBytes >= 240<<20)
+}
+
+func (s *session) upgradedWrites() bool {
+	return !s.p.legacyWrites || s.m.Latest.Started != 0
 }
 
 func (s *session) due() bool {
-	return !s.closed && s.tracker != nil && s.compacting == nil && (s.full() ||
+	return !s.closed && s.tracker != nil && s.m.Latest.Started != 0 && s.compacting == nil && (s.full() ||
 		float64(s.logBytes) >= max(128<<10, s.p.ratio*float64(s.snapshotBytes)))
+}
+
+// PrepareWrite is called only when no speculative group is outstanding.
+func (s *session) PrepareWrite(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.makeRoom(ctx)
+}
+
+func (s *session) makeRoom(ctx context.Context) error {
+	if s.full() && s.compacting != nil {
+		done := s.compacting
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		s.mu.Lock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	if s.closed || s.tracker == nil {
+		return ErrFenced
+	}
+	if s.full() {
+		return s.compact(ctx)
+	}
+	return nil
 }
 
 // compact enters and leaves with s.mu held. Freeze one confirmed boundary,
@@ -151,6 +191,11 @@ func (s *session) due() bool {
 func (s *session) compact(ctx context.Context) error {
 	if s.compacting != nil || s.image == nil || s.closed || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded
+	}
+	if s.m.Latest.Started != 0 && s.confirmed == 0 {
+		if err := s.observeHead(ctx); err != nil {
+			return err
+		}
 	}
 	info, err := s.image.Stat()
 	if err != nil {
@@ -170,7 +215,7 @@ func (s *session) compact(ctx context.Context) error {
 	h := sha256.New()
 	w := &boundedWriter{w: io.MultiWriter(out, h), left: size}
 	frozen, logs := s.m, s.logBytes
-	if err := s.tracker.Snapshot(ctx, w, s.image, time.Unix(0, frozen.Latest.Published)); err != nil {
+	if err := s.tracker.Snapshot(ctx, w, s.image, time.Unix(0, s.confirmed)); err != nil {
 		return err
 	}
 	source, err := json.Marshal(frozen.Latest)
@@ -198,6 +243,12 @@ func (s *session) compact(ctx context.Context) error {
 	if s.closed || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
+	}
+	if frozen.Latest.Started == 0 {
+		// Do not upgrade on a read, warmup, failed turn or exact retry.
+		// The first actual mutation installs this bridge in its own CAS.
+		s.prepared = &r
+		return nil
 	}
 	m.Snapshot = r
 	v, err := s.p.transition(ctx, s.key, &m, s.version)

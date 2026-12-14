@@ -50,13 +50,6 @@ type Point struct {
 	TXID ltx.TXID
 }
 
-func (at Point) before(r reference) bool {
-	if at.TXID != 0 {
-		return at.TXID < r.Head.Pos.TXID
-	}
-	return !at.Time.IsZero() && at.Time.Before(time.Unix(0, r.Published))
-}
-
 func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, now time.Time) (manifest, error) {
 	cutoff := now.Add(-retention)
 	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
@@ -69,18 +62,46 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	if m.Deleted || m.Latest.Batch == 0 {
 		return manifest{}, actor.ErrNotFound
 	}
+	if at == (Point{}) {
+		return m, nil
+	}
 	head := m.Latest
-	for at.before(m.Snapshot) {
-		if m.Snapshot.Batch == 1 || m.Snapshot.Published != 0 && time.Unix(0, m.Snapshot.Published).Before(cutoff) {
-			return manifest{}, errors.New("target precedes retained history")
+	for m.Snapshot.Batch > 1 {
+		if at.TXID >= m.Snapshot.Head.Pos.TXID || !at.Time.IsZero() && m.Snapshot.Started == 0 {
+			break
 		}
 		link, err := p.previous(ctx, k, m.Generation, m.Snapshot)
 		if err != nil {
 			return manifest{}, err
 		}
+		if !at.Time.IsZero() {
+			confirmed, err := p.confirmedBy(ctx, k, m.Generation, link.Source)
+			if err != nil {
+				return manifest{}, err
+			}
+			if !at.Time.Before(confirmed) {
+				break
+			}
+		}
 		m.Latest, m.Snapshot = link.Source, link.Previous
 	}
-	for at.before(m.Latest) {
+	for {
+		if at.TXID != 0 {
+			if at.TXID >= m.Latest.Head.Pos.TXID {
+				break
+			}
+		} else {
+			if m.Latest.Started == 0 {
+				return manifest{}, errors.New("legacy batch has no publication time")
+			}
+			confirmed, err := p.confirmedBy(ctx, k, m.Generation, m.Latest)
+			if err != nil {
+				return manifest{}, err
+			}
+			if !at.Time.Before(confirmed) {
+				break
+			}
+		}
 		if m.Latest.Batch <= m.Snapshot.Batch {
 			return manifest{}, errors.New("missing recovery boundary")
 		}
@@ -89,12 +110,19 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 			return manifest{}, err
 		}
 	}
-	if at.TXID != 0 && (m.Latest.Head.Pos.TXID != at.TXID ||
-		m.Latest != head && m.Latest.Published != 0 && time.Unix(0, m.Latest.Published).Before(cutoff)) {
-		return manifest{}, errors.New("TXID is not a retained published batch boundary")
-	}
-	if !at.Time.IsZero() && m.Latest.Published == 0 {
-		return manifest{}, errors.New("legacy batch has no publication time")
+	if at.TXID != 0 {
+		if m.Latest.Head.Pos.TXID != at.TXID {
+			return manifest{}, errors.New("TXID is not a published batch boundary")
+		}
+		if m.Latest != head && m.Latest.Started != 0 {
+			confirmed, err := p.confirmedBy(ctx, k, m.Generation, m.Latest)
+			if err != nil {
+				return manifest{}, err
+			}
+			if confirmed.Before(cutoff) {
+				return manifest{}, errors.New("TXID precedes retained history")
+			}
+		}
 	}
 	if !m.valid() {
 		return manifest{}, errors.New("inconsistent recovery segment")
@@ -109,7 +137,7 @@ func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path strin
 	if err != nil {
 		return actor.Head{}, err
 	}
-	p := Publisher{data: data, prefix: cfg.Prefix, restores: make(chan struct{}, 1)}
+	p := Publisher{data: data, prefix: cfg.Prefix, restores: make(chan struct{}, 1), clockError: r2ClockError}
 	return p.export(ctx, key, at, path, time.Now())
 }
 

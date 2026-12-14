@@ -21,6 +21,7 @@ type Config struct {
 	AccessKeyID, SecretAccessKey string
 	LeaseTTL                     time.Duration
 	CompactionRatio              float64
+	EnablePITR                   bool // opt in only after all readers support the new format
 	Peer                         Peer
 }
 
@@ -35,6 +36,8 @@ type Publisher struct {
 	maintenance       context.CancelFunc
 	workers           sync.WaitGroup
 	budget            stagingBudget
+	legacyWrites      bool
+	clockError        time.Duration
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
@@ -62,6 +65,8 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
+	p.legacyWrites = !cfg.EnablePITR
+	p.clockError = r2ClockError
 	p.runMaintenance(cfg.CompactionRatio)
 	return p, nil
 }
@@ -184,7 +189,18 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 		err = s.restore(ctx, path)
 	}
 	if err == nil && p.CachesImage() {
-		err = s.cache(path)
+		err = s.cache(ctx, path)
+	}
+	if err == nil && s.m.Latest.Started != 0 {
+		err = s.observeHead(ctx)
+	}
+	if err == nil && s.full() && s.m.Latest.Started != 0 {
+		// A hot write can exhaust its pending deadline while the snapshot
+		// is in flight. On reactivation finish the required work under the
+		// shared activation deadline, before admitting any speculative turn.
+		s.mu.Lock()
+		err = s.compact(ctx)
+		s.mu.Unlock()
 	}
 	if err == nil {
 		err = s.Validate(ctx, head)
@@ -246,6 +262,8 @@ type session struct {
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
+	prepared                *reference // unpublished bridge from legacy history
+	confirmed               int64
 }
 
 func (s *session) Epoch() uint64 {

@@ -122,6 +122,25 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				a.reply(c, result{err: err})
 				continue
 			}
+			// Between groups, perform required maintenance before starting
+			// the pending clock or making any speculative SQLite changes.
+			if pending == nil && flight == nil && !c.method.ReadOnly {
+				if maint, ok := session.(interface{ PrepareWrite(context.Context) error }); ok {
+					work, stop := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
+					err := maint.PrepareWrite(work)
+					stop()
+					if errors.Is(err, ErrOverloaded) {
+						return ErrOverloaded
+					}
+					if err != nil {
+						return ErrUnavailable
+					}
+					if err := c.ctx.Err(); err != nil {
+						a.reply(c, result{err: err})
+						continue
+					}
+				}
+			}
 			if pending == nil {
 				pending = &batch{base: head, deadline: time.Now().Add(a.m.opts.MaxPendingAge)}
 				if a.m.opts.GroupWindow > 0 {

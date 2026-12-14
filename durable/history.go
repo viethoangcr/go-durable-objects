@@ -27,7 +27,7 @@ type reference struct {
 	Head       actor.Head `json:"head"`
 	DataHash   string     `json:"ltx_sha256"`
 	ParentHash string     `json:"parent_sha256"`
-	Published  int64      `json:"published_ns,omitempty"`
+	Started    int64      `json:"started_ns,omitempty"` // lower fence, never proof of publication
 	Size       int64      `json:"bytes,omitempty"`
 	SourceHash string     `json:"source_sha256,omitempty"` // compacted snapshot only
 }
@@ -39,7 +39,7 @@ func digest(data []byte) string {
 
 func (r reference) valid() bool {
 	return r.Operation != (store.ID{}) && r.Epoch != 0 && r.Batch > 0 &&
-		r.Published >= 0 && r.Size >= 0 && r.Size <= r.limit() &&
+		r.Started >= 0 && r.Size >= 0 && r.Size <= r.limit() &&
 		(r.SourceHash == "" || r.Batch > 1 && len(r.SourceHash) == 64 && r.Size > 0) &&
 		uint64(r.Head.Pos.TXID) >= r.Batch && r.Head.Pos.PostApplyChecksum&ltx.ChecksumFlag != 0 &&
 		len(r.DataHash) == 64 && ((r.Batch == 1 && r.ParentHash == "") || (r.Batch > 1 && len(r.ParentHash) == 64))
@@ -58,7 +58,7 @@ func (r reference) covers(batch reference) bool {
 	}
 	body, err := json.Marshal(batch)
 	return err == nil && r.SourceHash == digest(body) && r.Head == batch.Head &&
-		r.Batch == batch.Batch && r.Published == batch.Published && r.Epoch >= batch.Epoch
+		r.Batch == batch.Batch && r.Started == batch.Started && r.Epoch >= batch.Epoch
 }
 
 func (m manifest) valid() bool {
@@ -75,7 +75,7 @@ func (m manifest) valid() bool {
 func validSegment(r, b reference, epoch uint64) bool {
 	return b.valid() && b.SourceHash == "" && r.valid() && b.Epoch <= epoch && r.Epoch <= epoch &&
 		(r.Batch == 1 || r.SourceHash != "") && b.Batch >= r.Batch && b.Batch-r.Batch < maxSegment &&
-		r.Head.Schema <= b.Head.Schema && r.Published <= b.Published &&
+		r.Head.Schema <= b.Head.Schema && r.Started <= b.Started &&
 		(r.Batch == b.Batch && r.covers(b) || r.Batch < b.Batch && r.Head.Pos.TXID < b.Head.Pos.TXID && r.Epoch <= b.Epoch)
 }
 
@@ -99,7 +99,7 @@ func (p *Publisher) parent(ctx context.Context, k store.ActorKey, generation sto
 	var prev reference
 	if digest(body) != r.ParentHash || json.Unmarshal(body, &prev) != nil || !prev.valid() ||
 		prev.SourceHash != "" || prev.Batch+1 != r.Batch || prev.Epoch > r.Epoch || prev.Head.Schema > r.Head.Schema ||
-		prev.Published != 0 && prev.Published >= r.Published ||
+		prev.Started != 0 && prev.Started >= r.Started ||
 		prev.Head.Pos.TXID >= r.Head.Pos.TXID {
 		return reference{}, errors.New("invalid committed history link")
 	}
@@ -199,20 +199,18 @@ func (s *session) create(ctx context.Context, key string, data []byte) error {
 func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.full() && s.compacting != nil {
-		done := s.compacting
-		s.mu.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-		s.mu.Lock()
-		if ctx.Err() != nil {
-			return ctx.Err()
+	if len(data) > store.MaxBatchBytes {
+		return actor.ErrOverloaded
+	}
+	if s.m.Latest.Started != 0 && s.confirmed == 0 && !s.closed && s.tracker != nil {
+		if err := s.observeHead(ctx); err != nil {
+			return err
 		}
 	}
-	if s.full() && s.tracker != nil && !s.closed {
-		if err := s.compact(ctx); err != nil {
+	// A preceding in-flight group may have filled the tail while this
+	// group was speculating. Never extend the bound in that race.
+	if s.full() {
+		if err := s.makeRoom(ctx); err != nil {
 			return err
 		}
 	}
@@ -221,7 +219,7 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 		next.Schema > s.maxSchema || next.Pos.TXID <= base.Pos.TXID {
 		return ErrFenced
 	}
-	if len(data) > store.MaxBatchBytes || s.full() {
+	if s.full() || !s.upgradedWrites() && m.Latest.Batch >= maxSegment {
 		return actor.ErrOverloaded
 	}
 	select {
@@ -255,9 +253,16 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 			return err
 		}
 	}
-	r.Published = max(time.Now().UnixNano(), m.Latest.Published+1)
+	start := time.Now()
+	if s.upgradedWrites() {
+		r.Started = max(start.UnixNano(), s.confirmed+1)
+	} else {
+		r.Size = 0 // retain #7's canonical manifest encoding
+	}
 	if r.Batch == 1 {
 		m.Snapshot = r
+	} else if s.prepared != nil {
+		m.Snapshot = *s.prepared
 	}
 	m.Latest = r
 	v, err := s.p.transition(ctx, s.key, &m, s.version)
@@ -272,10 +277,20 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 		return classify(err)
 	}
 	s.m, s.version, s.tracker = m, v, tracker
+	if s.prepared != nil {
+		s.snapshotBytes, s.logBytes, s.prepared = m.Snapshot.Size, 0, nil
+	}
 	if r.Batch == 1 {
-		s.snapshotBytes = r.Size
+		s.snapshotBytes = int64(len(data))
 	} else {
-		s.logBytes += r.Size
+		s.logBytes += int64(len(data))
+	}
+	if r.Started != 0 {
+		// The CAS already proved success. A receipt outage disables time
+		// selection, not strong reads. Repair before advancing this head.
+		if err := s.confirm(ctx, start); err != nil {
+			s.confirmed = 0
+		}
 	}
 	return nil
 }

@@ -23,6 +23,10 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
 
+func init() {
+	configureCanary = func(p *Publisher) { p.runMaintenance(1) }
+}
+
 func resident(t *testing.T, p *Publisher) *session {
 	t.Helper()
 	_, k := current(t, p)
@@ -37,6 +41,16 @@ func compact(ctx context.Context, s *session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.compact(ctx)
+}
+
+func confirmedAt(t *testing.T, p *Publisher, r reference) time.Time {
+	t.Helper()
+	m, k := current(t, p)
+	at, err := p.confirmedBy(t.Context(), k, m.Generation, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
 }
 
 func checkExport(t *testing.T, p *Publisher, at Point, now time.Time, want int) {
@@ -99,7 +113,7 @@ func TestRetentionLedger(t *testing.T) {
 	before, k := current(t, p)
 	for i, r := range points {
 		checkExport(t, p, Point{TXID: r.Head.Pos.TXID}, time.Now(), i+1)
-		checkExport(t, p, Point{Time: time.Unix(0, r.Published)}, time.Now(), i+1)
+		checkExport(t, p, Point{Time: confirmedAt(t, p, r)}, time.Now(), i+1)
 	}
 	rejectExport(t, p, Point{Time: early}, time.Now())
 	rejectExport(t, p, Point{Time: time.Now().Add(time.Hour)}, time.Now())
@@ -107,7 +121,7 @@ func TestRetentionLedger(t *testing.T) {
 	if after, _ := current(t, p); after != before {
 		t.Fatal("export mutated actor")
 	}
-	cutoff := time.Unix(0, points[2].Published).Add(time.Nanosecond)
+	cutoff := confirmedAt(t, p, points[2]).Add(time.Nanosecond)
 	now := cutoff.Add(retention)
 	if err := p.collect(ctx, now); err != nil {
 		t.Fatal(err)
@@ -220,6 +234,93 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 	cold.Close(ctx)
 }
 
+type slowSnapshot struct {
+	*storetest.Memory
+	started chan struct{}
+}
+
+func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeeker, size int64) (bool, error) {
+	select {
+	case s.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(500 * time.Millisecond):
+		return s.Memory.PutSnapshot(ctx, key, r, size)
+	}
+}
+
+func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
+	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	opts := actor.Options{MaxPendingAge: 100 * time.Millisecond}
+	first := managerWithOptions(t, p, 1, opts)
+	for i := 1; i <= 512; i++ {
+		n := strconv.Itoa(i)
+		expect(t, first, n, n)
+	}
+	first.Close()
+	before, _ := current(t, p)
+	if before.Latest.Batch != 513 || before.Snapshot.Batch != 1 {
+		t.Fatal("unexpected hot tail", before)
+	}
+	q := node(t, st, 20*time.Second)
+	q.runMaintenance(1)
+	m := managerWithOptions(t, q, 1, opts)
+	done := make(chan error, 1)
+	go func() {
+		_, err := invoke(t, m, "next")
+		done <- err
+	}()
+	select {
+	case <-st.started:
+	case err := <-done:
+		t.Fatal("snapshot never started", err)
+	}
+	// Sustained retries must not cancel the shared activation. No turn
+	// advances the tail beyond 512 while required maintenance is pending.
+	for range 6 {
+		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		_, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "add", IdempotencyKey: "next"})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if during, _ := current(t, q); during.Latest != before.Latest || during.Epoch != before.Epoch+1 {
+			t.Fatal("head advanced or session churned", during)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m, "next", "513")
+	expect(t, m, "", "513")
+	after, _ := current(t, q)
+	if !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || after.Epoch != before.Epoch+1 {
+		t.Fatal("required compaction did not progress", after)
+	}
+	// Exercise the same limit on the hot path with a snapshot already
+	// uploading when the next request arrives.
+	hot := resident(t, q)
+	hot.mu.Lock()
+	hot.logBytes = 240 << 20
+	hot.mu.Unlock()
+	go func() { done <- compact(t.Context(), hot) }()
+	select {
+	case <-st.started:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	expect(t, m, "hot", "514")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	expect(t, m, "hot", "514")
+}
+
 type pauseSnapshot struct {
 	*storetest.Memory
 	held   chan string
@@ -311,7 +412,7 @@ func TestPausedSnapshot(t *testing.T) {
 				if _, _, err := mem.Get(ctx, delayed); !errors.Is(err, store.ErrNotFound) {
 					t.Fatal("late deleted-generation upload survived sweep", err)
 				}
-				rejectExport(t, q, Point{Time: time.Unix(0, before.Latest.Published)}, time.Now())
+				rejectExport(t, q, Point{Time: time.Unix(0, before.Latest.Started)}, time.Now())
 			}
 			checkExport(t, q, Point{}, time.Now(), want)
 		})
@@ -489,7 +590,7 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected local Miniflare")
 	}
 	ctx := t.Context()
-	cfg := Config{Endpoint: endpoint, Bucket: "proof-bucket", Prefix: "pitr/v1/", LeaseTTL: 20 * time.Second,
+	cfg := Config{Endpoint: endpoint, Bucket: "proof-bucket", Prefix: "pitr/v1/", LeaseTTL: 20 * time.Second, EnablePITR: true,
 		AccessKeyID: strings.Repeat("L", 32), SecretAccessKey: "local-only-proof-secret"}
 	p, err := Open(ctx, cfg)
 	if err != nil {
@@ -506,7 +607,8 @@ func TestSignedR2(t *testing.T) {
 	expect(t, m, "third", "3")
 	m.Close()
 	checkExport(t, p, Point{TXID: before.Latest.Head.Pos.TXID}, time.Now(), 1)
-	checkExport(t, p, Point{Time: time.Unix(0, before.Latest.Published)}, time.Now(), 1)
+	at := confirmedAt(t, p, before.Latest)
+	checkExport(t, p, Point{Time: at}, at.Add(time.Second), 1)
 	if err := p.collect(ctx, time.Now().Add(retention+time.Hour)); err != nil {
 		t.Fatal(err)
 	}

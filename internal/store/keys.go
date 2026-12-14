@@ -56,11 +56,15 @@ func NewActorKey(prefix, namespace, actorID string) (ActorKey, error) {
 	if len(actorID) > 1024 || overhead+base64.RawURLEncoding.EncodedLen(len(actorID)) > 1024 {
 		return ActorKey{}, errors.New("actor object key exceeds 1024 bytes")
 	}
+	k.path += base64.RawURLEncoding.EncodeToString([]byte(actorID))
+	k.shard = actorShard(ns, actorID)
+	return k, nil
+}
+
+func actorShard(ns, actorID string) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(ns + actorID))
-	k.path += base64.RawURLEncoding.EncodeToString([]byte(actorID))
-	k.shard = h.Sum32() & 15
-	return k, nil
+	return h.Sum32() & 15
 }
 
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
@@ -103,13 +107,16 @@ func ParseDataKey(key string) (DataKey, bool) {
 	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" {
 		return DataKey{}, false
 	}
-	for i, part := range p[2:4] {
-		raw, err := base64.RawURLEncoding.DecodeString(part)
-		if err != nil || len(raw) == 0 || i == 0 && len(raw) != 16 || base64.RawURLEncoding.EncodeToString(raw) != part {
-			return DataKey{}, false
-		}
+	ns, err := base64.RawURLEncoding.DecodeString(p[2])
+	if err != nil || len(ns) != 16 || base64.RawURLEncoding.EncodeToString(ns) != p[2] {
+		return DataKey{}, false
 	}
-	d := DataKey{Actor: ActorKey{path: p[2] + "/" + p[3]}, Snapshot: p[5] == "snapshot"}
+	id, err := base64.RawURLEncoding.DecodeString(p[3])
+	if err != nil || len(id) == 0 || base64.RawURLEncoding.EncodeToString(id) != p[3] {
+		return DataKey{}, false
+	}
+	actor := ActorKey{path: p[2] + "/" + p[3], shard: actorShard(p[2], string(id))}
+	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot"}
 	frame, tail, _ := strings.Cut(p[7], "-")
 	op, ext, _ := strings.Cut(tail, ".")
 	var operation ID
@@ -130,7 +137,7 @@ func ParseDataKey(key string) (DataKey, bool) {
 		d.TXID = ^tx
 		expected = d.Actor.Snapshot(d.Generation, d.Epoch, d.TXID, operation)
 	}
-	if ext == "idx" && d.Snapshot || ext == "json" && !d.Snapshot {
+	if ext == "idx" && d.Snapshot || ext == "json" && !d.Snapshot || ext == "ack" {
 		expected = strings.TrimSuffix(expected, "ltx") + ext
 	}
 	return d, key == expected && d.Epoch != 0 && d.TXID != 0 && d.Generation != (ID{}) && operation != (ID{})

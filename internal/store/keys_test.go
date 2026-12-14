@@ -65,7 +65,7 @@ func TestCollectionCandidates(t *testing.T) {
 	key := k.Snapshot(g, 3, 17, op)
 	for _, valid := range []string{key, strings.TrimSuffix(key, "ltx") + "idx", k.Log(g, 3, 17, op)} {
 		d, ok := ParseDataKey(valid)
-		if !ok || d.Actor.Leader() != k.Leader() || d.Generation != g || d.Epoch != 3 || d.TXID != 17 {
+		if !ok || d.Actor != k || d.Generation != g || d.Epoch != 3 || d.TXID != 17 {
 			t.Fatalf("bad parse: %s %+v", valid, d)
 		}
 	}

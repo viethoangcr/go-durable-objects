@@ -19,6 +19,11 @@ import (
 
 func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
 	t.Helper()
+	return managerWithOptions(t, p, schema, actor.Options{})
+}
+
+func managerWithOptions(t *testing.T, p *Publisher, schema int, opts actor.Options) *actor.Manager {
+	t.Helper()
 	method := func(query string, read bool) actor.Method {
 		return actor.Method{ReadOnly: read, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
 			var n int
@@ -34,7 +39,8 @@ func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
 			"add": method("UPDATE t SET n=n+1 RETURNING n", false),
 		},
 	}}
-	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
+	opts.Dir = t.TempDir()
+	m, err := actor.NewManager(reg, p, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

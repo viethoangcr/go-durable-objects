@@ -38,6 +38,57 @@ func request(method, key string) *Request {
 	return &Request{Namespace: "test", ActorId: "one", Method: method, IdempotencyKey: key}
 }
 
+type delayedEpoch struct {
+	Session
+	entered, resume chan struct{}
+}
+
+func (s delayedEpoch) Epoch() uint64 {
+	close(s.entered)
+	<-s.resume
+	return 1
+}
+
+type delayedOwner struct {
+	Publisher
+	entered, resume chan struct{}
+}
+
+func (p delayedOwner) Acquire(ctx context.Context, key Key, path string, schema uint32) (Session, Head, error) {
+	s, h, err := p.Publisher.Acquire(ctx, key, path, schema)
+	if err == nil && key.ID == "one" {
+		s = delayedEpoch{s, p.entered, p.resume}
+	}
+	return s, h, err
+}
+
+func TestActivationEpochDoesNotBlockOtherActors(t *testing.T) {
+	p := delayedOwner{NewVolatile(16 << 20), make(chan struct{}), make(chan struct{})}
+	m := manager(t, fixture(), p, Options{})
+	resume := sync.OnceFunc(func() { close(p.resume) })
+	defer resume()
+	first := invokeAsync(t.Context(), m, request("add", "a"))
+	select {
+	case <-p.entered:
+	case r := <-first:
+		t.Fatal(r.err)
+	}
+	other := request("add", "b")
+	other.ActorId = "two"
+	select {
+	case r := <-invokeAsync(t.Context(), m, other):
+		if r.err != nil || string(r.response.GetPayload()) != "1" {
+			t.Fatal(r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("epoch lookup blocked unrelated actor")
+	}
+	resume()
+	if r := <-first; r.err != nil {
+		t.Fatal(r.err)
+	}
+}
+
 func TestWarmRejectsBeforeActivation(t *testing.T) {
 	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
 	m := manager(t, fixture(), pub, Options{})

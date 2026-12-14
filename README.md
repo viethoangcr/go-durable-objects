@@ -11,6 +11,8 @@ requires Node 24 and npm. It exercises the signed adapter against a temporary
 Miniflare bucket on loopback using fixture credentials, including invalid
 signature rejection, startup probe, restart, replay, snapshot publication,
 retention, deletion and offline SQLite export.
+`./scripts/test-rollback.sh` also needs the merged #7 commit in local Git
+history. It builds that version to seed a bucket and reopen it after a canary.
 
 ```sh
 CGO_ENABLED=1 go run ./cmd/godo -local
@@ -69,6 +71,16 @@ update and tombstone semantics before opening listeners.
 
 ### Offline export and retention
 
+**Roll out readers first.** Leave `PITR_ENABLED` unset or `0` while any #7
+binary can serve the prefix. This preserves legacy encoding and its 65,536
+batch limit. Once all readers support the format, set `PITR_ENABLED=1`
+(`durable.Config.EnablePITR` for embedders). Set it on fresh clusters too.
+Existing legacy histories upgrade atomically with the next committed write,
+including any required replacement snapshot. Reads, maintenance and exact
+retries alone do not upgrade them. New actors created with PITR enabled use
+the new format from their baseline. Disabling the gate does not downgrade
+converted histories: those actors require compatible readers thereafter.
+
 Use the same bucket settings and read credentials, even with all pods stopped:
 
 ```sh
@@ -89,14 +101,19 @@ change fails the export.
   batch ends are valid, including the initial runtime baseline. A grouped
   write cannot be split. The latest head remains available even after years
   of inactivity. Historical TXIDs have a seven-day window.
-* `--at-time` selects the last boundary at or before an RFC3339 timestamp
+* `--at-time` selects the last boundary **confirmed by** the RFC3339 time
   within the last seven days, including a still-current value written before
-  the window. Times are monotone labels sampled immediately before the
-  publication CAS, not server-side commit timestamps. Keep clocks synchronized
-  for time selection and retention; ownership never depends on them.
-  Pre-upgrade history lacks time labels; use TXIDs while retained.
-  Upgrade all readers before publishing the new fields: older binaries
-  reject unfamiliar manifests.
+  the window. Each new-format batch costs one extra create-only `.ack` PUT
+  after the publication CAS. Its timestamp records observation of success,
+  not the exact instant the store applied the CAS. During a delayed reply
+  the preceding confirmed state can be returned. Missing or damaged evidence
+  fails time selection and prevents advancing collection through that gap.
+  After a crash between CAS and confirmation, the next owner can confirm
+  the head at its own later observation. Use TXIDs for pre-upgrade history.
+* Keep R2 hosts' UTC clocks within **one second**. Time selection adds one
+  second to the post-CAS observation and collection subtracts one second
+  from its local cutoff for collector error. These guarantees assume that
+  bound; ownership, CAS and exact TXID matching are independent of UTC.
 * `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
   check whether the encoded tail reaches both 128 KiB and the ratio times
   the snapshot size. Compaction streams a private, folded LTX page image,
@@ -126,14 +143,16 @@ before advancing. The final file is hard-linked in place only at the exact head.
 The publication and SQLite trackers each retain one checksum per database
 page (2 MiB of checksums each at the actor limit).
 
-Before accepting another batch at 512 trailing batches or 240 MiB, the
+With PITR enabled, before accepting another batch at 512 deltas or 240 MiB, the
 publisher requires successful compaction, bounding new tails to 512 deltas
-and less than 256 MiB. Batch numbers continue across snapshots. Activation
+and less than 256 MiB. Between groups, required maintenance runs before
+starting the pending clock. Reactivation also compacts a full upgraded tail
+under the shared activation deadline. Batch numbers continue across snapshots. Activation
 reads one snapshot and one link and LTX per trailing delta. Historical export
 skips older segments via one index per crossed snapshot. Legacy uncompacted
 chains of up to 65,536 batches may still take hours on first restore. The command
 allows 6h for cold activation (`actor.Options.ActivationTimeout` defaults to
-30s when embedding). A caller may time out while the shared restore continues;
+15 minutes when embedding). A caller may time out while the shared restore continues;
 retry with backoff. Shutdown allows 30s for pending activations to drain.
 
 ### Working-copy cache

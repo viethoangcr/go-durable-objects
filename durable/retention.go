@@ -36,7 +36,7 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 			m, _, err = p.read(ctx, actor)
 			floor = 0
 			if err == nil && !m.Deleted && m.Snapshot.Batch > 1 {
-				floor, err = p.floor(ctx, actor, m, now.Add(-retention))
+				floor, err = p.floor(ctx, actor, m, now.Add(-retention-p.clockError))
 			}
 			if err != nil {
 				m = manifest{}
@@ -47,7 +47,7 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 		// higher epoch. It was not retired by this manifest.
 		retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
 		covered := d.Generation == m.Generation && d.Extension != "json" &&
-			(d.TXID < floor || !d.Snapshot && d.TXID == floor)
+			(d.TXID < floor || d.Extension == "ltx" && !d.Snapshot && d.TXID == floor)
 		// Only a prior epoch can be proven unable to install its staged
 		// suffix. Never infer orphanhood from the age of a pending upload.
 		frontier := m.Latest
@@ -68,11 +68,18 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 
 func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cutoff time.Time) (uint64, error) {
 	for r := m.Snapshot; r.Batch > 1; {
+		if r.Started == 0 {
+			break
+		}
 		link, err := p.previous(ctx, k, m.Generation, r)
 		if err != nil {
 			return 0, err
 		}
-		if r.Published != 0 && !time.Unix(0, r.Published).After(cutoff) {
+		confirmed, err := p.confirmedBy(ctx, k, m.Generation, link.Source)
+		if err != nil {
+			return 0, err
+		}
+		if !confirmed.After(cutoff) {
 			// Recheck the durable replacement before any destructive I/O.
 			if err := p.verifySnapshot(ctx, k, m.Generation, r); err != nil {
 				return 0, err
