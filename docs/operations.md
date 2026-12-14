@@ -169,6 +169,60 @@ can miss transient spikes. Report achieved throughput; require at least
 profile, not the proposal's illustrative 100k-actor economics. A full
 24-hour run and representative target-load acceptance remain separate gates.
 
+## Local multi-actor soak
+
+Use the same prerequisites on a dedicated Linux Docker host. Allow **26 hours**
+for a full run (setup, seeding, 24 measured hours, verification and teardown).
+Keep the host awake and the command in the foreground. The Python timeout
+adds 30 minutes to the measured window; setup and cleanup are separate.
+
+```sh
+./scripts/test-kind.sh fleet                       # 300s CI profile
+SOAK_SECONDS=1800 ./scripts/test-kind.sh fleet     # 30-minute pilot
+SOAK_SECONDS=86400 ./scripts/test-kind.sh fleet    # local day
+```
+
+The three profiles use the same signed, isolated Miniflare fixture on the
+control plane (2 CPU limit), three worker replicas (1 CPU each), PITR and
+alarms enabled, 15s leases, 5s idle DB close and 10s idle eviction.
+
+- Seed 192 counters and observe an empty cache before timing. Schedule one
+  increment and three strong reads per second across 31 counters, weighting
+  eight hot actors at 75%. Skip busy slots rather than build a backlog.
+  Require ≥90% of each scheduled lane completed within the window. Each
+  response must match the host's independent per-actor sequence.
+- Rotate five disjoint cohorts of 32 released counters every 30 minutes
+  (150s pilot, 100s CI), starting half an interval in. Synchronize 24 clients
+  and cap concurrent counter requests at 24. Require HTTP 429 backpressure
+  during the waves, new ownership epochs, correct recovered values and
+  releases for each cohort. The cache must shrink after at least one wave;
+  steady traffic can replace evicted DBs. This exercises restore reservations,
+  not the maximum open-handle count.
+- Run the same independent 64-byte chat lane every 5s when healthy. Alternate
+  proxy and room-owner `SIGKILL` hourly (300s pilot, 100s CI), placing the
+  remaining counter on each victim after sampling. Verify the same owner
+  and epoch immediately after the kill, then require a new owner at a higher
+  epoch after the next increment. Require that increment and
+  reconnection through exact chat replay within 80s of the kill. Verify
+  the expected boot and container changes, no other restarts, OOM kills
+  or evictions, and the complete offline chat export.
+- Stop traffic, observe zero cached DBs again, compare **every** counter
+  against the external acknowledgment ledger before retrying any acknowledged
+  increment, then check first/middle/last keys and read each counter again.
+- Sample the same per-pod RSS, FD and disk limits every 30s and around waves
+  and restarts; fail on gaps over 60s. Require Miniflare allocation below
+  32 GiB and ≥50 GiB free on Docker's filesystem (5 GiB only for the GitHub
+  Actions 300s smoke). The pilot also checks that linear growth projected
+  from the seeded baseline stays below 32 GiB for a day. This is a planning
+  check; history and snapshot growth need not be linear.
+
+The runner prints a private `godo-fleet.*` evidence directory under
+`SOAK_ARTIFACTS` (an existing directory; defaults to `$TMPDIR` or `/tmp`).
+Keep `run.log`, `acks.tsv` and `chat.tsv` with the exit status. A failed
+log write or ledger copy fails the run. The disposable
+cluster, kubeconfig, credentials and export files are removed. A passing
+pilot or day doesn't establish a seven-day retention plateau.
+
 ### Phase 4 acceptance
 
 [RFC §13](go-durable-objects-proposal.md#13-phased-implementation-roadmap-simplified)
@@ -177,8 +231,8 @@ leaves peak writes, read/write ratio and concurrent stream count open;
 §10's 100,000 actors at 1,000 RPS is a cost scenario. `test-kind.sh multi`
 checks PITR via `doctl export --at-txid` and failure recovery. `soak`
 checks chat integrity across both restart types and measures resources
-for the single-room profile. Increasing its duration alone cannot establish
-fleet capacity. Agree on actor cardinality and sizes, streams, traffic mix,
-pod count and limits, then provision a representative environment and a
-multi-actor load generator, sustain that profile for 24 hours and retain
+for the single-room profile. `fleet` measures a declared local workload.
+Agree on production actor cardinality and sizes, streams, traffic mix,
+pod count and limits, then provision a representative environment, adapt
+the load generator, sustain that profile for 24 hours and retain
 throughput, failure and RSS/FD/disk evidence. That test is still outstanding.

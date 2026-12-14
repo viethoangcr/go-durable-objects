@@ -53,7 +53,7 @@ def forward(pod, port):
             line = child.stdout.readline()
             match = re.search(r"127\.0\.0\.1:\d+", line)
             assert match, line
-            threading.Thread(target=child.stdout.read, daemon=True).start()
+            threading.Thread(target=collections.deque, args=(child.stdout, 0), daemon=True).start()
             yield match.group()
         finally:
             child.kill()
@@ -98,7 +98,7 @@ def members(count=3, exclude=None):
     return result
 
 
-def attempt(address, actor, key=None, timeout=8):
+def attempt(address, actor, key=None, timeout=8, failures=None):
     conn = http.client.HTTPConnection(address, timeout=timeout)
     headers = {"Idempotency-Key": key} if key else {}
     method = "increment" if key else "get"
@@ -114,8 +114,14 @@ def attempt(address, actor, key=None, timeout=8):
         code = "disconnect"
     finally:
         conn.close()
+    failed(code, failures)
+
+
+def failed(code, failures=None):
     with lock:
         errors[code] += 1
+        if failures is not None:
+            failures[code] += 1
 
 
 def acknowledge(actor, key, value):
@@ -123,10 +129,10 @@ def acknowledge(actor, key, value):
         print(actor, key, value, sep="\t", file=log)
 
 
-def invoke(address, actor, key=None, record=True, seconds=80):
+def invoke(address, actor, key=None, record=True, seconds=80, failures=None):
     deadline = time.monotonic()+seconds
     while (left := deadline-time.monotonic()) > 0:
-        value = attempt(address, actor, key, min(left, 10))
+        value = attempt(address, actor, key, min(left, 10), failures)
         if value is not None:
             assert time.monotonic() <= deadline, (actor, key, "late")
             if record and key:
@@ -334,12 +340,12 @@ def chat(addr, n):
             response = c.getresponse()
             body = response.read()
             if response.status in (429, 503, 504):
-                errors[response.status] += 1
+                failed(response.status)
                 return False
             assert response.status == 200 and body == str(n).encode(), (response.status, body)
             return True
         except (OSError, http.client.HTTPException):
-            errors["disconnect"] += 1
+            failed("disconnect")
             return False
         finally:
             c.close()
@@ -350,14 +356,32 @@ class Stream:
     def __init__(self, stack, pod, protocol, after, head, tags=()):
         self.protocol = protocol
         address = stack.enter_context(forward(pod["name"], 9090 if protocol == "grpc" else 8080))
-        self.proc = stack.enter_context(subprocess.Popen([probe, protocol, address],
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE))
-        stack.callback(self.proc.stdin.close)
+        self.proc = subprocess.Popen([probe, protocol, address], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        stack.push(self._close)
         self.send("subscribe", namespace="chatroom", actor_id="room", after_seq=after, tags=tags)
         ready = self.recv()
         assert ready["type"] == "subscribed" and ready.get("head_seq", 0) == head, ready
         for n in range(after+1, head+1):
             self.event(n)
+
+    def _close(self, exc_type, *_):
+        # Popen.__exit__ waits indefinitely if the probe is blocked in a network
+        # receive. Reap it before releasing its port-forward and unwinding soak.
+        try:
+            if exc_type is None:
+                with contextlib.suppress(BrokenPipeError):
+                    self.proc.stdin.close()
+                try:
+                    self.proc.wait(timeout=1)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            self.proc.kill()
+            self.proc.wait(timeout=2)
+        finally:
+            self.proc.stdout.close()
+            with contextlib.suppress(BrokenPipeError):
+                self.proc.stdin.close()
 
     def send(self, kind, payload=b"", **fields):
         data = dict(type=kind, payload=base64.b64encode(payload).decode(), **fields)
@@ -367,8 +391,15 @@ class Stream:
     def recv(self, timeout=12):
         self.proc.stdin.write(b"recv\n")
         self.proc.stdin.flush()
-        assert select.select([self.proc.stdout], [], [], timeout)[0], "stream timed out"
-        return json.loads(self.proc.stdout.readline())
+        deadline = time.monotonic()+timeout
+        frame = bytearray()
+        while not frame.endswith(b"\n"):
+            left = deadline-time.monotonic()
+            assert left > 0 and select.select([self.proc.stdout], [], [], left)[0], "stream timed out"
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            assert chunk, "stream probe exited"
+            frame.extend(chunk)
+        return json.loads(frame)
 
     def event(self, n):
         f = self.recv()
@@ -671,35 +702,45 @@ def verify():
           {a:len(w) for a,w in expected.items()}, "attempt failures", dict(errors))
 
 
-def resources(nodes):
+def usage(pod):
     # Account for unlinked LTX images and staging files as well as /data.
-    sample = """
+    sample = r"""
     awk '/VmRSS/ {print $2}' /proc/1/status
     ls /proc/1/fd | wc -l
-    du -sk /data | cut -f1
+    # Eviction can remove an entire directory while find descends into it.
+    # Discard incomplete output and retry the scan once under pipefail.
+    scan() {
+        find /data -ignore_readdir_race -printf '%b %f\n' |
+            awk '{blocks += $1; dbs += ($2 == "db.sqlite")} END {printf "%.0f %d\n", blocks, dbs}'
+    }
+    disk=$(scan) || disk=$(scan)
+    echo "$disk"
     for f in /proc/1/fd/*; do
         case $(readlink "$f") in
             /data/*" (deleted)") stat -Lc %b "$f" || true ;;
         esac
     done
     """
-    results = []
-    for node, pod in nodes.items():
-        rss, fds, disk, *blocks = map(int, k("exec", pod["name"], "-c", "godo", "--", "sh", "-ec", sample).split())
-        disk += (sum(blocks)+1)//2
-        assert 0 < rss < 1536*1024 and 0 < fds < 4096 and 0 <= disk < 9*1024*1024, (node, rss, fds, disk)
-        results.append((rss, fds, disk))
+    raw = k("exec", pod["name"], "-c", "godo", "--", "bash", "-eo", "pipefail", "-c", sample)
+    rss, fds, linked, dbs, *blocks = map(int, raw.split())
+    disk = (linked+sum(blocks)+1)//2
+    assert 0 < rss < 1536*1024 and 0 < fds < 4096 and 0 <= disk < 9*1024*1024, (pod, rss, fds, disk)
+    return rss, fds, disk, dbs
+
+
+def resources(nodes):
+    results = [usage(pod)[:3] for pod in nodes.values()]
     peak = tuple(map(max, zip(*results)))
     assert peak[2] > 0, "no actor storage measured"
     return peak
 
 
-def soak(nodes):
+def soak(nodes, fleet=None):
     seconds = int(os.environ["SOAK_SECONDS"])
-    interval = int(os.getenv("SOAK_INTERVAL_MS", "5000" if seconds >= 3600 else "250")) / 1000
+    interval = 5 if fleet else int(os.getenv("SOAK_INTERVAL_MS", "5000" if seconds >= 3600 else "250")) / 1000
     assert .05 <= interval <= 10
-    fault_period = min(seconds/5, 3600)
-    start = time.monotonic()
+    fault_period = fleet.period if fleet else min(seconds/5, 3600)
+    start = fleet.start if fleet else time.monotonic()
     fault_at, sample_at = start+fault_period, start
     count = faults = samples = 0
     peak = (0, 0, 0)
@@ -709,7 +750,7 @@ def soak(nodes):
         count += 1
         messages[count] = os.urandom(64)
         chat(service, count)
-        print(count, messages[count].hex(), sep="\t", file=log)
+        print(count, messages[count].hex(), sep="\t", file=fleet.chat_log if fleet else log)
 
     post()
     cursors = [0, 0]
@@ -720,14 +761,18 @@ def soak(nodes):
             readers = [Stream(stack, nodes[owner], "grpc", cursors[0], count),
                        Stream(stack, nodes[proxy], "ws", cursors[1], count)]
             if faults:
+                if fleet:
+                    assert time.monotonic()-lost <= 80, "chat recovery exceeded 80s"
                 print("reconnected and replayed through", count, "in", round(time.monotonic()-lost, 2), "s")
             while True:
+                if fleet:
+                    fleet.check()
                 tick = time.monotonic()
                 post()
                 for client in readers:
                     client.event(count)
                 cursors = [count, count]
-                if tick >= sample_at:
+                if not fleet and tick >= sample_at:
                     current = resources(nodes)
                     samples += 1
                     peak = tuple(map(max, zip(peak, current)))
@@ -735,10 +780,13 @@ def soak(nodes):
                     sample_at = tick + min(60, seconds/10)
                 if tick >= start+seconds and faults >= 2:
                     break
-                if tick >= fault_at and (faults < 2 or tick+120 < start+seconds):
+                if tick >= fault_at and (fleet or faults < 2 or tick+120 < start+seconds):
                     victim = owner if faults % 2 else proxy
-                    lost = time.monotonic()
-                    kill(nodes[victim])
+                    if fleet:
+                        lost, current = fleet.fail(nodes, victim, faults)
+                    else:
+                        lost = time.monotonic()
+                        kill(nodes[victim])
                     readers[1].disconnected()
                     if victim == owner:
                         readers[0].disconnected()
@@ -746,15 +794,17 @@ def soak(nodes):
                     chat(service, count)  # exact retry during recovery
                     if victim == proxy:
                         readers[0].event(count)
+                        readers[0].send("ping")
+                        assert readers[0].recv()["type"] == "pong"
                         cursors[0] = count
                         assert manifest("room")["owner"] == owner
                     else:
                         assert manifest("room")["owner"] != owner
                     previous = nodes.keys() - {victim}
-                    nodes = members(exclude=victim)
+                    nodes = current if fleet else members(exclude=victim)
                     assert previous <= nodes.keys(), "unexpected peer restart"
                     faults += 1
-                    fault_at = lost + fault_period
+                    fault_at = fault_at + fault_period if fleet else lost + fault_period
                     break
                 time.sleep(max(0, tick+interval-time.monotonic()))
             if min(cursors) == count:
@@ -763,15 +813,23 @@ def soak(nodes):
                     assert client.recv()["type"] == "pong", "unexpected trailing frame"
                 break
     elapsed = time.monotonic()-start
-    assert samples >= 3 and count >= max(5, int(seconds/interval*.4)), (samples, count)
+    assert count >= max(5, int(seconds/interval*.4)), count
     assert set(nodes) == set(members()), "unexpected pod restart"
-    peak = tuple(map(max, zip(peak, resources(nodes))))
+    if fleet:
+        assert faults == seconds//fault_period-1, faults
+        assert elapsed >= seconds
+        print("chat seconds", round(elapsed, 2), "acks", count, "SIGKILLs", faults)
+    else:
+        assert samples >= 3
+        peak = tuple(map(max, zip(peak, resources(nodes))))
     export_room(nodes[owner]["name"], count)
+    if fleet:
+        return
     print("soak passed: seconds", round(elapsed, 2), "interval", interval, "acks", count,
           "SIGKILLs", faults, "attempt failures", dict(errors), "peak RSS KiB/FDs/disk KiB", peak)
 
 
-with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as log:
+def main():
     if mixed:
         canary()
     nodes = members()
@@ -793,3 +851,8 @@ with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as lo
         nodes = drain(nodes, next(n for n,p in nodes.items() if p["schema"] == 1))
         rollout(nodes)
     verify()
+
+
+if __name__ == "__main__":
+    with forward("miniflare", 8888) as fixture, open(ledger, "x", buffering=1) as log:
+        main()

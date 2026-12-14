@@ -27,6 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y protobuf-compiler
       - run: ./scripts/verify.sh
+      - run: python3 -I -B scripts/kind/test_soak.py
       - run: ./scripts/test-rollback.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -38,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, soak]
+        mode: [single, multi, mixed, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
