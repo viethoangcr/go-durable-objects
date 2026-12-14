@@ -49,11 +49,13 @@ session at a time: loading takes over, fences late runner results and
 records a single interruption for an unfinished ordinary prompt. Submit
 a new prompt explicitly to continue. An already committed handoff can
 still complete. Cancelling cannot undo an effect already at its recipient.
-An overlapping prompt is rejected without cancelling the active one. If a
-dial fails before connecting or the server rejects admission (`429`),
-cancellation stops the retry. A previous lost response still needs
-reconciliation with the original key and bytes. Unknown sessions receive
-`-32002` with the requested `data.sessionId`.
+An overlapping prompt is rejected without cancelling the active one.
+Cancellation stops connection setup (including TLS) and retries after a
+definite rejection (`429`). Once the transport starts reading a prompt
+body, the bridge allows up to 80 seconds total to settle a lost response
+with the original key and bytes. A later rejection cannot erase an earlier
+uncertain outcome. Unknown sessions receive `-32002` with the requested
+`data.sessionId`.
 
 Ordinary prompts echo text and resource-link URIs without fetching them.
 The bridge advertises no optional prompt formats, tools or workspace

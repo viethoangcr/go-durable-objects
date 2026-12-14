@@ -12,13 +12,11 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -200,6 +198,57 @@ func (b *bridge) read(ctx context.Context, id acp.SessionId, wait bool) (agents.
 	}
 }
 
+// A start cannot commit without its body. Cancellation and the transport's
+// first read compete for the same gate. Once bytes can escape, wait for the
+// HTTP outcome (including a definite 429) under the original bounded deadline.
+type startBody struct {
+	io.ReadCloser
+	prompt context.Context
+	once   sync.Once
+	sent   bool
+}
+
+func (s *startBody) Read(p []byte) (int, error) {
+	s.once.Do(func() { s.sent = s.prompt.Err() == nil })
+	if !s.sent {
+		return 0, context.Canceled
+	}
+	return s.ReadCloser.Read(p)
+}
+
+// post returns status zero for transport failures. The last result says
+// whether this attempt could have reached the actor despite that failure.
+func post(req *http.Request, prompt context.Context) (int, []byte, bool) {
+	var gate *startBody
+	if prompt != nil {
+		ctx, cancel := context.WithCancel(req.Context())
+		defer cancel()
+		gate = &startBody{ReadCloser: req.Body, prompt: prompt}
+		req = req.WithContext(ctx)
+		req.Body = gate
+		defer context.AfterFunc(prompt, func() { gate.once.Do(cancel) })()
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if gate == nil {
+			return 0, nil, true
+		}
+		// RoundTrip may return while a transport goroutine still owns Body.
+		// Bar any late first read before classifying the attempt.
+		gate.once.Do(func() {})
+		return 0, nil, gate.sent
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return resp.StatusCode, nil, false
+	}
+	if err != nil {
+		return 0, nil, true
+	}
+	return resp.StatusCode, body, true
+}
+
 // Freeze the HTTP key and bytes across ambiguous responses and owner changes.
 func (b *bridge) call(parent context.Context, id acp.SessionId, method string, cmd agents.Command, out *agents.Session) error {
 	if !agents.ValidID(string(id)) {
@@ -210,9 +259,8 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 	if err != nil {
 		return err
 	}
-	// Keep an in-flight start alive to learn its outcome. A failed dial
-	// before net/http obtains any connection cannot have sent this request.
-	// Neither that nor a later 429 settles a previous ambiguous attempt.
+	// Link each fresh start to prompt cancellation until dispatch. After
+	// possible delivery, only the bridge lifetime and this deadline apply.
 	lifetime := parent
 	if method == "start" {
 		lifetime = b.life
@@ -233,35 +281,32 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 		if out == nil {
 			req.Header.Set("Idempotency-Key", key)
 		}
-		var connected atomic.Bool
-		if method == "start" && !ambiguous {
-			trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
-			req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err == nil {
-			body, e := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-			resp.Body.Close()
-			switch {
-			case resp.StatusCode == http.StatusOK && e == nil:
-				if out == nil {
-					return nil
-				}
-				return json.Unmarshal(body, out)
-			case resp.StatusCode == http.StatusConflict:
-				return errConflict
-			case resp.StatusCode == http.StatusNotFound:
-				return unknownSession(id)
-			case resp.StatusCode == http.StatusBadRequest:
-				return acp.NewInvalidParams(fmt.Sprintf("%s: %s", method, strings.TrimSpace(string(body))))
-			case resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 && e == nil:
-				return errors.New(resp.Status)
-			case resp.StatusCode != http.StatusTooManyRequests:
-				ambiguous = true
+		var prompt context.Context
+		if method == "start" {
+			// Disable net/http's invisible replay of keyed POSTs on reused
+			// connections. Only this loop may retry a lost start response.
+			req.GetBody = nil
+			if !ambiguous {
+				prompt = parent
 			}
-		} else if connected.Load() {
-			ambiguous = true
 		}
+		code, body, possible := post(req, prompt)
+		switch {
+		case code == http.StatusOK:
+			if out == nil {
+				return nil
+			}
+			return json.Unmarshal(body, out)
+		case code == http.StatusConflict:
+			return errConflict
+		case code == http.StatusNotFound:
+			return unknownSession(id)
+		case code == http.StatusBadRequest:
+			return acp.NewInvalidParams(fmt.Sprintf("%s: %s", method, strings.TrimSpace(string(body))))
+		case code != 0 && code < 500 && code != http.StatusTooManyRequests && code != http.StatusRequestTimeout:
+			return fmt.Errorf("actor %s: HTTP %d", method, code)
+		}
+		ambiguous = ambiguous || possible
 		var rejected <-chan struct{}
 		if !ambiguous {
 			rejected = parent.Done()
