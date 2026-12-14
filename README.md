@@ -234,8 +234,9 @@ For each fault the fixture holds a successful hot-actor manifest PUT response
 **after** Miniflare commits it. Without a pending mutation the barrier times
 out and the driver refuses to inject the fault. The driver observes the
 held connection closing independently of replacement readiness. It requires
-the matching CAS and affected client to disconnect within eight seconds,
-before the S3 timeout, then checks that the affected key was retried.
+the matching CAS and the affected key's first request to disconnect within
+eight seconds, before the S3 timeout. That request must have completed its
+send before the fault; a timeout or failed reconnect cannot count as proof.
 It verifies SIGKILL against the exact prior container ID and restart count,
 forced pod replacement, volume markers, stale cache removal, pressure
 rejection, and disk reclamation across 96 cold actors. After eviction it checks the
@@ -290,11 +291,12 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
   announces drain, staggers stream disconnects across five seconds,
   drains accepted calls and releases actors hottest first
-  (up to 32 in parallel). Each successor admits two concurrent handoff
-  restores within the five-second RPC deadline. This leaves room for a
-  foreground cold restore under the default disk budget. After waiting,
-  the successor checks admission and ownership before a normal claim
-  and warm restore. Handoff is best effort; a racing claimant can win.
+  (up to 32 in parallel). Each successor limits handoff restores to two,
+  leaving room for a foreground cold restore under the default disk budget.
+  After waiting, the successor checks admission and ownership before a
+  normal claim. The handoff RPC stops waiting after five seconds. A shared
+  restore retains its slot until activation succeeds or cleanup finishes,
+  even if the RPC times out. Handoff is best effort; a racing claimant can win.
   An unreleased actor still needs a full unchanged-heartbeat observation.
 
 ### Distributed verification
