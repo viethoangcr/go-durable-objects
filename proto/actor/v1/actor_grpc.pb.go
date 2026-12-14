@@ -151,3 +151,147 @@ var ActorService_ServiceDesc = grpc.ServiceDesc{
 	},
 	Metadata: "proto/actor/v1/actor.proto",
 }
+
+const (
+	InternalActorService_ForwardInvoke_FullMethodName = "/actor.v1.InternalActorService/ForwardInvoke"
+	InternalActorService_Handoff_FullMethodName       = "/actor.v1.InternalActorService/Handoff"
+)
+
+// InternalActorServiceClient is the client API for InternalActorService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Only registered on the authenticated peer listener.
+type InternalActorServiceClient interface {
+	ForwardInvoke(ctx context.Context, in *InvokeRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
+	Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
+}
+
+type internalActorServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewInternalActorServiceClient(cc grpc.ClientConnInterface) InternalActorServiceClient {
+	return &internalActorServiceClient{cc}
+}
+
+func (c *internalActorServiceClient) ForwardInvoke(ctx context.Context, in *InvokeRequest, opts ...grpc.CallOption) (*InvokeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokeResponse)
+	err := c.cc.Invoke(ctx, InternalActorService_ForwardInvoke_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *internalActorServiceClient) Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokeResponse)
+	err := c.cc.Invoke(ctx, InternalActorService_Handoff_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// InternalActorServiceServer is the server API for InternalActorService service.
+// All implementations must embed UnimplementedInternalActorServiceServer
+// for forward compatibility.
+//
+// Only registered on the authenticated peer listener.
+type InternalActorServiceServer interface {
+	ForwardInvoke(context.Context, *InvokeRequest) (*InvokeResponse, error)
+	Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error)
+	mustEmbedUnimplementedInternalActorServiceServer()
+}
+
+// UnimplementedInternalActorServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedInternalActorServiceServer struct{}
+
+func (UnimplementedInternalActorServiceServer) ForwardInvoke(context.Context, *InvokeRequest) (*InvokeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ForwardInvoke not implemented")
+}
+func (UnimplementedInternalActorServiceServer) Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Handoff not implemented")
+}
+func (UnimplementedInternalActorServiceServer) mustEmbedUnimplementedInternalActorServiceServer() {}
+func (UnimplementedInternalActorServiceServer) testEmbeddedByValue()                              {}
+
+// UnsafeInternalActorServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to InternalActorServiceServer will
+// result in compilation errors.
+type UnsafeInternalActorServiceServer interface {
+	mustEmbedUnimplementedInternalActorServiceServer()
+}
+
+func RegisterInternalActorServiceServer(s grpc.ServiceRegistrar, srv InternalActorServiceServer) {
+	// If the following call panics, it indicates UnimplementedInternalActorServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&InternalActorService_ServiceDesc, srv)
+}
+
+func _InternalActorService_ForwardInvoke_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(InvokeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalActorServiceServer).ForwardInvoke(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalActorService_ForwardInvoke_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalActorServiceServer).ForwardInvoke(ctx, req.(*InvokeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InternalActorService_Handoff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HandoffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalActorServiceServer).Handoff(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalActorService_Handoff_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalActorServiceServer).Handoff(ctx, req.(*HandoffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// InternalActorService_ServiceDesc is the grpc.ServiceDesc for InternalActorService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var InternalActorService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "actor.v1.InternalActorService",
+	HandlerType: (*InternalActorServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ForwardInvoke",
+			Handler:    _InternalActorService_ForwardInvoke_Handler,
+		},
+		{
+			MethodName: "Handoff",
+			Handler:    _InternalActorService_Handoff_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "proto/actor/v1/actor.proto",
+}

@@ -18,6 +18,7 @@ var (
 	ErrConflict    = errors.New("idempotency key used for another request")
 	ErrOverloaded  = errors.New("actor overloaded")
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
+	ErrMoved       = errors.New("actor moved before admission")
 )
 
 type Request = actorv1.InvokeRequest

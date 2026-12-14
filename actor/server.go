@@ -20,10 +20,18 @@ import (
 type Server struct {
 	actorv1.UnimplementedActorServiceServer
 	Manager *Manager
+	Route   func(context.Context, *Request) (*Response, error)
+}
+
+func (s Server) invoke(ctx context.Context, req *Request) (*Response, error) {
+	if s.Route != nil {
+		return s.Route(ctx, req)
+	}
+	return s.Manager.Invoke(ctx, req)
 }
 
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	r, err := s.Manager.Invoke(ctx, req)
+	r, err := s.invoke(ctx, req)
 	if err == nil {
 		return r, nil
 	}
@@ -62,7 +70,7 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	response, err := s.Manager.Invoke(ctx, &Request{
+	response, err := s.invoke(ctx, &Request{
 		Namespace: r.PathValue("namespace"), ActorId: r.PathValue("actor_id"), Method: r.PathValue("method"),
 		Payload: payload, IdempotencyKey: r.Header.Get("Idempotency-Key"),
 	})
@@ -88,7 +96,7 @@ func classify(err error) (codes.Code, int, string) {
 		return codes.AlreadyExists, http.StatusConflict, ErrConflict.Error()
 	case errors.Is(err, ErrOverloaded):
 		return codes.ResourceExhausted, http.StatusTooManyRequests, ErrOverloaded.Error()
-	case errors.Is(err, ErrUnavailable):
+	case errors.Is(err, ErrUnavailable), errors.Is(err, ErrMoved):
 		return codes.Aborted, http.StatusServiceUnavailable, ErrUnavailable.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return codes.DeadlineExceeded, http.StatusGatewayTimeout, "deadline exceeded"

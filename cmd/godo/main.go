@@ -16,9 +16,11 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 func main() {
@@ -38,7 +40,7 @@ func serve(ctx context.Context, local, pod bool) error {
 			return fmt.Errorf("-pod requires durable mode")
 		}
 		log.Print("VOLATILE development server: all state lost on exit")
-		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, nil, nil)
+		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -52,7 +54,29 @@ func serve(ctx context.Context, local, pod bool) error {
 		IdleDBClose: cfg.IdleDBCloseDelay, MaxOpenDBs: cfg.MaxOpenDBsPerPod,
 		ActivationTimeout: 6 * time.Hour,
 	}
+	registry := counter()
+	var peer durable.Peer
+	var creds credentials.TransportCredentials
 	if pod {
+		if ip := os.Getenv("POD_IP"); ip != "" {
+			if net.ParseIP(ip) == nil {
+				return fmt.Errorf("invalid POD_IP")
+			}
+			creds, err = cluster.Credentials("/peer")
+			if err != nil {
+				return err
+			}
+			def := registry["counter"]
+			switch os.Getenv("COUNTER_SCHEMA") {
+			case "1", "":
+			case "2":
+				def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN upgraded INTEGER NOT NULL DEFAULT 1")
+				registry["counter"] = def
+			default:
+				return fmt.Errorf("invalid COUNTER_SCHEMA")
+			}
+			peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: fmt.Sprintf("v%d", len(def.Migrations))}
+		}
 		opts.Dir = "/data/godo-cache"
 		// A restarted container inherits the emptyDir, including speculative WALs.
 		if err := os.RemoveAll(opts.Dir); err != nil {
@@ -64,30 +88,54 @@ func serve(ctx context.Context, local, pod bool) error {
 	pub, err := durable.Open(startup, durable.Config{
 		Endpoint: os.Getenv("R2_ENDPOINT"), Bucket: cfg.Bucket.Name, Prefix: cfg.Bucket.Prefix,
 		AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
-		LeaseTTL: cfg.LeaseTTL,
+		LeaseTTL: cfg.LeaseTTL, Peer: peer,
 	})
 	if err != nil {
 		return fmt.Errorf("R2 startup: %w", err)
 	}
 	defer pub.Close()
 	cancel()
-	if pod {
-		return listen(ctx, pub, opts, pub.Done(), pub.Live)
-	}
-	return listen(ctx, pub, opts, pub.Done(), nil)
+	return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL)
 }
 
-func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced <-chan struct{}, live func() bool) error {
-	m, err := actor.NewManager(counter(), pub, opts)
+func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) error {
+	m, err := actor.NewManager(registry, pub, opts)
 	if err != nil {
 		return err
 	}
 	defer m.Close()
 	api := actor.Server{Manager: m}
+	var fenced <-chan struct{}
+	p, _ := pub.(*durable.Publisher)
+	if p != nil {
+		fenced = p.Done()
+	}
+	errs := make(chan error, 4)
+	var router *cluster.Router
+	health := ":7000"
+	if creds != nil {
+		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		router, err = cluster.New(startup, p, m, registry, creds, ttl)
+		if err != nil {
+			return err
+		}
+		defer router.Close()
+		api.Route = router.Invoke
+		health = ":7001"
+		peers := router.Server()
+		defer peers.Stop()
+		l, err := net.Listen("tcp", ":7000")
+		if err != nil {
+			return err
+		}
+		go func() { errs <- peers.Serve(l) }()
+		log.Printf("peer %s %s schema=%d", p.Self().Node, p.Self().Address, p.Self().MaxSchema)
+	}
 	rpc := grpc.NewServer()
 	actorv1.RegisterActorServiceServer(rpc, api)
 	host := "127.0.0.1"
-	if live != nil {
+	if opts.Dir != "" {
 		host = ""
 	}
 	listener, err := net.Listen("tcp", host+":9090")
@@ -102,22 +150,29 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced
 		return err
 	}
 	log.Printf("HTTP %s, gRPC %s", web.Addr, listener.Addr())
-	errs := make(chan error, 3)
 	go func() { errs <- web.Serve(httpListener) }()
 	go func() { errs <- rpc.Serve(listener) }()
-	if live != nil {
+	if opts.Dir != "" {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
-			if ctx.Err() != nil || !live() {
+			if ctx.Err() != nil || !p.Ready() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		})
-		probe := &http.Server{Addr: ":7000", Handler: mux, ReadHeaderTimeout: 2 * time.Second}
+		probe := &http.Server{Addr: health, Handler: mux, ReadHeaderTimeout: 2 * time.Second}
 		defer probe.Close()
 		go func() { errs <- probe.ListenAndServe() }()
 	}
 	select {
 	case <-ctx.Done():
+		if router != nil {
+			// Let endpoint removal propagate while continuing to serve.
+			select {
+			case <-time.After(15 * time.Second):
+			case <-fenced:
+				return durable.ErrFenced
+			}
+		}
 		drain, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
 		done := make(chan struct{})
@@ -130,6 +185,14 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, fenced
 		case <-done:
 		case <-drain.Done():
 			rpc.Stop()
+		}
+		if router != nil {
+			handoff, stop := context.WithTimeout(context.Background(), 30*time.Second)
+			defer stop()
+			router.Drain(handoff)
+			if err := p.AnnounceDrain(handoff, true); err != nil {
+				log.Printf("deregister: %v", err)
+			}
 		}
 		return nil
 	case <-fenced:

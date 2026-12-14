@@ -55,8 +55,15 @@ func (a *instance) run() {
 	if err != nil {
 		if errors.Is(err, ErrOverloaded) {
 			failure = ErrOverloaded
+		} else if errors.Is(err, ErrMoved) {
+			failure = errors.Join(ErrUnavailable, ErrMoved)
 		}
 		return
+	}
+	if owned, ok := session.(interface{ Epoch() uint64 }); ok {
+		a.m.mu.Lock()
+		a.epoch = owned.Epoch()
+		a.m.mu.Unlock()
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -155,6 +162,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
 		response, err := c.method.Handle(ctx, &turn, c.req)
+		if errors.Is(err, ErrMoved) {
+			return ErrUnavailable // admission errors must never originate in user code
+		}
 		if turn.aborted {
 			return ErrUnavailable
 		}

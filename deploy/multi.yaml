@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: godo
+spec:
+  replicas: 3
+  minReadySeconds: 10
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: godo, track: stable}
+  template:
+    metadata:
+      labels: {app: godo, track: stable}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 100
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: godo}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          nodeTaintsPolicy: Honor
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: godo}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: godo
+          image: godo:multi
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom:
+            - secretRef: {name: godo-r2}
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
+            - {name: COUNTER_SCHEMA, value: "1"}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: grpc, containerPort: 9090}
+            - {name: peer, containerPort: 7000}
+            - {name: health, containerPort: 7001}
+          readinessProbe:
+            httpGet: {path: /ready, port: health}
+            periodSeconds: 2
+            failureThreshold: 1
+          resources:
+            requests: {cpu: 250m, memory: 256Mi, ephemeral-storage: 10Gi}
+            limits: {memory: 2Gi, ephemeral-storage: 11Gi}
+          volumeMounts:
+            - {name: cache, mountPath: /data}
+            - {name: peer, mountPath: /peer, readOnly: true}
+      volumes:
+        - name: cache
+          emptyDir: {sizeLimit: 10Gi}
+        - name: peer
+          secret: {secretName: godo-peer, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: godo
+spec:
+  selector: {app: godo}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+    - {name: grpc, port: 9090, targetPort: grpc}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: godo-peers
+spec:
+  clusterIP: None
+  selector: {app: godo}
+  ports:
+    - {name: peer, port: 7000, targetPort: peer}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: godo
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: {app: godo}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: godo
+spec:
+  podSelector:
+    matchLabels: {app: godo}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 8080}, {port: 9090}]
+    - ports: [{port: 7000}]
+      from:
+        - podSelector:
+            matchLabels: {app: godo}

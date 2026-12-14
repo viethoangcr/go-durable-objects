@@ -1,0 +1,194 @@
+package cluster
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// The CA is private to this cluster. Boot identity remains a separate
+// per-request check even on mutually authenticated, pooled connections.
+func Credentials(dir string) (credentials.TransportCredentials, error) {
+	cert, err := tls.LoadX509KeyPair(dir+"/tls.crt", dir+"/tls.key")
+	if err != nil {
+		return nil, err
+	}
+	pem, err := os.ReadFile(dir + "/ca.crt")
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, errors.New("invalid peer CA")
+	}
+	return credentials.NewTLS(&tls.Config{
+		MinVersion: tls.VersionTLS13, ServerName: "godo-peers",
+		ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, RootCAs: roots,
+		Certificates: []tls.Certificate{cert},
+	}), nil
+}
+
+func (r *Router) Server() *grpc.Server {
+	s := grpc.NewServer(grpc.Creds(r.creds.Clone()), grpc.MaxConcurrentStreams(10000),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}))
+	pb.RegisterInternalActorServiceServer(s, r)
+	return s
+}
+
+func (r *Router) client(p durable.Peer) (pb.InternalActorServiceClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.conns == nil || r.wrong[p.Node] {
+		return nil, actor.ErrMoved
+	}
+	c := r.conns[p.Node]
+	if c == nil {
+		var err error
+		c, err = grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
+			grpc.WithDisableRetry(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}))
+		if err != nil {
+			return nil, actor.ErrMoved
+		}
+		r.conns[p.Node] = c
+	}
+	return pb.NewInternalActorServiceClient(c), nil
+}
+
+const (
+	nodeHeader  = "x-expected-node-id"
+	epochHeader = "x-expected-epoch"
+	drainHeader = "x-node-draining"
+)
+
+func outgoing(ctx context.Context, target route) context.Context {
+	md := metadata.Pairs(nodeHeader, target.peer.Node.String())
+	if target.epoch != 0 {
+		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
+	}
+	return metadata.NewOutgoingContext(ctx, md)
+}
+
+func (r *Router) admit(ctx context.Context) (uint64, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	id := md.Get(nodeHeader)
+	if len(id) != 1 || id[0] != r.pub.Self().Node.String() {
+		return 0, status.Error(codes.FailedPrecondition, "WrongNode")
+	}
+	if r.draining.Load() || !r.pub.Ready() {
+		if r.draining.Load() {
+			grpc.SetTrailer(ctx, metadata.Pairs(drainHeader, "1"))
+		}
+		return 0, status.Error(codes.FailedPrecondition, "RequestNotDelivered")
+	}
+	values := md.Get(epochHeader)
+	if len(values) == 0 {
+		return 0, nil
+	}
+	epoch, err := strconv.ParseUint(values[0], 10, 64)
+	if len(values) != 1 || err != nil || epoch == 0 {
+		return 0, status.Error(codes.FailedPrecondition, "ActorMoved")
+	}
+	return epoch, nil
+}
+
+func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+	epoch, err := r.admit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res, err := r.dispatch(ctx, req, epoch)
+	switch {
+	case err == nil:
+		return res, nil
+	case errors.Is(err, actor.ErrOverloaded):
+		return nil, status.Error(codes.ResourceExhausted, "Overloaded")
+	case errors.Is(err, actor.ErrMoved):
+		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+	case errors.Is(err, actor.ErrConflict):
+		return nil, status.Error(codes.AlreadyExists, "conflict")
+	case errors.Is(err, actor.ErrInvalid):
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	case errors.Is(err, actor.ErrNotFound):
+		return nil, status.Error(codes.NotFound, "not found")
+	default:
+		return nil, status.Error(codes.Aborted, "RequestDelivered")
+	}
+}
+
+func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
+	epoch, err := r.admit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	key := actor.Key{Namespace: req.Namespace, ID: req.ActorId}
+	owner, _, schema, err := r.pub.Owner(ctx, key)
+	if err != nil || owner != (store.ID{}) || epoch != 0 || schema > r.pub.Self().MaxSchema {
+		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+	}
+	if err := r.manager.Warm(ctx, key); err != nil {
+		return nil, status.Error(codes.Aborted, "handoff failed")
+	}
+	return &actor.Response{}, nil
+}
+
+func (r *Router) forward(ctx context.Context, req *actor.Request, target route) (*actor.Response, error) {
+	client, err := r.client(target.peer)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	var trailers metadata.MD
+	res, err := client.ForwardInvoke(outgoing(ctx, target), req, grpc.Trailer(&trailers))
+	if err == nil {
+		return res, nil
+	}
+	id := target.peer.Node
+	st := status.Convert(err)
+	switch st.Code() {
+	case codes.ResourceExhausted:
+		return nil, actor.ErrOverloaded
+	case codes.InvalidArgument:
+		return nil, actor.ErrInvalid
+	case codes.NotFound:
+		return nil, actor.ErrNotFound
+	case codes.AlreadyExists:
+		return nil, actor.ErrConflict
+	case codes.FailedPrecondition:
+		r.mu.Lock()
+		if st.Message() == "WrongNode" {
+			r.wrong[id] = true
+			if c := r.conns[id]; c != nil {
+				delete(r.conns, id)
+				c.Close()
+			}
+		}
+		if st.Message() == "WrongNode" || len(trailers.Get(drainHeader)) > 0 {
+			p := target.peer
+			p.Draining = true
+			r.peers[id] = p
+		}
+		r.mu.Unlock()
+		switch st.Message() {
+		case "WrongNode", "ActorMoved", "RequestNotDelivered":
+			return nil, actor.ErrMoved
+		}
+	}
+	// Transport errors (including Unavailable) are ambiguous after send.
+	return nil, actor.ErrUnavailable
+}

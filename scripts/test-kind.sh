@@ -4,8 +4,8 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single) ;;
-  *) echo "usage: $0 single" >&2; exit 2 ;;
+  single|multi|mixed) ;;
+  *) echo "usage: $0 single|multi|mixed" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -21,8 +21,14 @@ cleanup() {
   status=$?
   set +e
   if $owned; then
+    for worker in "$name-worker"{,2,3}; do
+      if [[ $(timeout 5 docker inspect -f '{{.State.Paused}}' "$worker" 2>/dev/null) == true ]]; then
+        timeout 10 docker unpause "$worker"
+      fi
+    done
     if (( status != 0 )); then
       k get pods -o wide
+      k get nodes -o wide
       k get events --sort-by=.lastTimestamp | tail -50
       k logs miniflare --tail=40
       k logs -l app=godo -c wait-storage --tail=20
@@ -43,8 +49,18 @@ timeout 480 docker build -q -t "$app" .
 timeout 240 docker build -q -t "$fixture" scripts/r2
 clusters=$(timeout 30 kind get clusters)
 if grep -Fxq "$name" <<<"$clusters"; then exit 1; fi
+cp scripts/kind/cluster.yaml "$tmp/cluster.yaml"
+base=$mode
+if [[ $mode != single ]]; then
+  base=multi
+  for i in 1 2 3; do
+    echo '  - role: worker' >>"$tmp/cluster.yaml"
+    grep 'image: kindest/node:' scripts/kind/cluster.yaml >>"$tmp/cluster.yaml"
+  done
+  timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
+fi
 owned=true
-timeout 240 kind create cluster --name "$name" --config scripts/kind/cluster.yaml --wait 120s
+timeout 240 kind create cluster --name "$name" --config "$tmp/cluster.yaml" --wait 120s
 timeout 180 kind load docker-image --name "$name" "$app" "$fixture"
 node=$name-control-plane
 address=$(timeout 10 docker port "$node" 30080/tcp)
@@ -60,12 +76,25 @@ R2_SECRET_ACCESS_KEY=$(openssl rand -hex 32)
 R2_ENDPOINT=https://miniflare:8443/cdn-cgi/local/r2/s3/
 BUCKET_URL=r2://proof-bucket/$name
 EOF
+if [[ $mode != single ]]; then
+  echo 'DISTRIBUTED=1' >>"$tmp/env"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=godo-peers \
+    -addext subjectAltName=DNS:godo-peers -keyout "$tmp/tls.key" -out "$tmp/tls.crt" 2>/dev/null
+  cp "$tmp/tls.crt" "$tmp/ca.crt"
+  k create secret generic godo-peer --from-file="$tmp/tls.key" --from-file="$tmp/tls.crt" --from-file="$tmp/ca.crt"
+fi
 k create secret generic godo-r2 --from-env-file="$tmp/env"
 sed "s/miniflare:fixture/$fixture/" scripts/kind/storage.yaml | k apply -f -
 k wait --for=condition=Ready pod/miniflare --timeout=90s
 
-cp "deploy/$mode.yaml" "$tmp/base.yaml"
-cp "scripts/kind/$mode.yaml" "$tmp/patch.yaml"
+cp "deploy/$base.yaml" "$tmp/base.yaml"
+cp scripts/kind/single.yaml "$tmp/patch.yaml"
+if [[ $mode != single ]]; then
+  sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
+fi
+if [[ $mode == mixed ]]; then
+  sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"
+fi
 cat >"$tmp/kustomization.yaml" <<EOF
 resources: [base.yaml]
 images:
@@ -79,4 +108,5 @@ patches:
 EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
-timeout 600 python3 -I -u "scripts/kind/$mode.py" "$address" "$node" "$tmp/acks.tsv"
+export KIND_MODE=$mode
+timeout 720 python3 -I -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"

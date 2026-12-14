@@ -1,0 +1,307 @@
+// Package cluster routes unary calls. Membership is advisory; durable sessions
+// are the only authority for admission to an epoch and publication.
+package cluster
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"log"
+	"maps"
+	"math/rand/v2"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+)
+
+type route struct {
+	peer  durable.Peer
+	epoch uint64
+	at    time.Time
+}
+
+type directory interface {
+	Self() durable.Peer
+	Ready() bool
+	Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error)
+	Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error)
+	Observe(context.Context, store.ID) (durable.Peer, bool, error)
+	AnnounceDrain(context.Context, bool) error
+}
+
+type Router struct {
+	pb.UnimplementedInternalActorServiceServer
+	pub      directory
+	manager  *actor.Manager
+	registry actor.Registry
+	creds    credentials.TransportCredentials
+	draining atomic.Bool
+	mu       sync.Mutex
+	peers    map[store.ID]durable.Peer
+	routes   map[actor.Key]route
+	conns    map[store.ID]*grpc.ClientConn
+	wrong    map[store.ID]bool
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) (*Router, error) {
+	peers, err := p.Discover(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	run, cancel := context.WithCancel(context.Background())
+	r := &Router{
+		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
+		routes: make(map[actor.Key]route), conns: make(map[store.ID]*grpc.ClientConn),
+		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
+	}
+	go r.discover(run, ttl/6)
+	return r, nil
+}
+
+func (r *Router) Close() {
+	r.cancel()
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.conns {
+		c.Close()
+	}
+	r.conns = nil
+}
+
+func (r *Router) discover(ctx context.Context, interval time.Duration) {
+	defer close(r.done)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		r.mu.Lock()
+		old := maps.Clone(r.peers)
+		r.mu.Unlock()
+		round, cancel := context.WithTimeout(ctx, interval)
+		next, err := r.pub.Discover(round, old)
+		cancel()
+		if err != nil {
+			log.Printf("discovery: %v", err)
+			continue
+		}
+		r.mu.Lock()
+		for id, peer := range next {
+			if r.peers[id].Draining {
+				peer.Draining = true
+				next[id] = peer
+			}
+		}
+		for id, c := range r.conns {
+			if _, ok := next[id]; !ok {
+				delete(r.conns, id)
+				c.Close()
+			}
+		}
+		for id := range r.wrong {
+			if _, ok := next[id]; !ok {
+				delete(r.wrong, id)
+			}
+		}
+		r.peers = next
+		r.mu.Unlock()
+	}
+}
+
+// Prefer a higher release on handoff only. Normal placement spreads load
+// across all capable nodes independently of map iteration order.
+func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
+	var best durable.Peer
+	var score [32]byte
+	for id, p := range peers {
+		if p.Draining || p.Address == "" || p.MaxSchema < schema || id == exclude {
+			continue
+		}
+		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
+		if exclude != (store.ID{}) && best.Address != "" && p.Binary != best.Binary {
+			if p.Binary < best.Binary {
+				continue
+			}
+		} else if best.Address != "" && bytes.Compare(h[:], score[:]) <= 0 {
+			continue
+		}
+		best, score = p, h
+	}
+	return best
+}
+
+func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool) (route, error) {
+	r.mu.Lock()
+	cached, ok := r.routes[key]
+	r.mu.Unlock()
+	if ok && !refresh && time.Since(cached.at) < 5*time.Second {
+		return cached, nil
+	}
+	id, epoch, schema, err := r.pub.Owner(ctx, key)
+	if err != nil {
+		return route{}, err
+	}
+	if id != (store.ID{}) {
+		r.mu.Lock()
+		p, found := r.peers[id]
+		wrong := r.wrong[id]
+		r.mu.Unlock()
+		expired := false
+		if id != r.pub.Self().Node && (refresh || !found || wrong || p.Draining) {
+			p, expired, err = r.pub.Observe(ctx, id)
+			if err != nil {
+				return route{}, err
+			}
+		}
+		if !expired {
+			if wrong || p.Draining || p.Address == "" || p.MaxSchema < schema {
+				return route{}, actor.ErrMoved
+			}
+			target := route{p, epoch, time.Now()}
+			r.mu.Lock()
+			if len(r.routes) >= 4096 {
+				clear(r.routes)
+			}
+			r.routes[key] = target
+			r.mu.Unlock()
+			return target, nil
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	peers := r.peers
+	if id != (store.ID{}) {
+		peers = maps.Clone(peers)
+		delete(peers, id)
+	}
+	peer := preferred(key, peers, schema, store.ID{})
+	if peer.Address == "" {
+		return route{}, actor.ErrUnavailable
+	}
+	return route{peer: peer}, nil
+}
+
+func retry(err error, method actor.Method) bool {
+	return !errors.Is(err, actor.ErrOverloaded) && (errors.Is(err, actor.ErrMoved) ||
+		method.Retryable && errors.Is(err, actor.ErrUnavailable))
+}
+
+func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	method := r.registry[key.Namespace].Methods[req.GetMethod()]
+	if key.Namespace == "" || key.ID == "" || req.GetMethod() == "" {
+		return nil, actor.ErrInvalid
+	}
+	if method.Handle == nil {
+		return nil, actor.ErrNotFound
+	}
+	if !method.ReadOnly && req.IdempotencyKey == "" {
+		return nil, actor.ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		if !r.pub.Ready() || r.draining.Load() {
+			return nil, actor.ErrUnavailable
+		}
+		target, err := r.resolve(ctx, key, attempt > 0)
+		var response *actor.Response
+		if err == nil {
+			if target.peer.Node == r.pub.Self().Node {
+				response, err = r.dispatch(ctx, req, target.epoch)
+			} else {
+				response, err = r.forward(ctx, req, target)
+			}
+		}
+		if err == nil {
+			return response, nil
+		}
+		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {
+			if errors.Is(err, store.ErrThrottled) {
+				return nil, actor.ErrOverloaded
+			}
+			if errors.Is(err, actor.ErrInvalid) || errors.Is(err, actor.ErrConflict) || errors.Is(err, actor.ErrNotFound) || errors.Is(err, actor.ErrOverloaded) {
+				return nil, err
+			}
+			return nil, actor.ErrUnavailable
+		}
+		r.mu.Lock()
+		delete(r.routes, key)
+		r.mu.Unlock()
+		if attempt >= 4 || !retry(err, method) {
+			return nil, actor.ErrUnavailable
+		}
+		delay := 250 * time.Millisecond << attempt
+		select {
+		case <-ctx.Done():
+			return nil, actor.ErrUnavailable
+		case <-time.After(delay + rand.N(delay)):
+		}
+	}
+}
+
+func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64) (*actor.Response, error) {
+	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	id, current, schema, err := r.pub.Owner(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	self := r.pub.Self()
+	if schema > self.MaxSchema || epoch != 0 && (id != self.Node || current != epoch) {
+		return nil, actor.ErrMoved
+	}
+	// A cold placement may already have raced another claim. Pin a local
+	// winner; do not enqueue against a known live remote owner.
+	if id == self.Node {
+		epoch = current
+	} else if id != (store.ID{}) {
+		_, expired, err := r.pub.Observe(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if !expired {
+			return nil, actor.ErrMoved
+		}
+	}
+	return r.manager.InvokeAt(ctx, req, epoch)
+}
+
+func (r *Router) Drain(ctx context.Context) {
+	r.draining.Store(true)
+	if err := r.pub.AnnounceDrain(ctx, false); err != nil {
+		log.Printf("announce drain: %v", err)
+	}
+	self := r.pub.Self()
+	r.manager.Drain(func(key actor.Key) {
+		if ctx.Err() != nil {
+			return
+		}
+		r.mu.Lock()
+		target := preferred(key, r.peers, self.MaxSchema, self.Node)
+		r.mu.Unlock()
+		if target.Address == "" {
+			return
+		}
+		client, err := r.client(target)
+		if err == nil {
+			call, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID})
+		}
+		log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
+	})
+}
