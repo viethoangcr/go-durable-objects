@@ -114,6 +114,10 @@ def attempt(address, actor, key=None, timeout=8, failures=None):
         code = "disconnect"
     finally:
         conn.close()
+    failed(code, failures)
+
+
+def failed(code, failures=None):
     with lock:
         errors[code] += 1
         if failures is not None:
@@ -336,12 +340,12 @@ def chat(addr, n):
             response = c.getresponse()
             body = response.read()
             if response.status in (429, 503, 504):
-                errors[response.status] += 1
+                failed(response.status)
                 return False
             assert response.status == 200 and body == str(n).encode(), (response.status, body)
             return True
         except (OSError, http.client.HTTPException):
-            errors["disconnect"] += 1
+            failed("disconnect")
             return False
         finally:
             c.close()
@@ -352,14 +356,32 @@ class Stream:
     def __init__(self, stack, pod, protocol, after, head, tags=()):
         self.protocol = protocol
         address = stack.enter_context(forward(pod["name"], 9090 if protocol == "grpc" else 8080))
-        self.proc = stack.enter_context(subprocess.Popen([probe, protocol, address],
-                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE))
-        stack.callback(self.proc.stdin.close)
+        self.proc = subprocess.Popen([probe, protocol, address], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        stack.push(self._close)
         self.send("subscribe", namespace="chatroom", actor_id="room", after_seq=after, tags=tags)
         ready = self.recv()
         assert ready["type"] == "subscribed" and ready.get("head_seq", 0) == head, ready
         for n in range(after+1, head+1):
             self.event(n)
+
+    def _close(self, exc_type, *_):
+        # Popen.__exit__ waits indefinitely if the probe is blocked in a network
+        # receive. Reap it before releasing its port-forward and unwinding soak.
+        try:
+            if exc_type is None:
+                with contextlib.suppress(BrokenPipeError):
+                    self.proc.stdin.close()
+                try:
+                    self.proc.wait(timeout=1)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            self.proc.kill()
+            self.proc.wait(timeout=2)
+        finally:
+            self.proc.stdout.close()
+            with contextlib.suppress(BrokenPipeError):
+                self.proc.stdin.close()
 
     def send(self, kind, payload=b"", **fields):
         data = dict(type=kind, payload=base64.b64encode(payload).decode(), **fields)
@@ -369,8 +391,15 @@ class Stream:
     def recv(self, timeout=12):
         self.proc.stdin.write(b"recv\n")
         self.proc.stdin.flush()
-        assert select.select([self.proc.stdout], [], [], timeout)[0], "stream timed out"
-        return json.loads(self.proc.stdout.readline())
+        deadline = time.monotonic()+timeout
+        frame = bytearray()
+        while not frame.endswith(b"\n"):
+            left = deadline-time.monotonic()
+            assert left > 0 and select.select([self.proc.stdout], [], [], left)[0], "stream timed out"
+            chunk = os.read(self.proc.stdout.fileno(), 65536)
+            assert chunk, "stream probe exited"
+            frame.extend(chunk)
+        return json.loads(frame)
 
     def event(self, n):
         f = self.recv()
@@ -678,8 +707,14 @@ def usage(pod):
     sample = r"""
     awk '/VmRSS/ {print $2}' /proc/1/status
     ls /proc/1/fd | wc -l
-    find /data -ignore_readdir_race -printf '%b %f\n' |
-        awk '{blocks += $1; dbs += ($2 == "db.sqlite")} END {printf "%.0f %d\n", blocks, dbs}'
+    # Eviction can remove an entire directory while find descends into it.
+    # Discard incomplete output and retry the scan once under pipefail.
+    scan() {
+        find /data -ignore_readdir_race -printf '%b %f\n' |
+            awk '{blocks += $1; dbs += ($2 == "db.sqlite")} END {printf "%.0f %d\n", blocks, dbs}'
+    }
+    disk=$(scan) || disk=$(scan)
+    echo "$disk"
     for f in /proc/1/fd/*; do
         case $(readlink "$f") in
             /data/*" (deleted)") stat -Lc %b "$f" || true ;;

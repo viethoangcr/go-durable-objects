@@ -200,7 +200,9 @@ alarms enabled, 15s leases, 5s idle DB close and 10s idle eviction.
   not the maximum open-handle count.
 - Run the same independent 64-byte chat lane every 5s when healthy. Alternate
   proxy and room-owner `SIGKILL` hourly (300s pilot, 100s CI), placing the
-  remaining counter on each victim first. Require its next increment and
+  remaining counter on each victim after sampling. Verify the same owner
+  and epoch immediately after the kill, then require a new owner at a higher
+  epoch after the next increment. Require that increment and
   reconnection through exact chat replay within 80s of the kill. Verify
   the expected boot and container changes, no other restarts, OOM kills
   or evictions, and the complete offline chat export.
@@ -216,7 +218,8 @@ alarms enabled, 15s leases, 5s idle DB close and 10s idle eviction.
 
 The runner prints a private `godo-fleet.*` evidence directory under
 `SOAK_ARTIFACTS` (an existing directory; defaults to `$TMPDIR` or `/tmp`).
-Keep `run.log`, `acks.tsv` and `chat.tsv` with the exit status. The disposable
+Keep `run.log`, `acks.tsv` and `chat.tsv` with the exit status. A failed
+log write or ledger copy fails the run. The disposable
 cluster, kubeconfig, credentials and export files are removed. A passing
 pilot or day doesn't establish a seven-day retention plateau.
 

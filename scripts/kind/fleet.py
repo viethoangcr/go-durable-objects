@@ -180,19 +180,26 @@ class Fleet:
         assert reclaimed > 0, "no observed cache shrink after waves"
 
     def fail(self, nodes, victim, index):
-        # Force an idle counter onto the exact process serving the stream.
         pod = nodes[victim]
         key = f"before-{index}"
-        with m.forward(pod["name"], 7000) as addr:
-            value = int(m.direct(addr, victim, sentinel, key))
-        self.expected[sentinel] += 1
-        assert value == self.expected[sentinel] and m.manifest(sentinel)["owner"] == victim
-        m.acknowledge(sentinel, key, value)
         with self.monitor.lock:
+            # Sampling can outlast idle eviction. Place the sentinel afterwards
+            # and fence the observation on both sides of the actual kill.
             self.monitor.sample("before-kill")
+            with m.forward(pod["name"], 7000) as addr:
+                value = int(m.direct(addr, victim, sentinel, key))
+            self.expected[sentinel] += 1
+            assert value == self.expected[sentinel]
+            m.acknowledge(sentinel, key, value)
+            before = m.manifest(sentinel)
+            assert before["owner"] == victim
+            epoch = before["epoch"]
             lost = now()
             m.kill(pod)
-            self.jobs.append(self.pool.submit(self.recover, index, lost))
+            killed = m.manifest(sentinel)
+            assert (killed["owner"], killed["epoch"]) == (victim, epoch), (
+                "sentinel moved before recovery", victim, epoch, killed)
+            self.jobs.append(self.pool.submit(self.recover, index, lost, victim, epoch))
             current = m.members(exclude=victim)
             assert nodes.keys()-{victim} < current.keys()
             self.monitor.nodes = current
@@ -200,9 +207,13 @@ class Fleet:
         print("SIGKILL", "owner" if index % 2 else "proxy", victim, "replaced by", current.keys()-nodes.keys())
         return lost, current
 
-    def recover(self, index, lost):
+    def recover(self, index, lost, victim, epoch):
         elapsed = self.operation(sentinel, f"after-{index}")-lost
-        print("counter recovered after fault", index, "in", round(elapsed, 2), "s")
+        after = m.manifest(sentinel)
+        assert after["owner"] not in (m.zero, victim) and after["epoch"] > epoch, (
+            "invalid sentinel takeover", victim, epoch, after)
+        print("counter recovered after fault", index, "in", round(elapsed, 2), "s",
+              victim, epoch, "->", after["owner"], after["epoch"])
         assert elapsed <= 80, elapsed
 
     def periodic(self):
@@ -268,8 +279,9 @@ def all_released(cohort):
     return all(current[a]["owner"] == m.zero for a in cohort)
 
 
-with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log:
-    nodes = m.members()
-    assert len({p["worker"] for p in nodes.values()}) == 3
-    with open(Path(m.ledger).with_name("chat.tsv"), "x", buffering=1) as chat_log:
-        Fleet(nodes, chat_log).run()
+if __name__ == "__main__":
+    with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log:
+        nodes = m.members()
+        assert len({p["worker"] for p in nodes.values()}) == 3
+        with open(Path(m.ledger).with_name("chat.tsv"), "x", buffering=1) as chat_log:
+            Fleet(nodes, chat_log).run()

@@ -35,7 +35,9 @@ tmp=$(mktemp -d)
 if [[ $mode == fleet ]]; then
   artifacts=$(mktemp -d "${SOAK_ARTIFACTS:-${TMPDIR:-/tmp}}/godo-fleet.XXXXXXXX")
   echo "Fleet evidence: $artifacts"
+  exec 3>&1 4>&2
   exec > >(tee "$artifacts/run.log") 2>&1
+  tee_pid=$!
 fi
 export KUBECONFIG="$tmp/kubeconfig"
 owned=false
@@ -68,6 +70,9 @@ cleanup() {
     for file in "$tmp"/*.tsv; do
       if [[ -f $file ]]; then cp "$file" "$artifacts/" || status=1; fi
     done
+    exec 1>&3 2>&4 3>&- 4>&-
+    wait "$tee_pid" || { echo "Failed to save fleet log" >&2; status=1; }
+    echo "Fleet exit: $status" >>"$artifacts/run.log" || status=1
     echo "Fleet exit: $status; evidence: $artifacts"
   fi
   rm -rf "$tmp"
