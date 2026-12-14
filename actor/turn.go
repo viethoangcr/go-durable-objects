@@ -71,6 +71,7 @@ func (a *instance) run() {
 		a.generation = gen.AlarmGeneration()
 	}
 	defer func() {
+		a.stopAlarm(failure)
 		a.hub.stop()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -178,6 +179,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrUnavailable // admission errors must never originate in user code
 		}
 		if turn.aborted {
+			if c.method.alarmHint != "" {
+				return errAlarmAbort
+			}
 			return ErrUnavailable
 		}
 		if err != nil {

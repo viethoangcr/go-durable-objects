@@ -29,6 +29,15 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if len(names) == 0 {
 		return
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-p.Done():
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	dispatch := func(ctx context.Context, key actor.Key, hint string) error {
 		return m.TriggerAlarm(ctx, key, 0, hint)
 	}
@@ -45,8 +54,6 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 			}
 			select {
 			case <-ctx.Done():
-				return
-			case <-p.Done():
 				return
 			case <-ticker.C:
 			}
@@ -82,8 +89,6 @@ func (s *alarmScanner) scan(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-s.pub.Done():
-			return ErrFenced
 		case s.slots <- struct{}{}:
 		}
 		s.calls.Go(func() {

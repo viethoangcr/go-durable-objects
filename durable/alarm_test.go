@@ -17,9 +17,29 @@ import (
 
 type alarmStore struct {
 	*storetest.Memory
-	fail    atomic.Bool
-	staged  chan string
-	proceed chan struct{}
+	fail          atomic.Bool
+	loseCommit    atomic.Bool
+	repairStarted chan struct{}
+	staged        chan string
+	proceed       chan struct{}
+}
+
+func (s *alarmStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
+	v, ok, err := s.Memory.PutIfMatch(ctx, key, body, version)
+	if ok && strings.HasSuffix(key, "/leader.json") && s.loseCommit.Swap(false) {
+		<-ctx.Done()
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return v, ok, err
+}
+
+func (s *alarmStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if s.repairStarted != nil && prefix == "meta/do/" {
+		close(s.repairStarted)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Memory.Walk(ctx, prefix, visit)
 }
 
 func (s *alarmStore) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
@@ -47,6 +67,10 @@ type alarmFixture struct {
 }
 
 func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
+	return groupedAlarmFixture(t, handler, 0)
+}
+
+func groupedAlarmFixture(t *testing.T, handler actor.AlarmHandler, window time.Duration) *alarmFixture {
 	t.Helper()
 	st := &alarmStore{Memory: storetest.New(time.Now)}
 	p, err := start(t.Context(), st, st, "v1/", 15*time.Second)
@@ -55,6 +79,10 @@ func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
 	}
 	t.Cleanup(p.Close)
 	methods := map[string]actor.Method{
+		"abort": {Handle: func(_ context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+			turn.Abort()
+			return nil, nil
+		}},
 		"set": {Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
 			if _, err := turn.SQL.ExecContext(ctx, "UPDATE state SET n=n+1"); err != nil {
 				return nil, err
@@ -71,7 +99,7 @@ func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
 		}},
 	}
 	reg := actor.Registry{"test": {Methods: methods, Alarm: handler, Migrations: []string{"CREATE TABLE state(n); INSERT INTO state VALUES(0)"}}}
-	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
+	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), GroupWindow: window})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +107,221 @@ func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
 	key := actor.Key{Namespace: "test", ID: "a/α"}
 	k, _ := store.NewActorKey("v1/", key.Namespace, key.ID)
 	return &alarmFixture{t, st, p, m, key, k}
+}
+
+func TestAlarmApplyDoesNotExpireLeadingGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		entered, proceed := make(chan struct{}), make(chan struct{})
+		f := groupedAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			close(entered)
+			<-proceed
+			return func(ctx context.Context, _ *actor.Turn) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}, nil
+		}, 20*time.Millisecond)
+		f.call("set", "one")
+		initial := f.hint()
+		alarm, read := make(chan error, 1), make(chan error, 1)
+		go func() { alarm <- f.m.TriggerAlarm(ctx, f.key, 0, initial) }()
+		<-entered
+		go func() {
+			_, err := f.m.Invoke(ctx, &actor.Request{Namespace: f.key.Namespace, ActorId: f.key.ID, Method: "get"})
+			read <- err
+		}()
+		synctest.Wait() // read waiting for the group timer
+		start := time.Now()
+		close(proceed)
+		if err := <-read; err != nil || time.Since(start) > 20*time.Millisecond {
+			t.Fatal("read blocked by alarm", err)
+		}
+		if err := <-alarm; err != nil || f.hint() == initial || f.hint() == "" {
+			t.Fatal("missing retry", err)
+		}
+	})
+}
+
+func TestAlarmReleaseJoinsReentrantHandler(t *testing.T) {
+	for _, method := range []string{"abort", "set"} {
+		t.Run(method, func(t *testing.T) {
+			checkAlarmRelease(t, method)
+		})
+	}
+}
+
+func checkAlarmRelease(t *testing.T, method string) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		var f *alarmFixture
+		canceled, exit := make(chan struct{}), make(chan struct{})
+		f = newAlarmFixture(t, func(work context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
+			// This nested call itself forces teardown. Waiting for the outer
+			// handler before returning its result would deadlock.
+			f.data.fail.Store(method == "set") // reject a replacement hint before the CAS
+			_, err := f.m.Invoke(context.WithoutCancel(work), &actor.Request{Namespace: info.Key.Namespace, ActorId: info.Key.ID, Method: method, IdempotencyKey: "nested"})
+			if !errors.Is(err, actor.ErrUnavailable) || work.Err() != context.Canceled {
+				t.Errorf("%s: %v, work: %v", method, err, work.Err())
+			}
+			close(canceled)
+			<-exit
+			return nil, work.Err()
+		})
+		f.call("set", "one")
+		hint := f.hint()
+		peer, err := start(ctx, f.data, f.data, "v1/", 15*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close()
+		var deliveries atomic.Int32
+		reg := actor.Registry{"test": {Migrations: []string{""}, Alarm: func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			deliveries.Add(1)
+			return nil, nil
+		}}}
+		other, err := actor.NewManager(reg, peer, actor.Options{Dir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		done := make(chan error, 1)
+		go func() { done <- f.m.TriggerAlarm(ctx, f.key, 0, hint) }()
+		<-canceled
+		synctest.Wait()
+		owner, _, _, err := f.p.Owner(ctx, f.key)
+		if err != nil || owner != f.p.Self().Node {
+			t.Error("released during handler cleanup", owner, err)
+		}
+		if err := other.TriggerAlarm(ctx, f.key, 0, hint); err == nil || deliveries.Load() != 0 {
+			t.Error("overlapping delivery", err)
+		}
+		close(exit)
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		owner, _, _, err = f.p.Owner(ctx, f.key)
+		if err != nil || owner != (store.ID{}) || f.hint() != hint {
+			t.Fatal("failed to release for redelivery", owner, err)
+		}
+		if err := other.TriggerAlarm(ctx, f.key, 0, hint); err != nil || deliveries.Load() != 1 || f.hint() != "" {
+			t.Fatal("failed to redeliver", err)
+		}
+	})
+}
+
+func TestAlarmAbortRetriesBeforeEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		f := newAlarmFixture(t, func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
+			if info.RetryCount != attempts || info.IsRetry != (attempts > 0) {
+				t.Errorf("attempt %d: %+v", attempts, info)
+			}
+			attempts++
+			return func(ctx context.Context, turn *actor.Turn) error {
+				if _, err := turn.SQL.ExecContext(ctx, "UPDATE state SET n=99"); err != nil {
+					t.Error(err)
+				}
+				turn.Abort()
+				return nil
+			}, nil
+		})
+		f.call("set", "one")
+		for i := range 7 {
+			start := time.Now()
+			if f.scan() != 1 {
+				t.Fatal("missing attempt", i)
+			}
+			synctest.Wait()
+			owner, epoch, _, err := f.p.Owner(t.Context(), f.key)
+			if err != nil || owner != (store.ID{}) || epoch != uint64(i+1) {
+				t.Fatal("aborted incarnation not evicted", owner, epoch, err)
+			}
+			if i < 6 {
+				next, ok := store.ParseHint(f.hint())
+				delay := 2 * time.Second << i
+				if !ok || int64(next.Millis) != start.Add(delay).UnixMilli() {
+					t.Fatal("incorrect abort retry", i)
+				}
+				time.Sleep(delay)
+			}
+		}
+		if attempts != 7 || f.hint() != "" || f.scan() != 0 || f.call("get", "") != "1" {
+			t.Fatal("aborted writes or schedule escaped", attempts)
+		}
+	})
+}
+
+func TestAlarmApplyDeadlineAndLostCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		f := newAlarmFixture(t, func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
+			if info.RetryCount != attempts%7 {
+				t.Errorf("attempt %d, retry %d", attempts, info.RetryCount)
+			}
+			attempts++
+			return func(ctx context.Context, turn *actor.Turn) error {
+				if _, err := turn.SQL.ExecContext(ctx, "UPDATE state SET n=n+10"); err != nil {
+					t.Error(err)
+				}
+				if attempts <= 7 {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+				return nil
+			}, nil
+		})
+		f.call("set", "timeout")
+		for i := range 7 {
+			start := time.Now()
+			if f.scan() != 1 || time.Since(start) != 30*time.Second {
+				t.Fatal("apply deadline", i)
+			}
+			time.Sleep(2 * time.Second << i)
+		}
+		if f.hint() != "" || f.call("get", "") != "1" {
+			t.Fatal("deadline retry exhaustion or rollback")
+		}
+		f.call("set", "lost")
+		f.data.loseCommit.Store(true)
+		err := f.m.TriggerAlarm(t.Context(), f.key, 0, f.hint())
+		if !errors.Is(err, actor.ErrUnavailable) || f.hint() != "" || f.scan() != 0 || f.call("get", "") != "12" {
+			t.Fatal("lost CAS reply mistaken for rollback", err)
+		}
+	})
+}
+
+type blockedAlarmRouter struct{ started chan struct{} }
+
+func (r blockedAlarmRouter) OwnsAlarmShard(int) bool { return true }
+func (r blockedAlarmRouter) DispatchAlarm(ctx context.Context, _ actor.Key, _ string) error {
+	close(r.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		f := newAlarmFixture(t, handler)
+		f.call("set", "one")
+		f.data.repairStarted = make(chan struct{})
+		router := blockedAlarmRouter{make(chan struct{})}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.p.RunAlarms(t.Context(), f.m, actor.Registry{"test": {Alarm: handler}}, router)
+		}()
+		<-router.started
+		<-f.data.repairStarted
+		f.p.lease.cancel()
+		<-f.p.Done()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("fenced scanner still running")
+		}
+	})
 }
 
 func (f *alarmFixture) call(method, id string) string {

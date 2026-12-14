@@ -56,6 +56,7 @@ type instance struct {
 	hub         streamHub
 	coldHint    string
 	generation  store.ID
+	alarmWork   *alarmWork // protected by Manager.mu
 }
 
 type call struct {

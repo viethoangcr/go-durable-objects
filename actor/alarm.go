@@ -32,6 +32,51 @@ type alarmState struct {
 	readOnly bool
 }
 
+type alarmWork struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// Join only the external callback. It may reenter this actor even with
+// a detached context, so reject queued calls before waiting for it.
+func (a *instance) stopAlarm(failure error) {
+	a.m.mu.Lock()
+	a.drain()
+	work := a.alarmWork
+	a.m.mu.Unlock()
+	if work != nil {
+		work.cancel()
+		for c := range a.calls {
+			a.reply(c, result{err: failure})
+		}
+		<-work.done
+	}
+}
+
+func (a *instance) runAlarm(ctx context.Context, cancel context.CancelFunc, info AlarmInfo) (apply AlarmTurn, err error) {
+	a.m.mu.Lock()
+	if a.closed || ctx.Err() != nil {
+		a.m.mu.Unlock()
+		return nil, ErrMoved
+	}
+	work := &alarmWork{cancel: cancel, done: make(chan struct{})}
+	a.alarmWork = work
+	a.m.mu.Unlock()
+	defer func() {
+		a.m.mu.Lock()
+		a.alarmWork = nil
+		close(work.done)
+		a.m.mu.Unlock()
+	}()
+	telemetry.AlarmLag.Observe(time.Since(info.At).Seconds())
+	err = runEffect(ctx, func(ctx context.Context) error {
+		var e error
+		apply, e = a.def.Alarm(ctx, info)
+		return e
+	})
+	return apply, err
+}
+
 // SetAlarm replaces the actor's one alarm and resets the retry counter.
 func (t *Turn) SetAlarm(ctx context.Context, at time.Time) error {
 	return t.schedule(ctx, at, 0)
@@ -99,7 +144,28 @@ func (t *Turn) DeleteAlarm(ctx context.Context) error {
 var (
 	errStaleAlarm   = errors.New("superseded alarm")
 	errAlarmHandler = errors.New("alarm handler failed")
+	errAlarmAbort   = errors.New("alarm handler aborted")
 )
+
+// Run only as a separate mutation, fenced by the original hint and epoch.
+func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
+	info, err := t.alarmInfo(ctx)
+	if err != nil {
+		return nil, err
+	}
+	event := "retry"
+	if info.RetryCount == 6 {
+		event = "exhausted"
+		err = t.DeleteAlarm(ctx)
+	} else {
+		err = t.schedule(ctx, time.Now().Add(2*time.Second<<info.RetryCount), info.RetryCount+1)
+	}
+	t.AfterCommit(func(context.Context) error {
+		telemetry.Alarms.WithLabelValues(event).Inc()
+		return nil
+	})
+	return nil, err
+}
 
 // TriggerAlarm is a trusted control-plane operation. Admission pins the
 // epoch, and the final turn checks the schedule again after external I/O.
@@ -142,12 +208,12 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	}()
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
 	var info AlarmInfo
-	var pinned uint64
+	var owner *instance
 	read := Method{ReadOnly: true, alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		if t.alarm == nil || t.alarm.head.Alarm != hint {
 			return nil, errStaleAlarm
 		}
-		pinned = t.alarm.actor.epoch
+		owner = t.alarm.actor
 		var e error
 		info, e = t.alarmInfo(ctx)
 		return nil, e
@@ -162,49 +228,36 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	if info.At.UnixMilli() != int64(h.Millis) {
 		return ErrUnavailable
 	}
-	telemetry.AlarmLag.Observe(time.Since(info.At).Seconds())
-	var apply AlarmTurn
-	err = runEffect(ctx, func(ctx context.Context) error {
-		var e error
-		apply, e = handler(ctx, info)
-		return e
-	})
-	if err == nil {
-		commit := Method{alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
+	apply, err := owner.runAlarm(ctx, cancel, info)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ctx.Err()
+	}
+	commit := Method{alarmHint: hint, Handle: retryAlarm}
+	if err == nil && ctx.Err() == nil {
+		deadline, _ := ctx.Deadline()
+		commit.Handle = func(turnCtx context.Context, t *Turn, _ *Request) (*Response, error) {
+			ctx, stop := context.WithDeadline(turnCtx, deadline)
+			defer stop()
+			if ctx.Err() != nil {
+				return nil, errAlarmHandler
+			}
 			if e := t.DeleteAlarm(ctx); e != nil {
 				return nil, e
 			}
 			if apply != nil && runEffect(ctx, func(ctx context.Context) error { return apply(ctx, t) }) != nil {
 				return nil, errAlarmHandler
 			}
+			if ctx.Err() != nil {
+				return nil, errAlarmHandler
+			}
 			return nil, nil
-		}}
-		_, err = m.invoke(ctx, key, req, commit, pinned, nil)
-		if errors.Is(err, errStaleAlarm) {
-			return nil
-		}
-		if !errors.Is(err, errAlarmHandler) && !errors.Is(err, context.DeadlineExceeded) {
-			return err
 		}
 	}
-	// A handler error rolls back all its SQL and events. Only a still-current
-	// schedule can consume the retry; transport/publication failures leave it due.
-	retry := Method{alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
-		if info.RetryCount == 6 {
-			return nil, t.DeleteAlarm(ctx)
-		}
-		return nil, t.schedule(ctx, time.Now().Add(2*time.Second<<info.RetryCount), info.RetryCount+1)
-	}}
-	_, err = m.invoke(parent, key, req, retry, pinned, nil)
+	// Bound application by the alarm deadline, but wait for publication
+	// on the caller's context. Unknown outcomes never consume a retry.
+	_, err = m.invoke(parent, key, req, commit, owner.epoch, nil)
 	if errors.Is(err, errStaleAlarm) {
 		return nil
-	}
-	if err == nil {
-		if info.RetryCount == 6 {
-			telemetry.Alarms.WithLabelValues("exhausted").Inc()
-		} else {
-			telemetry.Alarms.WithLabelValues("retry").Inc()
-		}
 	}
 	return err
 }

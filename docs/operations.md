@@ -53,10 +53,15 @@ multiple tasks in your own table and schedule the minimum due time.
 a fenced read. External work runs outside SQLite, so calls may replace or
 cancel the alarm concurrently. Honor cancellation and the **15-minute**
 context deadline; Go cannot forcibly interrupt arbitrary handler code.
+On local teardown the runtime cancels and joins the external callback
+before voluntarily releasing ownership.
 Return a short `AlarmTurn` for SQL and durable events. It runs under the
 ordinary pending deadline, only if the same epoch and schedule still match.
 The alarm is cleared before this callback; setting another one here commits
-it with the callback's writes. A failed transaction rolls back.
+it with the callback's writes. After a confirmed handler rollback, including
+a turn deadline or `Turn.Abort()`, the runtime uses a fresh transaction
+to publish retry state under the same epoch and hint. Abort then evicts
+the incarnation. A lost publication reply alone never proves rollback.
 
 Delivery is **at least once**. Duplicate triggers are dropped while an
 attempt runs on the owner. A crash or lost response may repeat external
@@ -162,3 +167,17 @@ can miss transient spikes. Report achieved throughput; require at least
 40% of the nominal count, minimum five. This measures the configured chat
 profile, not the proposal's illustrative 100k-actor economics. A full
 24-hour run and representative target-load acceptance remain separate gates.
+
+### Phase 4 acceptance
+
+[RFC §13](go-durable-objects-proposal.md#13-phased-implementation-roadmap-simplified)
+also requires a 24-hour bounded-resource test **at target scale**. §14
+leaves peak writes, read/write ratio and concurrent stream count open;
+§10's 100,000 actors at 1,000 RPS is a cost scenario. `test-kind.sh multi`
+checks PITR via `doctl export --at-txid` and failure recovery. `soak`
+checks chat integrity across both restart types and measures resources
+for the single-room profile. Increasing its duration alone cannot establish
+fleet capacity. Agree on actor cardinality and sizes, streams, traffic mix,
+pod count and limits, then provision a representative environment and a
+multi-actor load generator, sustain that profile for 24 hours and retain
+throughput, failure and RSS/FD/disk evidence. That test is still outstanding.
