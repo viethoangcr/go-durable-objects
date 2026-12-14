@@ -2,14 +2,17 @@ package main
 
 import (
 	"errors"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestSignedR2(t *testing.T) {
@@ -56,9 +59,42 @@ func TestSignedR2(t *testing.T) {
 	a, first := open()
 	check(first, "increment", "one", "1")
 	check(first, "increment", "two", "2")
+	msg := &actor.Request{Namespace: "chatroom", ActorId: "room", Method: "send_message", IdempotencyKey: "post", Payload: []byte("hello")}
+	if r, err := first.Invoke(ctx, msg); err != nil || string(r.GetPayload()) != "1" {
+		t.Fatalf("post: %v %v", r, err)
+	}
 	first.Close()
 	a.Close()
 	b, second := open()
+	web := httptest.NewServer(actor.Server{Manager: second}.HTTP())
+	defer web.Close()
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(web.URL, "http")+"/v1/actors/chatroom/room/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if err := ws.WriteMessage(websocket.TextMessage, []byte(`{"type":"subscribe","afterSeq":"0"}`)); err != nil {
+		t.Fatal(err)
+	}
+	read := func(kind string, seq uint64, payload string) {
+		t.Helper()
+		_, data, err := ws.ReadMessage()
+		f := new(actor.Frame)
+		if err != nil || protojson.Unmarshal(data, f) != nil || f.Type != kind || f.Seq != seq || string(f.Payload) != payload {
+			t.Fatalf("frame: %s %v", data, err)
+		}
+	}
+	read("subscribed", 0, "")
+	read("message.created", 1, "hello")
+	if _, err := second.Invoke(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	msg.IdempotencyKey, msg.Payload = "next", []byte("live")
+	if _, err := second.Invoke(ctx, msg); err != nil {
+		t.Fatal(err)
+	}
+	read("message.created", 2, "live")
 	check(second, "increment", "one", "1")
 	check(second, "get", "", "2")
 	check(second, "increment", "three", "3")

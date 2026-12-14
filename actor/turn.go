@@ -66,6 +66,7 @@ func (a *instance) run() {
 		a.m.mu.Unlock()
 	}
 	defer func() {
+		a.hub.stop()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		session.Close(ctx)
@@ -159,6 +160,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next = base
 	out := capture{actor: a, call: c}
 	var turn Turn
+	if a.def.Streams != nil && !c.method.ReadOnly {
+		turn.reserveEvent = func(n int) bool { return a.reserve(c, n) }
+	}
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
 		response, err := c.method.Handle(ctx, &turn, c.req)
@@ -242,5 +246,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return result{err: err}, nil, base
 	}
 	next.Pos = pos
+	r.events = turn.events
 	return r, out.Bytes(), next
 }

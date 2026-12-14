@@ -77,7 +77,17 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			flight, pending = pending, nil
 			publishing = make(chan error, 1)
 			go func(b *batch, done chan<- error) {
-				done <- b.publish(ctx, session)
+				err := b.publish(ctx, session)
+				// There is only one publisher per incarnation. Dispatch here,
+				// before waking callers or starting the next publication.
+				if err == nil {
+					for _, d := range b.results {
+						for _, event := range d.events {
+							a.hub.broadcast(event)
+						}
+					}
+				}
+				done <- err
 			}(flight, publishing)
 		}
 		select {

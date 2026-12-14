@@ -15,12 +15,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Server exposes one manager through the actor.v1 unary and HTTP contracts.
-// Stream remains explicitly unimplemented until the stream hub is installed.
+// Server exposes a manager through gRPC, HTTP and WebSocket.
 type Server struct {
 	actorv1.UnimplementedActorServiceServer
-	Manager *Manager
-	Route   func(context.Context, *Request) (*Response, error)
+	Manager     *Manager
+	Route       func(context.Context, *Request) (*Response, error)
+	RouteStream StreamRoute
 }
 
 func (s Server) GRPC() *grpc.Server {
@@ -51,6 +51,7 @@ func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 func (s Server) HTTP() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/actors/{namespace}/{actor_id}/{method}", s.invokeHTTP)
+	mux.HandleFunc("GET /v1/actors/{namespace}/{actor_id}/ws", s.websocket)
 	return mux
 }
 

@@ -17,6 +17,10 @@ import (
 )
 
 func main() {
+	if os.Args[1] == "grpc" || os.Args[1] == "ws" {
+		pump(os.Args[1], os.Args[2])
+		return
+	}
 	creds, err := cluster.Credentials(filepath.Dir(os.Args[0]))
 	if err != nil {
 		log.Fatal(err)
@@ -33,6 +37,17 @@ func main() {
 	}
 	if os.Args[3] != "" {
 		ctx = metadata.AppendToOutgoingContext(ctx, "x-expected-epoch", os.Args[3])
+	}
+	if os.Args[5] == "stream" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-forwarded-hops", "1")
+		s, err := pb.NewInternalActorServiceClient(c).ForwardStream(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		_ = s.Send(&pb.StreamMessage{Namespace: "chatroom", ActorId: os.Args[4], Type: "subscribe"})
+		_, err = s.Recv()
+		fmt.Println(status.Code(err), status.Convert(err).Message())
+		return
 	}
 	res, err := pb.NewInternalActorServiceClient(c).ForwardInvoke(ctx, &pb.InvokeRequest{Namespace: "counter", ActorId: os.Args[4], Method: "increment", IdempotencyKey: os.Args[5]})
 	if err != nil {

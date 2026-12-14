@@ -209,13 +209,21 @@ func (x *InvokeResponse) GetMetadata() map[string]string {
 }
 
 type StreamMessage struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`            // Required on first frame.
-	ActorId       string                 `protobuf:"bytes,2,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"` // Required on first frame.
-	Type          string                 `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
-	Payload       []byte                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Namespace      string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`            // Required on first frame.
+	ActorId        string                 `protobuf:"bytes,2,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"` // Required on first frame.
+	Type           string                 `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	Payload        []byte                 `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	AfterSeq       uint64                 `protobuf:"varint,5,opt,name=after_seq,json=afterSeq,proto3" json:"after_seq,omitempty"` // subscribe: last contiguous event applied, exclusive.
+	Seq            uint64                 `protobuf:"varint,6,opt,name=seq,proto3" json:"seq,omitempty"`                           // Positive only on persisted events.
+	Tag            string                 `protobuf:"bytes,7,opt,name=tag,proto3" json:"tag,omitempty"`                            // Durable timeline or ephemeral audience.
+	Tags           []string               `protobuf:"bytes,8,rep,name=tags,proto3" json:"tags,omitempty"`                          // Additional ephemeral audiences.
+	Attachment     []byte                 `protobuf:"bytes,9,opt,name=attachment,proto3" json:"attachment,omitempty"`
+	Method         string                 `protobuf:"bytes,10,opt,name=method,proto3" json:"method,omitempty"`
+	IdempotencyKey string                 `protobuf:"bytes,11,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
+	HeadSeq        uint64                 `protobuf:"varint,12,opt,name=head_seq,json=headSeq,proto3" json:"head_seq,omitempty"` // subscribed: replay boundary, never a client cursor.
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *StreamMessage) Reset() {
@@ -276,6 +284,62 @@ func (x *StreamMessage) GetPayload() []byte {
 	return nil
 }
 
+func (x *StreamMessage) GetAfterSeq() uint64 {
+	if x != nil {
+		return x.AfterSeq
+	}
+	return 0
+}
+
+func (x *StreamMessage) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *StreamMessage) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *StreamMessage) GetTags() []string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
+}
+
+func (x *StreamMessage) GetAttachment() []byte {
+	if x != nil {
+		return x.Attachment
+	}
+	return nil
+}
+
+func (x *StreamMessage) GetMethod() string {
+	if x != nil {
+		return x.Method
+	}
+	return ""
+}
+
+func (x *StreamMessage) GetIdempotencyKey() string {
+	if x != nil {
+		return x.IdempotencyKey
+	}
+	return ""
+}
+
+func (x *StreamMessage) GetHeadSeq() uint64 {
+	if x != nil {
+		return x.HeadSeq
+	}
+	return 0
+}
+
 var File_proto_actor_v1_actor_proto protoreflect.FileDescriptor
 
 const file_proto_actor_v1_actor_proto_rawDesc = "" +
@@ -299,17 +363,29 @@ const file_proto_actor_v1_actor_proto_rawDesc = "" +
 	"\bmetadata\x18\x02 \x03(\v2&.actor.v1.InvokeResponse.MetadataEntryR\bmetadata\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"v\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xc7\x02\n" +
 	"\rStreamMessage\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
 	"\bactor_id\x18\x02 \x01(\tR\aactorId\x12\x12\n" +
 	"\x04type\x18\x03 \x01(\tR\x04type\x12\x18\n" +
-	"\apayload\x18\x04 \x01(\fR\apayload2\x8b\x01\n" +
+	"\apayload\x18\x04 \x01(\fR\apayload\x12\x1b\n" +
+	"\tafter_seq\x18\x05 \x01(\x04R\bafterSeq\x12\x10\n" +
+	"\x03seq\x18\x06 \x01(\x04R\x03seq\x12\x10\n" +
+	"\x03tag\x18\a \x01(\tR\x03tag\x12\x12\n" +
+	"\x04tags\x18\b \x03(\tR\x04tags\x12\x1e\n" +
+	"\n" +
+	"attachment\x18\t \x01(\fR\n" +
+	"attachment\x12\x16\n" +
+	"\x06method\x18\n" +
+	" \x01(\tR\x06method\x12'\n" +
+	"\x0fidempotency_key\x18\v \x01(\tR\x0eidempotencyKey\x12\x19\n" +
+	"\bhead_seq\x18\f \x01(\x04R\aheadSeq2\x8b\x01\n" +
 	"\fActorService\x12;\n" +
 	"\x06Invoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12>\n" +
-	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\x99\x01\n" +
+	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\xe0\x01\n" +
 	"\x14InternalActorService\x12B\n" +
-	"\rForwardInvoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12=\n" +
+	"\rForwardInvoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12E\n" +
+	"\rForwardStream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x01\x12=\n" +
 	"\aHandoff\x12\x18.actor.v1.HandoffRequest\x1a\x18.actor.v1.InvokeResponseBBZ@github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1b\x06proto3"
 
 var (
@@ -339,13 +415,15 @@ var file_proto_actor_v1_actor_proto_depIdxs = []int32{
 	1, // 2: actor.v1.ActorService.Invoke:input_type -> actor.v1.InvokeRequest
 	3, // 3: actor.v1.ActorService.Stream:input_type -> actor.v1.StreamMessage
 	1, // 4: actor.v1.InternalActorService.ForwardInvoke:input_type -> actor.v1.InvokeRequest
-	0, // 5: actor.v1.InternalActorService.Handoff:input_type -> actor.v1.HandoffRequest
-	2, // 6: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
-	3, // 7: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
-	2, // 8: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
-	2, // 9: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
-	6, // [6:10] is the sub-list for method output_type
-	2, // [2:6] is the sub-list for method input_type
+	3, // 5: actor.v1.InternalActorService.ForwardStream:input_type -> actor.v1.StreamMessage
+	0, // 6: actor.v1.InternalActorService.Handoff:input_type -> actor.v1.HandoffRequest
+	2, // 7: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
+	3, // 8: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
+	2, // 9: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
+	3, // 10: actor.v1.InternalActorService.ForwardStream:output_type -> actor.v1.StreamMessage
+	2, // 11: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
+	7, // [7:12] is the sub-list for method output_type
+	2, // [2:7] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name

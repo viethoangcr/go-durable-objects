@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"context"
 	"os"
 	"time"
 
@@ -16,10 +17,17 @@ func (a *instance) idle() bool {
 	return !a.closed && !a.closing && a.callers == 0 && len(a.calls) == 0
 }
 
+func (a *instance) evictable() bool {
+	return a.idle() && a.hub.empty()
+}
+
 func (m *Manager) oldest(openOnly bool) *instance {
 	var oldest *instance
 	for _, a := range m.actors {
-		if a.idle() && (!openOnly || a.open) && (oldest == nil || a.last.Before(oldest.last)) {
+		if !a.idle() || openOnly && !a.open || !openOnly && !a.hub.empty() {
+			continue
+		}
+		if oldest == nil || a.last.Before(oldest.last) {
 			oldest = a
 		}
 	}
@@ -120,8 +128,12 @@ func (a *instance) closedDB(path string) error {
 func (m *Manager) sweep() {
 	ticker := time.NewTicker(min(time.Second, m.opts.IdleDBClose))
 	defer ticker.Stop()
+	fenced := m.fenced
 	for {
 		select {
+		case <-fenced:
+			m.DrainStreams(context.Background(), 0)
+			fenced = nil
 		case <-m.stop:
 			return
 		case now := <-ticker.C:
@@ -131,7 +143,7 @@ func (m *Manager) sweep() {
 					continue
 				}
 				age := now.Sub(a.last)
-				if age >= m.opts.IdleEvict {
+				if age >= m.opts.IdleEvict && a.hub.empty() {
 					a.drain()
 				} else if a.open && age >= m.opts.IdleDBClose {
 					a.requestClose()

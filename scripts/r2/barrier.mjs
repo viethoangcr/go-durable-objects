@@ -15,7 +15,7 @@ export function serveFixture(port) {
   const race = new Promise(resolve => { release = resolve; });
   // Control is accessible only inside the fixture pod via kubectl exec.
   http.createServer((req, res) => {
-    if (["/state", "/block-GET", "/block-PUT", "/up"].includes(req.url)) {
+    if (["/state", "/block-GET", "/block-PUT", "/block-room", "/up"].includes(req.url)) {
       if (req.url !== "/state") interrupted = req.url.slice(7);
       res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted}));
     } else if (req.url === "/status") {
@@ -37,9 +37,10 @@ export function serveFixture(port) {
     const { method, headers, url: path } = req;
     const key = path.split("?")[0];
     // Count only the test actor's signed manifest operations, not discovery,
-    // probes, heartbeats or unrelated traffic. "bucket" is base64url encoded.
-    const target = key.endsWith("/YnVja2V0/leader.json") && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ");
-    if (target && interrupted === method) {
+    // probes, heartbeats or unrelated traffic. IDs are base64url encoded.
+    const id = interrupted === "room" ? "cm9vbQ" : "YnVja2V0";
+    const target = key.endsWith(`/${id}/leader.json`) && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ");
+    if (target && (interrupted === method || interrupted === "room" && method === "PUT")) {
       rejected[method]++;
       req.resume();
       res.writeHead(503).end();

@@ -154,6 +154,7 @@ var ActorService_ServiceDesc = grpc.ServiceDesc{
 
 const (
 	InternalActorService_ForwardInvoke_FullMethodName = "/actor.v1.InternalActorService/ForwardInvoke"
+	InternalActorService_ForwardStream_FullMethodName = "/actor.v1.InternalActorService/ForwardStream"
 	InternalActorService_Handoff_FullMethodName       = "/actor.v1.InternalActorService/Handoff"
 )
 
@@ -164,6 +165,7 @@ const (
 // Only registered on the authenticated peer listener.
 type InternalActorServiceClient interface {
 	ForwardInvoke(ctx context.Context, in *InvokeRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
+	ForwardStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamMessage, StreamMessage], error)
 	Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
 }
 
@@ -185,6 +187,19 @@ func (c *internalActorServiceClient) ForwardInvoke(ctx context.Context, in *Invo
 	return out, nil
 }
 
+func (c *internalActorServiceClient) ForwardStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamMessage, StreamMessage], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &InternalActorService_ServiceDesc.Streams[0], InternalActorService_ForwardStream_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[StreamMessage, StreamMessage]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type InternalActorService_ForwardStreamClient = grpc.BidiStreamingClient[StreamMessage, StreamMessage]
+
 func (c *internalActorServiceClient) Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(InvokeResponse)
@@ -202,6 +217,7 @@ func (c *internalActorServiceClient) Handoff(ctx context.Context, in *HandoffReq
 // Only registered on the authenticated peer listener.
 type InternalActorServiceServer interface {
 	ForwardInvoke(context.Context, *InvokeRequest) (*InvokeResponse, error)
+	ForwardStream(grpc.BidiStreamingServer[StreamMessage, StreamMessage]) error
 	Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error)
 	mustEmbedUnimplementedInternalActorServiceServer()
 }
@@ -215,6 +231,9 @@ type UnimplementedInternalActorServiceServer struct{}
 
 func (UnimplementedInternalActorServiceServer) ForwardInvoke(context.Context, *InvokeRequest) (*InvokeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ForwardInvoke not implemented")
+}
+func (UnimplementedInternalActorServiceServer) ForwardStream(grpc.BidiStreamingServer[StreamMessage, StreamMessage]) error {
+	return status.Error(codes.Unimplemented, "method ForwardStream not implemented")
 }
 func (UnimplementedInternalActorServiceServer) Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method Handoff not implemented")
@@ -258,6 +277,13 @@ func _InternalActorService_ForwardInvoke_Handler(srv interface{}, ctx context.Co
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalActorService_ForwardStream_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(InternalActorServiceServer).ForwardStream(&grpc.GenericServerStream[StreamMessage, StreamMessage]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type InternalActorService_ForwardStreamServer = grpc.BidiStreamingServer[StreamMessage, StreamMessage]
+
 func _InternalActorService_Handoff_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(HandoffRequest)
 	if err := dec(in); err != nil {
@@ -292,6 +318,13 @@ var InternalActorService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _InternalActorService_Handoff_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "ForwardStream",
+			Handler:       _InternalActorService_ForwardStream_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "proto/actor/v1/actor.proto",
 }
