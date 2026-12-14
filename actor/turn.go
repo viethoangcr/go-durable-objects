@@ -65,8 +65,8 @@ func (a *instance) run() {
 	}
 	defer db.Discard()
 
-	// Input gate: initial schema and deduplication metadata must be published
-	// before any user turn. Merely opening an older actor does not migrate it.
+	// Only the runtime table belongs in the empty baseline. User migrations
+	// commit with the first mutation, even for a brand-new generation.
 	initial := capture{actor: a}
 	pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
 		var version uint32
@@ -76,12 +76,10 @@ func (a *instance) run() {
 		if !head.Pos.IsZero() {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
+		_, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
 			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
-		) WITHOUT ROWID`); err != nil {
-			return err
-		}
-		return a.migrate(ctx, tx, 0)
+		) WITHOUT ROWID`)
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, errCaptureBudget) {
@@ -93,7 +91,7 @@ func (a *instance) run() {
 		return
 	}
 	if head.Pos.IsZero() {
-		next := Head{pos, maxSchema}
+		next := Head{Pos: pos}
 		if err := session.Publish(ctx, head, next, initial.Bytes()); err != nil {
 			if errors.Is(err, ErrOverloaded) {
 				failure = ErrOverloaded
@@ -155,7 +153,13 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return nil
 	}
 	if c.method.ReadOnly {
-		_, r.err = db.Read(ctx, invoke)
+		if base.Schema == 0 && len(a.def.Migrations) != 0 {
+			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
+				return a.migrate(ctx, tx, 0)
+			}, invoke)
+		} else {
+			_, r.err = db.Read(ctx, invoke)
+		}
 		return r, nil, base
 	}
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {

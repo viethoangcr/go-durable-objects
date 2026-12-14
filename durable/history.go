@@ -116,7 +116,7 @@ func (s *session) restore(ctx context.Context, path string) error {
 		r = prev
 	}
 	var pos ltx.Pos
-	return ltxlog.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
+	return s.tracker.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
 		if len(chain) == 0 {
 			return nil, io.EOF
 		}
@@ -163,7 +163,14 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if err := ltxlog.Verify(ctx, bytes.NewReader(data), base.Pos, next.Pos); err != nil {
+	tracker := s.tracker
+	if tracker == nil || tracker.Pos() != base.Pos {
+		return ErrFenced
+	}
+	// A failed verification or publication must discard the speculative
+	// tracker. Only the exact successful CAS can promote it to the next base.
+	s.tracker = nil
+	if err := tracker.Verify(ctx, bytes.NewReader(data), next.Pos); err != nil {
 		return err
 	}
 	r := reference{Operation: store.NewID(), Epoch: m.Epoch, Batch: m.Latest.Batch + 1, Head: next, DataHash: digest(data)}
@@ -186,14 +193,16 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 	m.Latest = r
 	v, err := s.p.transition(ctx, s.key, &m, s.version)
 	if err != nil {
-		if errors.Is(err, store.ErrOutcomeUnknown) && s.committed(ctx, r) {
-			// Our response was lost before a later transition. Only this
-			// batch is proven; keep the old (fenced) guard for future calls.
-			return nil
+		if errors.Is(err, store.ErrOutcomeUnknown) {
+			s.attempted = &m
+			if s.committed(ctx, r) {
+				// Only this batch is proven; no further use of this session.
+				return nil
+			}
 		}
 		return classify(err)
 	}
-	s.m, s.version = m, v
+	s.m, s.version, s.tracker = m, v, tracker
 	return nil
 }
 

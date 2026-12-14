@@ -43,6 +43,9 @@ update and tombstone semantics before opening listeners.
   a full local monotonic TTL with a fresh, unchanged heartbeat GET. A missing
   heartbeat fails closed. Expiry fences the process. There is no peer routing
   yet: a non-owner returns 503. Use the same TTL throughout the cluster.
+  Failed releases retry independently with 5s attempts and up to 10s backoff.
+  At 256 outstanding retries, another failed release stops lease renewal so
+  peers can recover ownership.
 * `GROUP_COMMIT_WINDOW_MS` defaults to 0 (0–20). Only the conditional PUT of
   `leader.json` commits a batch. Reads validate the generation, owner, epoch,
   schema and head against this record. Each delta costs two additional
@@ -68,6 +71,8 @@ RSS limits. There are at most 16 simultaneous publications and four restores
 per publisher. Each LTX object is limited to 16 MiB, metadata to 16 KiB, and
 SQLite to 1 GiB per actor. Provide disk space for the working copies and WALs
 in `TMPDIR`. There is no automatic eviction or disk quota management yet.
+The publication and SQLite trackers each retain one checksum per database
+page (2 MiB of checksums each at the actor limit).
 
 Until compaction is available, each generation supports **65,536 published
 batches including the baseline**. Further writes are rejected. Restore needs
@@ -80,8 +85,11 @@ retry with backoff. Shutdown allows 30s for pending activations to drain.
 
 See [`counter()`](cmd/godo/main.go) for an `actor.Registry`. A namespace
 provides ordered SQL migrations and named handlers. Keep the registry
-immutable. Use `turn.SQL` only during the handler, for CPU and local SQLite
-work. The runtime owns transactions and the `_do_` tables. A handler error
+immutable. Empty generations start at schema zero. Until the first mutation
+commits, reads preview the migrations in a transaction that rolls back;
+keep initialization deterministic. Use `turn.SQL` only during the handler,
+for CPU and local SQLite work. The runtime owns transactions and the `_do_`
+tables. A handler error
 rolls back its turn; a panic or `turn.Abort()` also evicts the incarnation.
 Use `turn.AfterCommit` for best-effort I/O outside the turn loop. The runtime
 snapshots the result before callbacks and reports callback failures separately

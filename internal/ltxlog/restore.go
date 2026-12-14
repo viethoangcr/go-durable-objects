@@ -18,6 +18,11 @@ import (
 // until io.EOF, closing one reader before requesting another. Only expose a
 // complete database at the expected head, never overwrite an existing file.
 func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.ReadCloser, error)) error {
+	return new(Tracker).Restore(ctx, path, head, next)
+}
+
+// Restore retains the verified page checksums for checking subsequent batches.
+func (t *Tracker) Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.ReadCloser, error)) error {
 	if head.TXID == 0 {
 		return errors.New("missing restore head")
 	}
@@ -27,7 +32,7 @@ func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.Rea
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	t := Tracker{sum: ltx.ChecksumFlag}
+	*t = Tracker{sum: ltx.ChecksumFlag}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -56,41 +61,6 @@ func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.Rea
 func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.TXID) error {
 	br := bufio.NewReader(r)
 	dec := ltx.NewDecoder(br)
-	if err := decode(ctx, br, dec, t.pos, last, func(pgno uint32, page []byte) error {
-		if err := t.replace(pgno, page); err != nil {
-			return err
-		}
-		_, err := f.WriteAt(page, int64(pgno-1)*PageSize)
-		return err
-	}); err != nil {
-		return err
-	}
-	commit := dec.Header().Commit
-	if err := t.truncate(commit); err != nil {
-		return err
-	}
-	if dec.Trailer().PostApplyChecksum != t.sum {
-		return ltx.ErrChecksumMismatch
-	}
-	t.pos = dec.PostApplyPos()
-	return f.Truncate(int64(commit) * PageSize)
-}
-
-// Verify checks an outgoing batch with the same bounded decoder as restore.
-// The LTX file checksum covers uncompressed pages, not their wire encoding.
-func Verify(ctx context.Context, r io.Reader, base, next ltx.Pos) error {
-	br := bufio.NewReader(r)
-	dec := ltx.NewDecoder(br)
-	if err := decode(ctx, br, dec, base, next.TXID, nil); err != nil {
-		return err
-	}
-	if dec.PostApplyPos() != next {
-		return ltx.NewPosMismatchError(dec.PostApplyPos())
-	}
-	return nil
-}
-
-func decode(ctx context.Context, br *bufio.Reader, dec *ltx.Decoder, base ltx.Pos, last ltx.TXID, visit func(uint32, []byte) error) error {
 	dec.SetRetainPageIndex(false)
 	if err := dec.DecodeHeader(); err != nil {
 		return err
@@ -99,8 +69,8 @@ func decode(ctx context.Context, br *bufio.Reader, dec *ltx.Decoder, base ltx.Po
 	if h.PageSize != PageSize || h.Commit == 0 || h.Commit > MaxPages || h.NoChecksum() {
 		return errors.New("unsupported LTX page size, database size or checksum mode")
 	}
-	if h.PreApplyPos() != base || h.MaxTXID > last {
-		return ltx.NewPosMismatchError(base)
+	if h.PreApplyPos() != t.pos || h.MaxTXID > last {
+		return ltx.NewPosMismatchError(t.pos)
 	}
 
 	page := make([]byte, PageSize)
@@ -131,8 +101,11 @@ func decode(ctx context.Context, br *bufio.Reader, dec *ltx.Decoder, base ltx.Po
 		if ph.Pgno <= prev || ph.Pgno > h.Commit || (h.IsSnapshot() && ph.Pgno != prev+1) {
 			return fmt.Errorf("invalid LTX page order or number: %d", ph.Pgno)
 		}
-		if visit != nil {
-			if err := visit(ph.Pgno, page); err != nil {
+		if err := t.replace(ph.Pgno, page); err != nil {
+			return err
+		}
+		if f != nil {
+			if _, err := f.WriteAt(page, int64(ph.Pgno-1)*PageSize); err != nil {
 				return err
 			}
 		}
@@ -141,5 +114,30 @@ func decode(ctx context.Context, br *bufio.Reader, dec *ltx.Decoder, base ltx.Po
 	if h.IsSnapshot() && prev != h.Commit {
 		return errors.New("incomplete LTX snapshot")
 	}
-	return dec.Close()
+	if err := dec.Close(); err != nil {
+		return err
+	}
+	if err := t.truncate(h.Commit); err != nil {
+		return err
+	}
+	if dec.Trailer().PostApplyChecksum != t.sum {
+		return ltx.ErrChecksumMismatch
+	}
+	t.pos = dec.PostApplyPos()
+	if f == nil {
+		return nil
+	}
+	return f.Truncate(int64(h.Commit) * PageSize)
+}
+
+// Verify advances the publication tracker exactly as restore would, including
+// page growth, truncation and resulting database checksum. Discard on failure.
+func (t *Tracker) Verify(ctx context.Context, r io.Reader, next ltx.Pos) error {
+	if err := t.apply(ctx, nil, r, next.TXID); err != nil {
+		return err
+	}
+	if t.pos != next {
+		return ltx.NewPosMismatchError(t.pos)
+	}
+	return nil
 }

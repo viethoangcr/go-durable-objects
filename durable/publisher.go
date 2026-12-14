@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
 )
@@ -26,6 +27,7 @@ type Publisher struct {
 	lease             lease
 	active            sync.Map // one local activation per actor, including during restore
 	restores, uploads chan struct{}
+	releases          chan struct{}
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
@@ -55,7 +57,7 @@ func start(ctx context.Context, data, control store.Store, prefix string, ttl ti
 	}
 	p := &Publisher{
 		data: data, prefix: prefix, lease: lease{store: control, ttl: ttl},
-		restores: make(chan struct{}, 4), uploads: make(chan struct{}, 16),
+		restores: make(chan struct{}, 4), uploads: make(chan struct{}, 16), releases: make(chan struct{}, 256),
 	}
 	if err := p.lease.start(ctx); err != nil {
 		return nil, err
@@ -141,19 +143,21 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 		return nil, actor.Head{}, ErrOwned
 	}
 	s, err := p.claim(ctx, k, maxSchema)
-	if err != nil {
+	if s == nil {
 		p.active.Delete(k)
 		return nil, actor.Head{}, classify(err)
 	}
 	head := s.m.Latest.Head
-	if !head.Pos.IsZero() {
+	if err == nil && !head.Pos.IsZero() {
 		err = s.restore(ctx, path)
 	}
 	if err == nil {
 		err = s.Validate(ctx, head)
 	}
 	if err != nil {
-		s.Close(ctx)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		defer cancel()
+		s.Close(cleanup)
 		return nil, actor.Head{}, classify(err)
 	}
 	return s, head, nil
@@ -176,25 +180,30 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	m.Owner = p.lease.node
 	m.Epoch++
 	next, err := p.transition(ctx, k, &m, v)
+	if errors.Is(err, store.ErrOutcomeUnknown) {
+		// Even a failed Acquire can leave our boot ID on a live manifest.
+		return &session{p: p, key: k, version: v, attempted: &m}, err
+	}
 	if err != nil {
 		return nil, err
 	}
-	return &session{p: p, key: k, m: m, version: next, maxSchema: maxSchema}, nil
+	return &session{p: p, key: k, m: m, version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}, nil
 }
 
-// Session methods run serially on the actor's publication lane. Never adopt a
-// newer version from a read: a stale Close must not release a successor.
+// Session methods run serially on the actor's publication lane.
 type session struct {
 	p         *Publisher
 	key       store.ActorKey
 	m         manifest
 	version   string
 	maxSchema uint32
+	tracker   *ltxlog.Tracker
+	attempted *manifest // exact bytes of an unresolved claim or publication
 	closed    bool
 }
 
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
-	if s.closed || expected != s.m.Latest.Head || !s.p.lease.live() {
+	if s.closed || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
 		return ErrFenced
 	}
 	m, v, err := s.p.read(ctx, s.key)
@@ -207,15 +216,71 @@ func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 	return ctx.Err()
 }
 
+const releaseTimeout = 5 * time.Second
+
 func (s *session) Close(ctx context.Context) error {
 	if s.closed {
 		return nil
 	}
 	s.closed = true
+	s.tracker = nil
 	defer s.p.active.Delete(s.key)
-	m := s.m
+	err := s.release(ctx)
+	if err != nil && !errors.Is(err, ErrFenced) {
+		// A data-plane outage can outlive Close while the independent lease
+		// continues renewing. Bound retries and retained cleanup records.
+		select {
+		case s.p.releases <- struct{}{}:
+			go s.retryRelease()
+		default:
+			s.p.lease.cancel() // let peers recover rather than strand ownership
+		}
+	}
+	return err
+}
+
+func (s *session) retryRelease() {
+	defer func() { <-s.p.releases }()
+	for delay := time.Second; ; delay = min(2*delay, 10*time.Second) {
+		select {
+		case <-s.p.Done():
+			return
+		case <-time.After(delay):
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), releaseTimeout)
+		err := s.release(ctx)
+		cancel()
+		if err == nil || errors.Is(err, ErrFenced) {
+			return
+		}
+	}
+}
+
+func (s *session) release(ctx context.Context) error {
+	if s.m.Owner != (store.ID{}) {
+		// Compete with any still-in-flight commit on its original guard.
+		// If release wins, the delayed commit cannot subsequently land.
+		m := s.m
+		m.Owner = store.ID{}
+		_, err := s.p.transition(ctx, s.key, &m, s.version)
+		if !errors.Is(err, ErrFenced) || s.attempted == nil {
+			return err
+		}
+	}
+	// Never adopt an arbitrary newer guard, even for the same boot. Only
+	// release the exact transition we sent, preserving its committed head.
+	m, v, err := s.p.read(ctx, s.key)
+	if err != nil {
+		return err
+	}
+	if m != *s.attempted {
+		if v == s.version {
+			return store.ErrOutcomeUnknown // claim may still be in flight
+		}
+		return ErrFenced
+	}
 	m.Owner = store.ID{}
-	_, err := s.p.transition(ctx, s.key, &m, s.version)
+	_, err = s.p.transition(ctx, s.key, &m, v)
 	return err
 }
 
