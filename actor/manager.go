@@ -1,0 +1,239 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"google.golang.org/protobuf/proto"
+)
+
+type Manager struct {
+	registry Registry
+	pub      Publisher
+	opts     Options
+
+	mu     sync.Mutex
+	actors map[Key]*instance
+	bytes  int
+	closed bool
+	wg     sync.WaitGroup
+}
+
+type instance struct {
+	m       *Manager
+	key     Key
+	def     Definition
+	inbox   chan *call
+	done    chan struct{}
+	calls   map[*call]int // protected by Manager.mu, through publication
+	callers int           // pins the actor through post-commit effects
+	bytes   int
+	closed  bool
+}
+
+type call struct {
+	actor   *instance
+	ctx     context.Context
+	req     *Request
+	method  Method
+	expires time.Time
+	claimed atomic.Bool
+	result  chan result
+}
+
+type result struct {
+	response *Response
+	err      error
+	effects  []func(context.Context) error
+}
+
+func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error) {
+	opts.defaults()
+	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
+		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
+		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow {
+		return nil, errors.New("invalid actor configuration")
+	}
+	if opts.Dir != "" {
+		if err := os.MkdirAll(opts.Dir, 0700); err != nil {
+			return nil, err
+		}
+	}
+	return &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance)}, nil
+}
+
+func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := Key{req.GetNamespace(), req.GetActorId()}
+	if _, err := store.NewActorKey(m.opts.BucketPrefix, key.Namespace, key.ID); err != nil || req.GetMethod() == "" {
+		return nil, ErrInvalid
+	}
+	method := m.registry[key.Namespace].Methods[req.Method]
+	if method.Handle == nil {
+		return nil, ErrNotFound
+	}
+	if !method.ReadOnly && req.IdempotencyKey == "" {
+		return nil, ErrInvalid
+	}
+	c := &call{ctx: ctx, method: method, result: make(chan result, 1), expires: time.Now().Add(m.opts.MaxWait)}
+	if err := m.enqueue(key, c, req); err != nil {
+		return nil, err
+	}
+	defer func() {
+		m.mu.Lock()
+		c.actor.callers--
+		m.mu.Unlock()
+		m.wg.Done()
+	}()
+	// A queue timeout is confirmed non-dispatch only if the caller wins
+	// this claim before the turn loop. Once started, wait for publication.
+	timeout := time.After(time.Until(c.expires))
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timeout:
+			if c.claimed.CompareAndSwap(false, true) {
+				return nil, ErrOverloaded
+			}
+			timeout = nil
+		case r := <-c.result:
+			if r.err != nil {
+				return nil, r.err
+			}
+			if err := runEffects(ctx, r.effects); err != nil {
+				return nil, err
+			}
+			return r.response, nil
+		}
+	}
+}
+
+func runEffects(ctx context.Context, effects []func(context.Context) error) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = ErrUnavailable
+		}
+	}()
+	for _, effect := range effects {
+		if err := effect(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Insert the loading instance before opening SQLite. Concurrent cold calls
+// share its bounded queue and exactly one acquisition, including on failure.
+func (m *Manager) enqueue(key Key, c *call, req *Request) error {
+	size := proto.Size(req)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrUnavailable
+	}
+	if size > m.opts.MaxTotalBytes-m.bytes || size > m.opts.MaxBytes {
+		return ErrOverloaded
+	}
+	a := m.actors[key]
+	if a == nil {
+		if len(m.actors) >= m.opts.MaxActors {
+			return ErrOverloaded
+		}
+		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}),
+			inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
+		m.actors[key] = a
+		m.wg.Add(1)
+		go a.run()
+	}
+	if a.closed {
+		return ErrUnavailable
+	}
+	if len(a.calls) >= m.opts.MaxRequests || a.callers >= m.opts.MaxRequests || size > m.opts.MaxBytes-a.bytes {
+		return ErrOverloaded
+	}
+	c.req = proto.CloneOf(req)
+	c.actor = a
+	a.callers++
+	m.wg.Add(1)
+	a.calls[c] = size
+	a.bytes += size
+	m.bytes += size
+	a.inbox <- c
+	return nil
+}
+
+func (a *instance) reserve(c *call, n int) bool {
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	if n > a.m.opts.MaxBytes-a.bytes || n > a.m.opts.MaxTotalBytes-a.m.bytes {
+		return false
+	}
+	a.calls[c] += n
+	a.bytes += n
+	a.m.bytes += n
+	return true
+}
+
+func (a *instance) reply(c *call, r result) {
+	a.m.mu.Lock()
+	a.m.bytes -= a.calls[c]
+	a.bytes -= a.calls[c]
+	delete(a.calls, c)
+	a.m.mu.Unlock()
+	c.result <- r
+}
+
+// finish runs after all publication and local cleanup. A retry seeing the
+// failure can immediately start a fresh activation from committed history.
+func (a *instance) finish() {
+	m := a.m
+	m.mu.Lock()
+	delete(m.actors, a.key)
+	m.bytes -= a.bytes
+	m.mu.Unlock()
+	for c := range a.calls {
+		c.result <- result{err: ErrUnavailable}
+	}
+	close(a.done)
+	m.wg.Done()
+}
+
+func (a *instance) drain() {
+	if !a.closed {
+		a.closed = true
+		close(a.inbox)
+	}
+}
+
+// Evict closes an idle actor. An active or queued invocation pins its instance.
+func (m *Manager) Evict(key Key) bool {
+	m.mu.Lock()
+	a := m.actors[key]
+	if a == nil || len(a.calls) != 0 || a.callers != 0 || a.closed {
+		m.mu.Unlock()
+		return false
+	}
+	a.drain()
+	m.mu.Unlock()
+	<-a.done
+	return true
+}
+
+// Close stops admission and drains accepted calls through the output gate.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	for _, a := range m.actors {
+		a.drain()
+	}
+	m.mu.Unlock()
+	m.wg.Wait()
+}

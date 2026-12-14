@@ -1,0 +1,175 @@
+package actor
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"google.golang.org/protobuf/proto"
+)
+
+func (a *instance) run() {
+	defer a.finish()
+	dir, err := os.MkdirTemp(a.m.opts.Dir, "actor-*")
+	if err != nil {
+		return
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "db.sqlite")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	maxSchema := uint32(len(a.def.Migrations))
+	session, head, err := a.m.pub.Acquire(ctx, a.key, path, maxSchema)
+	if err != nil {
+		return
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		session.Close(ctx)
+	}()
+	if head.Schema > maxSchema {
+		return
+	}
+	db, err := sqlite.Open(ctx, path, head.Pos)
+	if err != nil {
+		return
+	}
+	defer db.Discard()
+
+	// Input gate: initial schema and deduplication metadata must be published
+	// before any user turn. Merely opening an older actor does not migrate it.
+	var initial bytes.Buffer
+	pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
+		var version uint32
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != head.Schema {
+			return ErrUnavailable
+		}
+		if !head.Pos.IsZero() {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
+			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
+		) WITHOUT ROWID`); err != nil {
+			return err
+		}
+		return a.migrate(ctx, tx, 0)
+	})
+	if err != nil {
+		return
+	}
+	if !head.Pos.IsZero() && pos != head.Pos {
+		return
+	}
+	if head.Pos.IsZero() {
+		next := Head{pos, maxSchema}
+		if initial.Len() > a.m.opts.MaxBytes || session.Publish(ctx, head, next, initial.Bytes()) != nil {
+			return
+		}
+		head = next
+	}
+	cancel()
+	a.loop(db, session, head)
+}
+
+func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {
+	for i, script := range a.def.Migrations[from:] {
+		if _, err := tx.ExecContext(ctx, script); err != nil {
+			return err
+		}
+		version := int(from) + i + 1
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, "PRAGMA optimize")
+	return err
+}
+
+func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time) (r result, data []byte, next Head) {
+	defer func() {
+		if recover() != nil {
+			r = result{err: ErrUnavailable}
+		}
+	}()
+	ctx, cancel := context.WithDeadline(c.ctx, deadline)
+	defer cancel()
+	next = base
+	var out bytes.Buffer
+	var turn Turn
+	invoke := func(tx sqlite.Tx) error {
+		turn.SQL = tx
+		response, err := c.method.Handle(ctx, &turn, c.req)
+		if turn.aborted {
+			return ErrUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		if response == nil {
+			response = &Response{}
+		}
+		r.response, r.effects = response, turn.effects
+		return nil
+	}
+	if c.method.ReadOnly {
+		_, r.err = db.Read(ctx, invoke)
+		return r, nil, base
+	}
+	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
+		// Include method, payload and canonicalized metadata, not just the key.
+		raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(c.req)
+		if err != nil {
+			return ErrInvalid
+		}
+		sum := sha256.Sum256(raw)
+		key := c.req.IdempotencyKey
+		var stored, payload []byte
+		err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", key).Scan(&stored, &payload)
+		if err == nil {
+			if !bytes.Equal(stored, sum[:]) {
+				return ErrConflict
+			}
+			r.response = &Response{}
+			return proto.Unmarshal(payload, r.response)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		// Upgrade on the first new mutation, never on a read or key replay.
+		if base.Schema < uint32(len(a.def.Migrations)) {
+			if err := a.migrate(ctx, tx, base.Schema); err != nil {
+				return ErrUnavailable
+			}
+			next.Schema = uint32(len(a.def.Migrations))
+		}
+		if err := invoke(tx); err != nil {
+			return err
+		}
+		var actual uint32
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
+			return ErrUnavailable
+		}
+		payload, err = proto.Marshal(r.response)
+		if err != nil {
+			return err
+		}
+		if payload == nil {
+			payload = []byte{}
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO _do_requests VALUES(?,?,?)", key, sum[:], payload)
+		return err
+	})
+	if err != nil {
+		return result{err: err}, nil, base
+	}
+	next.Pos = pos
+	return r, out.Bytes(), next
+}

@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package actor.v1;
+
+option go_package = "github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1";
+
+service ActorService {
+  rpc Invoke(InvokeRequest) returns (InvokeResponse);
+  rpc Stream(stream StreamMessage) returns (stream StreamMessage);
+}
+
+message InvokeRequest {
+  string namespace = 1;
+  string actor_id = 2;
+  string method = 3;
+  bytes payload = 4;
+  string idempotency_key = 5;
+  map<string, string> metadata = 6;
+}
+
+message InvokeResponse {
+  bytes payload = 1;
+  map<string, string> metadata = 2;
+}
+
+message StreamMessage {
+  string namespace = 1; // Required on first frame.
+  string actor_id = 2; // Required on first frame.
+  string type = 3;
+  bytes payload = 4;
+}
