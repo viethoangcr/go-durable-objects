@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single|multi|mixed|chat|editor) limit=720 ;;
+  single|multi|mixed|chat|editor|agents) limit=720 ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
     [[ $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] && (( SOAK_SECONDS >= 60 && SOAK_SECONDS <= 86400 )) ||
@@ -25,7 +25,7 @@ case "$mode" in
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
       { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
     ;;
-  *) echo "usage: $0 single|multi|mixed|chat|editor|soak|fleet" >&2; exit 2 ;;
+  *) echo "usage: $0 single|multi|mixed|chat|editor|agents|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -93,7 +93,11 @@ if [[ $mode != single ]]; then
     echo '  - role: worker' >>"$tmp/cluster.yaml"
     grep 'image: kindest/node:' scripts/kind/cluster.yaml >>"$tmp/cluster.yaml"
   done
-  timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
+  if [[ $mode == agents ]]; then
+    timeout 180 go build -o "$tmp/acp" ./cmd/acp
+  else
+    timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
+  fi
 fi
 owned=true
 timeout 240 kind create cluster --name "$name" --config "$tmp/cluster.yaml" --wait 120s
@@ -151,5 +155,5 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-if [[ $mode == fleet || $mode == chat || $mode == editor ]]; then base=$mode; fi
+if [[ $mode == fleet || $mode == chat || $mode == editor || $mode == agents ]]; then base=$mode; fi
 timeout "$limit" python3 -I -B -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"

@@ -5,6 +5,7 @@ RUN go mod download
 COPY actor/ actor/
 COPY cmd/ cmd/
 COPY durable/ durable/
+COPY examples/agents/ examples/agents/
 COPY examples/chat/ examples/chat/
 COPY examples/editor/ examples/editor/
 COPY internal/ internal/

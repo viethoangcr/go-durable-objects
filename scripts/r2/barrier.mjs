@@ -7,6 +7,7 @@ import https from "node:https";
 export function serveFixture(port, bucket) {
   let waiter;
   let held;
+  let recipient, resume;
   let hotHead;
   let interrupted = "";
   const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
@@ -29,6 +30,13 @@ export function serveFixture(port, bucket) {
       res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed, armed: !!waiter}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
+    } else if (/^\/arm\/[A-Za-z0-9_-]{16,64}$/.test(req.url) && !held?.pending) {
+      recipient = req.url.slice(5);
+      res.end(JSON.stringify({recipient}));
+    } else if (req.url === "/resume" && resume) {
+      resume();
+      resume = undefined;
+      res.end("true");
     } else if (req.url === "/arm" && !waiter && !held?.pending) {
       waiter = res;
       const timer = setTimeout(() => res.end("null"), 3000);
@@ -73,9 +81,22 @@ export function serveFixture(port, bucket) {
           renewed[value.node] = start;
         } else {
           const id = Buffer.from(key.split("/").at(-2), "base64url").toString();
+          const intercept = recipient === id && actors[id]?.latest.operation !== value.latest.operation;
           if (actors[id]?.epoch !== value.epoch) claimed[id] = start;
           actors[id] = value;
           if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
+          // ACP: the recipient's new head is durable, but its owner cannot
+          // release the response to the sender until the test kills it.
+          if (intercept) {
+            recipient = undefined;
+            held = {id, operation: value.latest.operation, pending: true};
+            res.once("close", () => { held.pending = false; });
+            resume = () => {
+              res.writeHead(reply.statusCode, reply.headers);
+              reply.pipe(res);
+            };
+            return;
+          }
         }
       }
       if (hot && reply.statusCode === 200 && !res.destroyed) {
