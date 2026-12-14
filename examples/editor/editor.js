@@ -36,7 +36,8 @@ function controls() {
   $("comment").textContent = local.compose?.stale ? "Reattach" : "+ Comment";
   $("post").disabled = busy || !!local.compose?.stale;
   $("body").readOnly = !!local.pending;
-  $("review").disabled = $("apply").disabled = busy || !live;
+  $("review").disabled = busy || !live;
+  $("apply").disabled = busy || !live || !local.plan;
   $("sample").disabled = busy || !!local.compose;
   $("sample").hidden = !doc?.markdown.includes("old pier") || doc.threads.length > 0;
   $("cancel").disabled = $("dismiss").disabled = !!local.pending;
@@ -95,17 +96,33 @@ for (const el of [text, $("merge")]) {
   };
 }
 
-function display(value) {
-  if (text.value !== value) {
-    // Preserve the selection through a remote insertion, including astral text.
-    const {start, before, text: added} = diff(text.value, value);
-    const from = Array.from(text.value).slice(0, start).join("").length;
-    const move = n => n <= from ? n : Math.max(from + added.length, n + added.length - before.length);
-    const a = move(text.selectionStart);
-    const touched = text.selectionStart < from + before.length && text.selectionEnd > from;
-    const b = touched ? a : move(text.selectionEnd);
+function display(value, spans) {
+  if (text.value !== value || spans?.length) {
+    const direction = text.selectionDirection;
+    let a = Array.from(text.value.slice(0, text.selectionStart)).length;
+    let b = Array.from(text.value.slice(0, text.selectionEnd)).length;
+    const chars = Array.from(value);
+    if (!spans) {
+      // A restored draft or older snapshot has no exact transition.
+      const {left, right} = margins(text.value, value);
+      spans = [[left, Array.from(text.value).length - right, chars.length - left - right]];
+    }
+    // All offsets refer to the prior revision. Keep insertions outside both
+    // selection edges and collapse on overlap before typing can replace it.
+    for (let i = spans.length - 1; i >= 0; i--) {
+      const [start, end, added] = spans[i];
+      if (end <= a && (a !== b || start < a)) {
+        const shift = added - (end - start);
+        a += shift;
+        b += shift;
+      } else if (start < b) {
+        if (start < a) a = start + added;
+        b = a;
+      }
+    }
+    const offset = n => chars.slice(0, n).join("").length;
     text.value = value;
-    text.setSelectionRange(a, b);
+    text.setSelectionRange(offset(a), offset(b), direction);
   }
   if (text.hidden) preview(true);
 }
@@ -366,6 +383,8 @@ function showPlan(message) {
 }
 $("review").onclick = async () => {
   reviewing = true;
+  delete local.plan;
+  showPlan("Reading open requests…");
   controls();
   try {
     const plan = propose(await invoke("read"));
@@ -382,9 +401,10 @@ $("apply").onclick = () => queue("agent", local.plan);
 $("dismiss").onclick = () => { delete local.plan; showPlan(); };
 
 function update(snapshot) {
+  const spans = doc && snapshot.spans;
   doc = snapshot;
   text.disabled = false;
-  if (!local.draft) display(doc.markdown);
+  if (!local.draft) display(doc.markdown, spans);
   $("revision").textContent = `Revision ${doc.revision}${doc.author ? ` · ${doc.author}` : ""}`;
   threads();
   settle();

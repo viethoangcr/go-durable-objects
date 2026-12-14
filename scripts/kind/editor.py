@@ -212,6 +212,60 @@ def repeated_passage(browser, address):
     print("Repeated passages: selected deletion, compatible insertion and ambiguous undo passed")
 
 
+def selection_affinity(browser, address):
+    doc = "selection-" + uuid4().hex[:5]
+    a = open_doc(browser, address, doc, "An")
+    b = open_doc(browser, address, doc, "Mai")
+    text = b.locator("#markdown")
+    a.locator("#markdown").fill("red end")
+    saved(a, 1, "red end")
+    saved(b, 1, "red end")
+    select(b, "red")
+    a.locator("#markdown").press("Control+Home")
+    a.keyboard.insert_text("new ")
+    saved(b, 2, "new red end")
+    selection = text.evaluate("el => [el.selectionStart, el.selectionEnd]")
+    b.keyboard.insert_text("blue")
+    expect(a.locator("#revision")).to_contain_text("Revision 3")
+    assert a.locator("#markdown").input_value() == "new blue end", (selection, text.input_value())
+    assert selection == [4, 7]
+    saved(b, 3, "new blue end")
+
+    def batch(base, edits):
+        result = a.request.post(f"http://{address}/v1/actors/document/{doc}/apply",
+                                headers={"Idempotency-Key": uuid4().hex},
+                                data={"base": base, "author": "Agent", "edits": [
+                                    {"start": i, "before": old, "text": new} for i, old, new in edits]})
+        assert result.ok and result.json() == {"revision": base + 1}, result.body()
+
+    a.locator("#markdown").fill("red middle end")
+    saved(b, 4, "red middle end")
+    text.evaluate("el => el.setSelectionRange(7, 7)")
+    batch(4, [(0, "red", "sun"), (11, "end", "sky")])
+    saved(b, 5, "sun middle sky")
+    assert text.evaluate("el => [el.selectionStart, el.selectionEnd]") == [7, 7]
+    text.evaluate("el => el.setSelectionRange(4, 10, 'backward')")
+    batch(5, [(0, "sun", "🌞"), (4, "", "🌊 "), (10, "", " é"), (11, "sky", "🌙")])
+    saved(b, 6, "🌞 🌊 middle é 🌙")
+    assert text.evaluate("el => [el.selectionStart, el.selectionEnd, el.selectionDirection]") == [6, 12, "backward"]
+    b.keyboard.insert_text("blue")
+    for page in (a, b):
+        saved(page, 7, "🌞 🌊 blue é 🌙")
+    feedback(b, "blue", "green")
+    saved(a, 8, "🌞 🌊 blue é 🌙")
+    review(a, "green")
+    a.route("**/read", lambda route: route.abort(), times=1)
+    a.locator("#review").click()
+    expect(a.locator("#agentStatus")).to_contain_text("Review failed")
+    expect(a.locator("#apply")).to_be_hidden()
+    a.reload()
+    saved(a, 8, "🌞 🌊 blue é 🌙")
+    expect(a.locator("#apply")).to_be_hidden()
+    a.context.close()
+    b.context.close()
+    print("Selection edges, disjoint edits, Unicode, untouched caret and failed re-review passed")
+
+
 def faults(browser):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import multi as m
@@ -327,6 +381,7 @@ if __name__ == "__main__":
     with sync_playwright() as driver:
         browser = driver.chromium.launch(executable_path=os.getenv("CHROME"))
         try:
+            selection_affinity(browser, sys.argv[1])
             smoke(browser, sys.argv[1])
             repeated_passage(browser, sys.argv[1])
             if os.getenv("KIND_MODE") == "editor":

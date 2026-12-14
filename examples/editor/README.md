@@ -43,7 +43,7 @@ Only `harbor` starts with sample text. Change `?doc=` to open a blank document
 ## Agent API
 
 Use `POST /v1/actors/document/{doc}/read` for a strong JSON snapshot:
-`{revision, markdown, author, threads}`. Each thread has `id`, `updated`
+`{revision, markdown, author, threads, spans?}`. Each thread has `id`, `updated`
 (last substantive revision), `start`, `quote`, `resolved` and ordered
 `messages` of `{author, body}`. Filter `!resolved` for open feedback.
 `start: -1` means the original passage was removed or crossed by an edit.
@@ -94,7 +94,12 @@ curl -fsS -X POST "$api/read"
 Subscribe to `/v1/actors/document/{doc}/ws` using the [stream protocol](../../docs/streams.md)
 with `afterSeq` set to the revision from `read`. Each `document.changed`
 payload is a complete committed UTF-8 JSON snapshot (base64 on WebSocket).
-Its sequence equals its revision. Ignore duplicates and resubscribe on gaps
+Its sequence equals its revision. Text changes include `spans`, ordered
+`[start, end, added]` triples in Unicode code points. Each replaces the
+half-open range `[start, end)` of the **previous** revision with `added`
+code points. The editor maps selections from right to left, keeping inserted
+text outside both edges. Overlapping changes collapse the selection.
+Ignore duplicates and resubscribe on gaps
 after the last contiguous snapshot. Neither a receipt nor `headSeq` moves
 the browser cursor. A new page bootstraps with a fresh strong read.
 

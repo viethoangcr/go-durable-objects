@@ -40,6 +40,7 @@ type document struct {
 	Markdown string   `json:"markdown"`
 	Threads  []thread `json:"threads"`
 	Author   string   `json:"author"`
+	Spans    [][3]int `json:"spans,omitempty"` // [start, end, added] in the previous revision
 }
 
 type thread struct {
@@ -141,6 +142,10 @@ func apply(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Respo
 	}
 	d.Revision++
 	d.Author = p.Author
+	d.Spans = make([][3]int, len(spans))
+	for i, s := range spans {
+		d.Spans[i] = [3]int{s.Start, s.End, s.Added}
+	}
 	data, err := json.Marshal(d)
 	if err != nil {
 		return nil, err
