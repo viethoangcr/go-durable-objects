@@ -232,8 +232,10 @@ and a per-run certificate. Its lifetime spans both application failures.
 The host client records 10,000 acknowledged increments under stable keys.
 For each fault the fixture holds a successful hot-actor manifest PUT response
 **after** Miniflare commits it. Without a pending mutation the barrier times
-out and the driver refuses to inject the fault. The driver checks that the
-targeted disconnect precedes the S3 timeout and the affected key is retried.
+out and the driver refuses to inject the fault. The driver observes the
+held connection closing independently of replacement readiness. It requires
+the matching CAS and affected client to disconnect within eight seconds,
+before the S3 timeout, then checks that the affected key was retried.
 It verifies SIGKILL against the exact prior container ID and restart count,
 forced pod replacement, volume markers, stale cache removal, pressure
 rejection, and disk reclamation across 96 cold actors. After eviction it checks the
@@ -288,7 +290,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
   announces drain, staggers stream disconnects across five seconds,
   drains accepted calls and releases actors hottest first
-  (up to 32 in parallel). A compatible successor attempts a normal claim
+  (up to 32 in parallel). Each successor admits two concurrent handoff
+  restores within the five-second RPC deadline. This leaves room for a
+  foreground cold restore under the default disk budget. After waiting,
+  the successor checks admission and ownership before a normal claim
   and warm restore. Handoff is best effort; a racing claimant can win.
   An unreleased actor still needs a full unchanged-heartbeat observation.
 
@@ -307,7 +312,9 @@ Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
 and after replay. `multi` also drives gRPC and WebSocket streams through
 targeted owner and proxy failures and drain, checking payloads and sequences
-from an independent host ledger. It requires a published replacement snapshot
+from an independent host ledger. It checks release, epoch, successor and
+unchanged head for ten counters before sending traffic after drain.
+It requires a published replacement snapshot
 before killing the owner and compares historical and current `doctl` exports
 against the ledger after failover. See the [implementation plan](docs/implementation-plan.md)
 for observed counts and scope.

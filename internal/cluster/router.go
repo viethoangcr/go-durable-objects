@@ -48,6 +48,7 @@ type Router struct {
 	registry    actor.Registry
 	creds       credentials.TransportCredentials
 	draining    atomic.Bool
+	warming     chan struct{}
 	mu          sync.Mutex
 	peers       map[store.ID]durable.Peer
 	routes      map[actor.Key]route
@@ -69,6 +70,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), conns: make(map[store.ID]*peerConn),
 		streams: make(map[store.ID]*peerConn),
+		warming: make(chan struct{}, 2),
 		wrong:   make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
