@@ -7,9 +7,18 @@ import https from "node:https";
 export function serveFixture(port) {
   let waiter;
   let held;
+  let interrupted = "";
+  const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
+  const nodes = {}, actors = {}, releases = {};
+  const claims = [];
+  let release;
+  const race = new Promise(resolve => { release = resolve; });
   // Control is accessible only inside the fixture pod via kubectl exec.
   http.createServer((req, res) => {
-    if (req.url === "/status") {
+    if (["/state", "/block-GET", "/block-PUT", "/up"].includes(req.url)) {
+      if (req.url !== "/state") interrupted = req.url.slice(7);
+      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted}));
+    } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
     } else if (req.url === "/arm" && !waiter && !held?.pending) {
       waiter = res;
@@ -26,12 +35,35 @@ export function serveFixture(port) {
   const tls = { key: readFileSync("/tls/tls.key"), cert: readFileSync("/tls/tls.crt") };
   https.createServer(tls, (req, res) => {
     const { method, headers, url: path } = req;
+    const key = path.split("?")[0];
+    // Count only the test actor's signed manifest operations, not discovery,
+    // probes, heartbeats or unrelated traffic. "bucket" is base64url encoded.
+    const target = key.endsWith("/YnVja2V0/leader.json") && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ");
+    if (target && interrupted === method) {
+      rejected[method]++;
+      req.resume();
+      res.writeHead(503).end();
+      return;
+    }
+    const member = key.includes("/meta/nodes/") && key.endsWith(".json");
+    const actor = key.endsWith("/leader.json");
+    const observe = process.env.DISTRIBUTED && method === "PUT" && (member || actor);
     const chunks = [];
-    if (waiter && method === "PUT" && headers["if-match"] &&
-        path.split("?")[0].endsWith("/aG90/leader.json")) { // base64url("hot")
+    if (observe || (waiter && method === "PUT" && headers["if-match"] &&
+        key.endsWith("/aG90/leader.json"))) { // base64url("hot")
       req.on("data", (chunk) => chunks.push(chunk));
     }
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
+      if (target && reply.statusCode === 200) accepted[method]++;
+      if (observe && reply.statusCode === 200) {
+        const value = JSON.parse(Buffer.concat(chunks));
+        if (member) nodes[value.node] = value;
+        else {
+          const id = Buffer.from(key.split("/").at(-2), "base64url").toString();
+          actors[id] = value;
+          if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
+        }
+      }
       if (waiter && chunks.length && reply.statusCode === 200 && !res.destroyed) {
         const { latest, owner, epoch } = JSON.parse(Buffer.concat(chunks));
         // Exclude baseline, claim (older head epoch), and owner release.
@@ -52,6 +84,15 @@ export function serveFixture(port) {
       reply.pipe(res);
     });
     upstream.on("error", () => res.destroy());
-    req.pipe(upstream);
+    // Force both contenders past their absent-manifest read before either
+    // conditional claim reaches Miniflare. Never fabricate the CAS result.
+    if (observe && headers["if-none-match"] && key.endsWith("/cmFjZQ/leader.json")) {
+      req.on("end", async () => {
+        claims.push(JSON.parse(Buffer.concat(chunks)).owner);
+        if (claims.length === 2) release();
+        await Promise.race([race, new Promise(resolve => setTimeout(resolve, 4000))]);
+        upstream.end(Buffer.concat(chunks));
+      });
+    } else req.pipe(upstream);
   }).listen(8443, "0.0.0.0");
 }

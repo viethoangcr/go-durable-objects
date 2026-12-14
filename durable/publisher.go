@@ -19,6 +19,7 @@ type Config struct {
 	Endpoint, Bucket, Prefix     string // Prefix includes the layout version and trailing slash.
 	AccessKeyID, SecretAccessKey string
 	LeaseTTL                     time.Duration
+	Peer                         Peer
 }
 
 type Publisher struct {
@@ -45,10 +46,14 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return start(ctx, data, control, cfg.Prefix, cfg.LeaseTTL)
+	return startPeer(ctx, data, control, cfg.Prefix, cfg.LeaseTTL, cfg.Peer)
 }
 
 func start(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration) (*Publisher, error) {
+	return startPeer(ctx, data, control, prefix, ttl, Peer{})
+}
+
+func startPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer) (*Publisher, error) {
 	if ttl < 15*time.Second || ttl > 60*time.Second {
 		return nil, errors.New("lease TTL must be 15–60s")
 	}
@@ -56,7 +61,7 @@ func start(ctx context.Context, data, control store.Store, prefix string, ttl ti
 		return nil, err
 	}
 	p := &Publisher{
-		data: data, prefix: prefix, lease: lease{store: control, ttl: ttl},
+		data: data, prefix: prefix, lease: lease{store: control, ttl: ttl, self: peer},
 		restores: make(chan struct{}, 4), uploads: make(chan struct{}, 16), releases: make(chan struct{}, 256),
 	}
 	if err := p.lease.start(ctx); err != nil {
@@ -148,6 +153,9 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	s, err := p.claim(ctx, k, maxSchema)
 	if s == nil {
 		p.active.Delete(k)
+		if errors.Is(err, ErrOwned) || errors.Is(err, ErrFenced) {
+			err = errors.Join(actor.ErrMoved, err)
+		}
 		return nil, actor.Head{}, classify(err)
 	}
 	head := s.m.Latest.Head
@@ -209,6 +217,30 @@ type session struct {
 	tracker   *ltxlog.Tracker
 	attempted *manifest // exact bytes of an unresolved claim or publication
 	closed    bool
+}
+
+func (s *session) Epoch() uint64 { return s.m.Epoch }
+
+// Owner reads the current route, never a LIST result. A cold route still
+// needs Acquire to recheck eligibility and CAS the exact manifest.
+func (p *Publisher) Owner(ctx context.Context, key actor.Key) (store.ID, uint64, uint32, error) {
+	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
+	if err != nil {
+		return store.ID{}, 0, 0, actor.ErrInvalid
+	}
+	m, _, err := p.read(ctx, k)
+	if errors.Is(err, store.ErrNotFound) || m.Deleted {
+		return store.ID{}, 0, 0, nil
+	}
+	return m.Owner, m.Epoch, m.Latest.Head.Schema, classify(err)
+}
+
+func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error) {
+	peer, err := p.lease.observe(ctx, id)
+	if errors.Is(err, ErrOwned) {
+		return peer, false, nil
+	}
+	return peer, err == nil, classify(err)
 }
 
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {

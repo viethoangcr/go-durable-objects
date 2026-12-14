@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,6 +36,25 @@ func fixture() Registry {
 
 func request(method, key string) *Request {
 	return &Request{Namespace: "test", ActorId: "one", Method: method, IdempotencyKey: key}
+}
+
+func TestWarmRejectsBeforeActivation(t *testing.T) {
+	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
+	m := manager(t, fixture(), pub, Options{})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Warm(ctx, Key{"test", "one"}); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled warm: %v", err)
+	}
+	for _, id := range []string{"", strings.Repeat("a", 1024)} {
+		if err := m.Warm(t.Context(), Key{"test", id}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("invalid warm: %v", err)
+		}
+	}
+	m.Close()
+	if pub.acquisitions.Load() != 0 {
+		t.Fatalf("invalid warm triggered %d acquisitions", pub.acquisitions.Load())
+	}
 }
 
 func manager(t testing.TB, defs Registry, pub Publisher, opts Options) *Manager {

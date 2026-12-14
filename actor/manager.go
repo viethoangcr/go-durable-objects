@@ -1,9 +1,12 @@
 package actor
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,20 +33,21 @@ type Manager struct {
 }
 
 type instance struct {
-	m       *Manager
-	key     Key
-	def     Definition
-	inbox   chan *call
-	done    chan struct{}
-	calls   map[*call]int // protected by Manager.mu, through publication
-	callers int           // pins the actor through post-commit effects
-	bytes   int
-	closed  bool
-	last    time.Time
-	disk    int64
-	open    bool
-	closing bool
-	closeDB chan struct{}
+	m           *Manager
+	key         Key
+	def         Definition
+	inbox       chan *call
+	done        chan struct{}
+	calls       map[*call]int // protected by Manager.mu, through publication
+	callers     int           // pins the actor through post-commit effects
+	bytes       int
+	closed      bool
+	last        time.Time
+	disk        int64
+	open        bool
+	closing     bool
+	closeDB     chan struct{}
+	epoch, hits uint64
 }
 
 type call struct {
@@ -83,12 +87,28 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	return m, nil
 }
 
-func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
+func (m *Manager) validateKey(ctx context.Context, key Key) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := store.NewActorKey(m.opts.BucketPrefix, key.Namespace, key.ID); err != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
+	return m.InvokeAt(ctx, req, 0)
+}
+
+// InvokeAt pins a known route to an already acquired incarnation. Zero
+// permits ordinary cold activation, including the publisher's ownership CAS.
+func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Response, error) {
+	key := Key{req.GetNamespace(), req.GetActorId()}
+	if err := m.validateKey(ctx, key); err != nil {
 		return nil, err
 	}
-	key := Key{req.GetNamespace(), req.GetActorId()}
-	if _, err := store.NewActorKey(m.opts.BucketPrefix, key.Namespace, key.ID); err != nil || req.GetMethod() == "" {
+	if req.GetMethod() == "" {
 		return nil, ErrInvalid
 	}
 	method := m.registry[key.Namespace].Methods[req.Method]
@@ -98,8 +118,26 @@ func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
+	return m.invoke(ctx, key, req, method, epoch)
+}
+
+// Warm restores a released actor through normal admission without invoking
+// any application method or upgrading its schema.
+func (m *Manager) Warm(ctx context.Context, key Key) error {
+	if err := m.validateKey(ctx, key); err != nil {
+		return err
+	}
+	if _, ok := m.registry[key.Namespace]; !ok {
+		return ErrNotFound
+	}
+	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
+	_, err := m.invoke(ctx, key, req, Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}, 0)
+	return err
+}
+
+func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Method, epoch uint64) (*Response, error) {
 	c := &call{ctx: ctx, method: method, result: make(chan result, 1), expires: time.Now().Add(m.opts.MaxWait)}
-	if err := m.enqueue(key, c, req); err != nil {
+	if err := m.enqueue(key, c, req, epoch); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -146,17 +184,20 @@ func runEffect(ctx context.Context, effect func(context.Context) error) (err err
 
 // Insert the loading instance before opening SQLite. Concurrent cold calls
 // share its bounded queue and exactly one acquisition, including on failure.
-func (m *Manager) enqueue(key Key, c *call, req *Request) error {
+func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	size := proto.Size(req)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
 		return ErrUnavailable
 	}
+	a := m.actors[key]
+	if epoch != 0 && (a == nil || a.closed || a.epoch != epoch) {
+		return ErrMoved
+	}
 	if size > m.opts.MaxTotalBytes-m.bytes || size > m.opts.MaxBytes {
 		return ErrOverloaded
 	}
-	a := m.actors[key]
 	if a == nil {
 		if len(m.actors) >= m.opts.MaxActors {
 			m.reclaimSlot(false)
@@ -185,6 +226,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request) error {
 	c.req = proto.CloneOf(req)
 	c.actor = a
 	a.callers++
+	a.hits++
 	m.wg.Add(1)
 	a.calls[c] = size
 	a.bytes += size
@@ -259,19 +301,39 @@ func (m *Manager) Evict(key Key) bool {
 
 // Close stops admission and drains accepted calls through the output gate.
 func (m *Manager) Close() {
+	m.Drain(nil)
+}
+
+// Drain stops admission, then releases the hottest instances first. A
+// successor still has to win its own conditional claim after release.
+func (m *Manager) Drain(handoff func(Key)) {
 	m.mu.Lock()
 	if !m.closed {
 		m.closed = true
 		close(m.stop)
 	}
-	for _, a := range m.actors {
-		a.drain()
-	}
+	actors := slices.SortedFunc(maps.Values(m.actors), func(a, b *instance) int { return cmp.Compare(b.hits, a.hits) })
 	m.mu.Unlock()
 	// A long cold restore has no speculative handler commits. Preserve
 	// the original drain allowance rather than blocking shutdown for hours.
 	timer := time.AfterFunc(30*time.Second, m.stopLoading)
 	defer timer.Stop()
+	var transfers sync.WaitGroup
+	limit := make(chan struct{}, 32)
+	for _, a := range actors {
+		limit <- struct{}{}
+		m.mu.Lock()
+		a.drain()
+		m.mu.Unlock()
+		transfers.Go(func() {
+			defer func() { <-limit }()
+			<-a.done
+			if handoff != nil && a.epoch != 0 {
+				handoff(a.key)
+			}
+		})
+	}
+	transfers.Wait()
 	m.wg.Wait()
 	m.stopLoading()
 }

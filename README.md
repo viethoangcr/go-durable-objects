@@ -25,6 +25,10 @@ curl -X POST http://127.0.0.1:8080/v1/actors/counter/demo/get
 HTTP accepts raw payload bytes and an optional `X-Request-Timeout-Ms`.
 [`ActorService.Invoke`](proto/actor/v1/actor.proto) is available on
 `127.0.0.1:9090` via plaintext gRPC. `Stream` is reserved, not implemented yet.
+Public and peer gRPC allow 8 MiB per serialized message, including the
+envelope and metadata. A Go client receiving more than 4 MiB must set
+`grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`. The actor's combined
+budget for requests, results and captured changes still applies.
 
 ## R2 mode
 
@@ -41,8 +45,8 @@ update and tombstone semantics before opening listeners.
   ID's heartbeat every TTL/6 on a separate transport. A released actor can be
   claimed immediately. After a crash, retries on the same contender must span
   a full local monotonic TTL with a fresh, unchanged heartbeat GET. A missing
-  heartbeat fails closed. Expiry fences the process. There is no peer routing
-  yet: a non-owner returns 503. Use the same TTL throughout the cluster.
+  heartbeat fails closed. Expiry fences the process. Use the same TTL
+  throughout the cluster. Peer routing requires the multi-replica deployment.
   Failed releases retry independently with 5s attempts and up to 10s backoff.
   At 256 outstanding retries, another failed release stops lease renewal so
   peers can recover ownership.
@@ -117,7 +121,7 @@ as a non-root user, exposes plaintext HTTP and gRPC via a ClusterIP, and
 checks `:7000/ready` after the signed probe and lease registration. Restrict
 access to trusted clients. SIGTERM makes the pod unready and drains accepted
 work before releasing ownership. `Recreate` intentionally incurs downtime;
-do not scale this deployment before peer routing exists.
+use the separate multi-replica manifest to scale out.
 
 The pod exclusively owns `/data/godo-cache` on a disk-backed `emptyDir`.
 Every `-pod` boot removes that subtree before accepting work, even when
@@ -148,9 +152,81 @@ and retryable errors are expected; this tests correctness, not availability
 or real R2 performance. The fixture logs diagnostics on failure and removes
 the disposable cluster, image tags, keys and ledger on exit.
 
-`scripts/kind/cluster.yaml` and `storage.yaml` are shared fixtures. Each
-mode supplies a deployment in `deploy/`, a test patch and a driver in
-`scripts/kind/`. Only `single` is supported today.
+## Multiple replicas
+
+Start a **new** deployment with [deploy/multi.yaml](deploy/multi.yaml),
+the `godo:multi` image, and the same R2 settings on every pod. The manifest
+uses the downward API (`POD_IP`) to enable routing. Mount a `godo-peer`
+Secret containing `tls.crt`, `tls.key` and `ca.crt`. Use a CA dedicated
+to this cluster and a certificate valid for both client and server auth
+with DNS SAN `godo-peers`. Rotate by rolling the pods with overlapping
+trust roots. Only trusted clients should reach plaintext ports 8080/9090.
+The headless Service exposes peer gRPC on 7000; the NetworkPolicy permits
+only same-namespace `app=godo` peers there (requires an enforcing CNI).
+HTTP readiness is separate on 7001. The PDB covers voluntary disruptions.
+Spread replicas across workers with enough capacity for a rolling surge.
+
+* Discovery lists `meta/nodes/` every TTL/6. Each boot publishes a new
+  128-bit ID, immutable address and counter schema capability. LIST times
+  only filter placement candidates; skew can delay routing, never justify a
+  takeover. An immutable `<boot>.draining` marker updates cached membership
+  through LIST. A failed cold forward refreshes the heartbeat and skips that
+  candidate on retry unless the manifest names an owner. Admission closes
+  with six seconds left and the distributed
+  lease fences with five seconds left, measured on the local monotonic clock.
+  The manifest CAS still decides ownership and commits after a pause.
+* Every pod accepts unary HTTP and gRPC. A live owner stays pinned; cold
+  placement uses rendezvous hashing among compatible peers. Routes cache
+  for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
+  pooled connection per boot ID. If LIST omits a boot, it immediately
+  leaves placement. Its detached connection closes only after all borrowers
+  finish; an authoritative route can still reach the owner.
+  The destination checks the expected ID
+  and, for known routes, the current manifest and local epoch before enqueue.
+  Forwarding ends there; the receiver never recursively proxies.
+* The router retries confirmed pre-dispatch rejections with jitter, at
+  most four retries within 30 seconds or the caller's shorter deadline.
+  Ambiguous errors require a registered `Retryable` method. Overload stops
+  retries immediately. If a previous attempt may have committed, a later
+  rejection still returns 503/`Aborted`. Keep the original key for replay.
+* `COUNTER_SCHEMA=1` (default) or `2` selects the example migration set.
+  Version two adds a column on the first new mutation. Read-only handoffs
+  preserve rollback. Keep a v2 pool while any migrated actors exist:
+  rollback to v1 alone leaves those actors unavailable, by design.
+* SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
+  drains accepted calls, announces drain and releases actors hottest first
+  (up to 32 in parallel). A compatible successor attempts a normal claim
+  and warm restore. Handoff is best effort; a racing claimant can win.
+  An unreleased actor still needs a full unchanged-heartbeat observation.
+
+### Distributed verification
+
+Run `./scripts/test-kind.sh multi` and `./scripts/test-kind.sh mixed`
+with the single-suite prerequisites plus Go. Both run in disposable
+three-worker kind clusters with signed Miniflare on the control plane.
+The mixed driver creates a separate canary Deployment from the rendered
+stable template with a disjoint selector. They share the service and bucket.
+The fixture holds two conditional creates until both requests reach storage,
+observes successful PUTs for fault targeting, and rejects signed GETs and
+PUTs separately on a test actor's manifest. The PUT test requires successful
+GETs during interruption and verifies recovery with the same mutation key.
+Only the host's successful client responses populate the expected ledger.
+The driver checks every key, contiguous results, and the counter before
+and after replay. See the [implementation plan](docs/implementation-plan.md)
+for observed counts and scope.
+
+`go test ./durable -run TestDistributedSimulation` runs 50 deterministic
+seeds of 1,000 steps across three processes and eight actors per seed.
+It uses virtual time, the production lease/claim/publication code, native
+SQLite and real LTX restores. Data PUTs inject 8% pre-apply 503, 4% lost
+response and 4% post-apply 503; control faults pause renewals separately.
+Checks include stale CAS and read rejection, committed checksums, SQLite
+history prefixes and version fencing. After a fleet restart, the production
+routers must rediscover compatible owners and restore all eight actors
+through a simulated unary transport that drops requests and committed replies.
+This covers unary actors only. It does not simulate the network stack, future alarms
+or streams. The kind tests exercise the actual transport; a frozen Docker
+worker is not an AZ outage. No production R2, SLA or failover bound is implied.
 
 ## Embedding
 
@@ -181,5 +257,5 @@ strong reads, atomically publish a batch against the expected head, and restore
 only committed history on activation. Use `durable.Open` as in
 [`cmd/godo`](cmd/godo/main.go), watch `Publisher.Done()` and close the manager
 before the publisher. `actor.NewVolatile` provides an in-memory alternative
-for local testing. See the [design](go-durable-objects-proposal.md) for the
+for local testing. See the [design](docs/go-durable-objects-proposal.md) for the
 deployment roadmap.

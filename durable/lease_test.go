@@ -19,6 +19,31 @@ import (
 
 var testKey = actor.Key{Namespace: "counter", ID: "a/b"}
 
+func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	a := node(t, mem, 20*time.Second)
+	b, err := startPeer(ctx, mem, mem, "v1/", 20*time.Second, Peer{Address: "peer", MaxSchema: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	id := b.Self().Node
+	known, err := a.Discover(ctx, nil)
+	if err != nil || known[id].Address == "" || known[id].Draining {
+		t.Fatal(known, err)
+	}
+	for _, stop := range []bool{false, true} {
+		if err := b.AnnounceDrain(ctx, stop); err != nil {
+			t.Fatal(err)
+		}
+		next, err := a.Discover(ctx, known)
+		if err != nil || !next[id].Draining {
+			t.Fatal("cached peer remained eligible", next, err)
+		}
+	}
+}
+
 func node(t *testing.T, st store.Store, ttl time.Duration) *Publisher {
 	t.Helper()
 	p, err := start(t.Context(), st, st, "v1/", ttl)

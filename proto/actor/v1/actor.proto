@@ -9,6 +9,17 @@ service ActorService {
   rpc Stream(stream StreamMessage) returns (stream StreamMessage);
 }
 
+// Only registered on the authenticated peer listener.
+service InternalActorService {
+  rpc ForwardInvoke(InvokeRequest) returns (InvokeResponse);
+  rpc Handoff(HandoffRequest) returns (InvokeResponse);
+}
+
+message HandoffRequest {
+  string namespace = 1;
+  string actor_id = 2;
+}
+
 message InvokeRequest {
   string namespace = 1;
   string actor_id = 2;

@@ -18,11 +18,15 @@ var (
 	ErrConflict    = errors.New("idempotency key used for another request")
 	ErrOverloaded  = errors.New("actor overloaded")
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
+	ErrMoved       = errors.New("actor moved before admission")
 )
 
 type Request = actorv1.InvokeRequest
 type Response = actorv1.InvokeResponse
 type SQL = sqlite.Tx
+
+// DefaultMaxBytes counts the complete serialized message, not just payload.
+const DefaultMaxBytes = 8 << 20
 
 type Key struct{ Namespace, ID string }
 
@@ -129,7 +133,7 @@ func (o *Options) defaults() {
 		o.MaxRequests = 128
 	}
 	if o.MaxBytes == 0 {
-		o.MaxBytes = 8 << 20
+		o.MaxBytes = DefaultMaxBytes
 	}
 	if o.MaxTotalBytes == 0 {
 		o.MaxTotalBytes = 128 << 20

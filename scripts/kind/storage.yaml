@@ -4,6 +4,10 @@ metadata:
   name: miniflare
   labels: {app: miniflare}
 spec:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  tolerations:
+    - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
   restartPolicy: Never
   automountServiceAccountToken: false
   containers:
