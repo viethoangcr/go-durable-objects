@@ -197,6 +197,24 @@ def reject(nodes, actor, previous):
     print("stale identity and epoch rejected", previous["epoch"], "->", before["epoch"])
 
 
+def balance(nodes):
+    owner = manifest("race")["owner"]
+    addresses = {n: beat["address"].split(":")[0] for n, beat in state()["nodes"].items() if n in nodes}
+    with forward(nodes[owner]["name"], 7000) as addr:
+        for i in range(4):
+            assert direct(addr, owner, f"shard-{i}", "stream") == "subscribed"
+    print(k("exec", "miniflare", "--", "/tmp/balance", *addresses.values(), timeout=50))
+    # The two non-owners have each used all four shards plus control.
+    remote = socket.inet_aton(addresses[owner])[::-1].hex().upper()+":1B58"
+    for node, pod in nodes.items():
+        if node != owner:
+            raw = k("exec", pod["name"], "--", "cat", "/proc/net/tcp", "/proc/net/tcp6")
+            established = [line for line in raw.splitlines() if line.split()[2].endswith(remote)
+                           and line.split()[3] == "01"]
+            assert len(established) == 5, (node, remote, established)
+    print("verified five established peer sockets from each proxy to", owner)
+
+
 def loss(nodes, worker):
     actor = "worker" if worker else "crash"
     assert invoke(service, actor, "before") == 1
@@ -953,6 +971,7 @@ def main():
     contention(nodes)
     bucket()
     if not mixed:
+        balance(nodes)
         nodes = loss(nodes, False)
         nodes = loss(nodes, True)
         nodes = mid_restore(nodes)

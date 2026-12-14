@@ -95,7 +95,8 @@ func serve(ctx context.Context, local, pod bool) error {
 			default:
 				return fmt.Errorf("invalid COUNTER_SCHEMA")
 			}
-			peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: fmt.Sprintf("v%d", len(def.Migrations))}
+			// The release is independent of the enabled counter migration set.
+			peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: "v2"}
 		}
 		opts.Dir = "/data/godo-cache"
 		// A restarted container inherits the emptyDir, including speculative WALs.
@@ -270,9 +271,9 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		drain, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		defer cancel()
-		if router != nil {
-			router.BeginDrain(drain)
-		}
+		// Keep serving peer unary calls until public calls and staggered
+		// stream closes finish. Announcing earlier strands live owners
+		// behind the drain fence for the entire stream-close window.
 		m.DrainStreams(drain, 5*time.Second)
 		done := make(chan struct{})
 		go func() {

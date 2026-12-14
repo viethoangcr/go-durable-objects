@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single|multi|mixed|chat|editor|agents) limit=720 ;;
+  single|multi|mixed|rolling|chat|editor|agents) limit=720 ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
     [[ $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] && (( SOAK_SECONDS >= 60 && SOAK_SECONDS <= 86400 )) ||
@@ -25,7 +25,7 @@ case "$mode" in
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
       { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
     ;;
-  *) echo "usage: $0 single|multi|mixed|chat|editor|agents|soak|fleet" >&2; exit 2 ;;
+  *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -43,6 +43,7 @@ export KUBECONFIG="$tmp/kubeconfig"
 owned=false
 app=godo:$name
 fixture=miniflare:$name
+images=("$app" "$fixture")
 k() { timeout 120 kubectl --context "kind-$name" "$@"; }
 cleanup() {
   status=$?
@@ -65,7 +66,7 @@ cleanup() {
     fi
     timeout 90 kind delete cluster --name "$name" || status=1
   fi
-  timeout 30 docker image rm "$app" "$fixture" >/dev/null 2>&1
+  timeout 30 docker image rm "${images[@]}" >/dev/null 2>&1
   if [[ $mode == fleet ]]; then
     for file in "$tmp"/*.tsv; do
       if [[ -f $file ]]; then cp "$file" "$artifacts/" || status=1; fi
@@ -83,6 +84,17 @@ trap 'exit 1' INT TERM
 
 timeout 480 docker build -q -t "$app" .
 timeout 240 docker build -q -t "$fixture" scripts/r2
+initial=$name
+if [[ $mode == rolling ]]; then
+  # Build the merged #14 tree, including its own pinned Dockerfile and modules.
+  previous=ffa7edc9b074b6cf630a0421d0e4e3c90e4d2481
+  initial=$name-previous
+  images+=("godo:$initial")
+  echo "Building previous release from $previous"
+  git archive "$previous" | timeout 480 docker build -q -t "godo:$initial" -
+  [[ $(docker image inspect -f '{{.Id}}' "$app") != "$(docker image inspect -f '{{.Id}}' "godo:$initial")" ]]
+  export CURRENT_IMAGE=$app PREVIOUS_IMAGE=godo:$initial
+fi
 clusters=$(timeout 30 kind get clusters)
 if grep -Fxq "$name" <<<"$clusters"; then exit 1; fi
 cp scripts/kind/cluster.yaml "$tmp/cluster.yaml"
@@ -98,10 +110,13 @@ if [[ $mode != single ]]; then
   else
     timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
   fi
+  if [[ $mode == multi ]]; then
+    CGO_ENABLED=0 timeout 180 go build -o "$tmp/balance" ./scripts/kind/balance
+  fi
 fi
 owned=true
 timeout 240 kind create cluster --name "$name" --config "$tmp/cluster.yaml" --wait 120s
-timeout 180 kind load docker-image --name "$name" "$app" "$fixture"
+timeout 180 kind load docker-image --name "$name" "${images[@]}"
 node=$name-control-plane
 address=$(timeout 10 docker port "$node" 30080/tcp)
 [[ $address == 127.0.0.1:* ]]
@@ -130,6 +145,9 @@ if [[ $mode == fleet ]]; then
 fi
 k apply -f "$tmp/storage.yaml"
 k wait --for=condition=Ready pod/miniflare --timeout=90s
+if [[ $mode == multi ]]; then
+  k exec -i miniflare -- sh -ec 'cat >/tmp/balance && chmod 700 /tmp/balance' <"$tmp/balance"
+fi
 
 cp "deploy/$base.yaml" "$tmp/base.yaml"
 cp scripts/kind/single.yaml "$tmp/patch.yaml"
@@ -145,7 +163,7 @@ cat >"$tmp/kustomization.yaml" <<EOF
 resources: [base.yaml]
 images:
   - name: godo
-    newTag: $name
+    newTag: $initial
   - name: miniflare
     newTag: $name
 patches:
@@ -155,5 +173,5 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-if [[ $mode == fleet || $mode == chat || $mode == editor || $mode == agents ]]; then base=$mode; fi
+if [[ $mode == fleet || $mode == chat || $mode == editor || $mode == agents || $mode == rolling ]]; then base=$mode; fi
 timeout "$limit" python3 -I -B -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"

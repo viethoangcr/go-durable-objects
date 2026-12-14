@@ -261,7 +261,13 @@ Secret containing `tls.crt`, `tls.key` and `ca.crt`. Use a CA dedicated
 to this cluster and a certificate valid for both client and server auth
 with DNS SAN `godo-peers`. Rotate by rolling the pods with overlapping
 trust roots. Only trusted clients should reach plaintext ports 8080/9090.
-The headless Service exposes peer gRPC on 7000; the NetworkPolicy permits
+`godo` is the ClusterIP Service for HTTP and public gRPC. For client-side
+gRPC balancing, use `dns:///godo-grpc:9090` in the same namespace with
+`round_robin` (in Go, import `google.golang.org/grpc/balancer/roundrobin`
+and pass `{"loadBalancingConfig":[{"round_robin":{}}]}` to
+`grpc.WithDefaultServiceConfig`).
+That headless Service publishes ready pod IPs, not ownership records.
+The separate headless `godo-peers` exposes peer gRPC on 7000; the NetworkPolicy permits
 only same-namespace `app=godo` peers there (requires an enforcing CNI).
 HTTP readiness is separate on 7001. The PDB covers voluntary disruptions.
 Spread replicas across workers with enough capacity for a rolling surge.
@@ -292,7 +298,9 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned; cold
   placement uses rendezvous hashing among compatible peers. Routes cache
   for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
-  pooled control connection per boot ID plus a separate bounded stream pool.
+  pooled control connection per boot ID plus four lazy stream connections
+  sharded by `FNV-1a(namespace + NUL + actor ID) % 4`. Up to 64 stream
+  peer pools can coexist, including detached pools with active streams.
   If LIST omits a boot, it immediately
   leaves placement. Its detached connection closes only after all borrowers
   finish; an authoritative route can still reach the owner.
@@ -304,13 +312,16 @@ Spread replicas across workers with enough capacity for a rolling surge.
   Ambiguous errors require a registered `Retryable` method. Overload stops
   retries immediately. If a previous attempt may have committed, a later
   rejection still returns 503/`Aborted`. Keep the original key for replay.
-* `COUNTER_SCHEMA=1` (default) or `2` selects the example migration set.
-  Version two adds a column on the first new mutation. Read-only handoffs
-  preserve rollback. Keep a v2 pool while any migrated actors exist:
-  rollback to v1 alone leaves those actors unavailable, by design.
-* SIGTERM fails readiness, allows 15 seconds for endpoint propagation,
-  announces drain, staggers stream disconnects across five seconds,
-  drains accepted calls and releases actors hottest first
+* `COUNTER_SCHEMA=1` (default) or `2` selects the example migration set,
+  independently of this release's `v2` binary marker. Handoff prefers
+  newer binaries and then higher capabilities among eligible successors.
+  Schema 2 adds a column on the first new mutation. Read-only handoffs
+  preserve rollback. Keep a schema-2 pool while any migrated actors exist:
+  rollback to schema 1 alone leaves those actors unavailable, by design.
+* SIGTERM fails readiness and allows 15 seconds for endpoint propagation.
+  Peer unary calls continue during the five-second stagger of stream
+  disconnects and public shutdown. The node then announces drain,
+  drains accepted peer calls and releases actors hottest first
   (up to 32 in parallel). Each successor limits handoff restores to two,
   leaving room for a foreground cold restore under the default disk budget.
   After waiting, the successor checks admission and ownership before a
@@ -318,21 +329,37 @@ Spread replicas across workers with enough capacity for a rolling surge.
   restore retains its slot until activation succeeds or cleanup finishes,
   even if the RPC times out. Handoff is best effort; a racing claimant can win.
   An unreleased actor still needs a full unchanged-heartbeat observation.
+  `minReadySeconds: 25` spaces successive replacements to allow for
+  endpoint withdrawal and ordinary handoffs; it cannot bound a slow restore.
 
 ### Distributed verification
 
-Run `./scripts/test-kind.sh multi` and `./scripts/test-kind.sh mixed`
-with the single-suite prerequisites plus Go. Both run in disposable
+Run `./scripts/test-kind.sh multi`, `./scripts/test-kind.sh mixed` and
+`./scripts/test-kind.sh rolling` with the single-suite prerequisites plus
+Go and the Git history for merged PR #14. All run in disposable
 three-worker kind clusters with signed Miniflare on the control plane.
+`rolling` builds #14 (`ffa7edc`) from `git archive` and this checkout
+separately. It rolls the Deployment forward and back at counter schema 1.
+Every outgoing boot owns a test counter. A fixed-rate host client sends
+increments and strong reads through one NodePort Service until the replaced
+boots have released their actors and exited. A single transport, status
+or deadline failure, a traffic gap or any SQLite receipt mismatch fails
+the run. There are no client retries. This tests one compatible pair,
+not arbitrary upgrades, persistent client connections or schema downgrades.
+
 The mixed driver creates a separate canary Deployment from the rendered
-stable template with a disjoint selector. They share the service and bucket.
+stable template with a disjoint selector. They share the Service and bucket
+but use different migration sets in the same image. This failure suite
+allows retries and checks that migrated state requires a capable owner.
 The fixture holds two conditional creates until both requests reach storage,
 observes successful PUTs for fault targeting, and rejects signed GETs and
 PUTs separately on a test actor's manifest. The PUT test requires successful
 GETs during interruption and verifies recovery with the same mutation key.
 Only the host's successful client responses populate the expected ledger.
 The driver checks every key, contiguous results, and the counter before
-and after replay. `multi` also drives gRPC and WebSocket streams through
+and after replay. `multi` verifies public DNS, balanced unary calls and
+four live room broadcasts across all three pod IPs on one gRPC ClientConn.
+It checks five peer sockets per proxy and drives gRPC and WebSocket streams through
 targeted owner and proxy failures and drain, checking payloads and sequences
 from an independent host ledger. It checks release, epoch, successor and
 unchanged head for ten counters before sending traffic after drain.
