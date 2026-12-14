@@ -191,17 +191,8 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	if err == nil && p.CachesImage() {
 		err = s.cache(ctx, path)
 	}
-	if err == nil && s.m.Latest.Started != 0 {
-		err = s.observeHead(ctx)
-	}
-	if err == nil && s.full() && s.m.Latest.Started != 0 {
-		// A hot write can exhaust its pending deadline while the snapshot
-		// is in flight. On reactivation finish the required work under the
-		// shared activation deadline, before admitting any speculative turn.
-		s.mu.Lock()
-		err = s.compact(ctx)
-		s.mu.Unlock()
-	}
+	// Strong reads need the verified head and ownership guard only.
+	// Repair time receipts before advancing the head or snapshot instead.
 	if err == nil {
 		err = s.Validate(ctx, head)
 	}

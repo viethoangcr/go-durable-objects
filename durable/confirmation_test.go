@@ -41,6 +41,11 @@ func TestReceiptFailureDoesNotUndoPublication(t *testing.T) {
 	expect(t, m, "", "2")
 	at := Point{Time: time.Now()}
 	rejectExport(t, p, at, time.Now())
+	m.Close()
+	m = manager(t, p, 1)
+	expect(t, m, "", "2")
+	expect(t, m, "two", "2")
+	rejectExport(t, p, at, time.Now())
 	st.reject = false
 	expect(t, m, "three", "3")
 	checkExport(t, p, at, time.Now(), 1)
@@ -109,6 +114,30 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 	checkExport(t, p, Point{Time: confirmed.Add(time.Second)}, confirmed.Add(2*time.Second), 2)
 }
 
+func TestFastReaderRetentionBoundary(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio, p.clockError = 1, r2ClockError
+	m := manager(t, p, 1)
+	expect(t, m, "one", "1")
+	first, _ := current(t, p)
+	target := confirmedAt(t, p, first.Latest)
+	expect(t, m, "two", "2")
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	fast := target.Add(retention + r2ClockError - 500*time.Millisecond)
+	if err := p.collect(t.Context(), fast); err != nil {
+		t.Fatal(err)
+	}
+	for name, at := range map[string]Point{"time": {Time: target}, "txid": {TXID: first.Latest.Head.Pos.TXID}} {
+		t.Run(name, func(t *testing.T) {
+			checkExport(t, p, at, fast, 1)
+			checkExport(t, p, at, target.Add(retention+r2ClockError), 1)
+			rejectExport(t, p, at, target.Add(retention+r2ClockError+time.Nanosecond))
+		})
+	}
+}
+
 func TestMissingTimeProofFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
@@ -144,7 +173,11 @@ func TestMissingTimeProofFailsClosed(t *testing.T) {
 	if err := mem.DeleteImmutable(ctx, key); err != nil {
 		t.Fatal(err)
 	}
-	// Crash recovery may attest the head now, but must not backdate it.
-	expect(t, manager(t, p, 1), "", "2")
+	// Restoration alone must not need time metadata. The next mutation
+	// may attest the head now, but must not backdate it.
+	cold := manager(t, p, 1)
+	expect(t, cold, "", "2")
+	rejectExport(t, p, at, time.Now())
+	expect(t, cold, "three", "3")
 	checkExport(t, p, at, time.Now(), 1)
 }

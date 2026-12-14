@@ -13,6 +13,11 @@ type collector interface {
 	DeleteImmutable(context.Context, string) error
 }
 
+// Neither a fast reader nor a fast collector may shorten the window.
+func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
+	return now.Add(-retention - p.clockError)
+}
+
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
 // Retain predecessor receipts for settlement even after LTX reclamation.
@@ -36,7 +41,7 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 			m, _, err = p.read(ctx, actor)
 			floor = 0
 			if err == nil && !m.Deleted && m.Snapshot.Batch > 1 {
-				floor, err = p.floor(ctx, actor, m, now.Add(-retention-p.clockError))
+				floor, err = p.floor(ctx, actor, m, p.recoveryCutoff(now))
 			}
 			if err != nil {
 				m = manifest{}

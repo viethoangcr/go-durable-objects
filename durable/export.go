@@ -51,7 +51,7 @@ type Point struct {
 }
 
 func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, now time.Time) (manifest, error) {
-	cutoff := now.Add(-retention)
+	cutoff := p.recoveryCutoff(now)
 	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
 		return manifest{}, errors.New("specify one recovery point within the last seven days")
 	}

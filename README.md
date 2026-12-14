@@ -108,11 +108,14 @@ change fails the export.
   not the exact instant the store applied the CAS. During a delayed reply
   the preceding confirmed state can be returned. Missing or damaged evidence
   fails time selection and prevents advancing collection through that gap.
-  After a crash between CAS and confirmation, the next owner can confirm
-  the head at its own later observation. Use TXIDs for pre-upgrade history.
+  Cold strong reads need only the verified head and ownership guard. A
+  retry can repair a missing receipt using a later observation. Repair is
+  mandatory before advancing the head or compacting it. Use TXIDs for
+  pre-upgrade history.
 * Keep R2 hosts' UTC clocks within **one second**. Time selection adds one
-  second to the post-CAS observation and collection subtracts one second
-  from its local cutoff for collector error. These guarantees assume that
+  second to the post-CAS observation. Exporters (both time and historical
+  TXID) and collectors subtract one second from their local seven-day
+  cutoff to allow for a fast clock. These guarantees assume that
   bound; ownership, CAS and exact TXID matching are independent of UTC.
 * `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
   check whether the encoded tail reaches both 128 KiB and the ratio times
@@ -145,9 +148,10 @@ page (2 MiB of checksums each at the actor limit).
 
 With PITR enabled, before accepting another batch at 512 deltas or 240 MiB, the
 publisher requires successful compaction, bounding new tails to 512 deltas
-and less than 256 MiB. Between groups, required maintenance runs before
-starting the pending clock. Reactivation also compacts a full upgraded tail
-under the shared activation deadline. Batch numbers continue across snapshots. Activation
+and less than 256 MiB. When one more batch could reach either bound, the
+actor drains the in-flight group and validates leading reads separately.
+Required maintenance then has its own activation timeout before the first
+write starts the pending clock. Batch numbers continue across snapshots. Activation
 reads one snapshot and one link and LTX per trailing delta. Historical export
 skips older segments via one index per crossed snapshot. Legacy uncompacted
 chains of up to 65,536 batches may still take hours on first restore. The command

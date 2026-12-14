@@ -143,8 +143,20 @@ func (p *Publisher) runMaintenance(ratio float64) {
 }
 
 func (s *session) full() bool {
+	return s.atLimit(0, 0)
+}
+
+// WriteBarrier asks the turn loop to drain before admitting another group
+// if even one in-flight publication could require snapshot work next.
+func (s *session) WriteBarrier() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.atLimit(1, store.MaxBatchBytes)
+}
+
+func (s *session) atLimit(batches uint64, bytes int64) bool {
 	return s.prepared == nil && s.upgradedWrites() &&
-		(s.m.Latest.Batch-s.m.Snapshot.Batch >= 512 || s.logBytes >= 240<<20)
+		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= 512 || s.logBytes+bytes >= 240<<20)
 }
 
 func (s *session) upgradedWrites() bool {
@@ -160,7 +172,17 @@ func (s *session) due() bool {
 func (s *session) PrepareWrite(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.makeRoom(ctx)
+	if err := s.makeRoom(ctx); err != nil {
+		return err
+	}
+	// A retried mutation may turn out to be a replay after takeover.
+	// Attempt repair, but only a real head advance requires the receipt.
+	if s.m.Latest.Started != 0 && s.confirmed == 0 {
+		repair, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = s.observeHead(repair)
+	}
+	return nil
 }
 
 func (s *session) makeRoom(ctx context.Context) error {

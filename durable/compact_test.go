@@ -252,6 +252,60 @@ func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeek
 	}
 }
 
+func TestReadLeadingLegacyGroup(t *testing.T) {
+	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 2)}
+	p := node(t, st, 20*time.Second)
+	p.legacyWrites = true
+	first := manager(t, p, 1)
+	for i := 1; i <= 512; i++ {
+		n := strconv.Itoa(i)
+		expect(t, first, n, n)
+	}
+	first.Close()
+	before, _ := current(t, p)
+	if before.Latest.Batch != 513 || before.Latest.Started != 0 {
+		t.Fatal("expected full legacy history", before)
+	}
+	q := node(t, st, 20*time.Second)
+	q.runMaintenance(1)
+	reg := counterRegistry(1)
+	get := reg[testKey.Namespace].Methods["get"]
+	started := make(chan struct{})
+	read := get.Handle
+	get.Handle = func(ctx context.Context, tx *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		close(started)
+		return read(ctx, tx, req)
+	}
+	reg[testKey.Namespace].Methods["get"] = get
+	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, MaxPendingAge: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	result := make(chan string, 1)
+	go func() {
+		got, err := invoke(t, m, "")
+		if err != nil {
+			t.Error(err)
+		}
+		result <- got
+	}()
+	select {
+	case <-started:
+	case <-result:
+		t.Fatal("read not executed")
+	}
+	expect(t, m, "next", "513")
+	if got := <-result; got != "512" {
+		t.Fatal("leading read", got)
+	}
+	expect(t, m, "next", "513")
+	after, _ := current(t, q)
+	if after.Epoch != before.Epoch+1 || !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || len(st.started) != 1 {
+		t.Fatal("unexpected upgrade", after)
+	}
+}
+
 func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
 	p := node(t, st, 20*time.Second)
