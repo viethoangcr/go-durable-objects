@@ -17,7 +17,7 @@ import (
 
 // Run the optional child on the client machine, never on an actor owner.
 // Each call has a fresh ACP connection; only the explicit prompt is sent.
-func (b *bridge) run(ctx context.Context, cwd string, prompt []acp.ContentBlock) (string, error) {
+func (b *bridge) run(ctx context.Context, cwd string, prompt []acp.ContentBlock, servers []acp.McpServer) (string, error) {
 	if b.agent == "" {
 		if len(prompt) == 1 && prompt[0].Text != nil && prompt[0].Text.Text == "/wait" {
 			<-ctx.Done()
@@ -35,15 +35,21 @@ func (b *bridge) run(ctx context.Context, cwd string, prompt []acp.ContentBlock)
 	}
 	var mu sync.Mutex
 	var text strings.Builder
+	var overflow bool
 	var id acp.SessionId
 	err := client(ctx, b.agent, b.args, func(n acp.SessionNotification) {
 		mu.Lock()
 		defer mu.Unlock()
-		if chunk := n.Update.AgentMessageChunk; n.SessionId == id && chunk != nil && chunk.Content.Text != nil && text.Len() <= agents.MaxText {
-			text.WriteString(chunk.Content.Text.Text)
+		if chunk := n.Update.AgentMessageChunk; id != "" && n.SessionId == id && chunk != nil && chunk.Content.Text != nil && !overflow {
+			part := chunk.Content.Text.Text
+			if len(part) > agents.MaxText-text.Len() {
+				overflow = true
+				return
+			}
+			text.WriteString(part)
 		}
-	}, func(c *acp.Connection, _ acp.AgentCapabilities) error {
-		s, err := acp.SendRequest[acp.NewSessionResponse](c, ctx, "session/new", acp.NewSessionRequest{Cwd: cwd})
+	}, func(ctx context.Context, c *acp.Connection, _ acp.AgentCapabilities) error {
+		s, err := acp.SendRequest[acp.NewSessionResponse](c, ctx, "session/new", acp.NewSessionRequest{Cwd: cwd, McpServers: servers})
 		if err != nil {
 			return err
 		}
@@ -61,14 +67,14 @@ func (b *bridge) run(ctx context.Context, cwd string, prompt []acp.ContentBlock)
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	if err == nil && (text.Len() == 0 || text.Len() > agents.MaxText) {
+	if err == nil && (text.Len() == 0 || overflow) {
 		err = errors.New("expected 1–4096 bytes of agent text")
 	}
 	return text.String(), err
 }
 
 // This client advertises no file, terminal or other optional capabilities.
-func client(parent context.Context, program string, args []string, update func(acp.SessionNotification), run func(*acp.Connection, acp.AgentCapabilities) error) error {
+func client(parent context.Context, program string, args []string, update func(acp.SessionNotification), run func(context.Context, *acp.Connection, acp.AgentCapabilities) error) error {
 	ctx, stop := context.WithTimeout(parent, 4*time.Minute)
 	defer stop()
 	cmd := exec.CommandContext(ctx, program, args...)
@@ -78,6 +84,10 @@ func client(parent context.Context, program string, args []string, update func(a
 		return err
 	}
 	defer in.Close()
+	// Let a nested agent observe EOF and reap its own children. Bound the
+	// grace period even if it ignores the disconnect.
+	cmd.Cancel = in.Close
+	cmd.WaitDelay = time.Second
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -105,11 +115,10 @@ func client(parent context.Context, program string, args []string, update func(a
 	if init.ProtocolVersion != 1 {
 		return errors.New("agent does not support ACP v1")
 	}
-	return run(c, init.AgentCapabilities)
+	return run(ctx, c, init.AgentCapabilities)
 }
 
-func runDemo(server string) error {
-	ctx := context.Background()
+func runDemo(ctx context.Context, server string) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
@@ -120,7 +129,7 @@ func runDemo(server string) error {
 		} else if agent := n.Update.AgentMessageChunk; agent != nil {
 			fmt.Printf("%s agent: %s\n", n.SessionId, strings.TrimSpace(agent.Content.Text.Text))
 		}
-	}, func(c *acp.Connection, caps acp.AgentCapabilities) error {
+	}, func(ctx context.Context, c *acp.Connection, caps acp.AgentCapabilities) error {
 		if !caps.LoadSession {
 			return errors.New("the demo needs loadSession")
 		}

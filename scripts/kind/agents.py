@@ -1,5 +1,6 @@
 """An independent ACP client, two actor owners and a real ambiguous delivery."""
 import json
+import os
 from pathlib import Path
 import select
 import subprocess
@@ -11,8 +12,11 @@ import multi as m
 
 
 class Client:
+    def __init__(self, *args):
+        self.args = args
+
     def __enter__(self):
-        self.child = subprocess.Popen([Path(m.ledger).with_name("acp"), "-server", "http://"+m.service],
+        self.child = subprocess.Popen([Path(m.ledger).with_name("acp"), "-server", "http://"+m.service, *self.args],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
         self.updates = {}
         result = self.call("initialize", protocolVersion=1, clientCapabilities={})
@@ -71,6 +75,72 @@ def transcript(history, texts, message_id):
     assert [n["update"]["sessionUpdate"] for n in history] == ["user_message_chunk"]+["agent_message_chunk"]*(len(texts)-1)
 
 
+def processes():
+    # A separate, deliberately uncooperative stdio implementation. Stop it
+    # at each RPC boundary and require the bridge to reap it before exit.
+    helper = """
+import json, os, pathlib, signal, sys
+stage, marker = sys.argv[1:]
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["method"]
+    if method == stage:
+        if stage == "notifications/initialized":
+            assert os.environ["TEST_MCP"] == "private" and os.getcwd() == "/"
+        pathlib.Path(marker).write_text(str(os.getpid()))
+        if stage == "session/prompt":
+            signal.alarm(15)
+            signal.pause()  # Ignore stdin EOF; require bounded termination.
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": req["params"]["protocolVersion"], "capabilities": {},
+                  "serverInfo": {"name": "fixture", "version": "1"}}
+    elif stage == "overflow" and method == "session/prompt":
+        for text in ["prefix", "x"*4096]:
+            update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=text))
+            params = dict(sessionId="upstream", update=update)
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=params)), flush=True)
+        result = {"stopReason": "end_turn"}
+    else:
+        assert method == "session/new"
+        result = {"sessionId": "upstream"}
+    print(json.dumps({"jsonrpc":"2.0", "id":req["id"], "result":result}), flush=True)
+"""
+    for stage in ("initialize", "session/new", "session/prompt", "notifications/initialized"):
+        for action in ("EOF", "SIGTERM"):
+            path = Path(m.ledger).with_name("child.pid")
+            path.unlink(missing_ok=True)
+            args = ["-I", "-u", "-c", helper, stage, str(path)]
+            mcp = stage == "notifications/initialized"
+            client = Client() if mcp else Client("-agent", sys.executable, "--", *args)
+            with client as c:
+                if mcp:
+                    config = dict(name="test", command=sys.executable, args=args,
+                                  env=[dict(name="TEST_MCP", value="private")])
+                    c.call("session/new", cwd="/", mcpServers=[config])
+                else:
+                    c.start(c.new(), "block")
+                pid = int(m.wait(lambda: path.exists() and path.read_text(), 10))
+                if action == "EOF":
+                    c.child.stdin.close()
+                else:
+                    c.child.terminate()
+                assert c.child.wait(timeout=5) == 0
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    continue
+                raise AssertionError((stage, action, "unreaped child", pid))
+    print("EOF and SIGTERM reaped runners at all three ACP calls and connected stdio MCP servers")
+    with Client("-agent", sys.executable, "--", "-I", "-u", "-c", helper, "overflow", "-") as c:
+        session = c.new()
+        c.start(session, "too long")
+        interrupted = c.recv()["params"]
+        assert interrupted["update"]["content"]["text"].startswith("[Runner interrupted.")
+        assert "error" in json.loads(c.child.stdout.readline())
+        assert c.load(session)[-1] == interrupted
+
+
 def faults():
     nodes = m.members()
     with Client() as c:
@@ -90,6 +160,11 @@ def faults():
         message_id = progress["_meta"]["godo.dev/messageId"]
         before = m.manifest(a)
         assert before["latest"]["head"]["alarm"] and before["owner"] == owner
+        overlap = dict(jsonrpc="2.0", id="overlap", method="session/prompt",
+                       params=dict(sessionId=a, prompt=[dict(type="text", text="second")]))
+        c.child.stdin.write((json.dumps(overlap)+"\n").encode())
+        rejected = json.loads(c.child.stdout.readline())
+        assert rejected["id"] == "overlap" and rejected["error"]["code"] == -32600, rejected
         held = m.wait(lambda: m.state("status"), 15)
         assert held["id"] == b and held["pending"]
         assert m.manifest(b)["latest"]["operation"] == held["operation"]
@@ -142,3 +217,4 @@ def faults():
 
 with m.forward("miniflare", 8888) as m.fixture:
     faults()
+    processes()

@@ -49,15 +49,29 @@ session at a time: loading takes over, fences late runner results and
 records a single interruption for an unfinished ordinary prompt. Submit
 a new prompt explicitly to continue. An already committed handoff can
 still complete. Cancelling cannot undo an effect already at its recipient.
+An overlapping prompt is rejected without cancelling the active one. If
+the server rejected admission (`429`), cancellation stops the retry. A
+lost response instead needs reconciliation with the original key and bytes.
 
 Ordinary prompts echo text and resource-link URIs without fetching them.
 The bridge advertises no optional prompt formats, tools or workspace
-services. Use an empty MCP list. Each session accepts one active prompt
-and up to 128 transcript chunks. Keep prompts under 4 KiB including JSON
-encoding. The `_meta` fields `godo.dev/seq` (one-based) and
+services. Each session accepts one active prompt and up to 128 transcript
+chunks. The JSON-encoded prompt array is limited to 4 KiB. The `_meta`
+fields `godo.dev/seq` (one-based) and
 `godo.dev/messageId` identify transcript positions and correlate both
 sides of a handoff. `/ask` is an example command inside a text prompt;
 the inter-actor RPC is private to this example.
+
+### Stdio MCP servers
+
+Use `mcpServers: []` for the demo. A trusted local ACP client may supply
+[stdio MCP configurations](https://agentclientprotocol.com/protocol/v1/session-setup#mcp-servers)
+on new and load. These launch **local processes** with an absolute command,
+separate arguments, the requested working directory and the supplied `env`.
+The echo agent connects and initializes the servers but calls no tools.
+When using `-agent`, the bridge passes the configurations to that runner's
+`session/new` instead. Supply them again on load. Neither configuration nor
+credentials are written to the actor. HTTP and SSE transports are unsupported.
 
 ### Optional external runner
 
@@ -72,7 +86,9 @@ that path without credentials, use a second instance of this bridge:
 Each call starts a fresh child session with the current prompt only.
 The bridge runs it on the client host, asks for no client capabilities,
 collects at most 4 KiB of agent text and commits the answer before sending
-it. A child failure records an interruption. `/ask` always uses the
+it. An oversized reply or child failure records an interruption. The child
+has four minutes total for initialization, session creation and the prompt.
+On EOF, SIGINT or SIGTERM the bridge stops and reaps its children. `/ask` always uses the
 deterministic recipient. Use a trusted private godo endpoint: the example
 actor HTTP API has no authentication. The bridge's connection token is a
 write fence, not an access control.

@@ -209,6 +209,11 @@ func (s *Session) start(cmd Command) error {
 	if len(cmd.Prompt) == 0 || len(s.History)+len(cmd.Prompt)+2 > maxUpdates {
 		return actor.ErrInvalid
 	}
+	// Bound the prompt itself, not the variable-sized command envelope.
+	// Even a worst-case echo (text/URI plus separators and prefix) fits.
+	if raw, err := json.Marshal(cmd.Prompt); err != nil || len(raw) > MaxText {
+		return actor.ErrInvalid
+	}
 	s.Status, s.PromptID = Running, cmd.ID
 	for _, block := range cmd.Prompt {
 		if block.Text == nil && block.ResourceLink == nil {

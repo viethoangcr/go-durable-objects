@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +42,7 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 	read, out := io.Pipe()
 	defer write.Close()
 	defer out.Close()
-	b.serve(in, out)
+	go b.serve(ctx, in, out)
 	updates := make(chan acp.SessionNotification, 16)
 	c := acp.NewConnection(func(_ context.Context, method string, raw json.RawMessage) (any, *acp.RequestError) {
 		var n acp.SessionNotification
@@ -84,6 +87,9 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 	prompt := func(id acp.SessionId, text string) (acp.PromptResponse, error) {
 		return acp.SendRequest[acp.PromptResponse](c, ctx, "session/prompt", acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}})
 	}
+	if _, err := prompt(a, strings.Repeat("x", 4300)); err == nil {
+		t.Fatal("accepted oversized prompt")
+	}
 	stopped := make(chan error, 1)
 	go func() {
 		result, err := prompt(a, "/wait")
@@ -93,6 +99,9 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 		stopped <- err
 	}()
 	progress := next(a)
+	if _, err := prompt(a, "overlap"); err == nil {
+		t.Fatal("admitted a second prompt")
+	}
 	if result, err := prompt(z, "other"); err != nil || result.StopReason != acp.StopReasonEndTurn {
 		t.Fatal(result, err)
 	}
@@ -122,17 +131,58 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 	}
 }
 
+func TestCancelledStart(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			attempts := make(chan string, 3)
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				attempts <- r.Header.Get("Idempotency-Key") + ":" + string(body)
+				if len(attempts) == 1 {
+					cancel()
+					w.WriteHeader(status)
+				}
+			}))
+			defer s.Close()
+			b := &bridge{server: s.URL, token: rand.Text(), life: t.Context()}
+			err := b.call(ctx, acp.SessionId(rand.Text()), "start", agents.Command{ID: rand.Text()}, nil)
+			if status == http.StatusTooManyRequests {
+				if !errors.Is(err, context.Canceled) || len(attempts) != 1 {
+					t.Fatalf("rejected start: %v, %d attempts", err, len(attempts))
+				}
+				return
+			}
+			if err != nil || len(attempts) != 2 {
+				t.Fatalf("ambiguous start: %v, %d attempts", err, len(attempts))
+			}
+			first, retry := <-attempts, <-attempts
+			if first != retry {
+				t.Fatal("ambiguous start changed key or bytes on retry")
+			}
+		})
+	}
+}
+
+func TestPrebufferedCancel(t *testing.T) {
+	const line = `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"early"}}`
+	for range 30 {
+		new(bridge).serve(t.Context(), strings.NewReader(line+"\n"), io.Discard)
+	}
+}
+
 func TestExternalRunner(t *testing.T) {
 	if url := os.Getenv("ACP_TEST_CHILD"); url != "" {
 		b := &bridge{server: url, token: rand.Text()}
-		<-b.serve(os.Stdin, os.Stdout)
+		b.serve(t.Context(), os.Stdin, os.Stdout)
 		return
 	}
 	t.Setenv("ACP_TEST_CHILD", server(t))
 	b := &bridge{agent: os.Args[0], args: []string{"-test.run=^TestExternalRunner$"}}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	text, err := b.run(ctx, "/", []acp.ContentBlock{acp.TextBlock("π")})
+	text, err := b.run(ctx, "/", []acp.ContentBlock{acp.TextBlock("π")}, nil)
 	if err != nil || text != "Working…\nEcho: π" {
 		t.Fatal(text, err)
 	}

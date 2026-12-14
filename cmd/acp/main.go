@@ -13,10 +13,11 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/coder/acp-go-sdk"
@@ -28,66 +29,44 @@ func main() {
 	demo := flag.Bool("demo", false, "run a two-session ACP client")
 	agent := flag.String("agent", "", "optional stdio ACP executable for ordinary prompts; remaining arguments go to it")
 	flag.Parse()
+	signal.Ignore(syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	if *demo {
-		if err := runDemo(*server); err != nil {
+		if err := runDemo(ctx, *server); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
 	b := &bridge{server: strings.TrimRight(*server, "/"), token: rand.Text(), agent: *agent, args: flag.Args()}
-	<-b.serve(os.Stdin, os.Stdout)
+	b.serve(ctx, os.Stdin, os.Stdout)
 }
 
 type bridge struct {
-	unsupported
 	server, token, agent string
 	args                 []string
-	initialized          atomic.Bool
+	initialized          bool
 	busy                 sync.Map
-	conn                 *acp.AgentSideConnection
-	ready                chan struct{}
-}
-
-var _ acp.AgentLoader = (*bridge)(nil)
-
-func (b *bridge) serve(in io.Reader, out io.Writer) <-chan struct{} {
-	b.ready = make(chan struct{})
-	b.conn = acp.NewAgentSideConnection(b, out, in)
-	close(b.ready)
-	return b.conn.Done()
-}
-
-func (b *bridge) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
-	<-b.ready
-	// Return our highest supported version; the client decides whether
-	// to continue when it requested another version.
-	b.initialized.Store(true)
-	return acp.InitializeResponse{
-		ProtocolVersion:   acp.ProtocolVersionNumber,
-		AgentInfo:         &acp.Implementation{Name: "godo", Version: "1"},
-		AgentCapabilities: acp.AgentCapabilities{LoadSession: true},
-	}, nil
+	servers              sync.Map
+	life                 context.Context
+	output               chan any
 }
 
 func (b *bridge) NewSession(ctx context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
-	if !filepath.IsAbs(p.Cwd) || len(p.McpServers)+len(p.AdditionalDirectories)+len(p.ConfigOptions) != 0 || p.SystemPrompt != nil {
+	if !filepath.IsAbs(p.Cwd) || len(p.AdditionalDirectories)+len(p.ConfigOptions) != 0 || p.SystemPrompt != nil {
 		return acp.NewSessionResponse{}, acp.NewInvalidParams("expected an absolute cwd and no extra capabilities")
 	}
 	id := acp.SessionId(rand.Text())
-	err := b.call(ctx, id, "new", agents.Command{Cwd: p.Cwd}, nil)
+	err := b.attach(ctx, id, "new", p.Cwd, p.McpServers)
 	return acp.NewSessionResponse{SessionId: id}, err
 }
 
 func (b *bridge) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
 	var result acp.LoadSessionResponse
-	if !filepath.IsAbs(p.Cwd) || len(p.McpServers)+len(p.AdditionalDirectories)+len(p.ConfigOptions) != 0 || p.SystemPrompt != nil {
+	if !filepath.IsAbs(p.Cwd) || len(p.AdditionalDirectories)+len(p.ConfigOptions) != 0 || p.SystemPrompt != nil {
 		return result, acp.NewInvalidParams("expected the original cwd and no extra capabilities")
 	}
-	if _, busy := b.busy.LoadOrStore(p.SessionId, true); busy {
-		return result, acp.NewInvalidRequest("session busy")
-	}
-	defer b.busy.Delete(p.SessionId)
-	if err := b.call(ctx, p.SessionId, "load", agents.Command{Cwd: p.Cwd}, nil); err != nil {
+	if err := b.attach(ctx, p.SessionId, "load", p.Cwd, p.McpServers); err != nil {
 		return result, err
 	}
 	s, err := b.read(ctx, p.SessionId, true)
@@ -97,24 +76,23 @@ func (b *bridge) LoadSession(ctx context.Context, p acp.LoadSessionRequest) (acp
 	return result, b.updates(ctx, s, "", 0)
 }
 
-// The SDK cancels the matching prompt context even when session/cancel
-// arrives before its prompt goroutine starts. The prompt commits the stop.
-func (*bridge) Cancel(context.Context, acp.CancelNotification) error { return nil }
-
 func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptResponse, error) {
 	var result acp.PromptResponse
 	if ctx.Err() != nil {
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
 	}
-	if _, busy := b.busy.LoadOrStore(p.SessionId, true); busy {
-		return result, acp.NewInvalidRequest("session busy")
+	session, ok := b.servers.Load(p.SessionId)
+	if !ok {
+		return result, unknownSession(p.SessionId)
 	}
-	defer b.busy.Delete(p.SessionId)
 	id := rand.Text()
 	// Resolve ambiguous starts with the same key, even on cancellation. A
 	// runner is invoked only here, never on load or by a retrying alarm.
-	commit := context.WithoutCancel(ctx)
-	if err := b.call(commit, p.SessionId, "start", agents.Command{ID: id, Prompt: p.Prompt}, nil); err != nil {
+	commit := b.life
+	if err := b.call(ctx, p.SessionId, "start", agents.Command{ID: id, Prompt: p.Prompt}, nil); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
+		}
 		return result, err
 	}
 	s, err := b.read(commit, p.SessionId, false)
@@ -134,12 +112,15 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if s.Status == agents.Running || ctx.Err() != nil {
 		finish := agents.Command{ID: id, Status: agents.Done}
 		if ctx.Err() == nil {
-			finish.Text, err = b.run(ctx, s.Cwd, p.Prompt)
+			finish.Text, err = b.run(ctx, s.Cwd, p.Prompt, session.(*servers).configs)
 			if err != nil {
 				finish.Status, finish.Text = agents.Interrupted, "[Runner interrupted. Submit a new prompt to continue.]"
 			}
 		}
 		if ctx.Err() != nil {
+			if b.life.Err() != nil {
+				return result, b.life.Err()
+			}
 			finish.Status, finish.Text = agents.Cancelled, "[Cancelled.]"
 		}
 		if err := b.call(commit, p.SessionId, "finish", finish, nil); err != nil && !errors.Is(err, errConflict) {
@@ -176,9 +157,13 @@ func (b *bridge) updates(ctx context.Context, s agents.Session, prompt string, a
 		if err != nil {
 			return err
 		}
-		if err := b.conn.SessionUpdate(ctx, acp.SessionNotification{
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n := acp.SessionNotification{
 			SessionId: acp.SessionId(s.ID), Update: entry.Update, Meta: meta,
-		}); err != nil {
+		}
+		if err := b.send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": n}); err != nil {
 			return err
 		}
 	}
@@ -186,6 +171,10 @@ func (b *bridge) updates(ctx context.Context, s agents.Session, prompt string, a
 }
 
 var errConflict = errors.New("session changed; load it again")
+
+func unknownSession(id acp.SessionId) error {
+	return acp.NewRequestError(-32002, "Resource not found", map[string]any{"sessionId": id})
+}
 
 func (b *bridge) read(ctx context.Context, id acp.SessionId, wait bool) (agents.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -211,22 +200,30 @@ func (b *bridge) read(ctx context.Context, id acp.SessionId, wait bool) (agents.
 
 // Freeze the HTTP key and bytes across ambiguous responses and owner changes.
 func (b *bridge) call(parent context.Context, id acp.SessionId, method string, cmd agents.Command, out *agents.Session) error {
-	if !b.initialized.Load() {
-		return acp.NewInvalidRequest("initialize with ACP v1 first")
-	}
 	if !agents.ValidID(string(id)) {
-		return acp.NewInvalidParams("invalid session ID")
+		return unknownSession(id)
 	}
 	cmd.Token = b.token
 	payload, err := json.Marshal(cmd)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(parent, 80*time.Second)
+	// Keep an in-flight start alive to learn its outcome. After an ambiguous
+	// attempt only the original receipt can settle it; a subsequent rejection
+	// does not prove an earlier attempt failed.
+	lifetime := parent
+	if method == "start" {
+		lifetime = b.life
+	}
+	ctx, cancel := context.WithTimeout(lifetime, 80*time.Second)
 	defer cancel()
 	url := b.server + "/v1/actors/" + agents.Namespace + "/" + string(id) + "/" + method
 	key := method + ":" + rand.Text()
+	ambiguous := false
 	for {
+		if !ambiguous && parent.Err() != nil {
+			return parent.Err()
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 		if err != nil {
 			return err
@@ -246,13 +243,25 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 				return json.Unmarshal(body, out)
 			case resp.StatusCode == http.StatusConflict:
 				return errConflict
-			case resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound:
+			case resp.StatusCode == http.StatusNotFound:
+				return unknownSession(id)
+			case resp.StatusCode == http.StatusBadRequest:
 				return acp.NewInvalidParams(fmt.Sprintf("%s: %s", method, strings.TrimSpace(string(body))))
 			case resp.StatusCode < 500 && resp.StatusCode != 429 && resp.StatusCode != 408 && e == nil:
 				return errors.New(resp.Status)
+			case resp.StatusCode != http.StatusTooManyRequests:
+				ambiguous = true
 			}
+		} else {
+			ambiguous = true
+		}
+		var rejected <-chan struct{}
+		if !ambiguous {
+			rejected = parent.Done()
 		}
 		select {
+		case <-rejected:
+			return parent.Err()
 		case <-ctx.Done():
 			return fmt.Errorf("%s: %w", method, ctx.Err())
 		case <-time.After(500 * time.Millisecond):
