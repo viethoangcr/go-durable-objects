@@ -1,0 +1,137 @@
+package actor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+)
+
+type delivery struct {
+	call *call
+	result
+}
+
+// Each batch is owned by the turn loop until handed to the one publication
+// goroutine. The next batch may speculate against its unacknowledged state.
+type batch struct {
+	base, next Head
+	deadline   time.Time
+	files      [][]byte
+	results    []delivery
+}
+
+func (b *batch) publish(ctx context.Context, s Session) error {
+	ctx, cancel := context.WithDeadline(ctx, b.deadline)
+	defer cancel()
+	if len(b.files) == 0 {
+		return s.Validate(ctx, b.base)
+	}
+	if len(b.files) == 1 {
+		return s.Publish(ctx, b.base, b.next, b.files[0])
+	}
+	readers := make([]io.Reader, len(b.files))
+	for i, data := range b.files {
+		readers[i] = bytes.NewReader(data)
+	}
+	var data bytes.Buffer
+	compactor, err := ltx.NewCompactor(&data, readers)
+	if err != nil {
+		return err
+	}
+	if err := compactor.Compact(ctx); err != nil {
+		return err
+	}
+	return s.Publish(ctx, b.base, b.next, data.Bytes())
+}
+
+func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	var publishing chan error
+	defer func() {
+		cancel()
+		if publishing != nil {
+			<-publishing
+		}
+	}()
+	inbox := a.inbox
+	failure := ErrUnavailable
+	var pending, flight *batch
+	var flush <-chan time.Time
+	for inbox != nil || pending != nil || flight != nil {
+		// A continuous backlog can otherwise leave the acknowledged position
+		// permanently behind the SQLite WAL, preventing every checkpoint.
+		admit := inbox
+		if db.NeedsCheckpoint() {
+			admit = nil
+			flush = nil
+		}
+		if pending != nil && publishing == nil && (flush == nil || inbox == nil) {
+			flight, pending = pending, nil
+			publishing = make(chan error, 1)
+			go func(b *batch, done chan<- error) {
+				done <- b.publish(ctx, session)
+			}(flight, publishing)
+		}
+		select {
+		case c, ok := <-admit:
+			if !ok {
+				inbox = nil
+				continue
+			}
+			if !c.claimed.CompareAndSwap(false, true) || time.Now().After(c.expires) {
+				a.reply(c, result{err: ErrOverloaded})
+				continue
+			}
+			if err := c.ctx.Err(); err != nil {
+				a.reply(c, result{err: err})
+				continue
+			}
+			if pending == nil {
+				pending = &batch{base: head, deadline: time.Now().Add(a.m.opts.MaxPendingAge)}
+				if a.m.opts.GroupWindow > 0 {
+					flush = time.After(a.m.opts.GroupWindow)
+				}
+			}
+			r, data, next := a.execute(db, c, head, pending.deadline)
+			if errors.Is(r.err, errCaptureBudget) {
+				// The new commit has no publishable LTX. Drain both earlier
+				// groups before discarding this incarnation. Only unpublished
+				// work remaining after that drain can be reported overloaded.
+				failure = ErrOverloaded
+				inbox = nil
+				if len(pending.results) == 0 {
+					pending = nil
+				}
+				continue
+			}
+			if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) {
+				return ErrUnavailable
+			}
+			if len(data) > 0 {
+				pending.files = append(pending.files, data)
+			}
+			head, pending.next = next, next
+			pending.results = append(pending.results, delivery{c, r})
+		case <-flush:
+			flush = nil
+		case err := <-publishing:
+			publishing = nil
+			if err != nil {
+				return ErrUnavailable
+			}
+			for _, d := range flight.results {
+				a.reply(d.call, d.result)
+			}
+			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.Checkpoint(ctx, flight.next.Pos) != nil {
+				return ErrUnavailable
+			}
+			flight = nil
+		}
+	}
+	return failure
+}

@@ -1,0 +1,531 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+)
+
+func fixture() Registry {
+	method := func(query string, readOnly bool) Method {
+		return Method{ReadOnly: readOnly, Handle: func(ctx context.Context, turn *Turn, _ *Request) (*Response, error) {
+			var n int
+			if err := turn.SQL.QueryRowContext(ctx, query).Scan(&n); err != nil {
+				return nil, err
+			}
+			return &Response{Payload: []byte(strconv.Itoa(n)), Metadata: map[string]string{"source": "sql"}}, nil
+		}}
+	}
+	return Registry{"test": {
+		Migrations: []string{"CREATE TABLE counter(n INTEGER); INSERT INTO counter VALUES(0)"},
+		Methods: map[string]Method{
+			"get":    method("SELECT n FROM counter", true),
+			"add":    method("UPDATE counter SET n=n+1 RETURNING n", false),
+			"badget": method("UPDATE counter SET n=-1 RETURNING n", true),
+		},
+	}}
+}
+
+func request(method, key string) *Request {
+	return &Request{Namespace: "test", ActorId: "one", Method: method, IdempotencyKey: key}
+}
+
+func manager(t testing.TB, defs Registry, pub Publisher, opts Options) *Manager {
+	t.Helper()
+	opts.Dir = t.TempDir()
+	m, err := NewManager(defs, pub, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	return m
+}
+
+func expect(t testing.TB, m *Manager, method, key, value string) {
+	t.Helper()
+	r, err := m.Invoke(t.Context(), request(method, key))
+	if err != nil || string(r.GetPayload()) != value {
+		t.Fatalf("%s %s: %q, %v (want %s)", method, key, r.GetPayload(), err, value)
+	}
+}
+
+type instrumented struct {
+	Publisher
+	acquisitions atomic.Int32
+	publish      func(context.Context, Head, Head) error
+	loseReply    atomic.Bool
+	onAcquire    func(string)
+	validate     func(context.Context, Head) error
+}
+
+func (p *instrumented) Acquire(ctx context.Context, k Key, path string, maxSchema uint32) (Session, Head, error) {
+	p.acquisitions.Add(1)
+	if p.onAcquire != nil {
+		p.onAcquire(path)
+	}
+	s, h, err := p.Publisher.Acquire(ctx, k, path, maxSchema)
+	return &observed{s, p}, h, err
+}
+
+type observed struct {
+	Session
+	p *instrumented
+}
+
+func (s *observed) Publish(ctx context.Context, base, next Head, data []byte) error {
+	if s.p.publish != nil {
+		if err := s.p.publish(ctx, base, next); err != nil {
+			return err
+		}
+	}
+	if err := s.Session.Publish(ctx, base, next, data); err != nil {
+		return err
+	}
+	if !base.Pos.IsZero() && s.p.loseReply.Swap(false) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (s *observed) Validate(ctx context.Context, head Head) error {
+	if s.p.validate != nil {
+		if err := s.p.validate(ctx, head); err != nil {
+			return err
+		}
+	}
+	return s.Session.Validate(ctx, head)
+}
+
+func invokeAsync(ctx context.Context, m *Manager, req *Request) <-chan result {
+	done := make(chan result, 1)
+	go func() {
+		r, err := m.Invoke(ctx, req)
+		done <- result{response: r, err: err}
+	}()
+	return done
+}
+
+func await[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for actor")
+		var zero T
+		return zero
+	}
+}
+
+func TestSingleflightAndIdempotency(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	m := manager(t, fixture(), p, Options{GroupWindow: 2 * time.Millisecond})
+	req := request("add", "same")
+	req.Metadata = map[string]string{"b": "2", "a": "1"}
+	var calls []<-chan result
+	for range 24 {
+		calls = append(calls, invokeAsync(t.Context(), m, req))
+	}
+	for _, done := range calls {
+		r := await(t, done)
+		if r.err != nil || string(r.response.GetPayload()) != "1" || r.response.GetMetadata()["source"] != "sql" {
+			t.Fatalf("duplicate: %v, %v", r.response, r.err)
+		}
+	}
+	if p.acquisitions.Load() != 1 || !m.Evict(Key{"test", "one"}) {
+		t.Fatal("expected one idle activation")
+	}
+	req.Metadata = map[string]string{"a": "1", "b": "2"}
+	if r, err := m.Invoke(t.Context(), req); err != nil || string(r.GetPayload()) != "1" {
+		t.Fatalf("restored replay: %v, %v", r, err)
+	}
+	req.Payload = []byte("other")
+	if _, err := m.Invoke(t.Context(), req); !errors.Is(err, ErrConflict) {
+		t.Fatalf("fingerprint mismatch: %v", err)
+	}
+	if _, err := m.Invoke(t.Context(), request("badget", "")); err == nil {
+		t.Fatal("read-only write succeeded")
+	}
+	expect(t, m, "get", "", "1")
+}
+
+func TestOutputGate(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed=%t", fail), func(t *testing.T) {
+			ctx := t.Context()
+			started, release := make(chan struct{}), make(chan struct{})
+			entered := make(chan string, 4)
+			effects := make(chan string, 2)
+			defs := fixture()
+			methods := defs["test"].Methods
+			handlerErr := errors.New("handler saw speculative state")
+			methods["error"] = Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+				entered <- "error"
+				return nil, handlerErr
+			}}
+			for _, name := range []string{"get", "add"} {
+				orig := methods[name]
+				methods[name] = Method{ReadOnly: orig.ReadOnly, Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+					r, err := orig.Handle(ctx, turn, req)
+					if name == "add" {
+						turn.AfterCommit(func(context.Context) error { effects <- req.IdempotencyKey; return nil })
+					}
+					entered <- name
+					return r, err
+				}}
+			}
+			p := &instrumented{Publisher: NewVolatile(16 << 20)}
+			var blocked atomic.Bool
+			p.publish = func(ctx context.Context, base, _ Head) error {
+				if !base.Pos.IsZero() && blocked.CompareAndSwap(false, true) {
+					close(started)
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-release:
+					}
+					if fail {
+						return errors.New("unknown publication result")
+					}
+				}
+				return nil
+			}
+			m := manager(t, defs, p, Options{})
+			first := invokeAsync(ctx, m, request("add", "first"))
+			await(t, started)
+			await(t, entered)
+			second := invokeAsync(ctx, m, request("add", "second"))
+			await(t, entered)
+			read := invokeAsync(ctx, m, request("get", ""))
+			await(t, entered)
+			bad := invokeAsync(ctx, m, request("error", ""))
+			await(t, entered)
+			for _, ch := range []<-chan result{first, second, read, bad} {
+				select {
+				case <-ch:
+					t.Fatal("response escaped the gate")
+				default:
+				}
+			}
+			if len(effects) != 0 {
+				t.Fatal("effect escaped the gate")
+			}
+			close(release)
+			if fail {
+				for _, ch := range []<-chan result{first, second, read, bad} {
+					if r := await(t, ch); !errors.Is(r.err, ErrUnavailable) || r.response != nil {
+						t.Fatalf("leaked speculative output: %+v", r)
+					}
+				}
+				expect(t, m, "get", "", "0")
+				if len(effects) != 0 || p.acquisitions.Load() != 2 {
+					t.Fatal("failed flush ran effects or retained incarnation")
+				}
+				return
+			}
+			for ch, want := range map[<-chan result]string{first: "1", second: "2", read: "2"} {
+				if r := await(t, ch); r.err != nil || string(r.response.GetPayload()) != want {
+					t.Fatalf("unexpected response: %v, %v", r.response, r.err)
+				}
+			}
+			if r := await(t, bad); !errors.Is(r.err, handlerErr) || len(effects) != 2 {
+				t.Fatalf("missing error or effects: %v, %d", r.err, len(effects))
+			}
+			expect(t, m, "add", "first", "1")
+			if len(effects) != 2 {
+				t.Fatal("replay repeated effect")
+			}
+		})
+	}
+}
+
+func TestPanicAndAbort(t *testing.T) {
+	defs := fixture()
+	methods := defs["test"].Methods
+	for _, name := range []string{"panic", "abort"} {
+		methods[name] = Method{Handle: func(ctx context.Context, turn *Turn, _ *Request) (*Response, error) {
+			if _, err := turn.SQL.ExecContext(ctx, "DELETE FROM counter"); err != nil {
+				return nil, err
+			}
+			if name == "abort" {
+				turn.Abort()
+			}
+			panic("handler panic")
+		}}
+	}
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	m := manager(t, defs, p, Options{})
+	expect(t, m, "add", "one", "1")
+	for _, name := range []string{"panic", "abort"} {
+		if _, err := m.Invoke(t.Context(), request(name, name)); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		expect(t, m, "get", "", "1")
+	}
+	if p.acquisitions.Load() != 3 {
+		t.Fatal("actor was not restored after each fault")
+	}
+}
+
+func TestMigrationDoesNotFenceRollbackUntilMutation(t *testing.T) {
+	pub := NewVolatile(16 << 20)
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	defs := fixture()
+	def := defs["test"]
+	def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN tag TEXT")
+	defs["test"] = def
+	canary := manager(t, defs, pub, Options{})
+	expect(t, canary, "get", "", "1")
+	expect(t, canary, "add", "one", "1")
+	canary.Close()
+	old = manager(t, fixture(), pub, Options{})
+	expect(t, old, "get", "", "1")
+	old.Close()
+	newer := manager(t, defs, pub, Options{})
+	expect(t, newer, "add", "two", "2")
+	newer.Close()
+	old = manager(t, fixture(), pub, Options{})
+	if _, err := old.Invoke(t.Context(), request("get", "")); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("incompatible schema admitted: %v", err)
+	}
+	expect(t, manager(t, defs, pub, Options{}), "get", "", "2")
+}
+
+func TestInputGateAndQueueLimits(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	p.publish = func(ctx context.Context, base, _ Head) error {
+		if !base.Pos.IsZero() {
+			return nil
+		}
+		close(started)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	m := manager(t, fixture(), p, Options{MaxRequests: 1, MaxWait: 100 * time.Millisecond, MaxActors: 1})
+	ctx := t.Context()
+	queued := invokeAsync(ctx, m, request("add", "one"))
+	await(t, started)
+	if m.Evict(Key{"test", "one"}) {
+		t.Fatal("evicted loading actor")
+	}
+	if _, err := m.Invoke(ctx, request("get", "")); !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("count limit: %v", err)
+	}
+	another := request("get", "")
+	another.ActorId = "other"
+	if _, err := m.Invoke(ctx, another); !errors.Is(err, ErrOverloaded) {
+		t.Fatalf("activation limit: %v", err)
+	}
+	if r := await(t, queued); !errors.Is(r.err, ErrOverloaded) {
+		t.Fatalf("queue wait: %v", r.err)
+	}
+	close(release)
+	m.Close()
+	// The timed-out call must not mutate the actor when activation completes.
+	expect(t, manager(t, fixture(), p, Options{}), "get", "", "0")
+	for _, opts := range []Options{{MaxBytes: 32}, {MaxTotalBytes: 32}} {
+		limited := manager(t, fixture(), p, opts)
+		req := request("add", "key")
+		req.Payload = make([]byte, 100)
+		if _, err := limited.Invoke(ctx, req); !errors.Is(err, ErrOverloaded) {
+			t.Fatalf("bytes limit: %v", err)
+		}
+	}
+}
+
+func TestFailedStrongRead(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	var fail atomic.Bool
+	p.validate = func(context.Context, Head) error {
+		if fail.Load() {
+			return errors.New("owner moved")
+		}
+		return nil
+	}
+	m := manager(t, fixture(), p, Options{})
+	expect(t, m, "add", "key", "1")
+	fail.Store(true)
+	if r, err := m.Invoke(t.Context(), request("get", "")); r != nil || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("served unfenced read: %v %v", r, err)
+	}
+	fail.Store(false)
+	expect(t, m, "get", "", "1")
+}
+
+func TestLostPublicationReplyRestoresIdempotency(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	p.loseReply.Store(true)
+	m := manager(t, fixture(), p, Options{})
+	if r, err := m.Invoke(t.Context(), request("add", "one")); r != nil || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("acknowledged ambiguous outcome: %v %v", r, err)
+	}
+	expect(t, m, "add", "one", "1")
+	expect(t, m, "add", "two", "2")
+	if p.acquisitions.Load() != 2 {
+		t.Fatal("did not restore the committed history")
+	}
+}
+
+func TestPendingAgeBreaksGate(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	p.publish = func(ctx context.Context, base, _ Head) error {
+		if base.Pos.IsZero() {
+			return nil
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	m := manager(t, fixture(), p, Options{MaxPendingAge: 50 * time.Millisecond})
+	c := invokeAsync(t.Context(), m, request("add", "one"))
+	if r := await(t, c); !errors.Is(r.err, ErrUnavailable) {
+		t.Fatalf("expired publication: %+v", r)
+	}
+	expect(t, m, "get", "", "0")
+}
+
+func TestAbortBreaksEarlierWaiters(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	started := make(chan struct{})
+	p.publish = func(ctx context.Context, base, _ Head) error {
+		if !base.Pos.IsZero() {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+	defs := fixture()
+	defs["test"].Methods["abort"] = Method{Handle: func(_ context.Context, turn *Turn, _ *Request) (*Response, error) {
+		turn.Abort()
+		return nil, nil
+	}}
+	m := manager(t, defs, p, Options{})
+	first := invokeAsync(t.Context(), m, request("add", "one"))
+	await(t, started)
+	abort := invokeAsync(t.Context(), m, request("abort", "two"))
+	for _, done := range []<-chan result{first, abort} {
+		if r := await(t, done); !errors.Is(r.err, ErrUnavailable) {
+			t.Fatalf("released uncommitted response: %v", r.err)
+		}
+	}
+	expect(t, m, "get", "", "0")
+}
+
+func TestEffectsRunOutsideTurnAndPinActor(t *testing.T) {
+	defs := fixture()
+	var m *Manager
+	add := defs["test"].Methods["add"].Handle
+	defs["test"].Methods["withEffect"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+		turn.AfterCommit(func(ctx context.Context) error {
+			if m.Evict(Key{"test", "one"}) {
+				return errors.New("evicted during effect")
+			}
+			// A nested call to the same actor must not deadlock the turn loop.
+			_, err := m.Invoke(ctx, request("get", ""))
+			return err
+		})
+		return add(ctx, turn, req)
+	}}
+	effectErrors := make(chan error, 1)
+	m = manager(t, defs, NewVolatile(16<<20), Options{
+		MaxRequests:   1,
+		OnEffectError: func(_ Key, err error) { effectErrors <- err },
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := m.Invoke(ctx, request("withEffect", "one")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-effectErrors:
+		t.Fatal(err)
+	default:
+	}
+}
+
+func TestEffectsCannotChangeCommittedResponse(t *testing.T) {
+	defs := fixture()
+	add := defs["test"].Methods["add"].Handle
+	defs["test"].Methods["effect"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+		r, err := add(ctx, turn, req)
+		turn.AfterCommit(func(context.Context) error {
+			r.Metadata["source"] = "after"
+			r.Payload[0] = '9'
+			return ErrOverloaded
+		})
+		return r, err
+	}}
+	var failures []error
+	m := manager(t, defs, NewVolatile(16<<20), Options{
+		OnEffectError: func(_ Key, err error) { failures = append(failures, err) },
+	})
+	req := request("effect", "one")
+	first, err := m.Invoke(t.Context(), req)
+	if err != nil || first.GetMetadata()["source"] != "sql" || string(first.GetPayload()) != "1" {
+		t.Fatalf("response changed by effect: %v %v", first, err)
+	}
+	replay, err := m.Invoke(t.Context(), req)
+	if err != nil || !proto.Equal(first, replay) || len(failures) != 1 || failures[0] != ErrOverloaded {
+		t.Fatalf("replay: %v %v, effect errors: %v", replay, err, failures)
+	}
+}
+
+func TestBurstCoalescesAndRestores(t *testing.T) {
+	p := &instrumented{Publisher: NewVolatile(16 << 20)}
+	var grouped atomic.Bool
+	p.publish = func(_ context.Context, from, to Head) error {
+		if to.Pos.TXID-from.Pos.TXID > 1 {
+			grouped.Store(true)
+		}
+		return nil
+	}
+	m := manager(t, fixture(), p, Options{GroupWindow: 20 * time.Millisecond})
+	var wg sync.WaitGroup
+	for i := range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := m.Invoke(t.Context(), request("add", strconv.Itoa(i))); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if !grouped.Load() || !m.Evict(Key{"test", "one"}) {
+		t.Fatal("no grouped publication or idle release")
+	}
+	expect(t, m, "get", "", "32")
+}
+
+func BenchmarkBurst(b *testing.B) {
+	m := manager(b, fixture(), NewVolatile(256<<20), Options{GroupWindow: 2 * time.Millisecond, MaxRequests: 512})
+	expect(b, m, "get", "", "0")
+	var id atomic.Int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			if _, err := m.Invoke(b.Context(), request("add", strconv.FormatInt(id.Add(1), 10))); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+	b.StopTimer()
+	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "turns/s")
+	expect(b, m, "get", "", strconv.Itoa(b.N))
+}

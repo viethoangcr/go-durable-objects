@@ -26,15 +26,16 @@ var (
 )
 
 type DB struct {
-	path    string
-	pool    *sql.DB
-	conn    *sql.Conn
-	wal     *os.File
-	shm     *os.File
-	tail    tail
-	tracker *ltxlog.Tracker
-	inTurn  bool
-	broken  bool
+	path     string
+	pool     *sql.DB
+	conn     *sql.Conn
+	wal      *os.File
+	shm      *os.File
+	tail     tail
+	tracker  *ltxlog.Tracker
+	inTurn   bool
+	readOnly bool
+	broken   bool
 }
 
 // Open accepts an empty directory's new DB path or a verified restore/idle
@@ -114,6 +115,14 @@ func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
 
 func (d *DB) authorize(op int, name, _, _ string) int {
 	if d.inTurn {
+		if d.readOnly {
+			switch op {
+			case sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION:
+				return sqlite3.SQLITE_OK
+			default:
+				return sqlite3.SQLITE_DENY
+			}
+		}
 		switch op {
 		case sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT, sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH:
 			return sqlite3.SQLITE_DENY
@@ -144,6 +153,17 @@ func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 }
 
 func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
+
+// NeedsCheckpoint tells the turn loop to drain speculation before another
+// transaction can push the WAL beyond the capture ceiling.
+func (d *DB) NeedsCheckpoint() bool { return d.tail.size() > checkpointBytes }
+
+// Read uses SQLite's authorizer rather than trusting the method declaration.
+func (d *DB) Read(ctx context.Context, fn func(Tx) error) (ltx.Pos, error) {
+	d.readOnly = true
+	defer func() { d.readOnly = false }()
+	return d.Turn(ctx, io.Discard, fn)
+}
 
 // Turn runs one BEGIN IMMEDIATE transaction and writes its LTX to local dst
 // before another turn can run. Reads/no-ops emit nothing. The returned position
@@ -215,7 +235,7 @@ func (d *DB) Checkpoint(ctx context.Context, durable ltx.Pos) error {
 	if durable != d.Pos() {
 		return ErrPending
 	}
-	if d.tail.size() <= checkpointBytes {
+	if !d.NeedsCheckpoint() {
 		return nil
 	}
 	var busy, frames, flushed int

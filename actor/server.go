@@ -1,0 +1,100 @@
+package actor
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+)
+
+// Server exposes one manager through the actor.v1 unary and HTTP contracts.
+// Stream remains explicitly unimplemented until the stream hub is installed.
+type Server struct {
+	actorv1.UnimplementedActorServiceServer
+	Manager *Manager
+}
+
+func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
+	r, err := s.Manager.Invoke(ctx, req)
+	if err == nil {
+		return r, nil
+	}
+	code, _, message := classify(err)
+	if code == codes.ResourceExhausted {
+		grpc.SetTrailer(ctx, metadata.Pairs("overloaded", "true"))
+	}
+	return nil, status.Error(code, message)
+}
+
+func (s Server) HTTP() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/actors/{namespace}/{actor_id}/{method}", s.invokeHTTP)
+	return mux
+}
+
+func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
+		ms, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || ms == 0 {
+			http.Error(w, "invalid timeout", http.StatusBadRequest)
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		defer cancel()
+	}
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.MaxBytes)))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid body", http.StatusBadRequest)
+		}
+		return
+	}
+	response, err := s.Manager.Invoke(ctx, &Request{
+		Namespace: r.PathValue("namespace"), ActorId: r.PathValue("actor_id"), Method: r.PathValue("method"),
+		Payload: payload, IdempotencyKey: r.Header.Get("Idempotency-Key"),
+	})
+	if err != nil {
+		_, code, message := classify(err)
+		if code == http.StatusTooManyRequests {
+			w.Header().Set("X-Actor-Overloaded", "true")
+		}
+		http.Error(w, message, code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Write(response.Payload)
+}
+
+func classify(err error) (codes.Code, int, string) {
+	switch {
+	case errors.Is(err, ErrInvalid):
+		return codes.InvalidArgument, http.StatusBadRequest, ErrInvalid.Error()
+	case errors.Is(err, ErrNotFound):
+		return codes.NotFound, http.StatusNotFound, ErrNotFound.Error()
+	case errors.Is(err, ErrConflict):
+		return codes.AlreadyExists, http.StatusConflict, ErrConflict.Error()
+	case errors.Is(err, ErrOverloaded):
+		return codes.ResourceExhausted, http.StatusTooManyRequests, ErrOverloaded.Error()
+	case errors.Is(err, ErrUnavailable):
+		return codes.Aborted, http.StatusServiceUnavailable, ErrUnavailable.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return codes.DeadlineExceeded, http.StatusGatewayTimeout, "deadline exceeded"
+	case errors.Is(err, context.Canceled):
+		return codes.Canceled, http.StatusRequestTimeout, "request canceled"
+	default:
+		return codes.Internal, http.StatusInternalServerError, "handler failed"
+	}
+}
