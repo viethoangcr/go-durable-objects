@@ -49,13 +49,16 @@ func (b *batch) publish(ctx context.Context, s Session) error {
 	return s.Publish(ctx, b.base, b.next, data.Bytes())
 }
 
-func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
+func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var publishing chan error
 	defer func() {
 		cancel()
 		if publishing != nil {
 			<-publishing
+		}
+		if db != nil {
+			db.Discard()
 		}
 	}()
 	inbox := a.inbox
@@ -66,7 +69,7 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
 		// A continuous backlog can otherwise leave the acknowledged position
 		// permanently behind the SQLite WAL, preventing every checkpoint.
 		admit := inbox
-		if db.NeedsCheckpoint() {
+		if db != nil && db.NeedsCheckpoint() {
 			admit = nil
 			flush = nil
 		}
@@ -78,10 +81,28 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
 			}(flight, publishing)
 		}
 		select {
+		case <-a.closeDB:
+			if db.Close(head.Pos) != nil || a.closedDB(path) != nil {
+				return ErrUnavailable
+			}
+			db = nil
 		case c, ok := <-admit:
 			if !ok {
 				inbox = nil
 				continue
+			}
+			if db == nil {
+				var err error
+				db, err = sqlite.Open(ctx, path, head.Pos)
+				if err != nil {
+					return ErrUnavailable
+				}
+				if err := db.ReserveGrowth(ctx, a.reserveDisk); err != nil {
+					if errors.Is(err, ErrOverloaded) {
+						return ErrOverloaded
+					}
+					return ErrUnavailable
+				}
 			}
 			if !c.claimed.CompareAndSwap(false, true) || time.Now().After(c.expires) {
 				a.reply(c, result{err: ErrOverloaded})
@@ -127,10 +148,18 @@ func (a *instance) loop(db *sqlite.DB, session Session, head Head) error {
 			if err != nil {
 				return ErrUnavailable
 			}
+			// Keep calls pinned through local maintenance. A failed checkpoint
+			// invalidates this cache, not the batch already committed remotely.
+			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.NeedsCheckpoint() {
+				err = db.Checkpoint(ctx, flight.next.Pos)
+				if err == nil {
+					err = db.ReserveGrowth(ctx, a.reserveDisk)
+				}
+			}
 			for _, d := range flight.results {
 				a.reply(d.call, d.result)
 			}
-			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.Checkpoint(ctx, flight.next.Pos) != nil {
+			if err != nil {
 				return ErrUnavailable
 			}
 			flight = nil

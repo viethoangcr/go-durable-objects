@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: godo
+spec:
+  template:
+    spec:
+      # Pod readiness alone does not guarantee CoreDNS and the Service route
+      # are usable by the first startup probe.
+      initContainers:
+        - name: wait-storage
+          image: miniflare:fixture
+          imagePullPolicy: Never
+          env:
+            - {name: NODE_EXTRA_CA_CERTS, value: /trust/ca.crt}
+          volumeMounts:
+            - {name: trust, mountPath: /trust, readOnly: true}
+          command:
+            - node
+            - --input-type=module
+            - -e
+            - |
+              for (let i = 0; i < 15; i++) {
+                try {
+                  const r = await fetch("https://miniflare:8443/", {signal: AbortSignal.timeout(1500)});
+                  if (r.status === 404) process.exit(0);
+                  console.error("unexpected fixture status", r.status);
+                } catch (e) { console.error(e.message, e.cause); }
+                await new Promise(resolve => setTimeout(resolve, 1000));
+              }
+              process.exit(1);
+      containers:
+        - name: godo
+          imagePullPolicy: Never
+          env:
+            - {name: SSL_CERT_FILE, value: /trust/ca.crt}
+            - {name: GROUP_COMMIT_WINDOW_MS, value: "10"}
+            - {name: IDLE_DB_CLOSE_DELAY_S, value: "5"}
+            - {name: LEASE_TTL_S, value: "15"}
+          volumeMounts:
+            - {name: trust, mountPath: /trust, readOnly: true}
+      volumes:
+        - name: trust
+          configMap: {name: fixture-ca}

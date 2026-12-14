@@ -39,7 +39,14 @@ func (a *instance) run() {
 	if err != nil {
 		return
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if os.RemoveAll(dir) != nil {
+			// Leave the leaked bytes charged until process restart.
+			a.m.mu.Lock()
+			a.disk = 0
+			a.m.mu.Unlock()
+		}
+	}()
 	path := filepath.Join(dir, "db.sqlite")
 	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
 	defer cancel()
@@ -63,7 +70,17 @@ func (a *instance) run() {
 	if err != nil {
 		return
 	}
-	defer db.Discard()
+	defer func() {
+		if db != nil {
+			db.Discard()
+		}
+	}()
+	if err := db.ReserveGrowth(ctx, a.reserveDisk); err != nil {
+		if errors.Is(err, ErrOverloaded) {
+			failure = ErrOverloaded
+		}
+		return
+	}
 
 	// Only the runtime table belongs in the empty baseline. User migrations
 	// commit with the first mutation, even for a brand-new generation.
@@ -105,7 +122,9 @@ func (a *instance) run() {
 		head = next
 	}
 	cancel()
-	failure = a.loop(db, session, head)
+	active := db
+	db = nil // loop owns this and any reopened handles
+	failure = a.loop(path, active, session, head)
 }
 
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {

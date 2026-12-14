@@ -12,7 +12,6 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
@@ -79,18 +78,28 @@ func (p *Publisher) parent(ctx context.Context, k store.ActorKey, generation sto
 	return prev, nil
 }
 
-func checkRange(data []byte, before, after ltx.Pos) error {
-	var h ltx.Header
-	var trailer ltx.Trailer
-	if len(data) < ltx.HeaderSize+ltx.TrailerSize || h.UnmarshalBinary(data) != nil || h.Validate() != nil || h.NoChecksum() ||
-		h.PageSize != ltxlog.PageSize || h.Commit == 0 || h.Commit > ltxlog.MaxPages ||
-		h.PreApplyPos() != before || h.MaxTXID != after.TXID ||
-		trailer.UnmarshalBinary(data[len(data)-ltx.TrailerSize:]) != nil ||
-		trailer.PostApplyChecksum != after.PostApplyChecksum {
-		return errors.New("LTX does not match committed positions")
-	}
-	return nil
+type streamingStore interface {
+	Open(context.Context, string) (io.ReadCloser, string, error)
 }
+
+func (p *Publisher) openBatch(ctx context.Context, key string) (io.ReadCloser, error) {
+	if st, ok := p.data.(streamingStore); ok {
+		r, _, err := st.Open(ctx, key)
+		return r, err
+	}
+	data, _, err := p.data.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+type batchReader struct {
+	io.Reader
+	close func() error
+}
+
+func (r batchReader) Close() error { return r.close() }
 
 func (s *session) restore(ctx context.Context, path string) error {
 	select {
@@ -115,25 +124,27 @@ func (s *session) restore(ctx context.Context, path string) error {
 		}
 		r = prev
 	}
-	var pos ltx.Pos
 	return s.tracker.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
 		if len(chain) == 0 {
 			return nil, io.EOF
 		}
 		r := chain[0]
 		chain = chain[1:]
-		data, _, err := s.p.data.Get(ctx, r.key(s.key, m.Generation))
+		body, err := s.p.openBatch(ctx, r.key(s.key, m.Generation))
 		if err != nil {
 			return nil, err
 		}
-		if digest(data) != r.DataHash {
-			return nil, ltx.ErrChecksumMismatch
-		}
-		if err := checkRange(data, pos, r.Head.Pos); err != nil {
-			return nil, err
-		}
-		pos = r.Head.Pos
-		return io.NopCloser(bytes.NewReader(data)), nil
+		// Restore checks the pre-apply position, consumes to EOF and closes
+		// each reader before advancing the chain or exposing the temporary DB.
+		h := sha256.New()
+		limited := &io.LimitedReader{R: body, N: store.MaxBatchBytes + 1}
+		return batchReader{io.TeeReader(limited, h), func() error {
+			err := body.Close()
+			if limited.N == 0 || hex.EncodeToString(h.Sum(nil)) != r.DataHash || s.tracker.Pos() != r.Head.Pos {
+				return errors.Join(err, ltx.ErrChecksumMismatch)
+			}
+			return err
+		}}, nil
 	})
 }
 

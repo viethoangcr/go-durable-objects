@@ -67,6 +67,9 @@ func start(ctx context.Context, data, control store.Store, prefix string, ttl ti
 
 func (p *Publisher) Done() <-chan struct{} { return p.lease.done }
 
+// Live checks the deadline too, even if the renewal goroutine was paused.
+func (p *Publisher) Live() bool { return p.lease.live() }
+
 func (p *Publisher) Close() {
 	p.lease.cancel()
 	<-p.Done()

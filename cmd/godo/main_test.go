@@ -28,7 +28,7 @@ func TestUnaryTransports(t *testing.T) {
 		turn.AfterCommit(func(context.Context) error { return actor.ErrOverloaded })
 		return increment(ctx, turn, req)
 	}}
-	m, err := actor.NewManager(registry, actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), MaxActors: 1})
+	m, err := actor.NewManager(registry, actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), MaxBytes: 64 << 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,8 +102,10 @@ func TestUnaryTransports(t *testing.T) {
 	if got := post("one/effect", "effect-grpc", "", "", 200); got != "4" {
 		t.Fatal(got)
 	}
-	post("another/get", "", "", "", 429)
+	large := strings.Repeat("x", 64<<10)
+	post("another/get", "", large, "", 429)
 	req.ActorId = "another"
+	req.Payload = []byte(large)
 	var trailers metadata.MD
 	if _, err := client.Invoke(ctx, req, grpc.Trailer(&trailers)); status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("gRPC overload: %v", err)

@@ -69,8 +69,9 @@ The command admits 256 resident actors, 128 outstanding requests per actor,
 mailbox wait and 30s pending batch deadline. These are admission budgets, not
 RSS limits. There are at most 16 simultaneous publications and four restores
 per publisher. Each LTX object is limited to 16 MiB, metadata to 16 KiB, and
-SQLite to 1 GiB per actor. Provide disk space for the working copies and WALs
-in `TMPDIR`. There is no automatic eviction or disk quota management yet.
+SQLite to 1 GiB per actor. Recovery streams each signed R2 object through the
+LTX decoder into a temporary file, checking its hash and intermediate position
+before advancing. The final file is hard-linked in place only at the exact head.
 The publication and SQLite trackers each retain one checksum per database
 page (2 MiB of checksums each at the actor limit).
 
@@ -80,6 +81,76 @@ one GET per LTX and one per link; long histories can take hours. The command
 allows 6h for cold activation (`actor.Options.ActivationTimeout` defaults to
 30s when embedding). A caller may time out while the shared restore continues;
 retry with backoff. Shutdown allows 30s for pending activations to drain.
+
+### Working-copy cache
+
+* `IDLE_DB_CLOSE_DELAY_S` defaults to 15 (5–300). The turn loop closes a quiet
+  handle at its published position; a lazy reopen checks the local checksum.
+  `MAX_OPEN_DBS_PER_POD` defaults to 2,500 (500–10,000); the current resident
+  and disk budgets can bind sooner. Handle pressure requests an LRU close
+  without dropping the session. A missing or corrupt idle copy fails the
+  request; retry to activate from the manifest.
+* Twice the handle delay, resident pressure or disk pressure triggers eviction.
+  Only idle actors qualify; queued calls, turns, publication and callbacks pin
+  them. Admission stops under the same lock as victim selection. Retry 429/503
+  with backoff and the original key during reclamation. Each actor retains
+  its slot until release and local cleanup; eviction never deletes bucket data.
+* On a **dedicated 10 GiB disk**, reserve up to 7 GiB, targeting 5 GiB after
+  pressure. A cold open first reserves 1 GiB plus bootstrap overhead for the
+  largest intermediate restore. On open and after WAL truncation, reserve the
+  DB plus up to 32 MiB growth, a full rewrite in the WAL, and 32 MiB for the
+  prior WAL prefix, frame headers, SHM and bootstrap. `max_page_count` enforces
+  the granted DB ceiling. Dirty pages stay in memory until commit; keep turns
+  small. No LTX or compaction files are cached locally. Idle close reduces the
+  charge to the checkpointed file size. These conservative reservations can
+  reject concurrent restores long before actual disk usage reaches 7 GiB.
+  Embedders can set `Options.DiskHigh`, `DiskLow`, `MaxOpenDBs`, `IdleDBClose`
+  and `IdleEvict`; reserve at least 2 GiB + 32 MiB for a maximum-size actor.
+
+## Single replica on Kubernetes
+
+Build `docker build -t godo:single .` and load the image on the node (or
+substitute the published image in [deploy/single.yaml](deploy/single.yaml)).
+Create a `godo-r2` Secret in the same namespace containing the four R2 settings
+above, then `kubectl apply -f deploy/single.yaml`. The container runs `-pod`
+as a non-root user, exposes plaintext HTTP and gRPC via a ClusterIP, and
+checks `:7000/ready` after the signed probe and lease registration. Restrict
+access to trusted clients. SIGTERM makes the pod unready and drains accepted
+work before releasing ownership. `Recreate` intentionally incurs downtime;
+do not scale this deployment before peer routing exists.
+
+The pod exclusively owns `/data/godo-cache` on a disk-backed `emptyDir`.
+Every `-pod` boot removes that subtree before accepting work, even when
+Kubernetes preserves the volume across a crash. A replacement starts empty.
+Both paths recover on demand using a fresh boot identity. Outside pod mode,
+the CLI binds loopback and creates temporary directories in `TMPDIR`.
+
+### Reproduce the failure test without cloud credentials
+
+Run `./scripts/test-kind.sh single` with Linux, Docker, kind v0.33.0,
+kubectl 1.37, Python 3, OpenSSL and GNU coreutils. The PR workflow runs the
+same full test. The script builds both images, creates a uniquely named kind
+cluster with a dedicated kubeconfig, and binds a random loopback port. An
+independent Miniflare pod serves signed HTTPS with fresh fixture credentials
+and a per-run certificate. Its lifetime spans both application failures.
+
+The host client records 10,000 acknowledged increments under stable keys.
+For each fault the fixture holds a successful hot-actor manifest PUT response
+**after** Miniflare commits it. Without a pending mutation the barrier times
+out and the driver refuses to inject the fault. The driver checks that the
+targeted disconnect precedes the S3 timeout and the affected key is retried.
+It verifies SIGKILL against the exact prior container ID and restart count,
+forced pod replacement, volume markers, stale cache removal, pressure
+rejection, and disk reclamation across 96 cold actors. After eviction it checks the
+counter **before** retrying any acknowledged write, replays all 10,000 keys
+against the independent ledger, then checks the counter again. Disconnections
+and retryable errors are expected; this tests correctness, not availability
+or real R2 performance. The fixture logs diagnostics on failure and removes
+the disposable cluster, image tags, keys and ledger on exit.
+
+`scripts/kind/cluster.yaml` and `storage.yaml` are shared fixtures. Each
+mode supplies a deployment in `deploy/`, a test patch and a driver in
+`scripts/kind/`. Only `single` is supported today.
 
 ## Embedding
 

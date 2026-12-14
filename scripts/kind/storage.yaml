@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: miniflare
+  labels: {app: miniflare}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+    - name: miniflare
+      image: miniflare:fixture
+      imagePullPolicy: Never
+      envFrom:
+        - secretRef: {name: godo-r2}
+      volumeMounts:
+        - {name: tls, mountPath: /tls, readOnly: true}
+      readinessProbe:
+        tcpSocket: {port: 8443}
+        periodSeconds: 2
+  volumes:
+    - name: tls
+      secret: {secretName: fixture-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: miniflare
+spec:
+  selector: {app: miniflare}
+  ports:
+    - {port: 8443}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: client
+spec:
+  type: NodePort
+  selector: {app: godo}
+  ports:
+    - {port: 8080, targetPort: http, nodePort: 30080}

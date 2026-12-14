@@ -88,7 +88,8 @@ func limit(key string) int64 {
 	return 16 << 10
 }
 
-func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
+// Open streams an object; the caller must close it and enforce the byte limit.
+func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	out, err := request(ctx, func() (*s3.GetObjectOutput, error) {
 		return c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)})
 	})
@@ -99,12 +100,21 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 		}
 		return nil, "", err
 	}
-	defer out.Body.Close()
 	version := aws.ToString(out.ETag)
 	if !etag.MatchString(version) {
+		out.Body.Close()
 		return nil, "", errors.New("invalid R2 GET ETag")
 	}
-	body, err := io.ReadAll(io.LimitReader(out.Body, limit(key)+1))
+	return out.Body, version, nil
+}
+
+func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
+	r, version, err := c.Open(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	defer r.Close()
+	body, err := io.ReadAll(io.LimitReader(r, limit(key)+1))
 	if int64(len(body)) > limit(key) {
 		return nil, "", errors.New("oversized R2 object")
 	}
