@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, chat, editor, soak, fleet]
+        mode: [single, multi, mixed, chat, editor, agents, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

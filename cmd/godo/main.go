@@ -17,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/examples/chat"
 	"github.com/viethoangcr/go-durable-objects/examples/editor"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
@@ -117,14 +118,21 @@ func serve(ctx context.Context, local, pod bool) error {
 }
 
 func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) error {
+	var invoke agents.Invoke
+	p, persistent := pub.(*durable.Publisher)
+	if !persistent || registry["counter"].Alarm != nil {
+		registry[agents.Namespace] = agents.Definition(func(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+			return invoke(ctx, req)
+		}, persistent)
+	}
 	m, err := actor.NewManager(registry, pub, opts)
 	if err != nil {
 		return err
 	}
 	defer m.Close()
+	invoke = m.Invoke
 	api := actor.Server{Manager: m}
 	var fenced <-chan struct{}
-	p, _ := pub.(*durable.Publisher)
 	if p != nil {
 		fenced = p.Done()
 	}
@@ -142,6 +150,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		defer router.Close()
 		alarmRouter = router
 		api.Route = router.Invoke
+		invoke = router.Invoke
 		api.RouteStream = router.Stream
 		health = ":7001"
 		peers := router.Server()
