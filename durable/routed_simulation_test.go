@@ -46,8 +46,8 @@ type network struct {
 	dropped, lost, delivered int
 }
 
-func (n *network) dial(peer durable.Peer) (pb.InternalActorServiceClient, error) {
-	return link{dest: n.routers[peer.Address], net: n}, nil
+func (n *network) borrow(peer durable.Peer) (pb.InternalActorServiceClient, func(), error) {
+	return link{dest: n.routers[peer.Address], net: n}, func() {}, nil
 }
 
 func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, _ ...grpc.CallOption) (*actor.Response, error) {
@@ -92,7 +92,7 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 			t.Fatal(err)
 		}
 		defer r.Close()
-		r.Dial = net.dial
+		r.Borrow = net.borrow
 		r.Jitter = func(d time.Duration) time.Duration { return time.Duration(net.random.Int64N(int64(d))) }
 		net.routers[p.Self().Address] = r
 	}

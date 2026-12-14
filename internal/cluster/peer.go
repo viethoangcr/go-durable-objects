@@ -51,24 +51,50 @@ func (r *Router) Server(opts ...grpc.ServerOption) *grpc.Server {
 	return s
 }
 
-func (r *Router) client(p durable.Peer) (pb.InternalActorServiceClient, error) {
+// Router.mu protects the reference count and the pool. Once detached, the
+// last borrower closes this exact connection, even if its ID is pooled again.
+type peerConn struct {
+	*grpc.ClientConn
+	active int
+}
+
+func (r *Router) retireLocked(id store.ID) *grpc.ClientConn {
+	c := r.conns[id]
+	delete(r.conns, id)
+	if c != nil && c.active == 0 {
+		return c.ClientConn
+	}
+	return nil
+}
+
+func (r *Router) borrow(p durable.Peer) (pb.InternalActorServiceClient, func(), error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.conns == nil || r.wrong[p.Node] {
-		return nil, actor.ErrMoved
+		return nil, nil, actor.ErrMoved
 	}
 	c := r.conns[p.Node]
 	if c == nil {
-		var err error
-		c, err = grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
+		conn, err := grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxCallSendMsgSize(actor.DefaultMaxBytes)),
 			grpc.WithDisableRetry(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}))
 		if err != nil {
-			return nil, actor.ErrMoved
+			return nil, nil, actor.ErrMoved
 		}
+		c = &peerConn{ClientConn: conn}
 		r.conns[p.Node] = c
 	}
-	return pb.NewInternalActorServiceClient(c), nil
+	c.active++
+	release := func() {
+		r.mu.Lock()
+		c.active--
+		retired := c.active == 0 && r.conns[p.Node] != c
+		r.mu.Unlock()
+		if retired {
+			c.Close()
+		}
+	}
+	return pb.NewInternalActorServiceClient(c), release, nil
 }
 
 const (
@@ -150,10 +176,11 @@ func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Re
 }
 
 func (r *Router) forward(ctx context.Context, req *actor.Request, target route) (*actor.Response, error) {
-	client, err := r.Dial(target.peer)
+	client, release, err := r.Borrow(target.peer)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var trailers metadata.MD
@@ -178,20 +205,19 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	case codes.AlreadyExists:
 		return nil, actor.ErrConflict
 	case codes.FailedPrecondition:
+		var idle *grpc.ClientConn
 		r.mu.Lock()
 		if st.Message() == "WrongNode" {
 			r.wrong[id] = true
-			if c := r.conns[id]; c != nil {
-				delete(r.conns, id)
-				c.Close()
-			}
+			idle = r.retireLocked(id)
 		}
 		if st.Message() == "WrongNode" || len(trailers.Get(drainHeader)) > 0 {
-			p := target.peer
-			p.Draining = true
-			r.peers[id] = p
+			r.markDrainingLocked(id)
 		}
 		r.mu.Unlock()
+		if idle != nil {
+			idle.Close()
+		}
 		switch st.Message() {
 		case "WrongNode", "ActorMoved", "RequestNotDelivered":
 			return nil, actor.ErrMoved

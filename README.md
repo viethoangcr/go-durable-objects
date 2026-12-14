@@ -178,7 +178,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * Every pod accepts unary HTTP and gRPC. A live owner stays pinned; cold
   placement uses rendezvous hashing among compatible peers. Routes cache
   for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
-  pooled connection per boot ID. The destination checks the expected ID
+  pooled connection per boot ID. If LIST omits a boot, it immediately
+  leaves placement. Its detached connection closes only after all borrowers
+  finish; an authoritative route can still reach the owner.
+  The destination checks the expected ID
   and, for known routes, the current manifest and local epoch before enqueue.
   Forwarding ends there; the receiver never recursively proxies.
 * The router retries confirmed pre-dispatch rejections with jitter, at

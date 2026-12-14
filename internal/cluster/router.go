@@ -39,9 +39,9 @@ type directory interface {
 
 type Router struct {
 	pb.UnimplementedInternalActorServiceServer
-	// Dial and Jitter are replaceable before first use for deterministic
-	// simulations. Normal routers use pooled gRPC and random backoff.
-	Dial     func(durable.Peer) (pb.InternalActorServiceClient, error)
+	// Borrow and Jitter are replaceable before first use for deterministic
+	// simulations. Each successful borrow requires one release after the RPC.
+	Borrow   func(durable.Peer) (pb.InternalActorServiceClient, func(), error)
 	Jitter   func(time.Duration) time.Duration
 	pub      directory
 	manager  *actor.Manager
@@ -51,7 +51,7 @@ type Router struct {
 	mu       sync.Mutex
 	peers    map[store.ID]durable.Peer
 	routes   map[actor.Key]route
-	conns    map[store.ID]*grpc.ClientConn
+	conns    map[store.ID]*peerConn
 	wrong    map[store.ID]bool
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -65,10 +65,10 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
-		routes: make(map[actor.Key]route), conns: make(map[store.ID]*grpc.ClientConn),
+		routes: make(map[actor.Key]route), conns: make(map[store.ID]*peerConn),
 		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
-	r.Dial, r.Jitter = r.client, rand.N[time.Duration]
+	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
 	go r.discover(run, ttl/6)
 	return r, nil
 }
@@ -77,11 +77,37 @@ func (r *Router) Close() {
 	r.cancel()
 	<-r.done
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, c := range r.conns {
+	idle := r.detachMissingLocked(nil)
+	r.conns = nil
+	r.mu.Unlock()
+	closeIdle(idle)
+}
+
+// LIST controls placement, not ownership. Detach omitted connections now
+// but never interrupt a forward or handoff already using one.
+func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.ClientConn {
+	var idle []*grpc.ClientConn
+	for id := range r.conns {
+		if _, ok := next[id]; !ok {
+			if c := r.retireLocked(id); c != nil {
+				idle = append(idle, c)
+			}
+		}
+	}
+	return idle
+}
+
+func closeIdle(idle []*grpc.ClientConn) {
+	for _, c := range idle {
 		c.Close()
 	}
-	r.conns = nil
+}
+
+func (r *Router) markDrainingLocked(id store.ID) {
+	if peer, ok := r.peers[id]; ok {
+		peer.Draining = true
+		r.peers[id] = peer
+	}
 }
 
 func (r *Router) discover(ctx context.Context, interval time.Duration) {
@@ -111,19 +137,15 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 				next[id] = peer
 			}
 		}
-		for id, c := range r.conns {
-			if _, ok := next[id]; !ok {
-				delete(r.conns, id)
-				c.Close()
-			}
-		}
 		for id := range r.wrong {
 			if _, ok := next[id]; !ok {
 				delete(r.wrong, id)
 			}
 		}
+		idle := r.detachMissingLocked(next)
 		r.peers = next
 		r.mu.Unlock()
+		closeIdle(idle)
 	}
 }
 
@@ -276,7 +298,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			}
 			if e == nil && peer.Draining {
 				r.mu.Lock()
-				r.peers[id] = peer
+				r.markDrainingLocked(id)
 				r.mu.Unlock()
 			}
 		}
@@ -331,8 +353,9 @@ func (r *Router) Drain(ctx context.Context) {
 		if target.Address == "" {
 			return
 		}
-		client, err := r.Dial(target)
+		client, release, err := r.Borrow(target)
 		if err == nil {
+			defer release()
 			call, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID})

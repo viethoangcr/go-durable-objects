@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -47,6 +49,113 @@ type endpoint struct {
 	pb.UnimplementedInternalActorServiceServer
 	first error
 	calls atomic.Int32
+}
+
+type omittingDirectory struct {
+	testDirectory
+	omit      atomic.Bool
+	refreshed chan struct{}
+}
+
+func (d *omittingDirectory) Discover(ctx context.Context, previous map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
+	if !d.omit.Load() {
+		return d.testDirectory.Discover(ctx, previous)
+	}
+	// Wait for the next scan to observe that the omission was installed.
+	if _, ok := previous[d.current.Node]; !ok {
+		select {
+		case d.refreshed <- struct{}{}:
+		default:
+		}
+	}
+	return map[store.ID]durable.Peer{}, nil
+}
+
+func TestDiscoveryOmissionDrainsActiveConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	s := grpc.NewServer(grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+		close(entered)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-release:
+			return h(ctx, req)
+		}
+	}))
+	defer s.Stop()
+	end := new(endpoint)
+	pb.RegisterInternalActorServiceServer(s, end)
+	go s.Serve(l)
+	d := &omittingDirectory{refreshed: make(chan struct{}, 1)}
+	d.current = durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2}
+	add := actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		panic("unexpected local dispatch")
+	}}
+	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
+	r, err := New(ctx, d, nil, reg, insecure.NewCredentials(), 120*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	done := make(chan error, 1)
+	go func() {
+		res, err := r.Invoke(ctx, &actor.Request{Namespace: "counter", ActorId: "a", Method: "add", IdempotencyKey: "once"})
+		if err == nil && string(res.GetPayload()) != "ok" {
+			err = errors.New("lost response")
+		}
+		done <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// A second caller has borrowed the same connection but has not sent
+	// its RPC yet. The first completed call must not close it either.
+	_, releaseSecond, err := r.Borrow(d.current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseSecond = sync.OnceFunc(releaseSecond)
+	defer releaseSecond()
+	r.mu.Lock()
+	conn := r.conns[d.current.Node]
+	r.mu.Unlock()
+	d.omit.Store(true)
+	select {
+	case <-d.refreshed:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	r.mu.Lock()
+	_, present := r.peers[d.current.Node]
+	_, pooled := r.conns[d.current.Node]
+	r.mu.Unlock()
+	if present || pooled || conn == nil || conn.GetState() == connectivity.Shutdown {
+		t.Fatal("omitted peer remained eligible or active RPC was canceled")
+	}
+	close(release)
+	select {
+	case err := <-done:
+		if err != nil || end.calls.Load() != 1 {
+			t.Fatalf("calls=%d err=%v", end.calls.Load(), err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if conn.GetState() == connectivity.Shutdown {
+		t.Fatal("closed while a second borrower still held the connection")
+	}
+	releaseSecond()
+	if conn.GetState() != connectivity.Shutdown {
+		t.Fatal("retired connection leaked after final RPC")
+	}
 }
 
 func (e *endpoint) ForwardInvoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
@@ -281,11 +390,13 @@ func TestStoppedColdPeer(t *testing.T) {
 	key := actor.Key{Namespace: "counter", ID: "a"}
 	for i := range 2 {
 		d.draining = i == 1
-		r.mu.Lock()
-		for preferred(key, r.peers, 0, store.ID{}).Node != d.old.Node {
+		peers, _ := d.Discover(t.Context(), nil)
+		for len(key.ID) < 128 && preferred(key, peers, 0, store.ID{}).Node != d.old.Node {
 			key.ID += "a"
 		}
-		r.mu.Unlock()
+		if preferred(key, peers, 0, store.ID{}).Node != d.old.Node {
+			t.Fatal("no cold key preferred the stopped peer")
+		}
 		got, err := r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
 		r.mu.Lock()
 		drained := r.peers[d.old.Node].Draining

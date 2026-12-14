@@ -1,10 +1,12 @@
 package actor
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -85,6 +87,16 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	return m, nil
 }
 
+func (m *Manager) validateKey(ctx context.Context, key Key) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := store.NewActorKey(m.opts.BucketPrefix, key.Namespace, key.ID); err != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	return m.InvokeAt(ctx, req, 0)
 }
@@ -92,11 +104,11 @@ func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 // InvokeAt pins a known route to an already acquired incarnation. Zero
 // permits ordinary cold activation, including the publisher's ownership CAS.
 func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Response, error) {
-	if err := ctx.Err(); err != nil {
+	key := Key{req.GetNamespace(), req.GetActorId()}
+	if err := m.validateKey(ctx, key); err != nil {
 		return nil, err
 	}
-	key := Key{req.GetNamespace(), req.GetActorId()}
-	if _, err := store.NewActorKey(m.opts.BucketPrefix, key.Namespace, key.ID); err != nil || req.GetMethod() == "" {
+	if req.GetMethod() == "" {
 		return nil, ErrInvalid
 	}
 	method := m.registry[key.Namespace].Methods[req.Method]
@@ -112,6 +124,9 @@ func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Re
 // Warm restores a released actor through normal admission without invoking
 // any application method or upgrading its schema.
 func (m *Manager) Warm(ctx context.Context, key Key) error {
+	if err := m.validateKey(ctx, key); err != nil {
+		return err
+	}
 	if _, ok := m.registry[key.Namespace]; !ok {
 		return ErrNotFound
 	}
@@ -297,11 +312,7 @@ func (m *Manager) Drain(handoff func(Key)) {
 		m.closed = true
 		close(m.stop)
 	}
-	actors := make([]*instance, 0, len(m.actors))
-	for _, a := range m.actors {
-		actors = append(actors, a)
-	}
-	sort.Slice(actors, func(i, j int) bool { return actors[i].hits > actors[j].hits })
+	actors := slices.SortedFunc(maps.Values(m.actors), func(a, b *instance) int { return cmp.Compare(b.hits, a.hits) })
 	m.mu.Unlock()
 	// A long cold restore has no speculative handler commits. Preserve
 	// the original drain allowance rather than blocking shutdown for hours.
