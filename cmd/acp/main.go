@@ -12,11 +12,13 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -112,7 +114,7 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	if s.Status == agents.Running || ctx.Err() != nil {
 		finish := agents.Command{ID: id, Status: agents.Done}
 		if ctx.Err() == nil {
-			finish.Text, err = b.run(ctx, s.Cwd, p.Prompt, session.(*servers).configs)
+			finish.Text, err = b.run(ctx, s.Cwd, p.Prompt, session.(*servers))
 			if err != nil {
 				finish.Status, finish.Text = agents.Interrupted, "[Runner interrupted. Submit a new prompt to continue.]"
 			}
@@ -208,9 +210,9 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 	if err != nil {
 		return err
 	}
-	// Keep an in-flight start alive to learn its outcome. After an ambiguous
-	// attempt only the original receipt can settle it; a subsequent rejection
-	// does not prove an earlier attempt failed.
+	// Keep an in-flight start alive to learn its outcome. A failed dial
+	// before net/http obtains any connection cannot have sent this request.
+	// Neither that nor a later 429 settles a previous ambiguous attempt.
 	lifetime := parent
 	if method == "start" {
 		lifetime = b.life
@@ -230,6 +232,11 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 		}
 		if out == nil {
 			req.Header.Set("Idempotency-Key", key)
+		}
+		var connected atomic.Bool
+		if method == "start" && !ambiguous {
+			trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
+			req = req.WithContext(httptrace.WithClientTrace(ctx, trace))
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
@@ -252,7 +259,7 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 			case resp.StatusCode != http.StatusTooManyRequests:
 				ambiguous = true
 			}
-		} else {
+		} else if connected.Load() {
 			ambiguous = true
 		}
 		var rejected <-chan struct{}

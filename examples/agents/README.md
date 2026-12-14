@@ -49,9 +49,11 @@ session at a time: loading takes over, fences late runner results and
 records a single interruption for an unfinished ordinary prompt. Submit
 a new prompt explicitly to continue. An already committed handoff can
 still complete. Cancelling cannot undo an effect already at its recipient.
-An overlapping prompt is rejected without cancelling the active one. If
-the server rejected admission (`429`), cancellation stops the retry. A
-lost response instead needs reconciliation with the original key and bytes.
+An overlapping prompt is rejected without cancelling the active one. If a
+dial fails before connecting or the server rejects admission (`429`),
+cancellation stops the retry. A previous lost response still needs
+reconciliation with the original key and bytes. Unknown sessions receive
+`-32002` with the requested `data.sessionId`.
 
 Ordinary prompts echo text and resource-link URIs without fetching them.
 The bridge advertises no optional prompt formats, tools or workspace
@@ -69,9 +71,12 @@ Use `mcpServers: []` for the demo. A trusted local ACP client may supply
 on new and load. These launch **local processes** with an absolute command,
 separate arguments, the requested working directory and the supplied `env`.
 The echo agent connects and initializes the servers but calls no tools.
-When using `-agent`, the bridge passes the configurations to that runner's
-`session/new` instead. Supply them again on load. Neither configuration nor
-credentials are written to the actor. HTTP and SSE transports are unsupported.
+When using `-agent` with MCP servers, the bridge initializes the local
+runner and passes the configurations to its `session/new` **during setup**.
+That prepared session serves the first ordinary prompt. Supply the servers
+again on load. Neither configuration nor credentials are written to the
+actor. The bridge discards child stderr. HTTP and SSE transports are
+unsupported.
 
 ### Optional external runner
 
@@ -83,12 +88,13 @@ that path without credentials, use a second instance of this bridge:
 /tmp/godo-acp -agent /tmp/godo-acp -- -server http://127.0.0.1:8080
 ```
 
-Each call starts a fresh child session with the current prompt only.
+Each ordinary prompt uses a fresh child session with the current prompt only.
 The bridge runs it on the client host, asks for no client capabilities,
 collects at most 4 KiB of agent text and commits the answer before sending
-it. An oversized reply or child failure records an interruption. The child
-has four minutes total for initialization, session creation and the prompt.
-On EOF, SIGINT or SIGTERM the bridge stops and reaps its children. `/ask` always uses the
+it. An oversized reply or child failure records an interruption. MCP setup
+has a 15-second deadline. Each runner turn has a four-minute deadline,
+including any startup it needs. On EOF, SIGINT or SIGTERM the bridge stops
+and reaps its children. `/ask` always uses the
 deterministic recipient. Use a trusted private godo endpoint: the example
 actor HTTP API has no authentication. The bridge's connection token is a
 write fence, not an access control.

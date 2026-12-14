@@ -9,9 +9,11 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
-def open_room(browser, address, room, mobile=False):
+def open_room(browser, address, room, mobile=False, sockets=None):
     width, height = (390, 844) if mobile else (1360, 850)
     page = browser.new_page(viewport={"width": width, "height": height})
+    if sockets is not None:
+        page.on("websocket", lambda ws: sockets.append(Subscription(ws)))
     page.goto(f"http://{address}/chat/?room={room}")
     expect(page.locator("#status")).to_have_text("Live", timeout=30000)
     return page
@@ -107,6 +109,34 @@ def smoke(browser, address):
     print("Two contexts, paused send, ordered replay, lost result with byte-identical retry and isolation passed")
 
 
+class Subscription:
+    """Observe the real browser socket, including the frames before the first render."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.sent, self.received = [], []
+        ws.on("framesent", lambda data: self.sent.append(json.loads(data)))
+        ws.on("framereceived", lambda data: self.received.append(json.loads(data)))
+
+    def check(self, after, head, events):
+        assert not self.ws.is_closed()
+        assert self.sent[0] == {"type": "subscribe", "afterSeq": str(after)}, self.sent
+        assert self.received[0] == {"type": "subscribed", "headSeq": str(head)}, self.received
+        assert [int(f["seq"]) for f in self.received if f["type"] == "message.created"] == events, self.received
+
+
+def restarted(m, nodes, victim):
+    current = m.members(exclude=victim)
+    old = nodes[victim]
+    new = next(n for n, pod in current.items() if pod["name"] == old["name"])
+    assert current[new]["cid"] != old["cid"]
+    status = json.loads(m.k("get", "pod", old["name"], "-ojson"))["status"]["containerStatuses"][0]
+    terminated = status["lastState"]["terminated"]
+    assert terminated["exitCode"] == 137 and terminated["containerID"].endswith(old["cid"]), terminated
+    print("confirmed SIGKILL", old["name"], "boot", victim, "->", new)
+    return current
+
+
 def faults(browser):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import multi as m
@@ -121,32 +151,47 @@ def faults(browser):
         before = m.manifest("beacon")
         owner = before["owner"]
         proxy, other = [n for n in nodes if n != owner]
+        sockets = []
         with m.forward(nodes[proxy]["name"], 8080) as address:
-            b = open_room(browser, address, "beacon")
+            b = open_room(browser, address, "beacon", sockets=sockets)
             send(b, bodies[1])
             history(a, bodies[:2])
             history(b, bodies[:2])
+            original = sockets[-1]
+            original.check(0, 1, [1, 2])
+            # Arm before killing: a new Live socket can replace this one
+            # between DOM samples. Keep the forward running until close.
             start = time.monotonic()
-            m.kill(nodes[proxy])
-            expect(b.locator("#status")).not_to_have_text("Live", timeout=15000)
+            with original.ws.expect_event("close", timeout=15000):
+                m.kill(nodes[proxy])
+            assert original.ws.is_closed()
         send(a, bodies[2])
         history(a, bodies[:3])
+        expect(b.locator("article p")).to_have_text(bodies[:2])
         # Rebind the same browser origin to a different pod, with no page reload.
         with m.forward(nodes[other]["name"], 8080, address.split(":")[1]):
             history(b, bodies[:3])
+            replay = sockets[-1]
+            assert replay.ws is not original.ws
+            replay.check(2, 3, [3])
             current = m.manifest("beacon")
             assert current["owner"] == owner and current["epoch"] == before["epoch"]
             print("proxy SIGKILL through replay #3", round(time.monotonic()-start, 2), "s")
-            m.members(exclude=proxy)
+            current_nodes = restarted(m, nodes, proxy)
+            assert current_nodes[owner] == nodes[owner] and current_nodes[other] == nodes[other]
             start = time.monotonic()
-            m.kill(nodes[owner])
-            expect(b.locator("#status")).not_to_have_text("Live", timeout=45000)
+            with replay.ws.expect_event("close", timeout=45000):
+                m.kill(nodes[owner])
+            assert replay.ws.is_closed()
             send(b, bodies[3])
             history(b, bodies)
             history(a, bodies)
             after = m.manifest("beacon")
-            assert after["owner"] != owner and after["epoch"] > current["epoch"]
+            assert after["owner"] not in (owner, m.zero) and after["epoch"] > current["epoch"]
+            assert sockets[-1].ws is not replay.ws
+            sockets[-1].check(3, 3, [4])
             print("owner SIGKILL through #4 on both clients", round(time.monotonic()-start, 2), "s")
+            assert after["owner"] in restarted(m, current_nodes, owner)
             b.reload()
             history(b, bodies)
 

@@ -19,9 +19,13 @@ import (
 type servers struct {
 	configs   []acp.McpServer
 	connected []*mcp.ClientSession
+	prepared  *runner
 }
 
 func (s *servers) close() {
+	if s.prepared != nil {
+		s.prepared.close()
+	}
 	for _, cs := range s.connected {
 		cs.Close()
 	}
@@ -35,6 +39,9 @@ func (b *bridge) closeServers() {
 }
 
 func (b *bridge) attach(ctx context.Context, id acp.SessionId, method, cwd string, configs []acp.McpServer) error {
+	if !agents.ValidID(string(id)) {
+		return unknownSession(id)
+	}
 	for _, config := range configs {
 		s := config.Stdio
 		if s == nil || !filepath.IsAbs(s.Command) || s.Name == "" {
@@ -47,7 +54,25 @@ func (b *bridge) attach(ctx context.Context, id acp.SessionId, method, cwd strin
 		}
 	}
 	local := &servers{configs: configs}
-	if b.agent == "" && len(configs) > 0 {
+	if len(configs) > 0 && method == "load" {
+		// Never start a local process for an unknown or mismatched session.
+		var current agents.Session
+		if err := b.call(ctx, id, "read", agents.Command{}, &current); err != nil {
+			return err
+		}
+		if current.Cwd != cwd {
+			return acp.NewInvalidParams("expected the original cwd")
+		}
+	}
+	if b.agent != "" && len(configs) > 0 {
+		connect, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		r, err := b.prepare(connect, b.life, cwd, configs)
+		if err != nil {
+			return errors.New("runner MCP setup failed")
+		}
+		local.prepared = r
+	} else if len(configs) > 0 {
 		connect, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		for _, config := range configs {

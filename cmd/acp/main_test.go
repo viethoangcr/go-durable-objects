@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -165,6 +169,54 @@ func TestCancelledStart(t *testing.T) {
 	}
 }
 
+func TestCancelAfterRefusedDial(t *testing.T) {
+	// Refuse the first real TCP connection, then bring up the target before
+	// the retry interval expires. A cancelled handoff must never reach it.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	dial := make(chan error, 1)
+	trace := &httptrace.ClientTrace{ConnectDone: func(_, _ string, err error) {
+		select {
+		case dial <- err:
+		default:
+		}
+	}}
+	life, stop := context.WithTimeout(httptrace.WithClientTrace(t.Context(), trace), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(life)
+	defer cancel()
+	b := &bridge{life: life, server: "http://" + addr, token: rand.Text()}
+	result := make(chan error, 1)
+	go func() {
+		cmd := agents.Command{ID: rand.Text(), Prompt: []acp.ContentBlock{acp.TextBlock("/ask " + rand.Text() + " hello")}}
+		result <- b.call(ctx, acp.SessionId(rand.Text()), "start", cmd, nil)
+	}()
+	select {
+	case err := <-dial:
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("first dial: %v", err)
+		}
+	case <-life.Done():
+		t.Fatal(life.Err())
+	}
+	cancel()
+	listener, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var received atomic.Int32
+	target := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { received.Add(1) })}
+	go target.Serve(listener)
+	defer target.Close()
+	if err := <-result; !errors.Is(err, context.Canceled) || received.Load() != 0 {
+		t.Fatalf("cancel after refusal: %v, %d requests reached target", err, received.Load())
+	}
+}
+
 func TestPrebufferedCancel(t *testing.T) {
 	const line = `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"early"}}`
 	for range 30 {
@@ -182,7 +234,7 @@ func TestExternalRunner(t *testing.T) {
 	b := &bridge{agent: os.Args[0], args: []string{"-test.run=^TestExternalRunner$"}}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	text, err := b.run(ctx, "/", []acp.ContentBlock{acp.TextBlock("π")}, nil)
+	text, err := b.run(ctx, "/", []acp.ContentBlock{acp.TextBlock("π")}, &servers{})
 	if err != nil || text != "Working…\nEcho: π" {
 		t.Fatal(text, err)
 	}

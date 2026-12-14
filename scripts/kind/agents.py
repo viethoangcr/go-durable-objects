@@ -1,4 +1,5 @@
 """An independent ACP client, two actor owners and a real ambiguous delivery."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,8 @@ class Client:
         return self
 
     def __exit__(self, *_):
-        self.child.kill()
+        if self.child.poll() is None:
+            self.child.terminate()
         self.child.wait(timeout=10)
 
     def send(self, method, **params):
@@ -34,10 +36,10 @@ class Client:
         self.child.stdin.write((json.dumps(msg)+"\n").encode())
         return msg.get("id")
 
-    def recv(self):
+    def recv(self, error=None):
         assert select.select([self.child.stdout], [], [], 90)[0], "ACP timeout"
         msg = json.loads(self.child.stdout.readline())
-        assert msg["jsonrpc"] == "2.0" and "error" not in msg, msg
+        assert msg["jsonrpc"] == "2.0" and msg.get("error", {}).get("code") == error, msg
         if "id" not in msg:
             assert msg["method"] == "session/update", msg
             n = msg["params"]
@@ -137,13 +139,48 @@ for line in sys.stdin:
         c.start(session, "too long")
         interrupted = c.recv()["params"]
         assert interrupted["update"]["content"]["text"].startswith("[Runner interrupted.")
-        assert "error" in json.loads(c.child.stdout.readline())
+        c.recv(error=-32603)
         assert c.load(session)[-1] == interrupted
+
+    # A real second ACP process must initialize the MCP server during both
+    # session setup calls, before the first prompt on each connection.
+    runner = str(Path(m.ledger).with_name("acp"))
+    args = ["-I", "-u", "-c", helper, "notifications/initialized", str(path)]
+    config = dict(name="fixture", command=sys.executable, args=args,
+                  env=[dict(name="TEST_MCP", value="private")])
+    session = None
+    for method in ("session/new", "session/load"):
+        path.unlink(missing_ok=True)
+        with Client("-agent", runner, "--", "-server", "http://"+m.service) as c:
+            if session is None:
+                session = c.call(method, cwd="/", mcpServers=[config])["sessionId"]
+            else:
+                c.call(method, sessionId=session, cwd="/", mcpServers=[config])
+            pid = int(m.wait(lambda: path.exists() and path.read_text(), 10))
+            os.kill(pid, 0)
+            result = c.call("session/prompt", sessionId=session, prompt=[dict(type="text", text="hello")])
+            assert result["stopReason"] == "end_turn"
+            assert c.updates[session][-1]["update"]["content"]["text"].endswith("Echo: hello")
+            conn = http.client.HTTPConnection(m.service, timeout=10)
+            try:
+                conn.request("POST", f"/v1/actors/agent/{session}/read", b"")
+                response = conn.getresponse()
+                assert response.status == 200
+                raw = response.read()
+                assert b"TEST_MCP" not in raw and b"private" not in raw and sys.executable.encode() not in raw
+            finally:
+                conn.close()
+    print("Local runner initialized stdio MCP on new/load; no configuration in actor snapshots")
 
 
 def faults():
     nodes = m.members()
     with Client() as c:
+        missing = "missing-session-id"
+        c.send("session/load", sessionId=missing, cwd="/", mcpServers=[])
+        assert c.recv(error=-32002)["error"]["data"]["sessionId"] == missing
+        c.send("session/prompt", sessionId=missing, prompt=[dict(type="text", text="absent")])
+        assert c.recv(error=-32002)["error"]["data"]["sessionId"] == missing
         a = c.new()
         owner = m.manifest(a)["owner"]
         def other_owner():
@@ -163,8 +200,7 @@ def faults():
         overlap = dict(jsonrpc="2.0", id="overlap", method="session/prompt",
                        params=dict(sessionId=a, prompt=[dict(type="text", text="second")]))
         c.child.stdin.write((json.dumps(overlap)+"\n").encode())
-        rejected = json.loads(c.child.stdout.readline())
-        assert rejected["id"] == "overlap" and rejected["error"]["code"] == -32600, rejected
+        assert c.recv(error=-32600)["id"] == "overlap"
         held = m.wait(lambda: m.state("status"), 15)
         assert held["id"] == b and held["pending"]
         assert m.manifest(b)["latest"]["operation"] == held["operation"]
@@ -175,6 +211,7 @@ def faults():
         m.kill(nodes[owner])
         assert m.state("status")["pending"]
         assert m.state("resume")
+        c.child.kill()
     # There is no ACP process now. The sender must wake and finish unaided.
     def completed():
         head = m.manifest(a)
@@ -191,6 +228,7 @@ def faults():
         assert left[1] == progress
         # Now lose a non-idempotent runner before it produces an answer.
         pending = c.start(a, "/wait")
+        c.child.kill()
     m.k("scale", "deployment/godo", "--replicas=0")
     m.k("wait", "--for=delete", "pods", "-l", "app=godo", "--timeout=120s", timeout=130)
     m.k("scale", "deployment/godo", "--replicas=3")

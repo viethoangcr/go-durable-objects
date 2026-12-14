@@ -76,4 +76,7 @@ With the same environment and [kind prerequisites](../../README.md#reproduce-the
 run `./scripts/test-kind.sh chat` without a local server or cloud credentials.
 CI runs this against three workers and signed Miniflare. It drops a committed
 reply in the browser and checks the byte-identical retry, then kills a real
-proxy and owner and compares both browsers' histories through takeover.
+proxy and owner. Before each kill it watches the active WebSocket for close.
+It verifies the terminated container and new boot identities, the new
+socket's cursor and replay frames, and both browsers' histories through
+takeover.
