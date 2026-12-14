@@ -56,6 +56,41 @@ func Restore(ctx context.Context, path string, head ltx.Pos, next func() (io.Rea
 func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.TXID) error {
 	br := bufio.NewReader(r)
 	dec := ltx.NewDecoder(br)
+	if err := decode(ctx, br, dec, t.pos, last, func(pgno uint32, page []byte) error {
+		if err := t.replace(pgno, page); err != nil {
+			return err
+		}
+		_, err := f.WriteAt(page, int64(pgno-1)*PageSize)
+		return err
+	}); err != nil {
+		return err
+	}
+	commit := dec.Header().Commit
+	if err := t.truncate(commit); err != nil {
+		return err
+	}
+	if dec.Trailer().PostApplyChecksum != t.sum {
+		return ltx.ErrChecksumMismatch
+	}
+	t.pos = dec.PostApplyPos()
+	return f.Truncate(int64(commit) * PageSize)
+}
+
+// Verify checks an outgoing batch with the same bounded decoder as restore.
+// The LTX file checksum covers uncompressed pages, not their wire encoding.
+func Verify(ctx context.Context, r io.Reader, base, next ltx.Pos) error {
+	br := bufio.NewReader(r)
+	dec := ltx.NewDecoder(br)
+	if err := decode(ctx, br, dec, base, next.TXID, nil); err != nil {
+		return err
+	}
+	if dec.PostApplyPos() != next {
+		return ltx.NewPosMismatchError(dec.PostApplyPos())
+	}
+	return nil
+}
+
+func decode(ctx context.Context, br *bufio.Reader, dec *ltx.Decoder, base ltx.Pos, last ltx.TXID, visit func(uint32, []byte) error) error {
 	dec.SetRetainPageIndex(false)
 	if err := dec.DecodeHeader(); err != nil {
 		return err
@@ -64,8 +99,8 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 	if h.PageSize != PageSize || h.Commit == 0 || h.Commit > MaxPages || h.NoChecksum() {
 		return errors.New("unsupported LTX page size, database size or checksum mode")
 	}
-	if h.PreApplyPos() != t.pos || h.MaxTXID > last {
-		return ltx.NewPosMismatchError(t.pos)
+	if h.PreApplyPos() != base || h.MaxTXID > last {
+		return ltx.NewPosMismatchError(base)
 	}
 
 	page := make([]byte, PageSize)
@@ -93,26 +128,18 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		} else if err != nil {
 			return err
 		}
-		if ph.Pgno <= prev || ph.Pgno > h.Commit {
+		if ph.Pgno <= prev || ph.Pgno > h.Commit || (h.IsSnapshot() && ph.Pgno != prev+1) {
 			return fmt.Errorf("invalid LTX page order or number: %d", ph.Pgno)
 		}
-		if err := t.replace(ph.Pgno, page); err != nil {
-			return err
-		}
-		if _, err := f.WriteAt(page, int64(ph.Pgno-1)*PageSize); err != nil {
-			return err
+		if visit != nil {
+			if err := visit(ph.Pgno, page); err != nil {
+				return err
+			}
 		}
 		prev = ph.Pgno
 	}
-	if err := dec.Close(); err != nil {
-		return err
+	if h.IsSnapshot() && prev != h.Commit {
+		return errors.New("incomplete LTX snapshot")
 	}
-	if err := t.truncate(h.Commit); err != nil {
-		return err
-	}
-	if dec.Trailer().PostApplyChecksum != t.sum {
-		return ltx.ErrChecksumMismatch
-	}
-	t.pos = dec.PostApplyPos()
-	return f.Truncate(int64(h.Commit) * PageSize)
+	return dec.Close()
 }

@@ -1,0 +1,302 @@
+package durable
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+)
+
+func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
+	t.Helper()
+	method := func(query string, read bool) actor.Method {
+		return actor.Method{ReadOnly: read, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+			var n int
+			err := turn.SQL.QueryRowContext(ctx, query).Scan(&n)
+			return &actor.Response{Payload: []byte(strconv.Itoa(n))}, err
+		}}
+	}
+	migrations := []string{"CREATE TABLE t(n); INSERT INTO t VALUES(0)", "ALTER TABLE t ADD COLUMN x"}
+	reg := actor.Registry{testKey.Namespace: {
+		Migrations: migrations[:schema],
+		Methods: map[string]actor.Method{
+			"get": method("SELECT n FROM t", true),
+			"add": method("UPDATE t SET n=n+1 RETURNING n", false),
+		},
+	}}
+	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Close)
+	return m
+}
+
+func invoke(t *testing.T, m *actor.Manager, key string) (string, error) {
+	method := "add"
+	if key == "" {
+		method = "get"
+	}
+	res, err := m.Invoke(t.Context(), &actor.Request{
+		Namespace: testKey.Namespace, ActorId: testKey.ID, Method: method, IdempotencyKey: key,
+	})
+	return string(res.GetPayload()), err
+}
+
+func expect(t *testing.T, m *actor.Manager, key, want string) {
+	t.Helper()
+	if got, err := invoke(t, m, key); got != want || err != nil {
+		t.Fatalf("%q: got %q, %v; want %s", key, got, err, want)
+	}
+}
+
+func current(t *testing.T, p *Publisher) (manifest, store.ActorKey) {
+	t.Helper()
+	k, _ := store.NewActorKey(p.prefix, testKey.Namespace, testKey.ID)
+	m, _, err := p.read(t.Context(), k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, k
+}
+
+func TestSchemaAndRecreation(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	p := node(t, mem, 20*time.Second)
+	v1, v2 := manager(t, p, 1), manager(t, p, 2)
+	expect(t, v1, "first", "1")
+	v1.Close()
+	expect(t, v2, "", "1")
+	expect(t, v2, "first", "1")
+	before, _ := current(t, p)
+	if before.Latest.Head.Schema != 1 {
+		t.Fatal("read or replay migrated the schema")
+	}
+	expect(t, v2, "new", "2")
+	v2.Close()
+	after, _ := current(t, p)
+	if after.Latest.Head.Schema != 2 {
+		t.Fatal("migration not published")
+	}
+	if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); err == nil {
+		t.Fatal("older binary claimed newer schema")
+	}
+	if m, _ := current(t, p); m != after {
+		t.Fatal("incompatible claim changed the manifest")
+	}
+	s, h, err := p.Acquire(ctx, testKey, dbPath(t), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := after.Generation.String()
+	for range 2 {
+		if err := p.DeleteAll(ctx, testKey, gen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(s.Validate(ctx, h), ErrFenced) {
+		t.Fatal("read through tombstone")
+	}
+	q := node(t, mem, 20*time.Second)
+	next := manager(t, q, 1)
+	expect(t, next, "", "0")
+	expect(t, next, "new", "1")
+	fresh, _ := current(t, q)
+	if fresh.Epoch <= after.Epoch || fresh.Generation == after.Generation ||
+		!errors.Is(p.DeleteAll(ctx, testKey, gen), ErrFenced) || !errors.Is(s.Close(ctx), ErrFenced) {
+		t.Fatal("stale generation reached recreated actor")
+	}
+	expect(t, next, "", "1")
+}
+
+type damaged struct {
+	store.Store
+	key     string
+	missing bool
+}
+
+func (d damaged) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if key != d.key {
+		return d.Store.Get(ctx, key)
+	}
+	if d.missing {
+		return nil, "", store.ErrNotFound
+	}
+	return []byte("corrupt"), "other", nil
+}
+
+func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
+	mem := storetest.New(time.Now)
+	p := node(t, mem, 20*time.Second)
+	m := manager(t, p, 1)
+	expect(t, m, "one", "1")
+	expect(t, m, "two", "2")
+	m.Close()
+	before, k := current(t, p)
+	last := before.Latest.key(k, before.Generation)
+	for _, key := range []string{before.Snapshot.key(k, before.Generation), parentKey(last), last} {
+		for _, missing := range []bool{true, false} {
+			q := node(t, damaged{mem, key, missing}, 20*time.Second)
+			path := dbPath(t)
+			if _, _, err := q.Acquire(t.Context(), testKey, path, 1); err == nil {
+				t.Fatal("restored damaged history", key)
+			}
+			if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 0 {
+				t.Fatalf("partial restore left files: %v, %v", files, err)
+			}
+			after, _ := current(t, p)
+			if after.Owner != (store.ID{}) || after.Latest != before.Latest || after.Snapshot != before.Snapshot {
+				t.Fatalf("damaged committed pointers on restore error: %+v", after)
+			}
+		}
+	}
+	expect(t, manager(t, p, 1), "", "2")
+}
+
+// Hold the response after the manifest commits, giving a successor time to
+// publish another batch before settlement can read the original operation.
+type lost struct {
+	store.Store
+	applied chan struct{}
+	resume  chan struct{}
+	broken  bool
+}
+
+func (s *lost) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if s.broken && strings.HasPrefix(key, "data/") && strings.HasSuffix(key, ".json") {
+		return nil, "", store.ErrNotFound
+	}
+	return s.Store.Get(ctx, key)
+}
+
+func (s *lost) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
+	next, ok, err := s.Store.PutIfMatch(ctx, key, data, v)
+	var m manifest
+	if ok && strings.HasSuffix(key, "leader.json") && json.Unmarshal(data, &m) == nil && m.Latest.Batch == 2 {
+		close(s.applied)
+		<-s.resume
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return next, ok, err
+}
+
+func TestCommittedThenSuperseded(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run("missing-link="+strconv.FormatBool(broken), func(t *testing.T) {
+			mem := storetest.New(time.Now)
+			st := &lost{Store: mem, applied: make(chan struct{}), resume: make(chan struct{}), broken: broken}
+			resume := sync.OnceFunc(func() { close(st.resume) })
+			defer resume()
+			p := node(t, st, 20*time.Second)
+			first := manager(t, p, 1)
+			result := make(chan error, 1)
+			go func() {
+				_, err := invoke(t, first, "original")
+				result <- err
+			}()
+			select {
+			case <-st.applied:
+			case err := <-result:
+				t.Fatal("commit not reached", err)
+			}
+			// Simulate an intervening release; the actor has not yet seen
+			// the lost response and must never adopt the successor's guard.
+			ctx := t.Context()
+			m, k := current(t, p)
+			_, v, _ := mem.Get(ctx, k.Leader())
+			m.Owner, m.Transition = store.ID{}, store.NewID()
+			if _, err := putJSON(ctx, mem, k.Leader(), m, v); err != nil {
+				t.Fatal(err)
+			}
+			q := node(t, mem, 20*time.Second)
+			second := manager(t, q, 1)
+			expect(t, second, "next", "2")
+			resume()
+			err := <-result
+			if (broken && !errors.Is(err, actor.ErrUnavailable)) || (!broken && err != nil) {
+				t.Fatalf("unexpected settlement: %v", err)
+			}
+			if _, err := invoke(t, first, ""); !errors.Is(err, actor.ErrUnavailable) {
+				t.Fatal("former owner served a stale read", err)
+			}
+			expect(t, second, "original", "1")
+			expect(t, second, "", "2")
+		})
+	}
+}
+
+func TestUploadPressure(t *testing.T) {
+	mem := storetest.New(time.Now)
+	p := node(t, mem, 20*time.Second)
+	s, base, err := p.Acquire(t.Context(), testKey, dbPath(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, next := snapshot(t, 1)
+	damaged := append([]byte(nil), data...)
+	damaged[len(damaged)/2] ^= 1
+	if err := s.Publish(t.Context(), base, next, damaged); err == nil {
+		t.Fatal("corrupt upload accepted")
+	}
+	if err := s.Publish(t.Context(), base, next, make([]byte, store.MaxBatchBytes+1)); !errors.Is(err, actor.ErrOverloaded) {
+		t.Fatal("oversized upload", err)
+	}
+	for range cap(p.uploads) {
+		p.uploads <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.Publish(ctx, base, next, data); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if items, err := mem.List(t.Context(), "data/"); err != nil || len(items) != 0 {
+		t.Fatal("staged despite pressure")
+	}
+}
+
+type rejected struct {
+	store.Store
+	unknown bool
+}
+
+func (r *rejected) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
+	var m manifest
+	if strings.HasSuffix(key, "leader.json") && json.Unmarshal(data, &m) == nil && m.Latest.Batch == 2 {
+		if r.unknown {
+			r.unknown = false
+			return "", false, store.ErrOutcomeUnknown
+		}
+		return "", false, store.ErrThrottled
+	}
+	return r.Store.PutIfMatch(ctx, key, data, v)
+}
+
+func TestManifestThrottleAfterUpload(t *testing.T) {
+	for _, ambiguous := range []bool{false, true} {
+		mem := storetest.New(time.Now)
+		p := node(t, &rejected{mem, ambiguous}, 20*time.Second)
+		m := manager(t, p, 1)
+		want := actor.ErrOverloaded
+		if ambiguous {
+			want = actor.ErrUnavailable
+		}
+		if _, err := invoke(t, m, "a"); !errors.Is(err, want) {
+			t.Fatalf("ambiguous=%t: got %v, want %v", ambiguous, err, want)
+		}
+		q := node(t, mem, 20*time.Second)
+		next := manager(t, q, 1)
+		expect(t, next, "", "0")
+		expect(t, next, "a", "1")
+	}
+}

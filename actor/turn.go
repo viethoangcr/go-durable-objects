@@ -41,11 +41,14 @@ func (a *instance) run() {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "db.sqlite")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
 	session, head, err := a.m.pub.Acquire(ctx, a.key, path, maxSchema)
 	if err != nil {
+		if errors.Is(err, ErrOverloaded) {
+			failure = ErrOverloaded
+		}
 		return
 	}
 	defer func() {
@@ -91,7 +94,10 @@ func (a *instance) run() {
 	}
 	if head.Pos.IsZero() {
 		next := Head{pos, maxSchema}
-		if session.Publish(ctx, head, next, initial.Bytes()) != nil {
+		if err := session.Publish(ctx, head, next, initial.Bytes()); err != nil {
+			if errors.Is(err, ErrOverloaded) {
+				failure = ErrOverloaded
+			}
 			return
 		}
 		a.reserve(nil, -initial.Len())

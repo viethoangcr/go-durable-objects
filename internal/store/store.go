@@ -12,7 +12,11 @@ import (
 var (
 	ErrNotFound       = errors.New("object not found")
 	ErrOutcomeUnknown = errors.New("write may have been applied")
+	ErrThrottled      = errors.New("object store throttled")
 )
+
+// The v1 baseline and each subsequent batch are bounded single PUTs.
+const MaxBatchBytes = 16 << 20
 
 type ObjectMeta struct {
 	Key          string

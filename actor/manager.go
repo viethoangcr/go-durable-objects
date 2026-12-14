@@ -13,9 +13,11 @@ import (
 )
 
 type Manager struct {
-	registry Registry
-	pub      Publisher
-	opts     Options
+	registry    Registry
+	pub         Publisher
+	opts        Options
+	loading     context.Context
+	stopLoading context.CancelFunc
 
 	mu     sync.Mutex
 	actors map[Key]*instance
@@ -56,7 +58,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	opts.defaults()
 	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
 		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
-		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow {
+		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 {
 		return nil, errors.New("invalid actor configuration")
 	}
 	if opts.Dir != "" {
@@ -64,7 +66,9 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 			return nil, err
 		}
 	}
-	return &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance)}, nil
+	loading, cancel := context.WithCancel(context.Background())
+	return &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
+		loading: loading, stopLoading: cancel}, nil
 }
 
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
@@ -236,5 +240,10 @@ func (m *Manager) Close() {
 		a.drain()
 	}
 	m.mu.Unlock()
+	// A long cold restore has no speculative handler commits. Preserve
+	// the original drain allowance rather than blocking shutdown for hours.
+	timer := time.AfterFunc(30*time.Second, m.stopLoading)
+	defer timer.Stop()
 	m.wg.Wait()
+	m.stopLoading()
 }

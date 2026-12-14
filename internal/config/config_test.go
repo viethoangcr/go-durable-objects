@@ -40,6 +40,7 @@ func TestRejectInvalidSettings(t *testing.T) {
 			"s3://host/?query", "s3://host#frag", "s3://host/../b", "s3://host//b", "az://host/b%2Fc",
 			"az://bad.name", "az://bad--name", "s3://host/.", "s3://host/./data",
 			"r2://bad.name", "r2://actors/../../other", "r2://user:pw@actors",
+			"r2://actors/" + strings.Repeat("é", 450),
 		},
 		"LEASE_TTL_S":            {"", "14", "61", "20s"},
 		"GROUP_COMMIT_WINDOW_MS": {"-1", "21", "1.5"},
