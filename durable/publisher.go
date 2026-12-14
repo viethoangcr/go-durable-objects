@@ -168,6 +168,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
+	prior := m
 	if m.Deleted || err != nil {
 		m = manifest{Generation: store.NewID(), Epoch: m.Epoch}
 	}
@@ -181,8 +182,13 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	m.Epoch++
 	next, err := p.transition(ctx, k, &m, v)
 	if errors.Is(err, store.ErrOutcomeUnknown) {
-		// Even a failed Acquire can leave our boot ID on a live manifest.
-		return &session{p: p, key: k, version: v, attempted: &m}, err
+		// Fence a delayed claim on its original guard. Keep any previous
+		// history (including a tombstone), or reserve the empty generation.
+		if v == "" {
+			prior = m
+		}
+		prior.Epoch = m.Epoch
+		return &session{p: p, key: k, m: prior, version: v, attempted: &m}, err
 	}
 	if err != nil {
 		return nil, err
@@ -257,15 +263,13 @@ func (s *session) retryRelease() {
 }
 
 func (s *session) release(ctx context.Context) error {
-	if s.m.Owner != (store.ID{}) {
-		// Compete with any still-in-flight commit on its original guard.
-		// If release wins, the delayed commit cannot subsequently land.
-		m := s.m
-		m.Owner = store.ID{}
-		_, err := s.p.transition(ctx, s.key, &m, s.version)
-		if !errors.Is(err, ErrFenced) || s.attempted == nil {
-			return err
-		}
+	// Compete with any in-flight claim or commit on its original guard.
+	// A fresh ownerless PUT consumes even an absent or already released guard.
+	m := s.m
+	m.Owner = store.ID{}
+	_, err := s.p.transition(ctx, s.key, &m, s.version)
+	if !errors.Is(err, ErrFenced) || s.attempted == nil {
+		return err
 	}
 	// Never adopt an arbitrary newer guard, even for the same boot. Only
 	// release the exact transition we sent, preserving its committed head.
@@ -274,9 +278,6 @@ func (s *session) release(ctx context.Context) error {
 		return err
 	}
 	if m != *s.attempted {
-		if v == s.version {
-			return store.ErrOutcomeUnknown // claim may still be in flight
-		}
 		return ErrFenced
 	}
 	m.Owner = store.ID{}
