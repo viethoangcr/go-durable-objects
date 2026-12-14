@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -46,6 +47,11 @@ type network struct {
 	dropped, lost, delivered int
 }
 
+func (l link) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest, _ ...grpc.CallOption) (*actor.Response, error) {
+	md, _ := metadata.FromOutgoingContext(ctx)
+	return l.dest.TriggerAlarm(metadata.NewIncomingContext(ctx, md), req)
+}
+
 func (n *network) borrow(peer durable.Peer) (pb.InternalActorServiceClient, func(), error) {
 	return link{dest: n.routers[peer.Address], net: n}, func() {}, nil
 }
@@ -73,6 +79,15 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 	ctx := t.Context()
 	net := network{routers: make(map[string]*cluster.Router), random: rand.New(rand.NewPCG(seed, 17))}
 	var turns atomic.Int32
+	fired := make(chan actor.Key, 2*len(rooms))
+	alarm := func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
+		return func(ctx context.Context, t *actor.Turn) error {
+			t.AfterCommit(func(context.Context) error { fired <- info.Key; return nil })
+			_, err := t.SQL.ExecContext(ctx, "UPDATE ledger SET value=value||'awake'")
+			return err
+		}, nil
+	}
+	var scanners []func(context.Context)
 	add := actor.Method{Retryable: true, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
 		turns.Add(1)
 		var value string
@@ -81,7 +96,7 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 	}}
 	for _, p := range pubs {
 		migrations := []string{"CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('')", "CREATE INDEX by_value ON ledger(value)"}
-		reg := actor.Registry{"sim": {Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add}}}
+		reg := actor.Registry{"sim": {Alarm: alarm, Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add}}}
 		m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), IdleDBClose: time.Hour})
 		if err != nil {
 			t.Fatal(err)
@@ -95,6 +110,7 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 		r.Borrow = net.borrow
 		r.Jitter = func(d time.Duration) time.Duration { return time.Duration(net.random.Int64N(int64(d))) }
 		net.routers[p.Self().Address] = r
+		scanners = append(scanners, func(ctx context.Context) { p.RunAlarms(ctx, m, reg, r) })
 	}
 	for _, room := range rooms {
 		req := &actor.Request{Namespace: room.Key.Namespace, ActorId: room.Key.ID, Method: "add", IdempotencyKey: "heal"}
@@ -125,5 +141,23 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 	}
 	if turns.Load() != int32(len(rooms)) || net.dropped == 0 || net.lost == 0 || net.delivered < 2 {
 		t.Fatalf("turns=%d dropped=%d lost=%d delivered=%d", turns.Load(), net.dropped, net.lost, net.delivered)
+	}
+	run, stop := context.WithCancel(ctx)
+	var group sync.WaitGroup
+	for _, scan := range scanners {
+		group.Go(func() { scan(run) })
+	}
+	time.Sleep(75 * time.Second)
+	stop()
+	group.Wait()
+	close(fired)
+	seen := map[actor.Key]int{}
+	for key := range fired {
+		seen[key]++
+	}
+	for _, room := range rooms {
+		if seen[room.Key] != 1 {
+			t.Fatalf("alarm recovery: %v", seen)
+		}
 	}
 }

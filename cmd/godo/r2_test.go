@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http/httptest"
 	"net/url"
@@ -34,6 +35,8 @@ func TestSignedR2(t *testing.T) {
 		t.Fatalf("bad signature: %v", err)
 	}
 	cfg.SecretAccessKey = "local-only-proof-secret"
+	reg := counter()
+	enableAlarms(reg)
 	open := func() (*durable.Publisher, *actor.Manager) {
 		t.Helper()
 		pub, err := durable.Open(ctx, cfg)
@@ -41,7 +44,7 @@ func TestSignedR2(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pub.Close)
-		m, err := actor.NewManager(counter(), pub, actor.Options{BucketPrefix: cfg.Prefix, Dir: t.TempDir()})
+		m, err := actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Prefix, Dir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,6 +62,11 @@ func TestSignedR2(t *testing.T) {
 	a, first := open()
 	check(first, "increment", "one", "1")
 	check(first, "increment", "two", "2")
+	set := &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "set_alarm", Payload: []byte(`{"at_ms":1}`), IdempotencyKey: "wake"}
+	if _, err := first.Invoke(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	check(first, "get_alarm", "", "1")
 	msg := &actor.Request{Namespace: "chatroom", ActorId: "room", Method: "send_message", IdempotencyKey: "post", Payload: []byte("hello")}
 	if r, err := first.Invoke(ctx, msg); err != nil || string(r.GetPayload()) != "1" {
 		t.Fatalf("post: %v %v", r, err)
@@ -66,6 +74,29 @@ func TestSignedR2(t *testing.T) {
 	first.Close()
 	a.Close()
 	b, second := open()
+	run, stop := context.WithTimeout(ctx, 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.RunAlarms(run, second, reg, nil)
+	}()
+	t.Cleanup(func() { stop(); <-done })
+	for {
+		res, err := second.Invoke(run, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get_alarm"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Payload) == 0 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	stop()
+	<-done
+	if _, err := second.Invoke(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	check(second, "get_alarm", "", "")
 	web := httptest.NewServer(actor.Server{Manager: second}.HTTP())
 	defer web.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(web.URL, "http")+"/v1/actors/chatroom/room/ws", nil)
@@ -96,8 +127,8 @@ func TestSignedR2(t *testing.T) {
 	}
 	read("message.created", 2, "live")
 	check(second, "increment", "one", "1")
-	check(second, "get", "", "2")
-	check(second, "increment", "three", "3")
+	check(second, "get", "", "3")
+	check(second, "increment", "three", "4")
 	generation, err := b.Generation(ctx, key)
 	if err != nil || !second.Evict(key) {
 		t.Fatal("before deletion", err)

@@ -233,7 +233,7 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 // DeleteImmutable is never a consensus primitive. Its caller must prove
 // permanent unreachability; repeating a delayed DELETE must always be safe.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	if !strings.HasPrefix(key, "data/do/") {
+	if _, hint := store.ParseHint(key); !hint && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not actor data")
 	}
 	_, err := request(ctx, func() (*s3.DeleteObjectOutput, error) {

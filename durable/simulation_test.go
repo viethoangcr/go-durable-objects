@@ -32,6 +32,14 @@ type faultStore struct {
 	counts  [3]int
 }
 
+func (s *faultStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	return s.Store.(collector).Walk(ctx, prefix, visit)
+}
+
+func (s *faultStore) DeleteImmutable(ctx context.Context, key string) error {
+	return s.Store.(collector).DeleteImmutable(ctx, key)
+}
+
 func (s *faultStore) put(send func() (string, bool, error)) (string, bool, error) {
 	if !s.enabled {
 		return send()
@@ -203,12 +211,18 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 		var buf bytes.Buffer
 		var history string
 		schema := r.owner.maxSchema
+		ms := time.Now().UnixMilli()
+		hint := r.owner.key.Hint(uint64(ms), r.owner.m.Generation, store.NewID())
 		pos, err := r.db.Turn(ctx, &buf, func(tx sqlite.Tx) error {
 			if r.head.Pos.IsZero() {
 				if _, err := tx.ExecContext(ctx, `CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('');
+					CREATE TABLE _do_meta(id INTEGER PRIMARY KEY,alarm_at_ms INTEGER,retry_count INTEGER,indexed_hint_key TEXT);
 					CREATE TABLE _do_requests(key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL) WITHOUT ROWID`); err != nil {
 					return err
 				}
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_meta VALUES(1,?,0,?)", ms, hint); err != nil {
+				return err
 			}
 			if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", schema)); err != nil {
 				return err
@@ -218,7 +232,7 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 		if err != nil {
 			t.Fatal(err)
 		}
-		next := actor.Head{Schema: schema, Pos: pos}
+		next := actor.Head{Schema: schema, Pos: pos, Alarm: hint}
 		if err := r.owner.Publish(ctx, r.head, next, buf.Bytes()); err != nil {
 			closeRoom(r, true)
 			return false
@@ -287,6 +301,14 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 	// resolution itself must establish takeover eligibility after restart.
 	var expected []SimulationRoom
 	for _, r := range rooms {
+		if r.ack.Alarm == "" {
+			t.Fatal("no committed schedule", r.key)
+		}
+		if random.IntN(2) == 0 {
+			if err := mem.DeleteImmutable(ctx, r.ack.Alarm); err != nil {
+				t.Fatal(err)
+			}
+		}
 		expected = append(expected, SimulationRoom{r.key, r.history, r.epoch})
 	}
 	for _, pod := range pods {

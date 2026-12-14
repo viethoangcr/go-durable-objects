@@ -9,6 +9,8 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type delivery struct {
@@ -25,7 +27,16 @@ type batch struct {
 	results    []delivery
 }
 
-func (b *batch) publish(ctx context.Context, s Session) error {
+func (b *batch) publish(ctx context.Context, s Session) (err error) {
+	name := "publish"
+	if len(b.files) == 0 {
+		name = "validate"
+	}
+	if len(b.results) > 0 {
+		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(b.results[0].call.ctx))
+	}
+	ctx, done := telemetry.Start(ctx, name)
+	defer func() { done(err) }()
 	ctx, cancel := context.WithDeadline(ctx, b.deadline)
 	defer cancel()
 	if len(b.files) == 0 {

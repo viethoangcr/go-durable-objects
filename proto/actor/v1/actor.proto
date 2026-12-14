@@ -14,6 +14,13 @@ service InternalActorService {
   rpc ForwardInvoke(InvokeRequest) returns (InvokeResponse);
   rpc ForwardStream(stream StreamMessage) returns (stream StreamMessage);
   rpc Handoff(HandoffRequest) returns (InvokeResponse);
+  rpc TriggerAlarm(AlarmRequest) returns (InvokeResponse);
+}
+
+message AlarmRequest {
+  string namespace = 1;
+  string actor_id = 2;
+  string hint = 3;
 }
 
 message HandoffRequest {

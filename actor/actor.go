@@ -39,12 +39,14 @@ type Definition struct {
 	Migrations []string
 	Methods    map[string]Method
 	Streams    *StreamConfig
+	Alarm      AlarmHandler
 }
 
 type Method struct {
 	ReadOnly  bool
 	Retryable bool
 	Handle    func(context.Context, *Turn, *Request) (*Response, error)
+	alarmHint string // internal only; never selected by an InvokeRequest
 }
 
 type Turn struct {
@@ -53,6 +55,7 @@ type Turn struct {
 	events       []*Frame
 	reserveEvent func(int) bool
 	aborted      bool
+	alarm        *alarmState
 }
 
 // Abort rolls back the current turn and evicts this incarnation.
@@ -71,6 +74,7 @@ func (t *Turn) AfterCommit(effect func(context.Context) error) {
 type Head struct {
 	Pos    ltx.Pos
 	Schema uint32
+	Alarm  string `json:"alarm,omitempty"` // repair projection of _do_meta
 }
 
 // Publisher acquires exclusive ownership and restores the committed database

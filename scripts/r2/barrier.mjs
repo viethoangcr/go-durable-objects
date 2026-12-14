@@ -4,21 +4,29 @@ import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 
-export function serveFixture(port) {
+export function serveFixture(port, bucket) {
   let waiter;
   let held;
   let hotHead;
   let interrupted = "";
   const rejected = { GET: 0, PUT: 0 }, accepted = { GET: 0, PUT: 0 };
-  const nodes = {}, actors = {}, releases = {};
+  const nodes = {}, actors = {}, releases = {}, renewed = {}, claimed = {};
   const claims = [];
   let release;
   const race = new Promise(resolve => { release = resolve; });
   // Control is accessible only inside the fixture pod via kubectl exec.
   http.createServer((req, res) => {
-    if (["/state", "/block-GET", "/block-PUT", "/block-room", "/up"].includes(req.url)) {
+    if (req.url === "/drop-hint") {
+      const key = actors.missing.latest.head.alarm;
+      const path = new URL(process.env.BUCKET_URL).pathname.slice(1) + "/v1/" + key;
+      (async () => {
+        if (!await bucket.head(path)) throw new Error("no hint");
+        await bucket.delete(path);
+        res.end(JSON.stringify({removed: !await bucket.head(path)}));
+      })().catch(err => res.writeHead(500).end(JSON.stringify({error: String(err)})));
+    } else if (["/state", "/block-GET", "/block-PUT", "/block-room", "/up"].includes(req.url)) {
       if (req.url !== "/state") interrupted = req.url.slice(7);
-      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted}));
+      res.end(JSON.stringify({nodes, actors, releases, claims, interrupted, rejected, accepted, renewed, claimed}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify(held ?? null));
     } else if (req.url === "/arm" && !waiter && !held?.pending) {
@@ -50,6 +58,7 @@ export function serveFixture(port) {
     const member = key.includes("/meta/nodes/") && key.endsWith(".json");
     const actor = key.endsWith("/leader.json");
     const observe = process.env.DISTRIBUTED && method === "PUT" && (member || actor);
+    const start = performance.now();
     const chunks = [];
     const hot = method === "PUT" && headers["if-match"] && key.endsWith("/aG90/leader.json");
     if (observe || hot) {
@@ -59,9 +68,12 @@ export function serveFixture(port) {
       if (target && reply.statusCode === 200) accepted[method]++;
       if (observe && reply.statusCode === 200) {
         const value = JSON.parse(Buffer.concat(chunks));
-        if (member) nodes[value.node] = value;
-        else {
+        if (member) {
+          nodes[value.node] = value;
+          renewed[value.node] = start;
+        } else {
           const id = Buffer.from(key.split("/").at(-2), "base64url").toString();
+          if (actors[id]?.epoch !== value.epoch) claimed[id] = start;
           actors[id] = value;
           if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
         }

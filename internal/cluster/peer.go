@@ -12,6 +12,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -135,6 +136,7 @@ const (
 
 func outgoing(ctx context.Context, target route) context.Context {
 	md := metadata.Pairs(nodeHeader, target.peer.Node.String())
+	telemetry.Inject(ctx, md)
 	if target.epoch != 0 {
 		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
 	}
@@ -164,7 +166,9 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 	return epoch, nil
 }
 
-func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
+	ctx, done := telemetry.Start(telemetry.Incoming(ctx), "forward")
+	defer func() { done(err) }()
 	epoch, err := r.admit(ctx)
 	if err != nil {
 		return nil, err

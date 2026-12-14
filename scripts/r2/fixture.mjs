@@ -41,7 +41,7 @@ const endpoint = new URL("/cdn-cgi/local/r2/s3/", await mf.ready).href;
 console.log(`Node ${process.version}; local endpoint ${endpoint}`);
 if (serve) {
   const { serveFixture } = await import("./barrier.mjs");
-  serveFixture(new URL(endpoint).port);
+  serveFixture(new URL(endpoint).port, await mf.getR2Bucket("BUCKET"));
   process.once("SIGTERM", () => mf.dispose());
 } else {
   try {

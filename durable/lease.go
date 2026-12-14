@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 var (
@@ -154,7 +155,9 @@ func (l *lease) keep(ctx context.Context, version string) {
 			return
 		}
 		round, cancel := context.WithTimeout(ctx, min(l.remaining(start), 4*time.Second, l.ttl/5))
+		round, done := telemetry.Start(round, "lease.renew")
 		next, err := l.write(round, seq, version, draining, u.stop)
+		done(err)
 		cancel()
 		if u.result != nil {
 			u.result <- err

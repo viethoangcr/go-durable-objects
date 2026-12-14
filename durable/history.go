@@ -253,6 +253,16 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 			return err
 		}
 	}
+	if next.Alarm != "" && next.Alarm != base.Alarm {
+		h, ok := store.ParseHint(next.Alarm)
+		if !ok || h.Actor != s.key || h.Generation != m.Generation {
+			return ErrFenced
+		}
+		// Stage both earlier and later wakes before the commit point.
+		if err := s.create(ctx, next.Alarm, []byte(m.Transition.String())); err != nil {
+			return err
+		}
+	}
 	start := time.Now()
 	if s.upgradedWrites() {
 		r.Started = max(start.UnixNano(), s.confirmed+1)
@@ -277,6 +287,9 @@ func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byt
 		return classify(err)
 	}
 	s.m, s.version, s.tracker = m, v, tracker
+	if base.Alarm != next.Alarm {
+		s.p.retireHint(base.Alarm)
+	}
 	if s.prepared != nil {
 		s.snapshotBytes, s.logBytes, s.prepared = m.Snapshot.Size, 0, nil
 	}

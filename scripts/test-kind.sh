@@ -4,8 +4,14 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single|multi|mixed) ;;
-  *) echo "usage: $0 single|multi|mixed" >&2; exit 2 ;;
+  single|multi|mixed) limit=720 ;;
+  soak)
+    export SOAK_SECONDS=${SOAK_SECONDS:-90}
+    [[ $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] && (( SOAK_SECONDS >= 60 && SOAK_SECONDS <= 86400 )) ||
+      { echo "SOAK_SECONDS must be 60..86400" >&2; exit 2; }
+    limit=$((SOAK_SECONDS + 1200))
+    ;;
+  *) echo "usage: $0 single|multi|mixed|soak" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -66,7 +72,7 @@ node=$name-control-plane
 address=$(timeout 10 docker port "$node" 30080/tcp)
 [[ $address == 127.0.0.1:* ]]
 
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=miniflare \
+openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=miniflare \
   -addext subjectAltName=DNS:miniflare -keyout "$tmp/key" -out "$tmp/cert" 2>/dev/null
 k create secret tls fixture-tls --key="$tmp/key" --cert="$tmp/cert"
 k create configmap fixture-ca --from-file=ca.crt="$tmp/cert"
@@ -78,7 +84,7 @@ BUCKET_URL=r2://proof-bucket/$name
 EOF
 if [[ $mode != single ]]; then
   echo 'DISTRIBUTED=1' >>"$tmp/env"
-  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=godo-peers \
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3 -subj /CN=godo-peers \
     -addext subjectAltName=DNS:godo-peers -keyout "$tmp/tls.key" -out "$tmp/tls.crt" 2>/dev/null
   cp "$tmp/tls.crt" "$tmp/ca.crt"
   k create secret generic godo-peer --from-file="$tmp/tls.key" --from-file="$tmp/tls.crt" --from-file="$tmp/ca.crt"
@@ -109,4 +115,4 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-timeout 720 python3 -I -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"
+timeout "$limit" python3 -I -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"

@@ -2,6 +2,8 @@
 
 `godo` serves SQLite counters and [resumable chat rooms](docs/streams.md) backed by Cloudflare R2. For volatile local
 development, use `-local`; stopping the process loses all state in this mode.
+See [alarms and operations](docs/operations.md) for rollout gates, telemetry,
+incident response and the reproducible kind chat soak.
 
 Use the Go version in `go.mod`, a C compiler, and `protoc`. The Go protobuf
 plugins are pinned as Go tools. Generate with `./scripts/proto.sh` after
@@ -110,7 +112,11 @@ change fails the export.
   fails time selection and prevents advancing collection through that gap.
   Cold strong reads need only the verified head and ownership guard. A
   retry can repair a missing receipt using a later observation. Repair is
-  mandatory before advancing the head or compacting it. Use TXIDs for
+  mandatory before advancing the head or compacting it. **At 512 deltas
+  or the byte barrier, an `.ack` outage can also block an exact mutation
+  retry**: required compaction precedes the idempotency lookup. Strong reads
+  can still validate. Restore receipt access and retry the original key.
+  Use TXIDs for
   pre-upgrade history.
 * Keep R2 hosts' UTC clocks within **one second**. Time selection adds one
   second to the post-CAS observation. Exporters (both time and historical
@@ -305,8 +311,10 @@ Checks include stale CAS and read rejection, committed checksums, SQLite
 history prefixes and version fencing. After a fleet restart, the production
 routers must rediscover compatible owners and restore all eight actors
 through a simulated unary transport that drops requests and committed replies.
-This covers unary actors only. It does not simulate the network stack, future alarms
-or streams. The kind tests exercise the actual transport; a frozen Docker
+Due alarms are scheduled with ledger writes. The simulation removes a seeded
+subset of hints before recovery and checks 400 committed deliveries through
+the production scanner and simulated RPC. Kind exercises the actual transport;
+a frozen Docker
 worker is not an AZ outage. No production R2, SLA or failover bound is implied.
 
 ## Embedding

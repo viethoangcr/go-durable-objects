@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -33,6 +34,7 @@ type Manager struct {
 	stop            chan struct{}
 	closed          bool
 	wg              sync.WaitGroup
+	alarms          map[Key]bool
 }
 
 type instance struct {
@@ -52,6 +54,8 @@ type instance struct {
 	closeDB     chan struct{}
 	epoch, hits uint64
 	hub         streamHub
+	coldHint    string
+	generation  store.ID
 }
 
 type call struct {
@@ -93,7 +97,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	}
 	loading, cancel := context.WithCancel(context.Background())
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
-		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{})}
+		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
 	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
 		m.fenced = p.Done()
 	}
@@ -227,7 +231,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 			m.reclaimSlot(false)
 			return ErrOverloaded
 		}
-		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}),
+		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}), coldHint: c.method.alarmHint,
 			closeDB: make(chan struct{}, 1), inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
 		if !a.claimSlot() {
 			return ErrOverloaded
@@ -259,6 +263,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	a.calls[c] = size
 	a.bytes += size
 	m.bytes += size
+	telemetry.Pending.Add(float64(size))
 	a.inbox <- c
 	return nil
 }
@@ -274,12 +279,14 @@ func (a *instance) reserve(c *call, n int) bool {
 	}
 	a.bytes += n
 	a.m.bytes += n
+	telemetry.Pending.Add(float64(n))
 	return true
 }
 
 func (a *instance) reply(c *call, r result) {
 	a.m.mu.Lock()
 	a.m.bytes -= a.calls[c]
+	telemetry.Pending.Sub(float64(a.calls[c]))
 	a.bytes -= a.calls[c]
 	delete(a.calls, c)
 	a.last = time.Now()
@@ -298,6 +305,7 @@ func (a *instance) finish(failure error) {
 	}
 	m.disk -= a.disk
 	m.bytes -= a.bytes
+	telemetry.Pending.Sub(float64(a.bytes))
 	m.mu.Unlock()
 	for c := range a.calls {
 		c.result <- result{err: failure}

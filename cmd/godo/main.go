@@ -14,10 +14,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -33,6 +35,11 @@ func main() {
 }
 
 func serve(ctx context.Context, local, pod bool) error {
+	shutdown, err := telemetry.Configure(ctx)
+	if err != nil {
+		return err
+	}
+	defer shutdown()
 	if local {
 		if pod {
 			return fmt.Errorf("-pod requires durable mode")
@@ -53,6 +60,13 @@ func serve(ctx context.Context, local, pod bool) error {
 		ActivationTimeout: 6 * time.Hour,
 	}
 	registry := counter()
+	switch os.Getenv("ALARMS_ENABLED") {
+	case "", "0":
+	case "1":
+		enableAlarms(registry)
+	default:
+		return fmt.Errorf("ALARMS_ENABLED must be 0 or 1")
+	}
 	rollout := os.Getenv("PITR_ENABLED")
 	if rollout != "" && rollout != "0" && rollout != "1" {
 		return fmt.Errorf("PITR_ENABLED must be 0 or 1")
@@ -114,6 +128,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	}
 	errs := make(chan error, 4)
 	var router *cluster.Router
+	var alarmRouter durable.AlarmRouter
 	health := ":7000"
 	if creds != nil {
 		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -123,6 +138,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 			return err
 		}
 		defer router.Close()
+		alarmRouter = router
 		api.Route = router.Invoke
 		api.RouteStream = router.Stream
 		health = ":7001"
@@ -134,6 +150,15 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		go func() { errs <- peers.Serve(l) }()
 		log.Printf("peer %s %s schema=%d", p.Self().Node, p.Self().Address, p.Self().MaxSchema)
+	}
+	if p != nil {
+		run, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p.RunAlarms(run, m, registry, alarmRouter)
+		}()
+		defer func() { stop(); <-done }()
 	}
 	rpc := api.GRPC()
 	host := "127.0.0.1"
@@ -156,6 +181,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	go func() { errs <- rpc.Serve(listener) }()
 	if opts.Dir != "" {
 		mux := http.NewServeMux()
+		mux.Handle("GET /metrics", promhttp.Handler())
 		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
 			if ctx.Err() != nil || !p.Ready() {
 				w.WriteHeader(http.StatusServiceUnavailable)
