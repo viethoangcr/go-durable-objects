@@ -70,6 +70,7 @@ func pump(protocol, addr string) {
 				if errors.As(err, &closeErr) {
 					code = fmt.Sprint(closeErr.Code)
 				}
+				log.Printf("probe recv %s %s closed=%s error=%q context=%v", protocol, addr, code, err, ctx.Err())
 				out.Encode(map[string]string{"closed": code})
 				return
 			}

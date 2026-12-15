@@ -1,5 +1,6 @@
 """Soak failure regressions. No Kubernetes access required."""
 import contextlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -15,6 +16,34 @@ with (patch.object(sys, "argv", ["multi", "service", "control", "ledger"]),
 
 
 class StreamTest(unittest.TestCase):
+    def setUp(self):
+        self.reader = multi.Stream.__new__(multi.Stream)
+        self.reader.started = time.monotonic()
+        self.reader.origin = "grpc worker-hostPort owner"
+        self.reader.protocol = "grpc"
+        self.reader._recv = Mock()
+
+    def test_live_close_and_malformed_frames_fail_with_origin_and_position(self):
+        for frame in ({"closed": "Unavailable"}, {}, {"closed": "1012", "type": "message.created"}):
+            self.reader._recv.return_value = frame
+            with (self.subTest(frame=frame), contextlib.redirect_stderr(io.StringIO()) as log,
+                  self.assertRaises(AssertionError) as caught):
+                self.reader.event(13722)
+            self.assertEqual(caught.exception.args, (frame,))
+            self.assertIn(self.reader.origin, log.getvalue())
+            self.assertIn("message.created seq=13722", log.getvalue())
+
+    def test_only_expected_disconnects_pass(self):
+        for protocol, graceful, code in (("grpc", False, "Unavailable"), ("ws", False, "1006"),
+                                         ("ws", True, "1012")):
+            self.reader.protocol = protocol
+            self.reader._recv.return_value = {"closed": code}
+            self.reader.disconnected(graceful)
+            for bad in ({"type": "message.created"}, {"closed": "1006" if graceful else "Canceled"}):
+                self.reader._recv.return_value = bad
+                with self.assertRaises(AssertionError):
+                    self.reader.disconnected(graceful)
+
     def test_stalled_receiver_reaped_before_forward_closes(self):
         for prefix in ("", "{"):
             with self.subTest(prefix=prefix):
@@ -39,7 +68,8 @@ time.sleep(3)
             finally:
                 reaped.append(stream.proc.returncode)
 
-        with patch.object(multi, "forward", forward), patch.object(multi, "probe", sys.executable):
+        with (patch.object(multi, "fleet_mode", False), patch.object(multi, "forward", forward),
+              patch.object(multi, "probe", sys.executable)):
             with self.assertRaisesRegex(AssertionError, "stream timed out"), contextlib.ExitStack() as stack:
                 stream = multi.Stream(stack, {"name": "fake"}, "-c", 0, 0)
                 start = time.monotonic()

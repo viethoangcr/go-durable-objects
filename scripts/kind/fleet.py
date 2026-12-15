@@ -186,8 +186,7 @@ class Fleet:
             # Sampling can outlast idle eviction. Place the sentinel afterwards
             # and fence the observation on both sides of the actual kill.
             self.monitor.sample("before-kill")
-            with m.forward(pod["name"], 7000) as addr:
-                value = int(m.direct(addr, victim, sentinel, key))
+            value = int(m.direct(m.worker_address(pod, 7000), victim, sentinel, key))
             self.expected[sentinel] += 1
             assert value == self.expected[sentinel]
             m.acknowledge(sentinel, key, value)
@@ -280,7 +279,7 @@ def all_released(cohort):
 
 
 if __name__ == "__main__":
-    with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log:
+    with open(m.ledger, "x", buffering=1) as m.log:
         nodes = m.members()
         assert len({p["worker"] for p in nodes.values()}) == 3
         with open(Path(m.ledger).with_name("chat.tsv"), "x", buffering=1) as chat_log:
