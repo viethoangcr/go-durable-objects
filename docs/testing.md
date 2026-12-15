@@ -2,9 +2,26 @@
 
 ## Test suites
 
-The Go protobuf plugins are pinned as Go tools. Generate with
-`./scripts/proto.sh` after editing the contract; `./scripts/verify.sh` checks
-generated files, formatting, module tidiness, vet, race tests, and the build.
+The Go protobuf plugins and linters are pinned as Go tools in `go.mod`.
+Generate with `./scripts/proto.sh` after editing the contract.
+`./scripts/verify.sh` checks generated files, formatting, module tidiness,
+vet, staticcheck, revive exported-comment rules, race tests with a 60%
+statement coverage baseline, and the build.
+
+## Static checks, coverage and fuzzing
+
+CI runs `shellcheck scripts/*.sh`, `actionlint`, and
+`go tool govulncheck ./...` in addition to `./scripts/verify.sh`. Run
+`./scripts/coverage.sh` directly to create a race coverage report and enforce
+the baseline (override with `COVERAGE_MIN=...`). Fuzz targets cover bucket
+configuration, actor key parsing, cursor gaps and stream frame JSON:
+
+```sh
+go test -fuzz=FuzzParseBucket ./internal/config
+go test -fuzz=FuzzParseDataKey ./internal/store
+go test -fuzz=FuzzCursorApply ./actor
+go test -fuzz=FuzzStreamFrameJSON ./actor
+```
 
 * `./scripts/test-r2.sh` requires Node 24 and npm. It exercises the signed
   adapter against a temporary Miniflare bucket on loopback using fixture

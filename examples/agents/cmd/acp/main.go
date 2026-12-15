@@ -22,13 +22,19 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/internal/version"
 )
 
 func main() {
 	server := flag.String("server", "http://127.0.0.1:8080", "godo HTTP origin")
 	demo := flag.Bool("demo", false, "run a two-session ACP client")
 	agent := flag.String("agent", "", "optional stdio ACP executable for ordinary prompts; remaining arguments go to it")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String())
+		return
+	}
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

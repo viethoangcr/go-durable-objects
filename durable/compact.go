@@ -45,6 +45,7 @@ func (b *stagingBudget) release(size int64) {
 	b.bytes -= size
 }
 
+// CachesImage reports whether this publisher keeps folded compaction images.
 func (p *Publisher) CachesImage() bool { return p.ratio != 0 }
 
 func scratch(dir string) (*os.File, error) {

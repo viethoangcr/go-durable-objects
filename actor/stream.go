@@ -20,6 +20,7 @@ type Wire interface {
 	Recv() (*Frame, error)
 }
 
+// Endpoint is one side of a stream bridge.
 type Endpoint interface {
 	Wire
 	Done() <-chan struct{}
@@ -220,6 +221,7 @@ func (m *Manager) DrainStreams(ctx context.Context, window time.Duration) {
 	}
 }
 
+// StreamStatus maps a stream error to its public gRPC status.
 func StreamStatus(err error) error {
 	switch {
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict), errors.Is(err, ErrOverloaded):
@@ -230,6 +232,7 @@ func StreamStatus(err error) error {
 	}
 }
 
+// Stream serves the bidirectional ActorService.Stream RPC.
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
 	return StreamStatus(s.Manager.ServeStream(telemetry.Incoming(w.Context()), w, s.RouteStream))
 }

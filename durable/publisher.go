@@ -16,6 +16,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
 )
 
+// Config selects the R2 bucket, credentials, lease, retention and peer settings.
 type Config struct {
 	Endpoint, Bucket, Prefix     string // Prefix includes the layout version and trailing slash.
 	AccessKeyID, SecretAccessKey string
@@ -25,6 +26,7 @@ type Config struct {
 	Peer                         Peer
 }
 
+// Publisher owns actor claims, publications, recovery, compaction and retention.
 type Publisher struct {
 	data              store.Store
 	prefix            string
@@ -94,11 +96,13 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 	return p, nil
 }
 
+// Done closes when this boot loses its lease or shuts down.
 func (p *Publisher) Done() <-chan struct{} { return p.lease.done }
 
 // Live checks the deadline too, even if the renewal goroutine was paused.
 func (p *Publisher) Live() bool { return p.lease.live() }
 
+// Close stops maintenance and renewals and waits for the boot to become done.
 func (p *Publisher) Close() {
 	if p.maintenance != nil {
 		p.maintenance()
@@ -176,10 +180,12 @@ func (p *Publisher) transition(ctx context.Context, key store.ActorKey, m *manif
 	return putJSON(ctx, p.data, key.Leader(), m, v)
 }
 
+// Acquire claims an actor and restores its committed database to path.
 func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
 	return p.acquire(ctx, key, path, maxSchema, "")
 }
 
+// AcquireAlarm claims an actor for the alarm identified by hint.
 func (p *Publisher) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
 	if hint == "" {
 		return nil, actor.Head{}, actor.ErrInvalid
@@ -307,6 +313,7 @@ func (p *Publisher) Owner(ctx context.Context, key actor.Key) (store.ID, uint64,
 	return m.Owner, m.Epoch, m.Latest.Head.Schema, classify(err)
 }
 
+// Observe reads a peer heartbeat and reports whether it is currently live.
 func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error) {
 	peer, err := p.lease.observe(ctx, id)
 	if errors.Is(err, ErrOwned) {

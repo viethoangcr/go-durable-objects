@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Frame is one stream protocol message.
 type Frame = pb.StreamMessage
 
 const (
@@ -32,6 +33,7 @@ func (c StreamConfig) valid() bool {
 		!slices.Contains([]string{"attach", "ephemeral.broadcast", "invoke", "subscribe"}, c.Ping)
 }
 
+// StreamInfo snapshots a connected stream's routing tags and attachment.
 type StreamInfo struct {
 	Tag        string
 	Tags       []string
