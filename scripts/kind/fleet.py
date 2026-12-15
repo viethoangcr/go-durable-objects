@@ -186,7 +186,8 @@ class Fleet:
             # Sampling can outlast idle eviction. Place the sentinel afterwards
             # and fence the observation on both sides of the actual kill.
             self.monitor.sample("before-kill")
-            value = int(m.direct(m.worker_address(pod, 7000), victim, sentinel, key))
+            with m.forward(pod["name"], 7000) as addr:
+                value = int(m.direct(addr, victim, sentinel, key))
             self.expected[sentinel] += 1
             assert value == self.expected[sentinel]
             m.acknowledge(sentinel, key, value)

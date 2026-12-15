@@ -109,7 +109,6 @@ if [[ $mode != single ]]; then
     extraPortMappings:
       - {containerPort: 8080, hostPort: 0, listenAddress: "127.0.0.1"}
       - {containerPort: 9090, hostPort: 0, listenAddress: "127.0.0.1"}
-      - {containerPort: 7000, hostPort: 0, listenAddress: "127.0.0.1"}
 EOF
     fi
   done
@@ -162,7 +161,7 @@ cp scripts/kind/single.yaml "$tmp/patch.yaml"
 if [[ $mode == fleet ]]; then
   sed -i 's/limits: {memory:/limits: {cpu: "1", memory:/' "$tmp/base.yaml"
   # Exactly one replica per worker. Target that pod without an API-server tunnel.
-  sed -i -E 's/containerPort: (8080|9090|7000)}/containerPort: \1, hostPort: \1}/' "$tmp/base.yaml"
+  sed -i -E 's/containerPort: (8080|9090)}/containerPort: \1, hostPort: \1}/' "$tmp/base.yaml"
 elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi
