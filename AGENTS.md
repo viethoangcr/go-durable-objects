@@ -25,6 +25,8 @@ Run from the repository root. Native SQLite requires CGO and a C compiler.
 
 ```sh
 CGO_ENABLED=1 ./scripts/verify.sh       # format, tidy, proto, vet, linters, coverage, build
+./scripts/verify.sh lint                # static checks only (CI lint job)
+./scripts/verify.sh test                # race coverage and build only (CI test job)
 ./scripts/coverage.sh                   # race tests + 60% statement coverage baseline
 ./scripts/proto.sh                      # regenerate protobuf Go files
 go tool govulncheck ./...               # vulnerability scan (needs network)
@@ -38,6 +40,9 @@ Optional environment-dependent suites are documented in `docs/testing.md`:
 `./scripts/test-rollback.sh` and `./scripts/test-kind.sh <mode>`. Fuzz targets
 live beside their packages and can be run with
 `go test -fuzz=FuzzParseBucket ./internal/config`.
+
+Pull requests run lint, race tests, integration and `kind-single`. Pushes to
+`main`, manual runs and PRs labeled `full-ci` run the complete kind matrix.
 
 Go tools are pinned with the `tool` directive in `go.mod` (protobuf plugins,
 staticcheck, revive and govulncheck). They run through `go tool <name>`.

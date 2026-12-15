@@ -1,6 +1,7 @@
 """Soak failure regressions. No Kubernetes access required."""
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -76,6 +77,27 @@ time.sleep(3)
                 stream.recv(.05)
         self.assertLess(time.monotonic()-start, 1)
         self.assertIsNotNone(reaped[0])
+
+
+class MembersTest(unittest.TestCase):
+    def test_retries_when_log_and_heartbeat_snapshots_race(self):
+        node = "a"*32
+        pod = {
+            "metadata": {"name": "pod"},
+            "spec": {"nodeName": "worker"},
+            "status": {"podIP": "10.0.0.1", "containerStatuses": [
+                {"ready": True, "containerID": "containerd://cid"}]},
+        }
+        pods = [json.dumps({"items": [pod]})]*2
+        logs = f"peer {node} 10.0.0.1:7000 schema=1\n"
+        beats = [{"nodes": {}}, {"nodes": {node: {"address": "10.0.0.1:7000", "max_schema_version": 1}}}]
+        with (patch.object(multi, "k", side_effect=[pods[0], logs, pods[1], logs]) as k,
+              patch.object(multi, "state", side_effect=beats), patch.object(multi.time, "sleep"),
+              patch("builtins.print")):
+            result = multi.members(count=1)
+        self.assertEqual(result, {node: {
+            "name": "pod", "worker": "worker", "schema": 1, "cid": "cid"}})
+        self.assertEqual(k.call_count, 4)
 
 
 class FaultTest(unittest.TestCase):

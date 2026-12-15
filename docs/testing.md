@@ -11,7 +11,10 @@ statement coverage baseline, and the build.
 ## Static checks, coverage and fuzzing
 
 CI runs `shellcheck scripts/*.sh`, `actionlint`, and
-`go tool govulncheck ./...` in addition to `./scripts/verify.sh`. Run
+`go tool govulncheck ./...` in addition to `./scripts/verify.sh`. The script
+accepts `lint` or `test` to run one stage for parallel jobs. Pull requests run
+lint, test, integration and `kind-single`; pushes to `main`, manual runs and
+PRs labeled `full-ci` run the full kind matrix. Run
 `./scripts/coverage.sh` directly to create a race coverage report and enforce
 the baseline (override with `COVERAGE_MIN=...`). Fuzz targets cover bucket
 configuration, actor key parsing, cursor gaps and stream frame JSON:
