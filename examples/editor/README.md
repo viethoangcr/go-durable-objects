@@ -104,7 +104,7 @@ after the last contiguous snapshot. Neither a receipt nor `headSeq` moves
 the browser cursor. A new page bootstraps with a fresh strong read.
 
 `-local` loses all state at process exit. Use fresh tabs after a reset or
-document recreation. For durable storage follow [multiple replicas](../../README.md#multiple-replicas)
+document recreation. For durable storage follow [multiple replicas](../../docs/kubernetes.md#multiple-replicas)
 and the [two-pod port forwards](../chat/README.md#distributed-backend),
 using `/editor/?doc=harbor` on both ports. Route `/editor/` and
 `/v1/actors/document/` through the same trusted gateway with WebSocket

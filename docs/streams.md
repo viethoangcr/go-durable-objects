@@ -1,7 +1,7 @@
 # Resumable streams
 
 Run `CGO_ENABLED=1 go run ./cmd/godo -local` for a volatile room or use the
-[R2 and Kubernetes instructions](../README.md#r2-mode) for persistent rooms.
+[R2 and Kubernetes instructions](r2.md#r2-mode) for persistent rooms.
 The command registers `chatroom` with one actor per room. `send_message`
 accepts 1–16,384 opaque bytes, requires a stable idempotency key and returns
 the ASCII decimal sequence. Try this from a second terminal:

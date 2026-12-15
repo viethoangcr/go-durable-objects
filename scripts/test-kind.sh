@@ -113,7 +113,7 @@ EOF
     fi
   done
   if [[ $mode == agents ]]; then
-    timeout 180 go build -o "$tmp/acp" ./cmd/acp
+    timeout 180 go build -o "$tmp/acp" ./examples/agents/cmd/acp
   else
     timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
   fi

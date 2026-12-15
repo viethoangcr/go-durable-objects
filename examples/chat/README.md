@@ -40,7 +40,7 @@ after intentional room deletion or a local reset.
 
 ## Distributed backend
 
-Deploy this revision using the [multiple replicas guide](../../README.md#multiple-replicas).
+Deploy this revision using the [multiple replicas guide](../../docs/kubernetes.md#multiple-replicas).
 With the three pods ready, run these in separate terminals, substituting two
 different names from `kubectl get pods -l app=godo`:
 
@@ -72,7 +72,7 @@ python3 -I -B scripts/kind/chat.py 127.0.0.1:8080
 ```
 
 Set `CHAT_SCREENSHOTS` to a directory for empty, desktop and mobile captures.
-With the same environment and [kind prerequisites](../../README.md#reproduce-the-failure-test-without-cloud-credentials),
+With the same environment and [kind prerequisites](../../docs/testing.md#reproduce-the-failure-test-without-cloud-credentials),
 run `./scripts/test-kind.sh chat` without a local server or cloud credentials.
 CI runs this against three workers and signed Miniflare. It drops a committed
 reply in the browser and checks the byte-identical retry, then kills a real

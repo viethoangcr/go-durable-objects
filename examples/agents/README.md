@@ -10,7 +10,7 @@ go run ./cmd/godo -local
 In another terminal:
 
 ```sh
-go run ./cmd/acp -demo
+go run ./examples/agents/cmd/acp -demo
 ```
 
 The demo is an [ACP v1](https://agentclientprotocol.com/protocol/v1/)
@@ -24,7 +24,7 @@ the distributed test below exercises alarms and recovery.
 ## Connect a client
 
 ```sh
-go build -o /tmp/godo-acp ./cmd/acp
+go build -o /tmp/godo-acp ./examples/agents/cmd/acp
 /tmp/godo-acp -server http://127.0.0.1:8080
 ```
 
