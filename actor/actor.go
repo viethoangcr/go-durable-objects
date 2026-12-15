@@ -13,21 +13,33 @@ import (
 )
 
 var (
-	ErrInvalid     = errors.New("invalid request or missing idempotency key")
-	ErrNotFound    = errors.New("unknown namespace or method")
-	ErrConflict    = errors.New("idempotency key used for another request")
-	ErrOverloaded  = errors.New("actor overloaded")
+	// ErrInvalid reports malformed input or a missing idempotency key.
+	ErrInvalid = errors.New("invalid request or missing idempotency key")
+	// ErrNotFound reports an unknown namespace, actor or method.
+	ErrNotFound = errors.New("unknown namespace or method")
+	// ErrConflict reports an idempotency key reused for another request.
+	ErrConflict = errors.New("idempotency key used for another request")
+	// ErrOverloaded reports admission or storage pressure; retry with backoff.
+	ErrOverloaded = errors.New("actor overloaded")
+	// ErrUnavailable reports a failed or ambiguous operation.
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
-	ErrMoved       = errors.New("actor moved before admission")
+	// ErrMoved reports a route or owner change before admission.
+	ErrMoved = errors.New("actor moved before admission")
 )
 
+// Request is one invocation of an actor method.
 type Request = actorv1.InvokeRequest
+
+// Response is the serialized result of an actor method.
 type Response = actorv1.InvokeResponse
+
+// SQL is the transaction available to a handler turn.
 type SQL = sqlite.Tx
 
 // DefaultMaxBytes counts the complete serialized message, not just payload.
 const DefaultMaxBytes = 8 << 20
 
+// Key identifies one actor within its namespace.
 type Key struct{ Namespace, ID string }
 
 // Registry maps namespaces to immutable definitions. Each migration is an
@@ -35,6 +47,7 @@ type Key struct{ Namespace, ID string }
 // reserved. Do not mutate the registry or methods once the manager starts.
 type Registry map[string]Definition
 
+// Definition describes a namespace's migrations, methods, streams and alarm.
 type Definition struct {
 	Migrations []string
 	Methods    map[string]Method
@@ -42,6 +55,7 @@ type Definition struct {
 	Alarm      AlarmHandler
 }
 
+// Method routes one method name to its handler and retry semantics.
 type Method struct {
 	ReadOnly  bool
 	Retryable bool
@@ -49,6 +63,8 @@ type Method struct {
 	alarmHint string // internal only; never selected by an InvokeRequest
 }
 
+// Turn is the transaction context passed to one method handler. It must be
+// used only for the lifetime of the handler.
 type Turn struct {
 	SQL          SQL
 	effects      []func(context.Context) error
@@ -71,6 +87,7 @@ func (t *Turn) AfterCommit(effect func(context.Context) error) {
 	t.effects = append(t.effects, effect)
 }
 
+// Head is the committed database position, schema version and alarm hint.
 type Head struct {
 	Pos    ltx.Pos
 	Schema uint32
@@ -83,16 +100,18 @@ type Publisher interface {
 	Acquire(ctx context.Context, key Key, path string, maxSchema uint32) (Session, Head, error)
 }
 
-// Session.Publish must atomically advance the expected head after staging an
-// immutable LTX. Validate fences strong reads. Errors, including ambiguous
-// results, invalidate the session. Return ErrOverloaded only for a definite
-// rejection before commit. Methods must honor cancellation.
+// Session is one acquired ownership epoch. Publish must atomically advance
+// the expected head after staging an immutable LTX. Validate fences strong
+// reads. Errors, including ambiguous results, invalidate the session. Return
+// ErrOverloaded only for a definite rejection before commit. Methods must
+// honor cancellation.
 type Session interface {
 	Publish(ctx context.Context, base, next Head, data []byte) error
 	Validate(ctx context.Context, expected Head) error
 	Close(ctx context.Context) error
 }
 
+// Options configures actor admission, caching and disk budgets.
 type Options struct {
 	Dir          string
 	BucketPrefix string

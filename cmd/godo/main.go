@@ -24,13 +24,19 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
+	"github.com/viethoangcr/go-durable-objects/internal/version"
 	"google.golang.org/grpc/credentials"
 )
 
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
 	pod := flag.Bool("pod", false, "serve on all interfaces; own /data/godo-cache on a private emptyDir")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String())
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := serve(ctx, *local, *pod); err != nil {

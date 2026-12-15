@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// Manager schedules actor turns, streams and alarms over a Publisher.
 type Manager struct {
 	registry    Registry
 	pub         Publisher
@@ -80,6 +81,7 @@ type result struct {
 	events   []*Frame
 }
 
+// NewManager validates the registry and options and starts background sweeps.
 func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error) {
 	opts.defaults()
 	for _, def := range registry {
@@ -120,6 +122,7 @@ func (m *Manager) validateKey(ctx context.Context, key Key) error {
 	return nil
 }
 
+// Invoke runs one actor request through local activation and ownership checks.
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	return m.InvokeAt(ctx, req, 0)
 }

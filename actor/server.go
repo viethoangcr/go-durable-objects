@@ -26,6 +26,7 @@ type Server struct {
 	RouteStream StreamRoute
 }
 
+// GRPC returns a gRPC server with ActorService registered and size limits set.
 func (s Server) GRPC() *grpc.Server {
 	rpc := grpc.NewServer(grpc.MaxRecvMsgSize(s.Manager.opts.MaxBytes), grpc.MaxSendMsgSize(s.Manager.opts.MaxBytes))
 	actorv1.RegisterActorServiceServer(rpc, s)
@@ -41,6 +42,7 @@ func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err erro
 	return s.Manager.Invoke(ctx, req)
 }
 
+// Invoke implements the unary ActorService.Invoke RPC.
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	r, err := s.invoke(telemetry.Incoming(ctx), req)
 	if err == nil {
@@ -53,6 +55,7 @@ func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	return nil, status.Error(code, message)
 }
 
+// HTTP returns the unary and WebSocket HTTP handler.
 func (s Server) HTTP() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/actors/{namespace}/{actor_id}/{method}", s.invokeHTTP)

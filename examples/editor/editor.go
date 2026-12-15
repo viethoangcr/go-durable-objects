@@ -13,6 +13,8 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
 
+// Files holds the editor's embedded browser assets.
+//
 //go:embed index.html *.js editor.css
 var Files embed.FS
 
@@ -22,6 +24,7 @@ const (
 	tooLarge    = "Document and feedback exceed 16 KiB."
 )
 
+// Definition returns the Markdown document actor definition.
 func Definition() actor.Definition {
 	return actor.Definition{
 		Migrations: []string{`

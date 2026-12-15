@@ -14,10 +14,13 @@ import (
 )
 
 var (
-	ErrOwned  = errors.New("actor has another owner")
+	// ErrOwned reports that another live boot owns the actor.
+	ErrOwned = errors.New("actor has another owner")
+	// ErrFenced reports that this boot lost ownership or lease validity.
 	ErrFenced = errors.New("ownership lost")
 )
 
+// Peer describes one boot's routing, schema compatibility and drain state.
 type Peer struct {
 	Node      store.ID `json:"node"`
 	Address   string   `json:"address"`
@@ -246,8 +249,10 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 	return beat.Peer, nil
 }
 
+// Self returns this boot's published peer record.
 func (p *Publisher) Self() Peer { return p.lease.self }
 
+// Ready reports whether the lease has enough time left for new work.
 func (p *Publisher) Ready() bool {
 	return p.lease.validFor(time.Second)
 }

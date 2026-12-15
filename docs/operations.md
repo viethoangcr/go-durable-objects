@@ -5,7 +5,9 @@
 Use [single](kubernetes.md#single-replica-on-kubernetes) for a standalone
 `Recreate` deployment or [multi](kubernetes.md#multiple-replicas) for three
 peers, never both against one prefix. Build the versioned image, pin its
-digest, and mount the R2 and (for multi) peer Secrets described there.
+digest, and mount the R2 and (for multi) peer Secrets described there. Tagged
+releases publish a signed image with SBOM and provenance attestations to GHCR
+through [the release workflow](../.github/workflows/release.yml).
 Use an exclusive bucket prefix and least privilege: signed GET/LIST and
 conditional PUT, plus exact-key DELETE on immutable data and alarm hints.
 Protect the bucket from lifecycle expiration. Keep client ports private,

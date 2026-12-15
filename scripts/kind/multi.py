@@ -84,8 +84,7 @@ def manifest(actor):
 def members(count=3, exclude=None):
     def ready():
         pods = json.loads(k("get", "pods", "-l", "app=godo", "-ojson"))["items"]
-        beats = state()["nodes"]
-        found = {}
+        candidates = []
         for pod in pods:
             status = pod["status"]
             if pod["metadata"].get("deletionTimestamp") or not status.get("containerStatuses", [{}])[0].get("ready"):
@@ -95,10 +94,20 @@ def members(count=3, exclude=None):
             match = re.search(r"peer ([0-9a-f]{32}) ", log)
             if not match or match[1] == exclude:
                 continue
-            node = match[1]
-            assert beats[node]["address"] == status["podIP"]+":7000"
-            found[node] = dict(name=name, worker=pod["spec"]["nodeName"],
-                               schema=beats[node]["max_schema_version"],
+            candidates.append((pod, match[1]))
+        if not candidates:
+            return None
+        # Read heartbeats after pod logs. A restart between snapshots can
+        # briefly omit the new boot from both views; retry as one observation.
+        beats = state()["nodes"]
+        found = {}
+        for pod, node in candidates:
+            status = pod["status"]
+            beat = beats.get(node)
+            if not beat or beat["address"] != status["podIP"]+":7000":
+                return None
+            found[node] = dict(name=pod["metadata"]["name"], worker=pod["spec"]["nodeName"],
+                               schema=beat["max_schema_version"],
                                cid=status["containerStatuses"][0]["containerID"].split("//")[1])
         if len(found) == count:
             return found

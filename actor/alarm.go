@@ -9,6 +9,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+// AlarmInfo describes a due alarm and its retry state.
 type AlarmInfo struct {
 	Key        Key
 	At         time.Time
@@ -20,6 +21,8 @@ type AlarmInfo struct {
 // idempotent I/O and return a short transaction to apply its result. Both
 // callbacks must honor cancellation; either may run again after a crash.
 type AlarmHandler func(context.Context, AlarmInfo) (AlarmTurn, error)
+
+// AlarmTurn is the short transaction returned by an AlarmHandler.
 type AlarmTurn func(context.Context, *Turn) error
 
 type alarmPublisher interface {
@@ -127,6 +130,7 @@ func (t *Turn) alarmInfo(ctx context.Context) (AlarmInfo, error) {
 	return AlarmInfo{t.alarm.actor.key, time.UnixMilli(ms), retries, retries > 0}, nil
 }
 
+// DeleteAlarm removes the actor's pending alarm inside the turn.
 func (t *Turn) DeleteAlarm(ctx context.Context) error {
 	if t.alarm == nil || t.alarm.readOnly {
 		return ErrInvalid

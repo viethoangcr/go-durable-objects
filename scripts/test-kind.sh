@@ -7,8 +7,10 @@ case "$mode" in
   single|multi|mixed|rolling|chat|editor|agents) limit=720 ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
-    [[ $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] && (( SOAK_SECONDS >= 60 && SOAK_SECONDS <= 86400 )) ||
-      { echo "SOAK_SECONDS must be 60..86400" >&2; exit 2; }
+    if [[ ! $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] || (( SOAK_SECONDS < 60 || SOAK_SECONDS > 86400 )); then
+      echo "SOAK_SECONDS must be 60..86400" >&2
+      exit 2
+    fi
     limit=$((SOAK_SECONDS + 1200))
     ;;
   fleet)
@@ -18,8 +20,9 @@ case "$mode" in
       *) echo "fleet SOAK_SECONDS must be 300, 1800 or 86400" >&2; exit 2 ;;
     esac
     limit=$((SOAK_SECONDS + 1800))
-    export DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}')
+    DOCKER_ROOT=$(docker info --format '{{.DockerRootDir}}')
     [[ -n $DOCKER_ROOT ]]
+    export DOCKER_ROOT
     export FREE_GIB=50
     if [[ $SOAK_SECONDS == 300 && ${GITHUB_ACTIONS:-} == true ]]; then export FREE_GIB=5; fi
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
@@ -101,7 +104,7 @@ cp scripts/kind/cluster.yaml "$tmp/cluster.yaml"
 base=$mode
 if [[ $mode != single ]]; then
   base=multi
-  for i in 1 2 3; do
+  for _ in 1 2 3; do
     echo '  - role: worker' >>"$tmp/cluster.yaml"
     grep 'image: kindest/node:' scripts/kind/cluster.yaml >>"$tmp/cluster.yaml"
     if [[ $mode == fleet ]]; then

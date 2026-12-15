@@ -1,0 +1,9 @@
+.git
+.github
+.wrangler
+docs
+deploy
+scripts
+examples/chat-upstream
+**/node_modules
+*.md

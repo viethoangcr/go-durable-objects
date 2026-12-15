@@ -15,6 +15,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
 
+// Session lifecycle states and size limits.
 const (
 	Namespace   = "agent"
 	Running     = "running"
@@ -28,19 +29,23 @@ const (
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,64}$`)
 
+// ValidID reports whether id is a valid session or command identifier.
 func ValidID(id string) bool { return validID.MatchString(id) }
 
-// Command.ID is the prompt ID, independent of a JSON-RPC connection's IDs.
+// Command is one session mutation. ID is the prompt ID, independent of a
+// JSON-RPC connection's IDs.
 type Command struct {
 	Token, Cwd, ID, Status, Text string
 	Prompt                       []acp.ContentBlock
 }
 
+// Entry is one transcript update identified by its prompt ID.
 type Entry struct {
 	ID     string
 	Update acp.SessionUpdate
 }
 
+// Message is one inter-session message in a session outbox.
 type Message struct {
 	ID, From, To, Text string
 }
@@ -54,8 +59,10 @@ type Session struct {
 	Outbox           *Message
 }
 
+// Invoke forwards one actor request to the runtime.
 type Invoke func(context.Context, *actor.Request) (*actor.Response, error)
 
+// Definition returns the ACP session actor definition.
 func Definition(invoke Invoke, durable bool) actor.Definition {
 	d := actor.Definition{
 		Migrations: []string{`CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL)`},

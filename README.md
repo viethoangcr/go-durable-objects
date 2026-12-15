@@ -140,7 +140,9 @@ R2 storage; `actor.NewVolatile` is the in-memory testing alternative.
 
 ```sh
 ./scripts/proto.sh    # regenerate protobuf code after editing proto/
-./scripts/verify.sh   # generated files, formatting, tidiness, vet, race tests, build
+./scripts/verify.sh   # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
+./scripts/coverage.sh # race tests with the 60% statement coverage baseline
+go tool govulncheck ./... # dependency vulnerability scan
 ```
 
 Additional suites are described in [testing](docs/testing.md):
