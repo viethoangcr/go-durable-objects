@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-upstream
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: chat-upstream}
+  template:
+    metadata:
+      labels: {app: chat-upstream}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: chat-upstream
+          image: godo-chat-upstream
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: GODO_URL, value: "http://godo:8080"}
+          ports:
+            - {name: http, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-upstream
+spec:
+  selector: {app: chat-upstream}
+  ports:
+    - {name: http, port: 80, targetPort: http}

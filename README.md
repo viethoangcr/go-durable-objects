@@ -24,7 +24,9 @@ CGO_ENABLED=1 go run ./cmd/godo -local
 
 Open [Beacon](http://127.0.0.1:8080/chat/) in two browser windows to chat.
 The [browser example](examples/chat/) includes a disconnect/replay exercise,
-distributed setup and a three-worker Chromium test.
+distributed setup and a three-worker Chromium test. The
+[Node upstream example](examples/chat-upstream/) serves the same Beacon client
+from a separate stateless service that calls godo over HTTP and WebSocket.
 
 Open [Folio](http://127.0.0.1:8080/editor/) to co-edit Markdown. Try a
 sample request, post it, then review the local agent's changes and apply
