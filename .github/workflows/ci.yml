@@ -27,10 +27,13 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-      - name: Install protobuf compiler
+      - name: Install protoc
+        working-directory: ${{ runner.temp }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y protobuf-compiler
+          curl -fsSL --retry 3 -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v37.0/protoc-37.0-linux-x86_64.zip
+          echo "afa8f4004b4c8f446c03359258f6819d57bf061e6a92d5d52b42949a28c6ba88  protoc.zip" | sha256sum -c -
+          unzip -qo protoc.zip -d protoc
+          echo "$RUNNER_TEMP/protoc/bin" >> "$GITHUB_PATH"
       - name: Lint scripts and workflows
         run: |
           shellcheck scripts/*.sh
