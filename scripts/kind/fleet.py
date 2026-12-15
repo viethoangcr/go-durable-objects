@@ -280,7 +280,7 @@ def all_released(cohort):
 
 
 if __name__ == "__main__":
-    with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log:
+    with open(m.ledger, "x", buffering=1) as m.log:
         nodes = m.members()
         assert len({p["worker"] for p in nodes.values()}) == 3
         with open(Path(m.ledger).with_name("chat.tsv"), "x", buffering=1) as chat_log:

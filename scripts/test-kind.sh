@@ -104,6 +104,13 @@ if [[ $mode != single ]]; then
   for i in 1 2 3; do
     echo '  - role: worker' >>"$tmp/cluster.yaml"
     grep 'image: kindest/node:' scripts/kind/cluster.yaml >>"$tmp/cluster.yaml"
+    if [[ $mode == fleet ]]; then
+      cat >>"$tmp/cluster.yaml" <<'EOF'
+    extraPortMappings:
+      - {containerPort: 8080, hostPort: 0, listenAddress: "127.0.0.1"}
+      - {containerPort: 9090, hostPort: 0, listenAddress: "127.0.0.1"}
+EOF
+    fi
   done
   if [[ $mode == agents ]]; then
     timeout 180 go build -o "$tmp/acp" ./cmd/acp
@@ -153,6 +160,8 @@ cp "deploy/$base.yaml" "$tmp/base.yaml"
 cp scripts/kind/single.yaml "$tmp/patch.yaml"
 if [[ $mode == fleet ]]; then
   sed -i 's/limits: {memory:/limits: {cpu: "1", memory:/' "$tmp/base.yaml"
+  # Exactly one replica per worker. Target that pod without an API-server tunnel.
+  sed -i -E 's/containerPort: (8080|9090)}/containerPort: \1, hostPort: \1}/' "$tmp/base.yaml"
 elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi

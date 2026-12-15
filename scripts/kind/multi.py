@@ -20,6 +20,7 @@ import time
 
 service, control, ledger = sys.argv[1:]
 mixed = os.environ["KIND_MODE"] == "mixed"
+fleet_mode = os.environ["KIND_MODE"] == "fleet"
 probe = pathlib.Path(ledger).with_name("probe")
 lock = threading.Lock()
 errors = collections.Counter()
@@ -60,7 +61,15 @@ def forward(pod, port, local=""):
 
 
 def state(action="state"):
-    conn = http.client.HTTPConnection(fixture, timeout=6)
+    # The fixture control API is pod-loopback only. Don't keep an idle tunnel
+    # across hours of traffic or depend on a single kubectl process for a day.
+    tunnel = forward("miniflare", 8888) if fleet_mode else contextlib.nullcontext(fixture)
+    with tunnel as addr:
+        return fixture_request(addr, action)
+
+
+def fixture_request(addr, action):
+    conn = http.client.HTTPConnection(addr, timeout=6)
     try:
         conn.request("GET", "/"+action)
         return json.loads(conn.getresponse().read())
@@ -384,14 +393,30 @@ def chat(addr, n):
     wait(post, 80)
 
 
+def worker_address(pod, port):
+    address = run("docker", "port", pod["worker"], f"{port}/tcp")
+    assert re.fullmatch(r"127\.0\.0\.1:\d+", address), address
+    return address
+
+
 class Stream:
     def __init__(self, stack, pod, protocol, after, head, tags=()):
         self.protocol = protocol
-        address = stack.enter_context(forward(pod["name"], 9090 if protocol == "grpc" else 8080))
+        port = 9090 if protocol == "grpc" else 8080
+        if fleet_mode:
+            address = worker_address(pod, port)
+            transport = "worker-hostPort"
+        else:
+            address = stack.enter_context(forward(pod["name"], port))
+            transport = "kubectl"
+        self.started = time.monotonic()
+        self.origin = f"{protocol} {transport} {address}->{pod}:{port} after={after} head={head}"
+        if fleet_mode:
+            print("opening stream", self.origin)
         self.proc = subprocess.Popen([probe, protocol, address], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         stack.push(self._close)
         self.send("subscribe", namespace="chatroom", actor_id="room", after_seq=after, tags=tags)
-        ready = self.recv()
+        ready = self.recv(expect="subscribed")
         assert ready["type"] == "subscribed" and ready.get("head_seq", 0) == head, ready
         for n in range(after+1, head+1):
             self.event(n)
@@ -420,7 +445,21 @@ class Stream:
         self.proc.stdin.write(json.dumps(data).encode()+b"\n")
         self.proc.stdin.flush()
 
-    def recv(self, timeout=12):
+    def recv(self, timeout=12, expect="frame"):
+        try:
+            f = self._recv(timeout)
+            assert isinstance(f, dict), f
+            if "closed" in f:
+                assert expect == "disconnect" and set(f) == {"closed"}, f
+            else:
+                assert f.get("type"), f
+            return f
+        except Exception:
+            print("stream receive failed", self.origin, f"age={time.monotonic()-self.started:.2f}s",
+                  f"expected={expect}", file=sys.stderr)
+            raise
+
+    def _recv(self, timeout):
         self.proc.stdin.write(b"recv\n")
         self.proc.stdin.flush()
         deadline = time.monotonic()+timeout
@@ -434,9 +473,9 @@ class Stream:
         return json.loads(frame)
 
     def event(self, n):
-        f = self.recv()
-        assert f["type"] == "message.created" and f["seq"] == n, f
-        assert base64.b64decode(f["payload"]) == messages[n], f
+        f = self.recv(expect=f"message.created seq={n}")
+        assert f["type"] == "message.created" and f.get("seq") == n, (self.origin, n, f)
+        assert base64.b64decode(f.get("payload", ""), validate=True) == messages[n], (self.origin, n, f)
 
     def post(self, n, readers):
         self.send("invoke", messages[n], method="send_message", idempotency_key="post-"+str(n))
@@ -447,11 +486,11 @@ class Stream:
         assert base64.b64decode(result["payload"]) == str(n).encode()
 
     def disconnected(self, graceful=False):
-        f = self.recv(45)
+        f = self.recv(45, expect="disconnect")
         if self.protocol == "grpc":
-            assert f == {"closed": "Unavailable"}, f
+            assert f == {"closed": "Unavailable"}, (self.origin, f)
         else:
-            assert f["closed"] in (["1012"] if graceful else ["1012", "1006"]), f
+            assert f.get("closed") in (["1012"] if graceful else ["1012", "1006"]), (self.origin, f)
         return time.monotonic()
 
 
@@ -655,7 +694,7 @@ def streams(nodes):
         remote_ws.send("ping")
         assert remote_ws.recv()["type"] == "pong"
         for count in range(96):
-            frame = slow.recv()
+            frame = slow.recv(expect="disconnect")
             if "closed" in frame:
                 break
             assert frame["type"] == "ephemeral.broadcast" and "seq" not in frame
@@ -886,6 +925,8 @@ def soak(nodes, fleet=None):
     while True:
         owner = manifest("room")["owner"]
         proxy = next(n for n in nodes if n != owner)
+        print("chat readers", "elapsed", round(time.monotonic()-start, 2), "faults", faults,
+              "grpc owner", owner, "ws proxy", proxy, "cursors", cursors, "head", count)
         with contextlib.ExitStack() as stack:
             readers = [Stream(stack, nodes[owner], "grpc", cursors[0], count),
                        Stream(stack, nodes[proxy], "ws", cursors[1], count)]
