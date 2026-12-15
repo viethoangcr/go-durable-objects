@@ -14,7 +14,10 @@ module tidiness, vet, race tests, and the build. `./scripts/test-r2.sh`
 requires Node 24 and npm. It exercises the signed adapter against a temporary
 Miniflare bucket on loopback using fixture credentials, including invalid
 signature rejection, startup probe, restart, replay, snapshot publication,
-retention, deletion and offline SQLite export.
+retention, deletion and offline SQLite export. `./scripts/test-integration.sh`
+requires Docker and runs the testcontainers S3Mock suite for both legacy and
+PITR storage formats: probes, conditional writes, recovery, alarms, streams,
+export and deletion.
 `./scripts/test-rollback.sh` also needs the merged #7 commit in local Git
 history. It builds that version to seed a bucket and reopen it after a canary.
 
