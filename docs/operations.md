@@ -2,8 +2,8 @@
 
 ## Rollout
 
-Use [single](../README.md#single-replica-on-kubernetes) for a standalone
-`Recreate` deployment or [multi](../README.md#multiple-replicas) for three
+Use [single](kubernetes.md#single-replica-on-kubernetes) for a standalone
+`Recreate` deployment or [multi](kubernetes.md#multiple-replicas) for three
 peers, never both against one prefix. Build the versioned image, pin its
 digest, and mount the R2 and (for multi) peer Secrets described there.
 Use an exclusive bucket prefix and least privilege: signed GET/LIST and
@@ -25,7 +25,7 @@ draining a pod. Monitor the replacement through activation and stream replay.
    compatible owners for all committed schemas. New mutations, **including
    alarm completion and retry turns**, can migrate SQLite. Roll back a
    release by keeping the compatible pool serving migrated actors.
-3. Follow [retention and export](../README.md#offline-export-and-retention).
+3. Follow [retention and export](r2.md#offline-export-and-retention).
    Keep independent, consistent backups of both metadata and data. Rehearse
    `doctl export` at the latest and selected retained batch boundaries on
    an isolated copy. Check SQLite integrity, `user_version`, idempotency
@@ -97,7 +97,7 @@ one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
 cost before enabling alarms at high cardinality. Long walks, outages, clock
 error, saturation and lease takeover can delay delivery. Monitor actual
 bucket traffic rather than treating the proposal's example prices as quotes.
-For the six tuning settings and their limits see [R2 mode](../README.md#r2-mode).
+For the six tuning settings and their limits see [R2 mode](r2.md#r2-mode).
 
 ## Observe and recover
 
@@ -140,7 +140,7 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
 
 ## Local bounded chat soak
 
-Use the [kind prerequisites](../README.md#distributed-verification). No cloud
+Use the [kind prerequisites](testing.md#distributed-verification). No cloud
 credentials are used. Run `./scripts/test-kind.sh soak` for the CI smoke
 (90 seconds) or `SOAK_SECONDS=180 ./scripts/test-kind.sh soak` for a short
 run. For the full day:
