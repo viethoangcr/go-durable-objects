@@ -39,10 +39,10 @@ Each actor (`namespace`, `actor_id`) is a **single-writer SQLite database** that
 
 ```mermaid
 flowchart LR
-    C["Clients (HTTP / gRPC / WebSocket)"] --> IP["Ingress Pod (Router)"]
-    IP -->|"mTLS gRPC forward (cached route / rendezvous)"| M
+    C["Clients (HTTP / gRPC / WebSocket)"]
+    IP["Ingress Pod (Router)"]
 
-    subgraph OP ["Owner Pod (Single Writer per Actor)"]
+    subgraph OP["Owner Pod (Single Writer per Actor)"]
         direction TB
         M["Actor Manager (Mailbox & Concurrency Limits)"]
         TL["Serialized Turn Loop (actor/gate.go)"]
@@ -53,7 +53,7 @@ flowchart LR
         M --> TL --> SQL --> CAP --> OG
     end
 
-    subgraph OBJ ["Primary Object Store (R2 / S3 / Azure)"]
+    subgraph OBJ["Primary Object Store (R2 / S3 / Azure)"]
         direction TB
         L["meta/do/{ns}/{actor}/leader.json (CAS Commit Point)"]
         D["data/do/{ns}/{actor}/{gen}/ (Snapshots, .seg, .ltx)"]
@@ -62,6 +62,8 @@ flowchart LR
         A["meta/alarms/... (Wake Hints)"]
     end
 
+    C --> IP
+    IP -->|"mTLS gRPC forward (cached route / rendezvous)"| M
     CAP -->|"Conditional PUT (CAS)"| L
     CAP -->|"Immutable .seg / .ltx / hints"| D
     CAP -.->|"New or earlier wake hint"| A
@@ -93,7 +95,7 @@ sequenceDiagram
     O->>O: Capture WAL frames -> LTX v3 -> fold group
     O->>S: CAS PUT leader.json (inline LTX + prev observed_ns)
     S-->>O: 200 OK (new ETag)
-    O->>O: Record observed_ns in memory; release Output Gate
+    O->>O: Record observed_ns in memory and release Output Gate
     O-->>R: Response
     R-->>C: Response
 
@@ -103,7 +105,7 @@ sequenceDiagram
     N->>S: GET leader.json + 2 monotonic heartbeat GETs (TTL)
     N->>S: CAS PUT leader.json (owner=N, epoch+1, stamp head observed_ns)
     N->>S: Fetch covering snapshot + .seg/.ltx chain (verified SHA-256)
-    N->>N: Replay LTX into fresh SQLite DB; verify PostApplyChecksum
+    N->>N: Replay LTX into fresh SQLite DB and verify PostApplyChecksum
     N->>N: Lookup idempotency_key in _do_requests -> return stored response
     N-->>C: Exact deduplicated response (no double execution)
 ```
@@ -154,14 +156,14 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    subgraph Turn ["1. Serialized SQLite Turn (internal/sqlite)"]
+    subgraph Turn["1. Serialized SQLite Turn (internal/sqlite)"]
         T1["BEGIN IMMEDIATE + Handler + _do_requests INSERT"]
         T2["tx.Commit() appends 4 KiB frames to db.sqlite-wal"]
         T3["Pure-Go tail.capture() reads -shm WalIndexHdr + new -wal frames"]
         T1 --> T2 --> T3
     end
 
-    subgraph LTX ["2. superfly/ltx Pipeline (internal/ltxlog & actor/gate)"]
+    subgraph LTX["2. superfly/ltx Pipeline (internal/ltxlog & actor/gate)"]
         L1["Tracker.Encode(): rolling XOR checksum + LZ4 LTX v3 delta"]
         L2["Group Commit: ltx.NewCompactor() merges N turns into 1 LTX delta"]
         L3["Private folded image s.image (applied only from verified batches)"]
@@ -169,23 +171,26 @@ flowchart TD
         L2 --> L3
     end
 
-    T3 --> L1
-
-    subgraph Store ["3. CAS-Fenced Storage (durable/)"]
+    subgraph Store["3. CAS-Fenced Storage (durable/)"]
         S1["Inline in leader.json binary trailer (small batches)"]
         S2["External .ltx / sealed .seg (large or rolled-over batches)"]
         S3["Tracker.Snapshot() -> full LTX snapshot (compaction)"]
-        L2 --> S1
-        L2 --> S2
-        L3 --> S3
     end
 
-    subgraph Recovery ["4. Failover Restore & Offline Export (doctl)"]
+    subgraph Recovery["4. Failover Restore & Offline Export (doctl)"]
         R1["Read leader.json -> resolve covering snapshot + .seg/.ltx chain"]
         R2["ltx.NewDecoder(): verify Pre/PostApplyChecksum + LZ4 bounds"]
         R3["Atomic os.Link() verified db.sqlite (no sidecars)"]
-        S1 & S2 & S3 --> R1 --> R2 --> R3
+        R1 --> R2 --> R3
     end
+
+    T3 --> L1
+    L2 --> S1
+    L2 --> S2
+    L3 --> S3
+    S1 --> R1
+    S2 --> R1
+    S3 --> R1
 ```
 
 ---
@@ -319,7 +324,7 @@ Extend the [canonical key parser](../internal/store/keys.go#L159-L193), size che
 sequenceDiagram
     participant P as Actor Publisher
     participant S as Primary Object Store
-    Note over P: Group folded to LTX v3 against head H; prior head has observed_ns in RAM
+    Note over P: Group folded to LTX v3 against head H (prior head has observed_ns in RAM)
     par Independent Pre-CAS Staging (only when needed)
         opt Journal full (>= min_seal_entries)
             P->>S: Create single .seg (index + packed inline LTX)
@@ -336,7 +341,7 @@ sequenceDiagram
     end
     P->>S: 1 CAS PUT leader.json (seal + prev observed_ns + new entry + optional release)
     alt Applied or proven committed
-        P->>P: Record new observed_ns in RAM; arm idle debounce
+        P->>P: Record new observed_ns in RAM and arm idle debounce
         P->>P: Check lease & release Output Gate (events + replies)
     else Unresolved or fenced
         P->>P: Stop incarnation & withhold speculative outputs
