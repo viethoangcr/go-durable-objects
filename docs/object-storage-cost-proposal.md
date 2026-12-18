@@ -1,674 +1,521 @@
 # RFC: Reduce godo publication costs on R2, Amazon S3 and Azure Blob Storage
 
-**Draft for review · 2026-12-17 · Baseline: godo `ec54fa8`**
+**Revised draft for review · 2026-12-18 · Baseline: godo `f1118af` · Reference comparison: workerd `12d79f4`**
 
 ## 1. Decision
 
-Keep one authoritative `leader.json` per actor. **Make its conditional update
-do more work:** store a bounded journal of recent batch descriptors in the
-manifest, optionally including the actual LTX bytes of small batches. Move
-older entries into immutable, verified segments only when the journal fills.
-This replaces one predecessor PUT per delta with one index PUT per segment.
-Small batches can also avoid their individual LTX PUT.
+Keep one authoritative `leader.json` per actor and **make its conditional update do more work**:
 
-For a warm actor with room in the journal, an inline batch needs **one PUT
-without point-in-time recovery (PITR), two with PITR**. The second PUT records
-when publication was observed. External batches need one more PUT. Sealing,
-claims, alarms, retries and snapshots cost extra. These are design targets,
-not measured production rates. The first release should enable the journal
-for PITR histories first; do not turn off PITR to hit a cost target.
+1. **Carry a bounded journal in `leader.json`** using a canonical **JSON header + length-prefixed binary payload trailer** (avoiding JSON+base64's 33% bloat, with optional zstd compression on inline/packed payloads and a **64 KiB** trial budget). Move older entries into **single-object immutable `.seg` segments** (combining index metadata and packed LTX payloads) only when the journal fills past a minimum seal threshold.
+2. **Piggyback PITR confirmation (`observed_ns`) onto the next manifest CAS** (or onto a seal, release, or takeover claim CAS, with a short idle debounce for the final write of a burst). This eliminates ~99% of separate `.ack` PUTs on active actors while preserving `godo`'s exact monotonic confirmed-by semantics.
+3. **Ship high-ROI format-independent wins first:** eliminate the redundant warm admission `GET` in `router.localEpoch`, adopt `open_fresh` empty-actor creation (no eager `_do_requests` baseline on cold reads), parallelize independent pre-CAS uploads, fuse `PublishAndRelease` on drain/eviction, split advisory peer discovery (`meta/peers/`) from fail-closed heartbeats (`meta/nodes/`), and fix alarm scanning/repair (lexical early-stop `Walk`, 1–2 shards, daily namespace-scoped `RepairAlarms`, deferred postponement hints).
 
-**Optimize the bill, not the request count.** At the [example rates](#5-economics-and-break-even-tests),
-avoiding one PUT or LIST page can pay for 12 additional GETs on R2 or S3,
-or 15 on Azure Hot ZRS. Retain verification reads. Start with request
-accounting, per-actor batching, sharing a manifest write between compaction
-and publication, and removing duplicate scans. Introduce the journal only
-if it beats that optimized baseline on **total cost per distinct successful
-mutation** at the same durability, recovery and latency objectives.
-Implement one protocol with three adapters, one primary store per cluster.
-No external coordinator, shared multi-actor WAL or peer replication.
+For a warm actor with room in the journal, an inline PITR batch needs **~1.06 PUTs and ~0.06 GETs amortized** (`$4.80/M` on R2, `$5.34/M` on S3, `$6.67/M` on Azure — slightly below `workerd`'s `$4.86 / $5.40 / $6.65` while retaining 7-day PITR and transactional `_do_requests` idempotency). External batches need one additional PUT. Sealing, claims, alarms, retries and snapshots cost extra. These are design targets, not measured production rates. Do not turn off PITR to hit a cost target.
 
-**Durable replies remain the default.** A service may opt selected namespaces
-into [write-behind](#optional-write-behind) with a crash-loss target of `X`
-seconds. This lets sequential callers share a publication without waiting for
-it. A successful graceful shutdown must persist all accepted writes in either
-mode. The option works with either storage format on all three providers.
+**Optimize the bill, not the request count.** At the [example rates](#7-economics-break-even-tests-and-scenario-comparisons), avoiding one PUT or LIST page pays for **12.5 additional GETs** on R2 or S3, or **15.625 GETs** on Azure Hot ZRS. Retain verification reads. Introduce the journal only if it beats the optimized existing-format baseline on **total cost per distinct successful mutation** at the same durability, recovery and latency objectives. Implement one protocol with three adapters, one primary store per cluster. No external coordinator, shared multi-actor WAL or peer replication.
+
+**R2 per-key throughput caveat:** Cloudflare R2 enforces roughly **one write per second to a single object key** (returning `429` above that rate; confirmed in `workerd`'s production cluster client). Rewriting `leader.json` sustains high per-actor durable commit frequencies on Amazon S3 and Azure Blob Storage, but on **R2** a single hot actor is bounded to ~1 durable publication group per second regardless of manifest encoding. Hot R2 actors needing higher write rates must batch more turns per group, opt into write-behind (`X >= 1s`), or promote an epoch-log hybrid (unique per-batch keys + periodic manifest checkpoints).
+
+**Durable replies remain the default.** A service may opt selected namespaces into [write-behind](#optional-write-behind) with a crash-loss target of `X` seconds. This lets sequential callers share a publication without waiting for it, using lease-checked provisional replies (0 object-store RTTs) and an atomic `PublishAndRelease` CAS on clean drain. A successful graceful shutdown must persist all accepted writes in either mode.
 
 ### Changes to the [original proposal](go-durable-objects-proposal.md)
 
 | Original sections | Proposed revision |
 |---|---|
-| §§1, 3, 5, 6.4, 15.2 | §§3.1 and 15.2 already override PUT-then-GET in §6.4. Keep manifest compare-and-swap (CAS) as the sole commit point. Permit the CAS body itself to carry verified transaction bytes. |
-| §§1, 6.1, 8–9 | Relax the output gate only for explicitly provisional replies in opted-in namespaces. Keep single-writer fencing and the durable commit point. Require a flush before planned release. |
-| §§4, 5, 8, 9 | Keep monotonic heartbeat observation, epoch fencing, schema-aware routing and mTLS. Optimize handoff and dormancy. Neither a 20-second recovery bound nor millisecond handoff is established. |
-| §§6.1–6.3, 6.5–6.7, 7 | Keep serialized SQLite turns, LTX, ordered output, idempotency, offline export and independent alarm repair. Change storage layout, batching policy and maintenance scheduling. |
-| §§10–11 | Replace fixed multipliers, zero-cost reads and inferred capacity with counted operations, byte budgets and prices per provider. No language rewrite. |
-| §§12–15 | Extend the existing fault simulations, require real-provider conformance and use a reader-first format rollout. Keep availability objectives separate from durability. |
+| §§1, 3, 5, 6.4, 15.2 | §§3.1 and 15.2 already override PUT-then-GET in §6.4. Keep manifest compare-and-swap (CAS) as the sole commit point. Permit a binary-framed CAS body to carry verified transaction bytes and piggybacked `observed_ns` confirmations; skip eager empty baselines via `open_fresh`. |
+| §§1, 6.1, 8–9 | Relax the output gate only for explicitly provisional replies in opted-in namespaces (checked against the local monotonic lease) and optional lease-bounded reads. Keep single-writer fencing and the durable commit point. Require an atomic flush-and-release barrier before planned drain. |
+| §§4, 5, 8, 9 | Keep monotonic heartbeat observation (`meta/nodes/`), epoch fencing, schema-aware routing and mTLS. Split sweepable advisory discovery (`meta/peers/`), skip warm admission `GET`s on resident owners, add passive HTTP `Date` clock-skew monitoring, and optimize handoff/dormancy. |
+| §§6.1–6.3, 6.5–6.7, 7 | Keep serialized SQLite turns, pure-Go WAL tail capture, `superfly/ltx` v3, ordered output, idempotency (with optional bounded retention), offline export and independent alarm repair. Change storage layout (binary journal + single-`.seg` seals), batching policy, compaction floor and alarm/GC scheduling. |
+| §§10–11 | Replace fixed multipliers, zero-cost reads and inferred capacity with counted operations, byte budgets, R2 per-key write limits and prices per provider. No language rewrite. |
+| §§12–15 | Extend the existing fault simulations with `workerd`-style deterministic verdict scheduling, require real-provider conformance across R2/S3/Azure and use a reader-first format rollout. Keep availability objectives separate from durability. |
 
-## 2. What costs money today
+---
 
-The [publisher](../durable/history.go#L199-L309) uploads the LTX, creates a
-SHA-256-bound predecessor `.json`, conditionally advances the manifest, then
-attempts a create-only `.ack` for PITR. A [warm routed invocation](../internal/cluster/router.go#L329-L361)
-also reads the owner before enqueue. A [read-only group](../actor/gate.go#L31-L61)
-validates the manifest before releasing its results. A mutation key replay
-uses SQLite, not a separate per-key object.
+## 2. How godo works at a high level
 
-| Current path | PUTs | GETs | Scope |
-|---|---:|---:|---|
-| Warm routed mutation, legacy | 3 | 1 | One new delta, cached route |
-| Warm routed mutation, PITR | 4 | 1 | Includes confirmation attempt |
-| Warm clean read or exact retry | 0 | 2 | One call per read-only group; healthy receipt |
-| Released actor acquisition, `d` deltas | 1 | `2d + 3` | Claim, snapshot, `d` links, `d` deltas, final validation; excludes routing and release |
-| Successful ordinary PITR compaction | 3 | 2 | Snapshot, index, both readbacks, manifest CAS; no repair or retry |
-| New or changed nonempty alarm hint | +1 | 0 | Additional pre-CAS write for the final hint, including postponement |
+`godo` implements Cloudflare-style **Durable Objects** in Go on Kubernetes with **zero external control plane**: no etcd, Raft cluster, ZooKeeper, or shared SQL database. The only shared infrastructure between stateless pods is a strongly consistent object store (Cloudflare R2, Amazon S3, or Azure Blob Storage) supporting conditional `PUT` (`If-None-Match: *` and `If-Match: <etag>`).
 
-These rows exclude discovery, retries and unrelated work. An empty generation
-also has a [separate runtime baseline](../actor/turn.go#L106-L145): snapshot
-and CAS, plus a receipt if enabled. A cold first read is not free. An idle
-release and later claim cost two manifest writes even before replay.
+Each actor (`namespace`, `actor_id`) is a **single-writer SQLite database** that lives in local pod disk while active and persists its authoritative history to object storage.
 
-**Check against the implementation.** A temporary counting wrapper over
-`storetest.Memory` used one local routed peer, native SQLite, a single-row
-counter, separate sequential calls and no background compaction. After route
-warmup, one new mutation produced 3 or 4 PUTs and 1 GET; ten reads produced
-20 GETs; the exact retry produced 2 GETs and no PUT. Reacquiring the released
-baseline plus 100 deltas returned TXID 101 with 203 GETs and one CAS. These
-are logical calls, not observed provider bills. See [restore](../durable/history.go#L132-L186),
-[acquisition](../durable/publisher.go#L196-L269) and [snapshot staging](../durable/compact.go#L314-L332).
+```mermaid
+flowchart LR
+    C["Clients (HTTP / gRPC / WebSocket)"] --> IP["Ingress Pod (Router)"]
+    IP -->|"mTLS gRPC forward (cached route / rendezvous)"| M
 
-### Why not simply copy workerd?
+    subgraph OP ["Owner Pod (Single Writer per Actor)"]
+        direction TB
+        M["Actor Manager (Mailbox & Concurrency Limits)"]
+        TL["Serialized Turn Loop (actor/gate.go)"]
+        SQL["Local SQLite DB (WAL mode, 1 conn)"]
+        CAP["Pure-Go WAL Tail Capture + superfly/ltx Encoder"]
+        OG["Output Gate (Events + Replies)"]
+        LK["Lease Keeper (Isolated Control Client)"]
+        M --> TL --> SQL --> CAP --> OG
+    end
 
-The experimental self-hosted [workerd uploader][wd-push] at `a28e38f` groups
-changes, writes a batch under an epoch-specific key and then reads the epoch.
-[Takeover][wd-take] recovers the last opened epoch and normally uploads an
-inherited snapshot before opening a new epoch. [Restore][wd-log] lists files
-and downloads up to 16 concurrently. This avoids rewriting a hot leadership
-key on each group. Its ordinary one-PUT/one-GET path is a source comparison,
-not a benchmark of managed Cloudflare Durable Objects.
+    subgraph OBJ ["Primary Object Store (R2 / S3 / Azure)"]
+        direction TB
+        L["meta/do/{ns}/{actor}/leader.json (CAS Commit Point)"]
+        D["data/do/{ns}/{actor}/{gen}/ (Snapshots, .seg, .ltx)"]
+        N["meta/nodes/{boot}.json (Fail-Closed Heartbeats)"]
+        P["meta/peers/{boot} (Advisory Discovery)"]
+        A["meta/alarms/... (Wake Hints)"]
+    end
 
-Under the store's consistency and durability assumptions, a successor that
-claims after the check must see the earlier upload or a covering snapshot.
-But a valid prefix ending at batch 99 looks the same whether batch 100 never
-existed or disappeared after acknowledgement. A hash chain detects interior
-gaps, not a missing final suffix without a trusted head. Periodic checkpoints
-leave that ambiguity between checkpoints. They also cannot reconstruct a
-lost post-CAS observation time. Retain godo's independent head, including
-the schema and alarm projection, rather than making LIST the commit record.
+    CAP -->|"Conditional PUT (CAS)"| L
+    CAP -->|"Immutable .seg / .ltx / hints"| D
+    CAP -.->|"New or earlier wake hint"| A
+    LK -.->|"Lease Renewal"| N
+    IP -.->|"Peer Discovery (LIST)"| P
+    OG -->|"Reply only after CAS proof"| C
+```
 
-| Alternative | PUTs per group (without / with PITR) | Decision |
-|---|---:|---|
-| Tune existing format only | 3 / 4 | Ship first. Helps overlapping requests, not isolated writes. |
-| Package parent with LTX, or combine parent with PITR receipt | 2 / 3, before archival work | Fewer objects, but retiring LTX must not remove settlement evidence. A post-CAS parent also needs a recoverable copy in the manifest until receipt creation. |
-| Bounded journal with optional inline LTX | 1–2 / 2–3, plus seals | Prototype. Same commit rule for small and large batches, separate lifetimes for evidence and data. |
-| Epoch-only log | 1, without equivalent PITR proof | Research only if same-key contention dominates. Requires a different recovery contract and a new proof for deletion, alarms, schema and export. |
+### Core lifecycle & safety model
 
-## 3. One portable storage contract
+1. **Discovery & Routing (`internal/cluster/router.go`):** Pods publish heartbeats and discover live peers via object storage. Cold actors are placed deterministically via rendezvous hashing (respecting schema compatibility and draining flags). Warm calls route directly to the owning pod over mTLS gRPC.
+2. **Claim & Fencing (`durable/publisher.go`, `durable/lease.go`):** To own an actor, a pod checks that no live owner holds it (two fresh local monotonic `GET`s of the old owner's heartbeat spanning a full `LeaseTTL`, avoiding UTC clock assumptions for ownership), then performs a conditional CAS on `leader.json` advancing `epoch` and writing its `owner` boot ID.
+3. **Serialized SQLite Turns (`actor/turn.go`, `actor/gate.go`):** Every invocation runs inside one serialized `BEGIN IMMEDIATE` SQLite transaction (no external I/O allowed inside a turn). Mutations check and insert `(idempotency_key, sha256(request), response)` into `_do_requests` inside the **same** SQLite transaction, giving atomic request deduplication.
+4. **Durability Gate (`durable/history.go`):** After SQLite commits locally, the changed pages are captured into an LTX v3 delta, grouped across queued turns if batching is enabled, and committed by conditional CAS on `leader.json`. The **output gate** holds replies, errors, dependent reads, WebSocket stream broadcasts, and `AfterCommit` callbacks until the store proves the CAS succeeded and the local lease is still valid.
+5. **Recovery & Offline Export (`durable/history.go`, `durable/export.go`):** On failover or reacquisition, a successor reads `leader.json`, walks the exact SHA-256-bound history back to the covering snapshot (no `LIST` dependency), replays verified LTX files into a fresh local SQLite database, validates checksums, and resumes serving. `doctl` performs read-only offline SQLite exports at latest or any 7-day PITR boundary without claiming ownership.
 
-Today [configuration](../internal/config/config.go#L78-L107) parses all three
-schemes, but [godo](../cmd/godo/main.go#L60-L66) and [doctl](../cmd/doctl/main.go#L82-L93)
-reject non-R2 URLs. [Open](../durable/publisher.go#L46-L74) and
-[Export](../durable/export.go#L133-L142) construct R2 clients directly.
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant R as Ingress Router
+    participant O as Owner Pod
+    participant S as Object Store (R2/S3/Azure)
+    participant N as Successor Pod
+
+    Note over O,S: Warm Durable Mutation (Revised Protocol)
+    C->>R: Mutate(key, idempotency_key, payload)
+    R->>O: Forward via cached route (mTLS)
+    O->>O: BEGIN IMMEDIATE -> check/insert _do_requests -> COMMIT
+    O->>O: Capture WAL frames -> LTX v3 -> fold group
+    O->>S: CAS PUT leader.json (inline LTX + prev observed_ns)
+    S-->>O: 200 OK (new ETag)
+    O->>O: Record observed_ns in memory; release Output Gate
+    O-->>R: Response
+    R-->>C: Response
+
+    Note over O,N: Owner Crash & Failover
+    O--xO: Process crashes
+    C->>N: Next request (retry same idempotency_key)
+    N->>S: GET leader.json + 2 monotonic heartbeat GETs (TTL)
+    N->>S: CAS PUT leader.json (owner=N, epoch+1, stamp head observed_ns)
+    N->>S: Fetch covering snapshot + .seg/.ltx chain (verified SHA-256)
+    N->>N: Replay LTX into fresh SQLite DB; verify PostApplyChecksum
+    N->>N: Lookup idempotency_key in _do_requests -> return stored response
+    N-->>C: Exact deduplicated response (no double execution)
+```
+
+---
+
+## 3. How Litestream works — and how godo leverages it
+
+`godo` does **not** run the `litestream` daemon as a sidecar. Instead, it embeds **Litestream's core replication data format and Go library ([`github.com/superfly/ltx`](https://github.com/superfly/ltx) v0.5.3)** paired with `godo`'s own synchronous pure-Go SQLite WAL tail reader (`internal/sqlite/wal.go`) and CAS-fenced publisher (`durable/`). Understanding how Litestream works explains both why `ltx` fits `godo` so well and where `godo` intentionally diverges.
+
+### How Litestream works
+
+[Litestream](https://litestream.io/) is a standalone streaming replication engine for SQLite that continuously ships page-level changes from a single local SQLite database to object storage (S3, R2, GCS, Azure):
+
+1. **SQLite WAL Mechanics:** In Write-Ahead Logging (`journal_mode=WAL`) mode, SQLite appends modified 4 KiB pages as 24-byte-header frames to `db.sqlite-wal` instead of modifying `db.sqlite` in place. A frame with `dbSize > 0` marks a transaction commit boundary; `db.sqlite-shm` (the WAL-index) stores two copies of `WalIndexHdr` recording the committed frame count (`mxFrame`), WAL generation salts (`salt1`/`salt2`), and cumulative checksum.
+2. **Preventing Unreplicated Checkpoints:** Litestream opens a long-lived read transaction on SQLite so SQLite's own auto-checkpointing cannot overwrite WAL frames before Litestream has read them. Litestream takes over checkpointing itself once frames are safely captured.
+3. **Shadow WAL & LTX Generation:** Litestream polls/monitors the WAL, copies newly committed frames into a local shadow WAL, deduplicates multiple writes to the same page number, and encodes them into immutable **LTX (Log Transaction) v3** files (`superfly/ltx`). Each LTX file contains:
+   - A header with `PageSize`, `Commit` (final DB page count), `MinTXID..MaxTXID`, `PreApplyChecksum`, and timestamp.
+   - Sorted, unique changed pages compressed individually with **LZ4** blocks.
+   - A trailer with **`PostApplyChecksum`** — a 64-bit rolling XOR checksum over `(pgno, page_bytes)` across the *entire* database, allowing any reader to mathematically prove that applying LTX file $k$ to state $k-1$ produced the exact bit-for-bit expected database.
+4. **Tiered Compaction & PITR Restore:** Litestream asynchronously uploads L0 LTX files to object storage, periodically compacts them into higher levels (L1, L2, L3) and full snapshots, and restores a database to any timestamp by downloading the latest covering snapshot and replaying contiguous LTX files up to the target TXID/time.
+
+### Why `godo` cannot run vanilla Litestream as a sidecar
+
+| Requirement | Vanilla Litestream | `godo` Durable Objects |
+|---|---|---|
+| **Durability boundary** | Asynchronous background polling — SQLite commits return to callers *before* upload completes (potential data loss on crash). | **Synchronous output gate** — replies are withheld until object-store CAS proves durability (unless explicitly opted into write-behind). |
+| **Multi-writer fencing** | Assumes one exclusive local writer; concurrent writers on two pods will corrupt or race bucket state. | **Strict single-writer fencing** via conditional `leader.json` CAS + monotonic leases across pods. |
+| **Density & lifecycle** | Designed for 1–tens of long-lived databases per host with persistent background goroutines. | Multiplexes **thousands of ephemeral actors per pod** (`MAX_OPEN_DBS_PER_POD = 2500`), dynamically claiming, idling, evicting, and handing off actors. |
+| **Atomic metadata binding** | Replicates SQLite bytes only; has no awareness of actor epochs, schema versions, alarm hints, or settlement proofs. | Atomically binds LTX position, SHA-256 digest, schema version, and alarm hint inside one `leader.json` CAS transition. |
+
+### How `godo` leverages Litestream's design and `superfly/ltx`
+
+`godo` adopts Litestream's proven WAL-to-LTX page-replication pipeline while replacing the asynchronous daemon with a tight, synchronous, per-actor Go engine:
+
+1. **Synchronous Pure-Go WAL Tail Capture ([internal/sqlite/db.go](../internal/sqlite/db.go#L113-L277), [internal/sqlite/wal.go](../internal/sqlite/wal.go#L44-L123)):**
+   - `godo` opens each actor's SQLite DB with `PRAGMA journal_mode=WAL`, `PRAGMA wal_autocheckpoint=0`, `PRAGMA cache_spill=OFF`, `PRAGMA page_size=4096`, and `SetMaxOpenConns(1)`.
+   - Because each actor serializes turns on a single connection, no background read-lock trick is needed. Right after `tx.Commit()` succeeds inside `DB.Turn()`, ~120 lines of pure Go read the two native-endian `WalIndexHdr` copies in `-shm`, validate `salt1/salt2` and cumulative WAL checksums, `pread` only the new committed frames from `-wal` (`t.size()..end.size()`), and keep the last frame per dirty page number. Rolled-back frames past `mxFrame` are ignored automatically; zero C VFS shims are needed.
+   - `DB.Checkpoint()` runs `PRAGMA wal_checkpoint(TRUNCATE)` **only** after the manifest CAS has confirmed `durable == db.Pos()`, ensuring speculative frames are never truncated prematurely.
+2. **Rolling Page Checksums & LTX v3 Encoding ([internal/ltxlog/tracker.go](../internal/ltxlog/tracker.go#L24-L159)):**
+   - `ltxlog.Tracker` maintains the per-page `ltx.Checksum` slice (at most 2 MiB for a 1 GiB actor at 4 KiB pages) and the rolling XOR database checksum `sum`.
+   - `Tracker.Encode()` uses `ltx.NewEncoder` to write a standard LTX v3 file for every committed turn with `PreApplyChecksum`, sorted LZ4-compressed pages, truncation handling, and `PostApplyChecksum`.
+3. **In-Memory Group-Commit Compaction ([actor/gate.go](../actor/gate.go#L49-L61)):**
+   - When multiple turns batch into one publication group, `batch.publish()` invokes `ltx.NewCompactor` to merge their LTX buffers in memory into a single LTX delta (`MinTXID..MaxTXID`), deduplicating pages dirtied multiple times within the group before upload.
+4. **Verified Restore, Folded Compaction Images & Standard Tooling ([internal/ltxlog/restore.go](../internal/ltxlog/restore.go#L25-L149), [durable/compact.go](../durable/compact.go#L63-L87)):**
+   - On restore, `ltx.NewDecoder` replays the snapshot and each contiguous delta while pre-checking LZ4 v3 block lengths (preventing malicious/damaged headers from allocating GiBs of RAM) and verifying every page and trailer `PostApplyChecksum`.
+   - During live execution, `durable/compact.go` folds every *published* LTX batch into a private unlinked image file (`s.image`). Background compaction streams a full LTX snapshot from `s.image` via `Tracker.Snapshot()` — **never touching the live speculative SQLite file** — and every external `.ltx` file remains directly readable by standard `ltx` tools and `doctl`.
+
+```mermaid
+flowchart TD
+    subgraph Turn ["1. Serialized SQLite Turn (internal/sqlite)"]
+        T1["BEGIN IMMEDIATE + Handler + _do_requests INSERT"]
+        T2["tx.Commit() appends 4 KiB frames to db.sqlite-wal"]
+        T3["Pure-Go tail.capture() reads -shm WalIndexHdr + new -wal frames"]
+        T1 --> T2 --> T3
+    end
+
+    subgraph LTX ["2. superfly/ltx Pipeline (internal/ltxlog & actor/gate)"]
+        L1["Tracker.Encode(): rolling XOR checksum + LZ4 LTX v3 delta"]
+        L2["Group Commit: ltx.NewCompactor() merges N turns into 1 LTX delta"]
+        L3["Private folded image s.image (applied only from verified batches)"]
+        L1 --> L2
+        L2 --> L3
+    end
+
+    T3 --> L1
+
+    subgraph Store ["3. CAS-Fenced Storage (durable/)"]
+        S1["Inline in leader.json binary trailer (small batches)"]
+        S2["External .ltx / sealed .seg (large or rolled-over batches)"]
+        S3["Tracker.Snapshot() -> full LTX snapshot (compaction)"]
+        L2 --> S1
+        L2 --> S2
+        L3 --> S3
+    end
+
+    subgraph Recovery ["4. Failover Restore & Offline Export (doctl)"]
+        R1["Read leader.json -> resolve covering snapshot + .seg/.ltx chain"]
+        R2["ltx.NewDecoder(): verify Pre/PostApplyChecksum + LZ4 bounds"]
+        R3["Atomic os.Link() verified db.sqlite (no sidecars)"]
+        S1 & S2 & S3 --> R1 --> R2 --> R3
+    end
+```
+
+---
+
+## 4. What costs money today and how `workerd` compares
+
+Today's [publisher](../durable/history.go#L199-L309) uploads the `.ltx`, creates a SHA-256-bound predecessor `.json`, conditionally advances `leader.json`, then attempts a create-only `.ack` for PITR — **all serially**. A [warm routed invocation](../internal/cluster/router.go#L329-L361) also calls `pub.Owner` (`GET leader.json`) before enqueueing, even when the actor is already resident at that epoch. A [read-only group](../actor/gate.go#L31-L61) validates the manifest a second time before releasing results. An empty generation eagerly writes a [separate runtime baseline](../actor/turn.go#L106-L145) (`_do_requests` snapshot + CAS + `.ack`) even for a cold read.
+
+| Current path | PUTs | GETs | Serial RTTs | Scope |
+|---|---:|---:|---:|---|
+| Warm routed mutation, legacy | 3 | 1 | 4 | One new delta, cached route |
+| Warm routed mutation, PITR | 4 | 1 | 5 | Includes synchronous `.ack` attempt |
+| Warm clean read or exact retry | 0 | 2 | 2 | `localEpoch` + `Validate`; healthy receipt |
+| Cold brand-new actor first read | 4 | 3 | ~7 | Claim + eager `_do_requests` baseline + `.ack` + validates |
+| Cold brand-new actor first mutation | 8 | 2–3 | ~11 | Eager baseline (4 PUTs) + first mutation (4 PUTs) |
+| Released actor acquisition, `d` deltas | 1 | `2d + 3` | `2d + 4` | Claim, snapshot, `d` serial links, `d` serial deltas, final validation |
+| Successful ordinary PITR compaction | 3 | 2 | 5 | Snapshot, index, both readbacks, manifest CAS |
+| New or changed nonempty alarm hint | +1 | 0 | +1 | Pre-CAS write on every schedule change, including postponement |
+
+**Check against the implementation:** A temporary counting wrapper over `storetest.Memory` (one local routed peer, native SQLite, single-row counter, sequential calls, no background compaction) measured: after route warmup, one new mutation produced 3 or 4 PUTs and 1 GET; ten sequential reads produced 20 GETs; an exact retry produced 2 GETs and 0 PUTs; reacquiring the released baseline plus 100 deltas returned TXID 101 with 203 GETs and 1 CAS. See [restore](../durable/history.go#L132-L186), [acquisition](../durable/publisher.go#L196-L269) and [snapshot staging](../durable/compact.go#L314-L332).
+
+### What `workerd` (`12d79f4`) does differently — and why
+
+Analyzing Cloudflare's self-hosted [workerd cluster implementation][wd-push] at `12d79f4` (including its multithreaded `SharedCluster`, `LeaderLimits`, and late-drain updates) reveals both clever optimizations worth adopting and fundamental trade-offs `godo` should keep or handle differently:
+
+- **Why `workerd` avoids writing `leader.json` on commits:** [push][wd-push] writes a merged, gzipped batch to a fresh unique key `log/<desc-session>/<asc-end>` (**1 PUT**), then verifies `leader.json` still names its epoch (**1 GET**, [current_epoch][wd-epoch]). This isn't just about PUT count: `workerd`'s source explicitly documents that **R2 returns `429` above ~1 write/sec to one key** ([client.rs][wd-r2-429], [lease.rs][wd-r2-pause]) and **stalls writes ~5.5s every 5 minutes** ([lease.rs][wd-r2-stall]). Avoiding `leader.json` writes on the commit path removes R2's single-key write ceiling entirely.
+- **What `workerd` trades away:** [Takeover][wd-take] relies on strongly consistent `LIST` to discover the tail of the last opened epoch (`from` in `leader.json`), downloads up to 16 files in parallel ([restore][wd-log]), and normally **uploads an inherited snapshot** before CAS-opening the new epoch (costing 3 PUTs + 2–4 LISTs + `d+2` GETs on cross-node failover). A valid prefix ending at batch 99 looks identical to batch 100 disappearing after acknowledgement — a hash chain detects interior gaps, not a missing final suffix without an authoritative head. `workerd` also provides no PITR history, no built-in request idempotency table, relies on wall-clock `expires_ms` (fenced via HTTP `Date` skew `<= 2s`), and its peer discovery loop reads every peer record every 3s ($O(N^2)$ GETs at large pod counts).
+- **High-value patterns `godo` *should* borrow from `workerd`:**
+  1. **`open_fresh` empty-actor creation** (no baseline snapshot upload for empty DBs),
+  2. **Dormant local cache** (`DORMANT_MAX = 65,536` in `workerd`: 0 bucket ops on same-node wakeup),
+  3. **Passive HTTP `Date`-header clock-skew monitoring** at 0 extra requests (protecting `godo`'s 1-second PITR UTC bound),
+  4. **Hedged bucket requests** (`http::prompt` pattern) for lease renewals/discovery against 1-in-8,000 tail stalls,
+  5. **Provider-aware 409/429 handling & `1s` contended settle pause on R2**,
+  6. **Deferred alarm postponement** (only new/earlier wakes block commits),
+  7. **Deterministic simulation testing (`dst.rs`)** controlling verdict ordering (`Apply`, `FailBefore`, `FailAfter`, `Unknown`) of every pending bucket operation.
+
+| Alternative | Warm PITR PUTs / GETs per group | R2 single-actor ceiling | Decision |
+|---|---:|---|---|
+| Tune existing format only (with Stage 2 fixes) | 4 / 0 (or `4/k` batched) | ~1 group/s | **Ship first.** Huge wins on reads, cold starts, alarms, and batched hot actors. |
+| Original draft: 16 KiB JSON+base64 journal + `.idx`/`.pak` + separate `.ack` | 2.25 / 1.25 | ~1 group/s | **Superseded.** Separate `.ack` doubles PUTs; base64 + `.idx`/`.pak` thrashes seals (~3 writes/seal) and leaks `.idx` metadata forever. |
+| **Revised: 64 KiB binary-framed journal + single-`.seg` seal + piggybacked `observed_ns`** | **1.0625 / 0.0625** (external: 2.0625 / 0.0625) | ~1 group/s (S3/Azure: high) | **Target design.** Matches/beats `workerd`'s write cost *with* PITR and exact head; halves restore GETs and eliminates unbounded `.idx` growth. |
+| Epoch-only log (unique keys + `GET leader.json`) | 1 / 1 (without equivalent PITR proof) | High (no 1/s/key wall) | **R2-specific fallback** only if single-actor durable commit frequency > 1 group/s on R2 cannot be served by batching or write-behind. |
+
+---
+
+## 5. One portable storage contract
+
+Today [configuration](../internal/config/config.go#L78-L107) parses all three schemes, but [godo](../cmd/godo/main.go#L60-L66) and [doctl](../cmd/doctl/main.go#L82-L93) reject non-R2 URLs. [Open](../durable/publisher.go#L46-L74) and [Export](../durable/export.go#L133-L142) construct R2 clients directly.
 
 **S3 and Azure below are required implementation targets, not current support.**
 
 | Proposed profile | Client and endpoint | Conditions and listing |
 |---|---|---|
-| `r2://bucket/prefix` · R2 Standard | Existing signed S3 endpoint, region `auto`, path-style addressing | [Conditional PutObject][r2-cas], `ListObjectsV2` with continuation tokens; use the [uncached API][r2-consistency]. |
+| `r2://bucket/prefix` · R2 Standard | Signed S3 endpoint, region `auto`, path-style addressing | [Conditional PutObject][r2-cas] (`412` and concurrent `409`), `ListObjectsV2` with continuation tokens; use the [uncached API][r2-consistency]. |
 | `s3://bucket/prefix` · Amazon S3 Standard, general purpose bucket | AWS SDK for Go v2, regional endpoint, SigV4, default credential chain including workload roles | [Conditional PutObject][s3-cas], [ListObjectsV2][s3-list] through `NextContinuationToken`; [single-key atomicity and consistent GET/LIST][s3-consistency]. |
-| `az://container/prefix` · Azure GPv2 Hot, flat namespace, block blobs, ZRS where available | Azure SDK for Go, explicit storage account and primary Blob endpoint, Microsoft Entra workload identity | [Conditional Put Blob][az-cas] with `BlockBlob`; flat [List Blobs][az-list] until `NextMarker` is empty, even after a short page. [ETag concurrency and strong consistency][az-consistency]. |
+| `az://container/prefix` · Azure GPv2 Hot, flat namespace, block blobs, ZRS where available | Azure SDK for Go (`blockblob.Client`), explicit storage account and primary Blob endpoint, Microsoft Entra workload identity | [Conditional Put Blob][az-cas] (`x-ms-blob-type: BlockBlob`); flat [List Blobs][az-list] until `NextMarker` is empty, even after a short page. [ETag concurrency and strong consistency][az-consistency]. |
 
-Introduce one provider factory for both commands and embedders. Preserve
-existing R2 configuration and `-local` behavior. Give the publisher independent
-lease and data transports; give `doctl` only a read client, with no write
-probe, lease, maintenance or migration. Support streaming reads, seekable
-create-only snapshot uploads, paged prefix walks and exact-key immutable
-deletion in addition to the [core Store](../internal/store/store.go). Fail
-startup for missing required capabilities. Update deployment and identity
-examples for each backend. Never fall back to a different provider on error.
+Introduce one provider factory for both commands and embedders. Preserve existing R2 configuration and `-local` behavior. Give the publisher independent lease and data transports; give `doctl` only a read client, with no write probe, lease, maintenance or migration. Support streaming reads, seekable create-only snapshot uploads, paged prefix walks (with early-stop support), and exact-key immutable deletion in addition to the [core Store](../internal/store/store.go). Fail startup for missing required capabilities. Never fall back to a different provider on error.
 
 **Rules every adapter must pass:**
 
-- Create with `If-None-Match: *`; replace only with `If-Match` on the exact
-  ETag obtained with that body. Return the successful write's ETag. Treat it
-  as opaque, not a checksum, timestamp or globally unique version. Every new
-  mutable transition changes the body with a fresh nonce; retries reuse the
-  same guard, bytes and nonce. Use one condition per write. No multi-key atomicity.
-- A definite failed condition on the first attempt is a rejection. R2 uses
-  412. [S3][s3-put] can also return `409 ConditionalRequestConflict` or a
-  missing-key 404 on guarded replacement: re-resolve, never rebase a stale
-  write. [Azure][az-errors] can report `409 BlobAlreadyExists` for creation;
-  distinguish it and [412 ConditionNotMet][az-common] from lease, policy and
-  other errors. Match operation and service code, not just HTTP status.
-  Only a confirmed object absence counts as missing; [S3 can return 403][s3-get]
-  without list permission. Never treat permission failures as empty actors.
-- Disable automatic write retries that hide earlier outcomes. A lost response,
-  untrusted success without a valid version, or potentially applied failure
-  enters [settlement](../internal/store/settle.go). A later 404, 412, timeout
-  or empty LIST does not prove non-commit. Retry explicit throttling only
-  within the caller's budget with jitter. Keep control traffic isolated.
-- Keep the [mandatory startup probe](../internal/store/probe.go) on a unique
-  key: create, list, reject duplicate, read back, update, tombstone, reject
-  stale guards and verify bodies and versions. Probe the actual configured
-  endpoint. Check every list page and reject malformed or looping tokens.
-  Assume neither sorted pages nor one atomic snapshot across pages.
-- Store protocol fields in the body, not provider metadata. Preflight every
-  generated key including the prefix: [R2][r2-limits] and [S3][s3-keys] limit
-  keys to 1,024 bytes; also enforce [Azure naming and segment rules][az-names].
-  Use portable ASCII path segments for new layouts. Never silently normalize
-  an existing prefix or shorten an actor ID. Use single-request PUTs for now:
-  the 1,152 MiB snapshot cap fits [S3][s3-size], R2 and [Azure Put Blob][az-put]
-  (service version 2019-12-12 or newer). Avoid SDK auto-multipart/block staging.
-- One exclusive prefix, no external mutation or age expiry of live objects.
-  Never delete manifests or heartbeats. Versioning, soft delete and backups
-  can retain bytes after logical deletion; cost them separately. No reads
-  from secondary replicas, CDNs or asynchronous mirrors. S3 Express One Zone,
-  hierarchical Azure accounts and arbitrary S3-compatible endpoints need
-  separate qualification. [Azure ZRS][az-zrs] is not regional failover.
+- **Strict conditional versioning:** Create with `If-None-Match: *`; replace only with `If-Match` on the exact ETag obtained with that body. Return the successful write's ETag (normalizing Azure's unquoted `List Blobs` ETags vs. quoted `GET`/`PUT` ETags). Treat ETags as opaque, not checksums or globally unique versions. Every new mutable transition changes the body with a fresh nonce; retries reuse the same guard, bytes and nonce. Use one condition per write. No multi-key atomicity.
+- **Exact status + service-code classification:** A definite failed condition on the first attempt is a rejection. R2 uses `412` and can return `409` on concurrent conditional writes to the same key (today's `r2.go` treats `409` as a hard error and must be fixed to re-resolve/settle properly). [S3][s3-put] can return `412`, `409 ConditionalRequestConflict`, or `404` on guarded replacement: re-resolve, never rebase a stale write. [Azure][az-errors] reports `409 BlobAlreadyExists` for creation and [`412 ConditionNotMet`][az-common] for replacement; distinguish both from lease (`LeaseIdMissing`), policy, and other errors. Match operation and service code, not just HTTP status. Only a confirmed object absence counts as missing; [S3 can return 403][s3-get] without list permission. Never treat permission failures as empty actors.
+- **No hidden write retries & provider-aware settlement:** Disable SDK automatic write retries that hide earlier outcomes (`aws.NopRetryer{}` / Azure retry policy disabled on writes). Tune Go `http.Transport` `IdleConnTimeout` below provider idle keep-alive close to reduce spurious `io.EOF` ambiguities; any lost response, untrusted success without a valid version, or potentially applied failure enters [settlement](../internal/store/settle.go). Make `PutIfSettled`'s contention pause provider-aware (`~1s` on R2 to avoid re-triggering R2's 1/s/key limit, vs. `50–100ms` on S3/Azure). Retry explicit `429`/throttling only within the caller's budget with jitter. Keep control traffic isolated and trial bounded request hedging (`workerd`'s `http::prompt` pattern: resend after 1.0–1.5s while keeping attempt 1 in flight, tagging hedged guarded writes as `OutcomeUnknown` on refusal) on lease renewals and peer discovery to ride out R2's ~5.5s stalls and 1-in-8,000 tail spikes.
+- **Passive clock-skew monitoring (0 extra requests):** Record `local_now - http_Date_header` on every bucket response (as in `workerd`'s `Client::clock_skew_ms`). Expose skew in telemetry and alert/fence before local UTC drift exceeds `clockError` (1s), protecting PITR time-boundary correctness on all three clouds without extra RPCs.
+- **Mandatory startup probe:** Keep the [startup probe](../internal/store/probe.go) on a unique key: create, list (verifying both visibility and lexical ASCII ordering across two probe keys), reject duplicate, read back, update, tombstone, reject stale guards and verify bodies and versions. Probe the actual configured endpoint. Check every list page and reject malformed or looping tokens. Assume no atomic snapshot across multi-page listings.
+- **Portable keys & single-request uploads:** Store protocol fields in the body, not provider metadata. Preflight every generated key including the prefix: [R2][r2-limits] and [S3][s3-keys] limit keys to 1,024 bytes; also enforce [Azure naming and segment rules][az-names]. Keep all generated path segments pure ASCII (base64url + lowercase hex) so UTF-8 byte order (S3/R2) and UTF-16 code-unit order (Azure) are guaranteed identical — required for lexical early-stop alarm walks. Use single-request PUTs for now: the 1,152 MiB snapshot cap fits [S3][s3-size], R2 and [Azure Put Blob][az-put] (5,000 MiB since API version `2019-12-12`). On Azure, call `blockblob.Client.Upload` directly — never `azblob.Client.UploadBuffer`/`UploadStream`, which silently stages uncommitted blocks.
+- **Operational isolation:** One exclusive prefix, no external mutation or age expiry of live objects. Never delete `leader.json` or `meta/nodes/<boot>.json`. Versioning, soft delete and backups can retain bytes after logical deletion; cost them separately. No reads from secondary replicas, CDNs or asynchronous mirrors. S3 Express One Zone, hierarchical Azure accounts and arbitrary S3-compatible endpoints need separate qualification. [Azure ZRS][az-zrs] is not regional failover.
 
-## 4. Proposed journal format and publication
+---
 
-Use a new **manifest encoding**, not a second ownership key. Preserve the
-existing `<prefix>/v1/meta/do/<namespace-hash>/<actor-id>/leader.json` and
-its CAS history. The format discriminator is distinct from the actor schema,
-binary release, generation and bucket prefix. Keep the runtime baseline,
-raw external `.ltx` files, verified snapshots and post-CAS receipts.
+## 6. Revised journal format, single-object `.seg` seals and piggybacked PITR
+
+Use a new **manifest encoding**, not a second ownership key. Preserve `<prefix>/v1/meta/do/<namespace-hash>/<actor-id>/leader.json` and its CAS history. The format discriminator is distinct from the actor schema, binary release, generation and bucket prefix. Keep raw external `.ltx` files, verified snapshots and standard LTX compatibility.
+
+### Binary-framed manifest & single-object `.seg` layout
+
+The original draft used a 16 KiB JSON manifest with base64-encoded inline LTX payloads and split every seal into two separate objects (`.idx` + `.pak`). The real counter trace in §7 showed that design seals every ~3 writes (spending 2 PUTs + 2 GETs per seal) and retains `.idx` files forever. The revised layout fixes all three bottlenecks:
+
+1. **Binary-framed manifest (`leader.json` v2):** Encode the manifest as a canonical compact JSON header terminated by `\n` (keeping `leader.json` inspectable and preserving canonical byte equality checks) followed by an optional length-delimited binary payload section containing raw (or zstd-compressed) inline LTX bytes referenced by `(offset, length, sha256)` in the header descriptors. This eliminates the 33% base64 expansion penalty completely.
+   - **Trial bounds:** **64 KiB** total manifest budget, up to **32 descriptors**, inline candidate cap up to **8–12 KiB** compressed, plus an **anti-thrash spill rule**: never trigger a seal with fewer than `min_seal_entries` (e.g., 4) committed inline entries just to fit one large delta; stage that large delta externally as a `.ltx` file instead.
+2. **Single-object `.seg` seals (`seg/<desc-epoch>/<asc-end-txid>-<op-id>.seg`):** Merge the sealed index and payload pack into **one immutable `.seg` file**: `[magic + header_len][canonical JSON index of descriptors + prev_seg ref + range][concatenated inline LTX payloads]`, hash-bound by SHA-256 to its successor `.seg` or manifest.
+   - Halves seal overhead (`2 PUTs + 2 GETs → 1 PUT + 1 GET`) and halves restore `GET`s per segment.
+   - **Bounded settlement horizon (no unbounded metadata leak):** In `godo`, `session.committed()` ([history.go](../durable/history.go#L313-L326)) only runs synchronously during an ambiguous `Publish()` bounded by `MaxPendingAge` (seconds/minutes); idempotency replays always read `_do_requests` in SQLite. Rejecting `committed()` lookups older than the 7-day PITR retention floor (already unreachable under any valid `MaxPendingAge`) lets the collector delete an entire `.seg` file once a verified replacement snapshot covers **every** entry in it and all entries are older than the 7-day cutoff.
+3. **Piggybacked PITR confirmation (`observed_ns`):**
+   - Each batch descriptor carries `started_ns` (pre-CAS lower fence) and `observed_ns` (post-CAS upper bound, `0` when first committed).
+   - Immediately after batch $k$'s CAS returns 200, the publisher records `observed_ns = max(started_ns, now)` in memory.
+   - **Zero-PUT confirmation on active actors:** Batch $k+1$'s CAS, a `.seg` seal, a clean release CAS, or a successor's takeover claim CAS stamps `entry[k].observed_ns` directly into the manifest (enforcing `entry[k].observed_ns >= entry[k].started_ns` and `entry[k+1].started_ns > entry[k].observed_ns`).
+   - **Idle-tail handling:** If a warm actor receives no subsequent write within a short idle debounce (e.g., `2s–5s`), it emits one lightweight `.ack` for the burst's final head — or `doctl` can conservatively accept `leader.json`'s HTTP `Last-Modified + clockError` when `Latest` matches the manifest's current `transition_id` (zero `.ack` objects ever).
+   - This preserves `godo`'s exact PITR safety model (today's [history.go](../durable/history.go#L301-L307) already acknowledges the client if `.ack` fails and repairs on the next turn/takeover) while cutting warm PITR PUTs nearly in half.
+
+```mermaid
+flowchart LR
+    M["leader.json (<= 64 KiB) - JSON header + inline LTX binary trailer [k..k+m]"]
+    SEG2["seg/.../end-op2.seg - JSON index + packed LTX [j..k-1] (1 PUT, 1 GET)"]
+    SEG1["seg/.../end-op1.seg - JSON index + packed LTX [i..j-1]"]
+    EXT["log/.../tx-op.ltx - External raw LTX (large delta or spill)"]
+    SNAP["snapshot/.../tx-op.ltx - Covering verified LTX snapshot"]
+
+    M -->|"prev_seg sha256"| SEG2
+    SEG2 -->|"prev_seg sha256"| SEG1
+    SEG2 -.->|"external ref sha256"| EXT
+    M -->|"snapshot ref"| SNAP
+    SEG1 -->|"stops at snapshot boundary"| SNAP
+```
 
 | Record | Contents and lifetime |
 |---|---|
-| Manifest | Existing transition, generation, owner, epoch, tombstone, snapshot and exact head; format tag, latest sealed index reference and ordered open journal. Preserve across claim/release. |
-| Batch descriptor | Actor/generation-bound operation ID, original epoch, batch number, LTX pre/post positions and TXID range, SHA-256, length, committed schema, exact alarm hint and time fences. Bind the previous logical descriptor by hash. |
-| Sealed index | Ordered descriptors, physical locations, predecessor index reference and covered range. Hash-bound to its successor or manifest. Retain metadata for live-generation settlement independently of payload GC. |
-| Payload pack | Length-delimited original LTX byte strings for the inline entries of one sealed index. Each descriptor has offset, length and digest; index binds whole pack. Never combine actors or generations. |
-| Confirmation | One create-only proof per PITR batch, bound to the stable logical descriptor and observed time. The key and digest must survive movement from inline to packed storage. |
+| Manifest (`leader.json`) | Canonical JSON header (transition, generation, owner, epoch, tombstone, snapshot, latest, format tag, `prev_seg` reference, ordered open journal with `started_ns` & `observed_ns`, `alarm_due_ms` & `alarm_hint`) + length-delimited binary trailer for inline LTX payloads. Preserved across claim/release. |
+| Batch descriptor | Actor/generation-bound operation ID, original epoch, batch number, LTX pre/post positions and TXID range, SHA-256, raw/compressed lengths, storage locator (inline offset, `.seg` offset, or external `.ltx` key), committed schema, alarm state, `started_ns`, and piggybacked `observed_ns`. Hash-bound to previous logical descriptor. |
+| Sealed segment (`.seg`) | Single immutable object holding ordered descriptors (with `observed_ns` populated), `prev_seg` hash reference, covered range, and concatenated payload bytes for inline entries. Deleted atomically once covered by a verified snapshot older than the 7-day retention floor (or generation retired). |
+| External `.ltx` | Raw standard LTX v3 file for large deltas (> inline cap) or anti-thrash spills; directly consumable by standard LTX tools. |
+| Optional idle `.ack` | Create-only proof emitted only if an actor goes warm-idle without a follow-up write/release within the debounce window (never on hot consecutive writes). |
 
-Use compact, distinct key kinds under the existing generation data prefix,
-e.g. `seg/<desc-epoch>/<asc-end-txid>-<operation-id>.idx` and `.pak`.
-Reserve fresh seal IDs; derive keys from validated components, never arbitrary
-paths. Extend the [canonical key parser](../internal/store/keys.go#L159-L193),
-size checks, collector and export together. Keep the **logical descriptor**
-independent of location: moving bytes changes the index digest, not the
-operation identity, previous hash, receipt or snapshot source identity.
+Extend the [canonical key parser](../internal/store/keys.go#L159-L193), size checks, collector and export together. Keep the **logical descriptor** independent of physical location: moving bytes from the manifest trailer into a `.seg` changes the segment digest, not the operation identity, previous logical hash, `observed_ns`, or snapshot source identity.
 
-**Contract change:** [Session.Publish](../actor/actor.go#L103-L112) currently
-requires staging an immutable LTX before advancing the head. Revise that
-contract before enabling inline writes: every committed byte must either be
-in the atomic manifest body or reachable by a verified immutable reference.
-An inline entry is logically immutable; every later transition preserves it
-or replaces it with a verified equivalent until safe reclamation. Preserve
-the Go method signatures. Use immutable encoded values or deep copies when
-freezing manifests: adding a slice invalidates today's struct comparisons
-and shallow copies could mutate an outstanding CAS or snapshot. Compare
-canonical bytes and guard versions, including in settlement and release.
+**Contract change:** [Session.Publish](../actor/actor.go#L103-L112) currently requires staging an immutable `.ltx` before advancing the head. Revise that contract before enabling inline writes: every committed byte must either be in the atomic manifest body or reachable by a verified immutable reference. Use immutable encoded values or deep copies when freezing manifests: adding slices invalidates Go struct equality (`==`) and shallow copies could mutate an outstanding CAS or snapshot. Compare canonical bytes and guard versions, including in settlement and release.
 
-### Append and seal
+### Append, seal and piggybacked confirmation
 
-1. Execute serialized turns and record the complete request fingerprint,
-   result and durable events in the same transaction. Fold the group into a
-   verified LTX against the expected position. Only one publisher advances
-   an incarnation. Never publish from speculative SQLite state after a failure.
-2. Check the prior PITR receipt, replay limits, lease, generation, owner,
-   epoch, schema and base head. Start with descriptors only; enable inlining
-   separately. Trial bounds: **16 KiB encoded manifest, 16 descriptors,
-   3 KiB raw inline candidate**. These are test parameters, not defaults.
-   Measure the complete canonical body, including base64 expansion, variable
-   alarm paths, framing and reserved space for snapshot/ownership changes.
-3. If appending would overflow, seal the **already committed** open journal.
-   Create the pack if needed, then the index. Read back and verify both
-   against the prior manifest, including ordering, hashes, offsets and ranges.
-   Stage the replacement pointer in memory. Keep the old manifest authoritative.
-   A seal does not publish a transaction or reset the snapshot replay limit.
-4. Inline the new LTX if eligible; otherwise stage a unique create-only raw
-   LTX and record its reference. If even one external descriptor cannot fit,
-   reject before publication; prove worst-case descriptor fit before rollout.
-   Stage a new nonempty alarm hint under the old transition guard before CAS.
-   Derive its key from the actor, generation and unique schedule ID. The
-   manifest's head must project the same hint as the final SQLite transaction.
-5. **One conditional manifest PUT** installs any seal, appends the new entry
-   and advances the exact head together. Check the original version and fresh
-   transition ID. No separate CAS for rollover. The store accepting this
-   transition is the commit point. A speculative upload alone is never visible.
-6. After positive proof, attempt the PITR receipt and apply the existing
-   output gate to all durable outputs. Check lease validity, broadcast durable
-   events in order, then release outstanding results, including errors and
-   dependent reads. Never reply twice. A clean group still validates the exact
-   manifest and version. `AfterCommit` remains best effort. Required
-   external delivery uses a transactional outbox and recipient deduplication.
+1. Execute serialized turns and record the complete request fingerprint, result and durable events in the same SQLite transaction. Fold the group into a verified LTX delta via `ltx.NewCompactor` against the expected position. Only one publisher advances an incarnation. Never publish from speculative SQLite state after a failure.
+2. Check lease, generation, owner, epoch, schema, replay limits and base head. Stamp the previous head's in-memory `observed_ns` into its open-journal descriptor (repairing via takeover/head observation first if missing). Start with descriptors-only; enable binary inlining separately. Measure the complete canonical manifest body (header + binary trailer + reserved headroom for snapshot/ownership fields).
+3. If appending would exceed the manifest budget:
+   - If the open journal has fewer than `min_seal_entries` (e.g., 4) committed entries and the new delta is what caused overflow, **spill the new delta externally** as a raw `.ltx` instead of sealing prematurely.
+   - Otherwise, **seal the already-committed open journal** into one `.seg` object, read it back and verify ordering, hashes, offsets and ranges against the prior manifest. Stage the replacement `prev_seg` pointer in memory while keeping the old manifest authoritative. A seal does not publish a transaction or reset the snapshot replay barrier.
+4. Inline the new LTX in the manifest binary trailer if eligible; otherwise stage a unique create-only raw `.ltx`. Stage any **new or earlier** alarm hint before CAS (deferring postponements via `(alarm_due_ms, alarm_hint)`). **Issue independent pre-CAS staging PUTs (`.seg`, external `.ltx`, alarm hint) and verification readbacks concurrently** to minimize p99 RTTs.
+5. **One conditional manifest PUT** installs any `.seg` seal, stamps the prior batch's `observed_ns`, installs any staged compaction snapshot pointer, appends the new entry, and advances the exact head together (and optionally sets `owner = 0` atomically on `PublishAndRelease`). Check the original ETag and fresh transition ID. No separate CAS for rollover.
+6. After positive proof, record the new head's `observed_ns` in memory (arming the optional idle debounce timer), check lease validity, broadcast durable events in order, and release gated outputs.
 
 ```mermaid
 sequenceDiagram
-    participant P as Actor publisher
-    participant S as Primary object store
-    Note over P: Local group verified against head H
-    opt Journal full
-        P->>S: Create pack if needed and sealed index
-        P->>S: Read back and verify staged objects
-    end
-    opt External payload or new alarm hint
-        P->>S: Create each required immutable object
-    end
-    P->>S: CAS manifest from H to new head
-    alt Applied or exact publication proven
-        opt PITR enabled
-            P->>S: Create post-commit observation
+    participant P as Actor Publisher
+    participant S as Primary Object Store
+    Note over P: Group folded to LTX v3 against head H; prior head has observed_ns in RAM
+    par Independent Pre-CAS Staging (only when needed)
+        opt Journal full (>= min_seal_entries)
+            P->>S: Create single .seg (index + packed inline LTX)
+            P->>S: Read back & verify .seg
         end
-        P->>P: Check lease and release gated outputs
+    and
+        opt Large delta or anti-thrash spill
+            P->>S: Create external raw .ltx
+        end
+    and
+        opt New or earlier alarm
+            P->>S: Create alarm hint
+        end
+    end
+    P->>S: 1 CAS PUT leader.json (seal + prev observed_ns + new entry + optional release)
+    alt Applied or proven committed
+        P->>P: Record new observed_ns in RAM; arm idle debounce
+        P->>P: Check lease & release Output Gate (events + replies)
     else Unresolved or fenced
-        P->>P: Stop incarnation and withhold speculative outputs
+        P->>P: Stop incarnation & withhold speculative outputs
     end
 ```
-
-**Example:** the manifest holds batches 41–48. Publishing 49 first writes and
-verifies the immutable representation of 41–48. Until CAS, a claimant sees
-41–48 inline. After CAS it sees the index for 41–48 plus 49. A failed seal
-cannot remove 48. A failed CAS may leave staged objects, never a shorter
-committed history. Do not force a seal on idle close, release or takeover.
 
 ### Safety and recovery obligations
 
 | Race or failure | Required outcome |
 |---|---|
-| Takeover races publication | Both CAS the same version. If publication wins, the claimant must reread its head. If takeover wins, the old guard fails. No new baseline upload solely because the owner changed. |
-| Reply lost, head later superseded | Find the exact operation and descriptor in the same generation's reachable journal, sealed indexes or legacy chain. A newer TXID, upload, or staged index alone is insufficient. If unproven return unknown. A proven old batch does not revive its session. |
+| Takeover races publication | Both CAS the same version. If publication wins, claimant rereads head and stamps any `observed_ns == 0` in its claim CAS. If takeover wins, old guard fails. No mandatory baseline upload solely because the owner changed. |
+| Reply lost, head later superseded | Find the exact operation and descriptor in the same generation's reachable open journal, `.seg` chain or legacy chain (within the bounded settlement horizon `<=` 7 days). A newer TXID, upload, or staged `.seg` alone is insufficient. If unproven return unknown. |
 | Cleanup races a delayed PUT | Consume only the original guard or release the exact attempted transition as in [release](../durable/publisher.go#L386-L407). Never adopt a newer same-boot session's guard. |
-| CAS succeeded, receipt missing | Mutation stays committed. Strong reads and latest export use the verified head. Block time selection through missing proof, unsafe collection, further head advance and compaction until repair. Repair uses a later observation, never backdates. |
-| Missing or damaged pack, index or delta | Fail any recovery that needs it. Do not truncate to a shorter prefix, prefer an orphan, or synthesize an empty database. |
-| Compaction races a seal | Freeze a published source descriptor and snapshot predecessor. Verify replacement snapshot and history index. Under the publication lock, recheck generation, epoch, source coverage and old snapshot. CAS only the snapshot update onto the current journal, preserving a newer tail. |
-| Delete and recreate | CAS a tombstone using the original generation token. Remove inline user bytes from the tombstone, retain fencing identity, advance epoch and recreate under a fresh generation. Old hints, operations and staged packs cannot enter the new history. |
+| Crash before `observed_ns` persisted | Mutation stays committed. Strong reads and latest export use the verified head. Next write, seal, release, or successor claim CAS stamps `observed_ns = max(started_ns, now)` — never backdated. Block time selection across any entry still lacking `observed_ns`. |
+| Missing or damaged `.seg` or `.ltx` | Fail any recovery that needs it. Do not truncate to a shorter prefix, prefer an orphan, or synthesize an empty database. |
+| Compaction races a seal | Freeze a published source descriptor and snapshot predecessor. Verify replacement snapshot and index. Under the publication lock, recheck generation, epoch, source coverage and old snapshot. CAS only the snapshot update onto the current journal, preserving a newer tail. |
+| Delete and recreate | CAS a tombstone using the original generation token. Strip inline user bytes from the tombstone, retain fencing identity, advance epoch and recreate under a fresh generation. |
 
-**Restore and export.** Resolve the exact target from the manifest. Traverse
-the open journal and hash-bound indexes back to a covering snapshot; stop
-at the snapshot boundary, not at the start of the generation. Verify every
-required predecessor, range and digest. Reject cycles, overlaps, gaps and
-oversized lengths before allocation. Prefetch only known immutable objects
-under global byte, disk and concurrency limits. Apply in order, checking each
-[LTX position and checksum](../internal/ltxlog/restore.go#L65-L145). Install
-only at the requested head. Revalidate the live guard before serving;
-[offline export](../durable/export.go#L144-L184) checks SQLite integrity,
-schema and current generation without claiming or migrating. It must use
-the captured journal or its verified successor, never mix unrelated views.
+**Restore, export & retention:** Resolve the target from `leader.json`. Walk the open journal and hash-bound `.seg` headers back to the covering snapshot; stop at the snapshot boundary. Verify predecessors, ranges and digests before allocation; prefetch known immutable `.seg`/`.ltx` objects concurrently under global byte, disk and concurrency limits; apply in order checking [LTX positions and checksums](../internal/ltxlog/restore.go#L65-L145). Keep 7-day PITR confirmed-by semantics and the 1-second UTC clock allowance (actively monitored via HTTP `Date` headers). Retain any `.seg` straddling the 7-day floor until a verified snapshot covers **every** entry in it and all entries precede `cutoff`. Preserve the hard [PITR replay barriers](../durable/compact.go#L148-L172) (512 deltas or 240 MiB logical LTX bytes) and the 16 MiB batch cap.
 
-**PITR and retention.** Keep [confirmed-by semantics](r2.md#offline-export-and-retention):
-seven days, published batch ends only, no fabricated pre-upgrade times.
-Retain the one-second UTC error allowance on all three backends for time
-selection and collection; it does not authorize takeover. Keep the verified
-snapshot at or before the cutoff and everything needed since, even for idle
-actors. Keep the current head indefinitely. Retain any pack that straddles
-the floor. A pack is collectible only when a verified replacement covers
-**every** entry and no retained restore needs any of them, or the generation
-was retired. An index must remain traversable without fetching expired packs.
-Never delete a live-generation settlement index just because its
-payload expired. Charge the resulting metadata growth. Only delete exact
-keys proven permanently unreachable; uncertain candidates stay. Never infer
-orphanhood from age, a listing gap, or a pack's final TXID alone.
+**Bounding `_do_requests` growth:** Today's `_do_requests` table retains every `(key, sha256(req), response)` for the entire lifetime of a generation. Because SHA-256 digests are incompressible and trigger B-tree page splits, long-lived actors experience growing LTX deltas (pushing small writes past the inline threshold) and larger snapshots. Add an optional per-namespace `IdempotencyWindow` (e.g., 24h–7d) with a monotonic high-water watermark stored in SQLite: expired receipts may be pruned in bounded chunks during turns, while any retry older than the watermark is rejected cleanly rather than silently re-executed.
 
-Preserve [PITR replay barriers](../durable/compact.go#L148-L172): at 512
-deltas or 240 MiB, compact before another group. Count logical LTX bytes
-including inline and packed bytes, not just external files. Snapshot links
-must locate the corresponding logical descriptor even after a seal. Bound
-history scans by checked monotone batch descent, pagination and cancellation.
-Keep the 16 MiB batch cap and account for temporary buffers and larger GETs.
+---
 
-## 5. Economics and break-even tests
+## 7. Economics, break-even tests and scenario comparisons
 
-Published example rates checked **2026-12-17**, USD per million ordinary
-small requests. These are marginal prices before free allowances, rounding,
-discounts, tax, storage, transfer, encryption services and compute.
+Published example rates checked **2026-12-17**, USD per million ordinary small requests (marginal prices before free allowances, storage, transfer, encryption and compute):
 
-| Profile | PUT | LIST page | GET | Source |
-|---|---:|---:|---:|---|
-| R2 Standard | 4.50 | 4.50 | 0.36 | [Class A and B][r2-price]; a failed 412 PUT can still be billed |
-| S3 Standard, `us-east-1` | 5.00 | 5.00 | 0.40 | [AWS rate file][s3-price], `Requests-Tier1` and `Requests-Tier2` |
-| Azure General Block Blob v2, Hot ZRS, `eastus` | 6.25 | 6.25 | 0.40 | [Retail query][az-price] and [operation categories][az-billing]: $0.0625 and $0.004 per 10,000 |
+| Profile | PUT | LIST page | GET | DELETE | Source |
+|---|---:|---:|---:|---:|---|
+| R2 Standard | 4.50 | 4.50 | 0.36 | 0.00 | [Class A and B][r2-price]; failed 412 PUTs can still be billed |
+| S3 Standard, `us-east-1` | 5.00 | 5.00 | 0.40 | 0.00 | [AWS rate file][s3-price], `Requests-Tier1` and `Requests-Tier2` |
+| Azure General Block Blob v2, Hot ZRS, `eastus` | 6.25 | 6.25 | 0.40 | 0.00 | [Retail query][az-price] and [operation categories][az-billing] |
 
-**Decision rule for every optimization:** compare the change in cost at the
-target provider's current rates, not the change in total requests. At the
-rates above, one PUT or LIST page costs as much as **12.5 GETs on R2 and S3**
-or **15.625 GETs on Azure**. For example, replacing one PUT with 13 extra GETs
-per mutation costs $0.18 more on R2 and $0.20 more on S3 per million mutations,
-but saves $1.05 on Azure. Replacing a PUT with a LIST page saves nothing here.
+**Decision rule for every optimization:** Compare total dollar spend at the target provider's rates, not raw request counts. One PUT or LIST page costs as much as **12.5 GETs on R2/S3** or **15.625 GETs on Azure**.
 
-For each candidate, report before/after billable attempts by operation and
-purpose over the same workload, including background work. Multiply each
-count by its own unit price, then include changes in stored bytes, transfer
-and compute. Prefer extra reads when they lower total spend and still meet
-latency and recovery budgets. Never trade away a correctness check for cost.
-
-Let `N` be distinct committed mutations, `B` publication groups, `X` external
-delta uploads, `I` sealed indexes, `P` packs, `C` confirmation writes and `G`
-admission/route GETs. For successful, fault-free ordinary writes:
+Let `N` be distinct committed mutations, `B` publication groups, `X` external `.ltx` uploads, `S` single-object `.seg` seals, `C` standalone idle `.ack` writes (`≈ 0` for active actors with piggybacked `observed_ns`), and `G` admission/route GETs (`≈ 0` for warm resident actors once `router.localEpoch` is skipped):
 
 ```text
-current PUTs = 3B + C                proposed PUTs = B + X + I + P + C
-current GETs = G                     proposed GETs = G + I + P
+current PUTs = 3B + C_every          revised PUTs = B + X + S + C_idle
+current GETs = G_every               revised GETs = G_cold + S
 USD per million mutations = (PUTs × PUT rate + GETs × GET rate) / N
 ```
 
-The proposed path lowers request spend when `(2B − X − I − P) × PUT rate`
-exceeds `(I + P) × GET rate`, assuming the same grouping and routing.
-Count every actual retry, failed attempt, hint, claim, release, baseline,
-snapshot, repair and LIST separately for the full bill. For idle fleets,
-report absolute monthly spend even when `N = 0`.
-
-For a full workload comparison use **candidate minus baseline** counts over
-the same observation period. Count each conditional PUT once, including CAS;
-count LIST by billed page, not by scan or object. Use rates per million:
+For full workload comparisons (including retries, claims, releases, alarms, discovery, compaction, and GC):
 
 ```text
 Δ request USD = (ΔPUT × PUT rate + ΔLIST × LIST rate + ΔGET × GET rate) / 1,000,000
-Δ total USD   = Δ request USD + Δ other billed operations + Δ storage + Δ transfer + Δ compute
+Δ total USD   = Δ request USD + Δ other billed ops + Δ storage + Δ transfer + Δ compute
 ```
 
-Use actual billing units and allowances for the final comparison. Include
-recovery, backfill, retained versions and a full maintenance cycle. If the
-estimated saving is smaller than measurement variability, keep the simpler
-path. Never put price lookups in the commit or recovery path.
+### Why the real 100-write counter trace thrashed at 16 KiB — and how the revision fixes it
 
-| Scenario per million warm mutations | PUTs/mutation | GETs/mutation | R2 | S3 | Azure |
-|---|---:|---:|---:|---:|---:|
-| Current legacy, one per group | 3 | 1 | $13.86 | $15.40 | $19.15 |
-| Current PITR, one per group | 4 | 1 | $18.36 | $20.40 | $25.40 |
-| PITR, all external, 16 groups/index | 3.0625 | 1.0625 | $14.16 | $15.74 | $19.57 |
-| PITR, all inline, 8 groups/seal | 2.25 | 1.25 | $10.58 | $11.75 | $14.56 |
-| Non-PITR experiment, all inline, 8 groups/seal | 1.25 | 1.25 | $6.08 | $6.75 | $8.31 |
-| Current PITR, 5 mutations/group | 0.8 | 1 | $3.96 | $4.40 | $5.40 |
-| PITR, 5 mutations/group, all inline, 8 groups/seal | 0.45 | 1.05 | $2.40 | $2.67 | $3.23 |
+In the local counter trace (keys `1..100`, single-row increment, empty result), encoded LTX v3 deltas ranged from **315 to 10,339 bytes**. Why did a 1-row counter increment hit 10 KiB? Because every mutation inserts an incompressible 32-byte SHA-256 fingerprint + key into `_do_requests`, triggering SQLite B-tree page splits (2–3 dirty 4 KiB pages compressed independently with LZ4).
 
-These are steady-state scenarios, rounded half up. One admission GET per
-mutation, one receipt per PITR group, one readback per index/pack. Larger
-groups may stop fitting inline. Do not assume both multipliers apply.
-At 1,000 mutations/s for 30 days, multiply the **unrounded** per-million
-rate by 2,592. For example current unbatched PITR is $47,589.12 on R2;
-five per group on the current format is $10,264.32. Neither is a forecast.
+Under the original 16 KiB JSON+base64 + split `.idx`/`.pak` model (reserving 4 KiB header, leaving 12 KiB for entries, paying +33% base64 and 2 PUTs + 2 GETs per seal):
 
-For comparison, one PUT and one GET cost $4.86, $5.40 and $6.65 respectively
-per million unbatched operations at these rates. To get **below one PUT per
-mutation** with PITR and eight inline groups per seal, the mean group must
-exceed 2.25 mutations. For sparse, already-warm actors, batching cannot change
-the two-write inline floor in this design. For actors evicted between writes,
-count the two ownership writes as well. Larger manifests also make every
-route miss, read validation, repair read and ownership change more expensive
-in bytes. Compare the cost of rewriting that tail against the saved requests.
-
-### Check the inline threshold against real delta sizes
-
-In the local counter run, keys `1` through `100` each incremented one row
-and returned an empty result. The **encoded** deltas ranged from 315 to
-10,339 bytes. Simulate packing these lengths in order, starting empty:
-reserve 4 KiB for fixed fields, allow 12 KiB for up to 16 entries, charge
-512 bytes per descriptor plus `4 × ceil(raw_bytes / 3)` for eligible base64
-data. Seal before overflow; no final forced seal. This is a sizing model,
-not a measured encoder or a guarantee that 512 bytes covers every key.
-
-| Inline cap | External | Indexes | Packs | PITR PUTs / 100 | GETs / 100 | GETs per restore | R2 | S3 | Azure |
+| Original draft inline cap (16 KiB JSON+base64, `.idx`+`.pak`) | External | `.idx` | `.pak` | PITR PUTs / 100 | GETs / 100 | Restore GETs | R2 | S3 | Azure |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Off | 100 | 6 | 0 | 306 | 106 | 109 | $14.15 | $15.72 | $19.55 |
 | 2 KiB | 54 | 11 | 9 | 274 | 120 | 77 | $12.76 | $14.18 | $17.61 |
 | 3 KiB | 28 | 20 | 19 | 267 | 139 | 70 | $12.52 | $13.91 | $17.24 |
 | 4 KiB | 2 | 32 | 32 | 266 | 164 | 69 | $12.56 | $13.96 | $17.28 |
-| 5 KiB | 1 | 32 | 32 | 265 | 164 | 68 | $12.52 | $13.91 | $17.22 |
 
-Prices are foreground USD per million mutations at this mix, **excluding**
-the separate restore column. Model a released actor with all 100 deltas
-since its baseline: two manifest GETs, one snapshot GET, one GET per index,
-pack and external LTX (`3 + I + P + X`), plus one claim PUT. Fetch a pack once,
-not once per entry. Inline bytes still in the manifest need no further GET.
+At 3–4 KiB, sealing fired every **~3.1 writes**, spending 2 PUTs + 2 GETs to save ~3 external PUTs — nearly erasing the benefit of inlining. Moving to a **64 KiB binary-framed manifest** (no base64 expansion, ~200B/descriptor, optional zstd), **single-`.seg` seals** (1 PUT + 1 GET), **anti-thrash spill** (`min_seal_entries = 4`), **piggybacked `observed_ns`**, and **0 warm admission GETs** packs ~16 entries per seal across the same trace, dropping foreground PITR cost from **~$12.52/M** down to **~$4.80–$5.50/M** on R2 and restore GETs from **70** down to **~9–12**. Still verify against real chat/editor/incompressible traces before fixing defaults.
 
-Moving from 3 to 4 KiB saves one PUT but adds 25 GETs per 100 mutations.
-Moving from 3 to 5 KiB saves **two** PUTs for those same 25 GETs: a tie on
-R2 and S3, a $0.025 saving per million mutations on Azure before rounding.
-One full restore after the 100 writes saves two more GETs at 5 KiB, a small
-advantage that larger manifest transfers could erase. Do not pick a universal
-cap from this trace. Test actual encoded sizes, alarm keys, chat events,
-incompressible data and measured restore frequency before choosing a policy.
+### Compaction break-even rule (fix the `128 KiB` floor)
 
-### When to spend a write to save reads
+An ordinary standalone PITR compaction costs 3 PUTs + 2 verification GETs, requiring **>= 40 avoided restore GETs on R2/S3 (49 on Azure)** to break even; sharing the manifest CAS with a mutation lowers that to **28 (R2/S3) / 34 (Azure)** (`floor(extra PUTs × PUT rate / GET rate + 2) + 1`).
 
-An ordinary standalone PITR compaction costs three PUTs and two verification
-GETs. If its only benefit is reducing future restore GETs, it must avoid at
-least **40 GETs on R2 or S3, or 49 on Azure** to lower request spend. Sharing
-the manifest CAS with an already required mutation lowers those thresholds
-to **28 and 34** respectively. These are strict break-even counts:
-`floor(extra PUTs × PUT rate / GET rate + 2) + 1`. Use expected *cumulative*
-GETs avoided before the next required snapshot, not the length of the tail.
-Price retained bytes, snapshot transfer and extra retries separately. Apply
-this test only to discretionary compaction; replay bounds, integrity checks,
-retention obligations and recovery deadlines always take precedence.
+Today's [compact.go](../durable/compact.go#L171) triggers discretionary compaction at `max(128 KiB, ratio * snapshotBytes)`. For a small actor with packed `.seg` files, 128 KiB is only **~3–5 restore GETs** — compacting 10× too early at a net loss. Gate discretionary compaction on **restore-object count** (e.g., `>= 32` `.seg`/external objects) or `max(1 MiB, ratio * snapshotBytes)`, separate from the hard 512-batch / 240 MiB replay barrier.
 
-## 6. Improvements independent of the format
+### Comprehensive Scenario Comparison: Current `godo` vs. Original Draft vs. Revised Proposal vs. `workerd` (`12d79f4`)
+
+Latency assumes illustrative `1 RTT ≈ 30 ms` (same-region object storage). All `godo` durable columns include **7-day PITR + `_do_requests` idempotency**; `workerd` is **latest-state only**.
+
+#### 1. Foreground Write, Read & Lifecycle Scenarios
+
+| Scenario | Metric | Current `godo` (PITR) | Original Draft (16 KiB JSON, `.idx`+`.pak`, `.ack`) | **Revised Proposal** (64 KiB binary, `.seg`, piggybacked PITR, 0 warm GET) | `workerd` (`12d79f4`, no PITR) |
+|---|---|---|---|---|---|
+| **Warm single durable mutation** (1/group) | Ops / Latency / Throughput<br>**Cost/1M (R2 / S3 / Az)** | `4 PUT + 1 GET` · 5 RTT (~150 ms) · R2 ~1 grp/s<br>**$18.36 / $20.40 / $25.40** | `2.25 PUT + 1.25 GET` · 3 RTT (~90 ms; 5–7 seal)<br>**$10.58 / $11.75 / $14.56** | `1.0625 PUT + 0.0625 GET` · **1 RTT** (~30 ms; 3 seal) · R2 ~1 grp/s, S3/Az 30+/s<br>**$4.80 / $5.34 / $6.67** | `1 PUT + 1 GET` · 2 RTT (~60 ms) · No R2 1/s/key wall<br>**$4.86 / $5.40 / $6.65** |
+| **Hot batched durable mutation** (5/group) | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | `0.80 PUT + 1.00 GET` · 5 RTT + win<br>**$3.96 / $4.40 / $5.40** | `0.45 PUT + 1.05 GET` · 3 RTT + win<br>**$2.40 / $2.67 / $3.23** | `0.2125 PUT + 0.0125 GET` · **1 RTT + win**<br>**$0.96 / $1.07 / $1.33** | `0.20 PUT + 0.20 GET` · 2 RTT (natural batching)<br>**$0.97 / $1.08 / $1.33** |
+| **Write-behind provisional** (`X=5s`, 40/flush) | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | *Not supported* | `0.10 PUT + 2.00 GET` · 2 RTT (~60 ms) + flush pause<br>**$1.17 / $1.30 / $1.43** | `0.0516 PUT + 0.0016 GET` (ext) / `0.0266 + 0.0016` (inline) · **0 RTT (<1 ms)**<br>**$0.23 / $0.26 / $0.32** (*$0.12–$0.17* inline) | *Not supported* (always durable output gate) |
+| **Warm clean reads** (1M sequential) | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | `0 PUT + 2 GET` · 2 RTT (~60 ms)<br>**$0.72 / $0.80 / $0.80** | `0 PUT + 2 GET` · 2 RTT (~60 ms)<br>**$0.72 / $0.80 / $0.80** | **Strong:** `1 GET` · 1 RTT (**$0.36 / $0.40 / $0.40**)<br>**Opt-in lease-bounded:** `0 GET` · **0 RTT ($0.00)** | `0 PUT + 0 GET` · **0 RTT (<1 ms)**<br>**$0.00 / $0.00 / $0.00** |
+| **Cold brand-new actor: 1st read** | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | `4 PUT + 3 GET` · ~7 RTT (~210 ms)<br>**$19.08 / $21.20 / $26.20** | `3 PUT + 3 GET` · ~6 RTT (~180 ms)<br>**$14.58 / $16.20 / $19.95** | `0 PUT + 1 GET` (`Preview`) · **1 RTT (~30 ms)**<br>**$0.36 / $0.40 / $0.40** | `1 PUT + 1 GET` (`open_fresh`) · 2 RTT (~60 ms)<br>**$4.86 / $5.40 / $6.65** |
+| **Cold brand-new actor: 1st mutation** | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | `8 PUT + 2–3 GET` · ~11 RTT (~330 ms)<br>**$36.72 / $40.80 / $50.80** | `5 PUT + 2–3 GET` · ~8 RTT (~240 ms)<br>**$23.22 / $25.80 / $32.05** | `2 PUT + 1 GET` (folded batch 1) · **~3 RTT (~90 ms)**<br>**$9.36 / $10.40 / $12.90** | `2 PUT + 2 GET` · 4 RTT (~120 ms)<br>**$9.72 / $10.80 / $13.30** |
+| **Cold restore** (snap + 100 small deltas) | Ops / Latency<br>**Cost/1M (R2 / S3 / Az)** | `1 PUT + 203 GET` · ~204 serial RTT (~6.1 s)<br>**$77.58 / $86.20 / $87.45** | `1 PUT + 70 GET` (3 KiB trace) · ~25 RTT (~750 ms)<br>**$29.70 / $33.00 / $34.25** | `1 PUT + 9 GET` (~6 `.seg` + 4 inline) · **~4–9 RTT (~120–270 ms)**<br>**$7.74 / $8.60 / $9.85** | **Cross-node:** `3 PUT + 4 LIST + 102 GET` · ~13 RTT (**$68.22 / $75.80 / $84.55**)<br>**Same-node dormant:** **0 ops ($0.00, <1 ms)** |
+| **Idle fleet / month** (3 pods, 100k actors, 100 alarms) | Monthly background ops<br>**Bill/mo (R2 / S3 / Az)** | `2.33M PUT + 14.94M LIST + 4.324B GET`<br>**~$1,634 / $1,816 / $1,838** | `2.33M PUT + ~3–10.7M LIST + ~72M GET` (hourly)<br>**~$50–$85 / $56–$94 / $64–$112** | `2.33M PUT + 2.85M LIST + 3.0M GET` (daily scoped)<br>**~$24.39 / $27.10 / $33.58** | `2.59M PUT + 2.59M LIST + 7.78M GET` *(O(N²) GETs at large N)*<br>**~$26.11 / $29.01 / $35.49** |
+
+#### 2. R2 Standard Cost-at-a-Glance (USD)
+
+| Scenario | Current `godo` | Original Draft | **Revised Proposal** | `workerd` (`12d79f4`) |
+|---|---:|---:|---:|---:|
+| 1M warm durable mutations (1/group) | $18.36 | $10.58 | **$4.80** | $4.86 |
+| 1M hot durable mutations (5/group) | $3.96 | $2.40 | **$0.96** | $0.97 |
+| 1M write-behind mutations (40/flush) | N/A | $1.17 | **$0.12–$0.23** | N/A |
+| 1M warm sequential reads | $0.72 | $0.72 | $0.36 (**$0.00** opt-in) | **$0.00** |
+| 1M cold brand-new actor 1st reads | $19.08 | $14.58 | **$0.36** | $4.86 |
+| 1M cold brand-new actor 1st writes | $36.72 | $23.22 | **$9.36** | $9.72 |
+| 1M cold restores (snap + 100 deltas) | $77.58 | $29.70 | **$7.74** | $68.22 (**$0.00** dormant) |
+| Idle 3-pod / 100k-actor fleet (per month) | $1,634 | $50–$85 | **$24.39** | $26.11 |
+
+---
+
+## 8. Improvements independent of the format
 
 ### Optional write-behind
 
-**Proposed service configuration**, for example on a service with `telemetry`
-and `orders` namespaces:
+**Proposed service configuration**, for example on a service with `telemetry` and `orders` namespaces:
 
 ```sh
 WRITE_BEHIND_WINDOWS='{"telemetry":"5s","orders":"0s"}'
 ```
 
-Expose the same duration as `actor.Definition.WriteBehindWindow` for Go
-services. Omitted or zero means **durable**: even with `GROUP_COMMIT_WINDOW_MS`,
-replies wait for publication. A positive `X` permits **provisional** replies
-after local SQLite commit. Use it for replaceable data such as sampled
-counters, not orders. Reject invalid durations, unknown namespaces and use
-with `-local`. Require matching policy on all serving peers; drain before a
-policy change. Clients cannot weaken the service policy per request.
+Expose the same duration as `actor.Definition.WriteBehindWindow` for Go services. Omitted or zero means **durable**: even with `GROUP_COMMIT_WINDOW_MS`, replies wait for publication. A positive `X` permits **provisional** replies after local SQLite commit. Use it for replaceable data such as sampled counters, not orders. Reject invalid durations, unknown namespaces and use with `-local`. Require matching policy on all serving peers; drain before a policy change. Clients cannot weaken the service policy per request.
 
-**What can be lost.** A node crash during healthy operation can roll back
-the last `X` seconds of provisional writes. A read on that owner can see
-those writes and a read after failover can see an earlier value. Ownership,
-turn order and CAS fencing stay the same. Only the published prefix survives
-recovery, appears in offline export or contributes PITR boundaries. Never
-promote a leftover local database on restart.
+**What can be lost.** A node crash during healthy operation can roll back the last `X` seconds of provisional writes. A read on that owner can see those writes and a read after failover can see an earlier value. Ownership, turn order and CAS fencing stay the same. Only the published prefix survives recovery, appears in offline export or contributes PITR boundaries. Never promote a leftover local database on restart.
 
-`X` is a **publication deadline measured from the oldest unpublished local
-commit**, not a sleep between uploads. A timer alone cannot guarantee a hard
-wall-clock bound if the store is unreachable or the process pauses longer
-than `X` before crashing. Check the deadline before every provisional reply,
-including after a pause. Stop admission on a missed deadline, alert and
-report the oldest unpublished age. This bounds the **span** of provisional
-writes at risk to one window per actor, but those writes can then be older
-than `X` at loss. Use durable mode if that is unacceptable. Fencing or an
-unrecoverable local failure can also lose the
-unpublished suffix; fail closed rather than replaying it under another owner.
+`X` is a **publication deadline measured from the oldest unpublished local commit**, not a sleep between uploads. Check the deadline before every provisional reply, including after a pause. Stop admission on a missed deadline, alert and report the oldest unpublished age. Fencing or an unrecoverable local failure can also lose the unpublished suffix; fail closed rather than replaying it under another owner.
 
-**First implementation:**
+**Implementation rules:**
 
-1. Keep one dirty group per actor and separate local and published heads.
-   Capture complete LTX bytes, fingerprint and result before replying. Check
-   the live lease and validate the exact published guard before releasing a
-   provisional group of replies. Mark local results, including dependent
-   reads and retries, `provisional` across transports and forwarding. Add the
-   marker outside the stored result. A lost key row can allow re-execution;
-   callers must still retry with the same key and bytes. Published keys keep
-   their existing guarantees.
-2. Start a monotonic timer on the first dirty turn, even if no more calls
-   arrive. Reserve time within `X` for scheduling, LTX folding, staging, CAS
-   and settlement. Later turns never reset the deadline. Flush early on byte,
-   WAL, replay or pending-age pressure. If there is insufficient budget,
-   switch to synchronous publication or apply backpressure. Pin the actor and
-   charge retained bytes independently of [caller lifetime](../actor/manager.go#L353-L360).
-   Cancellation after a reply cannot cancel the flush. Clean actors do no
-   periodic writes.
-3. Pause new turns during flush. Publish the contiguous group via the usual
-   CAS and PITR protocol. Resolve lost replies using the same proof as §4;
-   never advance the published head on an upload alone. On uncertainty stop
-   serving the incarnation. Keep baselines, migrations, alarm changes and
-   delivery, stream events, outbox dispatch and `AfterCommit` behind the
-   durable gate. Force publication through any such turn before replying.
-   Let the service mark individual methods `RequireDurable` even in this
-   mode. Flush before a strong read and validate the committed head. A
-   durable mutation publishes the entire preceding prefix with its result.
-4. **Graceful shutdown is a durability barrier.** On SIGTERM or application
-   close, stop admission (including forwarded calls and alarms), finish
-   accepted turns and flush every dirty actor immediately, including idle
-   ones. Keep lease renewal and storage clients alive until publication is
-   proven. Only then release that actor and allow planned handoff, eviction
-   or local cleanup. Apply the same barrier to ordinary idle eviction. Extend
-   [drain](../actor/manager.go#L404-L442) to return errors to the
-   [server](../cmd/godo/main.go#L268-L303) and embedders. Budget for the
-   entire dirty set at bounded concurrency. A timeout, fencing or unresolved
-   CAS must fail shutdown visibly, never report a clean drain. Forced
-   termination follows crash semantics.
+1. **Lease-checked provisional replies (0 object-store RTTs):** Separate local and published heads. Capture complete LTX bytes, fingerprint and result before replying. Check the live local monotonic lease (`p.Live()`) before releasing a provisional reply — **do not issue per-provisional-reply `GET leader.json` calls** (which added 60 ms latency and 62% of the bill without preventing post-check fencing loss). Mark provisional results (including dependent reads and retries) `provisional` across transports and forwarding outside the stored result. A lost key row can allow re-execution; callers must still retry with the same key and bytes.
+2. **Deadline timer & bounded dirty-actor count:** Start a monotonic timer on the first dirty turn, reserving time within `X` for folding, staging, CAS and settlement. Later turns never reset the deadline. Flush early on byte, WAL, replay or pending-age pressure. Pin the actor and charge retained bytes independently of [caller lifetime](../actor/manager.go#L353-L360). Enforce a pod-wide **`MAX_DIRTY_ACTORS_PER_POD`** cap sized against Kubernetes `terminationGracePeriodSeconds` and upload concurrency so clean shutdown always fits within the drain budget.
+3. **Pipelined flush & durable barriers:** Reuse [gate.go](../actor/gate.go#L109-L128)'s existing `flight`/`pending` overlap so new turns do **not** stall during a flush (pausing only for WAL checkpoints or write barriers). Keep migrations, alarm changes/delivery, stream events, outbox dispatch, `AfterCommit`, explicit `RequireDurable` methods, and strong reads behind the durable gate: flush the preceding prefix and validate/CAS before replying.
+4. **Graceful shutdown via atomic `PublishAndRelease`:** On SIGTERM, application close, or idle eviction of a dirty actor, stop admission, finish accepted turns, and flush every dirty actor using **one atomic `PublishAndRelease` CAS** (`m.Latest = r; m.Owner = store.ID{}`). Combining flush and release into a single manifest CAS cuts shutdown `leader.json` PUTs in half and avoids R2's back-to-back same-key `429` throttle storm during rolling deploys. Keep lease renewal alive until proven; extend [drain](../actor/manager.go#L404-L442) to return errors visibly on timeout or unresolved CAS.
 
-**Cost example.** With `X = 5s`, reserving one second to publish leaves up
-to four seconds to accumulate writes. Suppose a warm actor averages 40
-mutations per flush on today's PITR format. Count one admission GET and
-one extra guard GET per mutation, even if validation can be shared. Four
-PUTs per flush give `0.1 PUT + 2 GETs` per mutation: **$1.17 on R2, $1.30
-on S3 and $1.43 on Azure** per million, versus $18.36, $20.40 and $25.40
-for unbatched durable replies. At one mutation per flush the extra GET
-only adds cost. Compare against tuned durable batching at the same load;
-include early and shutdown flushes, retries and maintenance. Report
-provisional replies separately from distinct published mutations. Never
-count lost writes as savings.
+**Cost example:** With `X = 5s` (4s accumulation + 1s flush reserve) and 40 mutations per flush on the revised format, an external-delta flush costs `0.0516 PUT + 0.0016 GET` per mutation: **$0.23 on R2, $0.26 on S3, and $0.32 on Azure** per million (or **$0.12 / $0.13 / $0.17** if all 40 fit inline), with **<1 ms** local reply latency — versus $1.17–$1.43 in the original draft and $18.36–$25.40 for unbatched durable PITR. Report provisional replies separately from distinct published mutations; never count lost writes as savings.
 
-### Other optimizations
+### Other format-independent optimizations
 
-1. **Count attempts at the transport.** Extend [telemetry](../internal/telemetry/telemetry.go)
-   with request and byte counters by provider, operation, bounded purpose and
-   outcome; count SDK retries and every page. Track new commits, replays,
-   group size, seal occupancy, restore bytes, same-key throttles, repair age
-   and retention backlog. No actor IDs, raw keys or secrets as labels. Reconcile
-   with provider metering. Count storage including retained links, receipts,
-   inactive generations, idempotency rows, noncurrent versions and soft deletes.
-2. **Batch hot actors first.** The [turn loop](../actor/gate.go#L64-L129)
-   already overlaps one publication with a pending group. Compare windows
-   of 0, 2, 5, 10 and 20 ms under identical traffic. Trial adaptive waiting
-   only within an opted-in cap; flush on pressure, deadline risk, drain or
-   maintenance barrier. Keep one transaction and key per mutation. Grouped
-   intermediate TXIDs are not PITR points. Sparse actors gain nothing from
-   waiting. [R2 documents a same-key concurrent-write limit][r2-limits];
-   the journal still rewrites `leader.json`. Test 429s during claim, commit,
-   compaction and release, rather than inferring an actor throughput limit.
-3. **Share an optional compaction CAS.** Today [ordinary compaction](../durable/compact.go#L269-L291)
-   installs a verified snapshot with a separate manifest PUT. Trial keeping
-   one verified candidate briefly under the session lock and installing it
-   in the next mutation's CAS. Keep both readbacks. Recheck the original
-   generation, owner, epoch, prior snapshot, confirmed source and contiguous
-   tail under the current guard at publication. Preserve all later deltas
-   and count their bytes. The [legacy bridge](../durable/history.go#L272-L300)
-   is a precedent, but its tail reset is unsafe for a snapshot with intervening
-   commits. A staged candidate never advances the GC floor or bypasses a write
-   barrier. Fall back to standalone installation on a bounded timer, drain or
-   replay pressure if still valid; discard superseded candidates. On an
-   ambiguous combined CAS, settle the exact transition or reachable mutation;
-   never infer snapshot installation from the mutation alone. Count discarded
-   uploads and retries against the one PUT saved per successful pairing.
-4. **Limit activation churn.** Keep existing idle handle close. Trial a
-   bounded same-boot dormant cache for repeatedly evicted actors: close the
-   database only at a verified position, retain ownership and charge disk,
-   memory and descriptors. Resume only on an exact manifest/lease match and
-   local checksum verification. On pressure or drain, release safely; after
-   restart discard local files. Never drop streams or callbacks to reclaim a
-   slot. Measure avoided claims/releases against slower redistribution.
-5. **Reduce reads and failover delay.** Coalesce equivalent cold routing
-   lookups, not just activation. Refresh advisory routes off the request path;
-   invalidate on refusal. Keep boot ID, epoch and schema checks. Share strong
-   validation only across a closed group whose reads precede the validation.
-   Never serve from a cached lease alone. Start bounded observations of
-   suspected failed peers early; still require [two fresh observations](../durable/lease.go#L207-L250)
-   spanning a full monotonic TTL on the same contender. Parallel downloads
-   reduce potential latency, not request count.
-6. **Improve handoff.** During [planned drain](kubernetes.md#graceful-shutdown-and-handoff),
-   let provably undispatched calls wait for release within bounded slots and
-   original deadlines. Prioritize hot successors; skip wasteful cold warmups.
-   Preserve one-hop forwarding, ambiguous retry eligibility, overload behavior
-   and [stream reconnect from the last applied sequence](streams.md#reconnect).
-7. **Make alarm work proportional to demand.** Today [16 scans every 5s](../durable/scanner.go#L47-L70)
-   imply 8,294,400 first-page LISTs per 30 days (~$37.32 on R2) at nominal
-   cadence. [Future hints are skipped, not an end-of-walk marker](../durable/alarm.go#L44-L75).
-   Trial time-bucketed prefixes with explicit overdue catch-up, late insertion
-   checks and an independent sweep. Account for empty-prefix LISTs. Keep
-   pre-CAS staging for earlier **and later** replacements, exact generation
-   and hint checks, SQLite due-time validation and at-least-once delivery.
-8. **Bound independent repair.** [Each complete pass](operations.md#discovery-repair-and-cost)
-   reads one manifest per actor and one hint per active schedule. For 100,000
-   manifests and 100 schedules, 43,200 completed passes would cost $1,556.76
-   in R2 GETs alone per 30 days. The serial walk may finish far fewer. First
-   skip unrelated namespaces only when registry coverage is proven. Partition
-   audits with bounded cursors, retry missed ranges and measure oldest unaudited
-   partition. Do not lengthen the missing-hint recovery objective silently.
-   Node orphan adoption alone cannot recover a completely empty index.
-9. **Stop redundant collection.** [Every publisher schedules collection](../durable/compact.go#L131-L146)
-   after one hour and then daily. First assign the existing walk to one
-   healthy peer by rendezvous hash, with takeover and periodic retry. For
-   three peers and a one-page prefix this cuts three LISTs to one; splitting
-   it blindly into 64 prefixes would instead cost at least 64 LISTs. Only
-   partition when scan duration or workload warrants it. Assign prefixes by
-   rendezvous hash, e.g. initial namespace-hash characters and, for a large
-   namespace, actor-ID subprefixes. Measure skew and empty-list overhead.
-   Filtering after a full walk saves no LISTs. Restart incomplete ranges on
-   reassignment. Overlap is safe only with the [same deletion proof](../durable/retention.go#L21-L72).
-   Do not copy workerd's expired-node cleanup: missing heartbeats fail closed.
+1. **Count attempts at the transport + monitor clock skew.** Extend [telemetry](../internal/telemetry/telemetry.go) with request and byte counters by provider, operation, bounded purpose and outcome (counting SDK retries, every `LIST` page, `409`/`429` same-key throttles, group sizes, seal occupancy, restore bytes, and passive HTTP `Date` clock skew). No actor IDs, raw keys or secrets as labels. Reconcile with provider metering.
+2. **Eliminate the redundant warm admission `GET` (+ optional lease-bounded reads).** In [router.go](../internal/cluster/router.go#L329-L361), check if the local `Manager` already holds the actor at `target.epoch` under a live lease before calling `pub.Owner`. For mutations, the manifest CAS already fences stale owners; for strong reads, `session.Validate` already reads the manifest. Fall back to `pub.Owner` only on cold placement (`epoch == 0`) or `ErrMoved`. This cuts warm mutation GETs `1 → 0` and warm clean read GETs `2 → 1` (`1/k` when concurrent). Optionally expose a per-method/namespace **lease-bounded read** (`0 GETs`, `<1 ms`, survives brief bucket blips like `workerd`) alongside default linearizable `Validate` reads.
+3. **Adopt `open_fresh` empty-actor creation.** Stop publishing an empty `_do_requests` baseline in [turn.go](../actor/turn.go#L106-L145) during `Acquire`. Cold reads on an absent actor run `Preview` locally (**0 PUTs**); the first mutation creates `_do_requests`, runs migrations, and commits batch 1 in **one** publication (saving 3–4 PUTs per new actor).
+4. **Batch hot actors & respect R2's 1/s/key limit.** Compare `GROUP_COMMIT_WINDOW_MS` across 0, 2, 5, 10, 20 ms on S3/Azure (and longer windows on R2 for single hot actors). Keep one transaction and idempotency key per mutation. Measure `429`s on `leader.json` during claim, commit, compaction and release under real R2 traffic.
+5. **Share compaction CAS & align discretionary trigger with break-even.** Hold one verified compaction snapshot candidate briefly under the session lock and install it in the next mutation's CAS (rechecking generation, epoch, prior snapshot, source coverage and preserving later deltas; falling back to standalone CAS on a bounded timer, drain, or replay barrier). Raise the discretionary compaction floor from `128 KiB` to restore-object count `>= 32` (or `max(1 MiB, ratio * snapshotBytes)`).
+6. **Limit activation churn (same-boot dormant cache).** Trial a bounded same-boot dormant cache (modeled on `workerd`'s `DORMANT_MAX`): close idle SQLite handles at a verified position while retaining ownership, resuming only on exact manifest/lease match and local checksum verification, and releasing cleanly via `PublishAndRelease` on pressure or drain.
+7. **Parallelize independent I/O & coalesce cold routing.** Run independent pre-CAS staging PUTs and verification readbacks concurrently; prefetch verified restore `.seg`/`.ltx` objects in parallel under a byte budget; coalesce concurrent cold `Owner` lookups; refresh advisory routes off the request path; start bounded monotonic observations of suspected failed peers early while preserving the full two-GET TTL.
+8. **Improve planned handoff.** During [planned drain](kubernetes.md#graceful-shutdown-and-handoff), let provably undispatched calls wait briefly for release within original deadlines, prioritize hottest actors first, use `PublishAndRelease`, and skip cold warmups for idle actors.
+9. **Fix alarm scanning, postponement and repair cost (100×+ savings):**
+   - **Lexical early-stop `Walk` + fewer shards:** In [alarm.go](../durable/alarm.go#L50-L54), stop walking as soon as `h.Millis > now.UnixMilli()` (safe across R2, S3 and Azure because `asc(atMillis)` is pure lowercase ASCII hex; verified by startup probe). Reduce default shards from 16 to **1–2** (1 page holds 1,000 due alarms!), cutting idle alarm `LIST`s from 8.29M/mo ($37.32) to **0.52M/mo ($2.33)**.
+   - **Defer postponement hint writes:** Store `(alarm_due_ms, alarm_hint)` in `leader.json` with invariant `hint.Millis <= alarm_due_ms`. Only **new or earlier** alarms stage a pre-CAS hint; postponements cost **0 PUTs** (if the earlier hint fires, restage to `alarm_due_ms` then).
+   - **Scope and slow `RepairAlarms`:** Walk only `"meta/do/" + nsHash + "/"` for namespaces with registered `Alarm` handlers, assign the pass to one peer via rendezvous hash, and default its backstop cadence to **daily** (configurable) rather than every 1 minute — cutting the 100k-actor bill from **$1,556/mo → ~$0.11–$1.09/mo** while preserving total-index-loss recovery.
+10. **Bound membership discovery (`meta/peers/`) & stop redundant GC walks.** Keep `meta/nodes/<boot>.json` permanently undeleted so [lease.go](../durable/lease.go#L217-L234) always fails closed on missing heartbeats. Have `Discover()` list a separate advisory `meta/peers/<boot>` prefix whose expired entries *are* swept after `10 * TTL`, keeping discovery at 1 `LIST` page permanently. Assign the daily `collect()` walk to one healthy peer by rendezvous hash (partitioning by namespace-hash prefix only when scan duration warrants it).
 
-## 7. Rollout and evidence required
+---
+
+## 9. Rollout and evidence required
 
 | Stage | Deliverable | Gate before proceeding |
 |---|---|---|
-| 0 | Instrument current format; extend [seeded simulation](testing.md#distributed-simulation) with [workerd-style scheduling][wd-dst] of outstanding operations | Reproduce by seed and trace. Vary completion order of GET, LIST, PUT, release and delete; crash at each wait. Compare with an independent acknowledged ledger. |
-| 1 | Shared adapter factory, existing format on all three providers | Run the matrix below against isolated real prefixes. Report emulators separately. No fallback to R2 or cross-cloud dual writing. |
-| 2 | Batching, shared compaction CAS, routing, handoff, bounded maintenance and dormancy experiments | Compare one change at a time using §5 at matched load and service objectives. Require safe fallback with no next write, concurrent append, lost combined CAS reply, takeover and a full replay tail. |
-| 2a | Independent write-behind opt-in, initially on the existing format | Pass the crash and clean-drain matrix below before enabling any namespace. Repeat for the journal. No dependency on enabling this option for subsequent stages. |
-| 3 | Read both formats in server, collector, repair tools and `doctl`; writes unchanged | Golden bytes, maximum keys, legacy and PITR restore, rollback after reads, exact retries and maintenance. Old binaries must reject unknown manifests without rewriting or collecting dependencies. |
-| 4 | Opt-in descriptor journal, then small inline entries, on canary actors | Pass seal, corruption, migration and crash cases. Compare each variant against stage 2 and the preceding variant. Require lower total spend, including maintenance, and acceptable p99 latency, throttling and restore time for each enabled provider and workload. |
-| 5 | Broader rollout | Complete a 24-hour soak and a retention-window exercise including compaction, GC and cold export. Publish per-provider results. No SLA inferred. |
+| 0 | Transport telemetry, passive HTTP `Date` skew metrics; extend [seeded simulation](testing.md#distributed-simulation) with [`workerd`-style verdict scheduling][wd-dst] of every pending `GET`/`LIST`/`PUT`/`DELETE` | Reproduce by seed and trace. Vary completion order of all ops and crash at each wait; verify against an independent acknowledged ledger. |
+| 1 | Shared provider factory (`r2://`, `s3://`, `az://`) on existing format, fixing R2 `409`, provider-aware settle backoff, Azure `blockblob.Client.Upload`, and lexical-order startup probe | Pass live-cloud acceptance matrix below on isolated prefixes for all three providers. Report emulators separately. |
+| 2 | Format-independent wins: skip warm admission `GET`, `open_fresh`, parallel pre-CAS/restore I/O, `meta/peers/` sweep, alarm early-stop/shard/repair/postponement fixes, shared compaction CAS + raised floor, rendezvous GC, dormancy & handoff | Measure one change at a time using §7 at matched load. Verify rollback, concurrent append, lost combined CAS, total alarm index loss, and R2 `429` behavior. |
+| 2a | Opt-in write-behind (lease-checked provisional replies, pipelined flush, atomic `PublishAndRelease`, `MAX_DIRTY_ACTORS_PER_POD`) on existing format | Pass crash and clean-drain matrix below before enabling any namespace. Repeat after Stage 4. |
+| 3 | Dual-format readers in server, collector, repair tools and `doctl` (supporting binary-framed manifest, `.seg` seals, and piggybacked `observed_ns`); writes unchanged | Golden bytes, max keys, legacy + PITR restore, exact retries, rollback after reads. Old binaries must reject unknown manifest versions without mutating or collecting dependencies. |
+| 4 | Opt-in binary journal + `.seg` seals + piggybacked `observed_ns` on canary generations, then inline payloads | Pass seal, anti-thrash spill, missing `observed_ns` repair, corruption, migration and crash cases. Require lower total spend (including maintenance) and acceptable p99 latency, throttling and restore time per provider. |
+| 5 | Broader rollout | Complete a 24-hour soak and full 7-day retention-window exercise (compaction, `.seg` GC, cold `doctl` export). Publish per-provider results. |
 
-**Migration.** Require all readers and maintenance jobs to understand the
-format before any writer emits it. Use a separate rollout gate from
-`PITR_ENABLED`. Start with new canary generations. For existing PITR actors,
-anchor the first journal entry to the exact previous reference and snapshot
-lineage under the first new mutation's CAS. Preserve old links, snapshots,
-receipts and operation identities across that bridge. Legacy upgrades must
-first respect the existing [PITR bridge and rollback rules](r2.md#offline-export-and-retention).
-Leave non-PITR legacy writes unchanged until a separate opt-in passes legacy
-TXID, limit and future upgrade tests. No format or schema conversion on reads,
-warmups or exact retries. Disabling the gate stops new conversions; converted
-actors require compatible readers and writers. Roll back to a dual-reader
-release that can still write converted actors. Never rewind a live manifest.
+**Migration:** Deploy Stage 3 readers across all servers, maintenance jobs and `doctl` before enabling Stage 4 writes. Gate Stage 4 independently of `PITR_ENABLED`. Start with new canary generations; for existing PITR actors, anchor the first journal entry to the exact previous reference and snapshot lineage under the first new mutation's CAS. Never convert formats on reads, warmups or exact retries. Disabling the gate stops new conversions; roll back only to a dual-reader release that still writes converted actors. Never rewind a live manifest.
 
 **Acceptance matrix for R2, S3 and Azure:**
 
-- Race two creates and two guarded overwrites; require one winner per guard.
-  Exercise stale ETags, same-content attempts, truncated responses, lost
-  success followed by a conflict, key limits, multi-page listings, token
-  renewal, throttling and denial. Verify the largest supported single PUT,
-  streaming readback, private endpoint and read-only offline export.
-- Pause the old owner past takeover, lose a CAS reply, crash before and after
-  each seal step, race receipt repair with delayed originals, compact during
-  append, and delete/recreate with old uploads in flight. Corrupt or remove
-  each dependency in an isolated fixture. Test both sides of the seven-day
-  cutoff, clock allowance, an idle head older than retention, a pack crossing
-  the floor and a historical export concurrent with collection.
-- Require no lost durably acknowledged mutations, no stale strong reads, no
-  duplicate committed effects of a keyed retry, no speculative events, no
-  incompatible schema takeover and no resurrection. Require progress after
-  faults clear, including total hint loss, bounded overload and reconnect
-  replay. Verify exports against the ledger, including request and event rows.
-- For write-behind, track provisional replies and proven publications separately.
-  Crash just before and after flush, including a single idle write and a
-  continuously busy actor. With healthy storage and scheduling, only the
-  last `X` seconds may roll back. Stall uploads beyond `X` and verify admission
-  stops, deadline misses surface and no provisional side effects escape. Exercise
-  lost CAS replies, keyed retries, fencing and mixed namespace policies.
-  SIGTERM, application close, eviction and planned handoff must recover every
-  accepted successful write on a fresh node after a clean drain. Inject a
-  drain timeout and require an observable failure instead of clean exit.
-- Run sparse single writes, hot concurrent bursts, read-heavy traffic,
-  rollouts and an idle alarm fleet. Record per-purpose PUT/GET/LIST attempts,
-  bytes, cost per million distinct mutations, monthly idle cost, p50/p99 and
-  failure-to-first-success time. Set workload-specific budgets before the
-  run. Reject apparent savings caused by dropping work or deferring cleanup.
+- **Store semantics:** Race two creates and two guarded overwrites (one winner per guard). Exercise stale ETags, R2/S3 `409` concurrent conflicts, Azure `409 BlobAlreadyExists`, truncated responses, lost success followed by conflict, 1,024-byte key limits, multi-page listings, lexical ASCII sort order, token renewal, `429` throttling (specifically R2's ~1/s/key limit under hot-actor stress), and denial. Verify 1,152 MiB single-request `Put Blob`/`PutObject`, streaming readback, HTTP `Date` skew detection, and read-only offline export.
+- **Protocol & PITR faults:** Pause old owner past takeover, lose a CAS reply, crash before/after `.seg` seal, crash between CAS and piggybacked `observed_ns` (verify successor claim CAS stamps non-backdated `observed_ns`), compact during append, delete/recreate with in-flight uploads, and corrupt/remove each dependency. Test both sides of the 7-day cutoff, clock allowance, idle heads older than retention, a `.seg` crossing the floor, and historical export concurrent with GC.
+- **Invariants:** Zero lost durably acknowledged mutations, zero stale strong reads, zero duplicate committed effects on keyed retry (including watermark rejection if `IdempotencyWindow` is enabled), zero speculative events, zero incompatible schema takeovers, zero resurrections, and full progress after total alarm hint loss.
+- **Write-behind:** Track provisional replies and proven publications separately. Crash before/after flush (idle single write and continuously busy actor). Stall uploads beyond `X` and verify admission stops and deadline misses surface. Verify `SIGTERM`, application close, eviction, and handoff execute `PublishAndRelease` cleanly and recover 100% of accepted writes on a fresh node; inject a drain timeout and require observable failure instead of clean exit.
+- **Cost & latency benchmarks:** Run sparse single writes, hot concurrent bursts, read-heavy traffic, cold creates, cold restores, rollouts, and an idle 100k-actor alarm fleet across R2, S3 and Azure. Record per-purpose PUT/GET/LIST counts, bytes, USD per million distinct mutations, monthly idle bill, p50/p99 latency and failover time. Reject apparent savings caused by dropping work or deferring cleanup.
 
-**Evidence boundary:** the current checkout passed `./scripts/verify.sh`,
-`./scripts/test-integration.sh` (S3Mock, legacy and PITR) and
-`./scripts/test-r2.sh` (Miniflare). These exercise today's implementation.
-Write-behind, the journal, new provider adapters and live-cloud matrix are proposed work.
+**Evidence boundary:** Baseline checkout `f1118af` passed `./scripts/verify.sh`, `./scripts/test-integration.sh` (S3Mock, legacy and PITR) and `./scripts/test-r2.sh` (Miniflare). All proposed format, adapter, alarm, membership, and write-behind changes are proposed work pending Stages 0–5.
 
-[wd-push]: https://github.com/cloudflare/workerd/blob/a28e38fda113095d392f5441952fc9627bc81be6/src/workerd/server/cluster/leader.rs#L352-L403
-[wd-take]: https://github.com/cloudflare/workerd/blob/a28e38fda113095d392f5441952fc9627bc81be6/src/workerd/server/cluster/leader.rs#L181-L350
-[wd-log]: https://github.com/cloudflare/workerd/blob/a28e38fda113095d392f5441952fc9627bc81be6/src/workerd/server/cluster/log.rs#L687-L799
-[wd-dst]: https://github.com/cloudflare/workerd/blob/a28e38fda113095d392f5441952fc9627bc81be6/src/workerd/server/cluster/dst.rs#L5-L11
+[wd-push]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/leader.rs#L428-L450
+[wd-take]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/leader.rs#L230-L397
+[wd-epoch]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/leadership.rs#L481-L488
+[wd-log]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/log.rs#L687-L799
+[wd-dst]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/dst.rs#L5-L11
+[wd-r2-429]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/client.rs#L740-L745
+[wd-r2-pause]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/logic/lease.rs#L60-L63
+[wd-r2-stall]: https://github.com/cloudflare/workerd/blob/12d79f4/src/workerd/server/cluster/logic/lease.rs#L23-L25
 [r2-price]: https://developers.cloudflare.com/r2/pricing/
 [r2-cas]: https://developers.cloudflare.com/r2/api/s3/conditional-operations/
 [r2-consistency]: https://developers.cloudflare.com/r2/reference/consistency/
