@@ -4,27 +4,89 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-  - package-ecosystem: npm
-    directory: "/examples/chat-upstream"
-    schedule:
-      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      aws-sdk:
+        patterns:
+          - "github.com/aws/aws-sdk-go-v2*"
+          - "github.com/aws/smithy-go"
+      opentelemetry:
+        patterns:
+          - "go.opentelemetry.io/*"
+      go-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+        exclude-patterns:
+          - "google.golang.org/protobuf"
+          - "google.golang.org/grpc*"
+
   - package-ecosystem: npm
     directory: "/scripts/r2"
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
   - package-ecosystem: docker
-    directory: "/"
+    directories:
+      - "/"
+      - "/examples/chat-upstream"
+      - "/scripts/r2"
     schedule:
       interval: weekly
-  - package-ecosystem: docker
-    directory: "/examples/chat-upstream"
-    schedule:
-      interval: weekly
-  - package-ecosystem: docker
-    directory: "/scripts/r2"
-    schedule:
-      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(docker)"
+    groups:
+      node-images:
+        patterns:
+          - "node"
+    ignore:
+      - dependency-name: "golang"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "node"
+        update-types:
+          - "version-update:semver-major"
