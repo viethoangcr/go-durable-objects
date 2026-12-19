@@ -489,7 +489,362 @@ Expose the same duration as `actor.Definition.WriteBehindWindow` for Go services
 
 ---
 
-## 9. Rollout and evidence required
+## 9. State machines: existing vs. revised behaviors
+
+The diagrams below contrast the **existing (`godo` today)** state transitions with the **revised** behavior after applying this RFC across five core lifecycles.
+
+### 9.1 Actor lifecycle and residency
+
+- **What changes:** Cold reads on absent actors no longer claim ownership or upload an eager `_do_requests` baseline (`PreviewRead` costs 0 PUTs). Empty claimed actors enter `ActiveUnmaterialized` and fold `_do_requests`, migrations, and batch 1 into their first mutation. Same-boot `DormantCache` keeps ownership across idle DB close for 0-op wakeup. Clean drain and eviction fuse flush and ownership release into one atomic `PublishAndRelease` CAS.
+
+**Diagram 9.1a — Existing (`godo` today)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unowned
+    state "Unowned" as Unowned
+    state "Claiming (2 monotonic GETs + CAS leader.json)" as Claiming
+    state "InitializingBaseline (eager _do_requests snapshot + CAS + .ack)" as InitializingBaseline
+    state "Restoring (serial .json and .ltx chain + Validate)" as Restoring
+    state "Active (SQLite open, single writer)" as Active
+    state "IdleDBClosed (SQLite closed, ownership held)" as IdleDBClosed
+    state "Releasing (standalone release CAS)" as Releasing
+    state "Fenced (discard local files, retry release)" as Fenced
+    state "Tombstoned (DeleteAll CAS)" as Tombstoned
+
+    Unowned --> Claiming : first read or mutation
+    Claiming --> InitializingBaseline : absent or deleted generation
+    Claiming --> Restoring : existing generation
+    Claiming --> Unowned : claim rejected or moved
+    Claiming --> Fenced : claim OutcomeUnknown
+    InitializingBaseline --> Active : baseline published
+    InitializingBaseline --> Fenced : baseline error
+    Restoring --> Active : Validate passes
+    Restoring --> Fenced : corrupt or missing dependency
+    Active --> IdleDBClosed : idle DB close delay
+    IdleDBClosed --> Active : next call reopens DB
+    Active --> Releasing : eviction or SIGTERM
+    IdleDBClosed --> Releasing : eviction or SIGTERM
+    Releasing --> Unowned : release CAS ok
+    Releasing --> Fenced : release error
+    Active --> Fenced : lease lost or CAS conflict
+    Fenced --> Unowned : cleanup completes
+    Active --> Tombstoned : DeleteAll CAS
+    Unowned --> Tombstoned : DeleteAll CAS
+    Tombstoned --> Claiming : recreate new generation
+```
+
+**Diagram 9.1b — Revised (`open_fresh`, dormant cache, atomic `PublishAndRelease`)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unowned
+    state "Unowned" as Unowned
+    state "PreviewRead (local SQLite Preview, 0 PUTs)" as PreviewRead
+    state "Claiming (CAS leader.json, stamp missing observed_ns)" as Claiming
+    state "ActiveUnmaterialized (empty actor, 0 baseline PUTs)" as ActiveUnmaterialized
+    state "RestoringParallel (parallel .seg and .ltx prefetch)" as RestoringParallel
+    state "Active (SQLite open, single writer)" as Active
+    state "DormantCache (same-boot cache, DB closed, owner retained)" as DormantCache
+    state "DrainingOrEvicting (atomic PublishAndRelease CAS)" as DrainingOrEvicting
+    state "Fenced (discard local files, retry release)" as Fenced
+    state "Tombstoned (inline user bytes stripped)" as Tombstoned
+
+    Unowned --> PreviewRead : cold read on absent actor
+    PreviewRead --> Unowned : read completes
+    Unowned --> Claiming : mutation or existing actor
+    Claiming --> ActiveUnmaterialized : absent or deleted generation
+    Claiming --> RestoringParallel : existing generation
+    Claiming --> Unowned : claim rejected or moved
+    Claiming --> Fenced : claim OutcomeUnknown
+    ActiveUnmaterialized --> PreviewRead : read-only call
+    ActiveUnmaterialized --> Active : 1st mutation folds _do_requests + migrations + batch 1
+    RestoringParallel --> Active : checksums and Validate pass
+    RestoringParallel --> Fenced : corrupt or missing dependency
+    Active --> DormantCache : idle close under live lease
+    DormantCache --> Active : same-boot wake with exact manifest, lease, checksum
+    DormantCache --> DrainingOrEvicting : pressure or drain
+    Active --> DrainingOrEvicting : SIGTERM or eviction
+    DrainingOrEvicting --> Unowned : PublishAndRelease CAS ok
+    DrainingOrEvicting --> Fenced : CAS error or timeout
+    Active --> Fenced : lease lost or CAS conflict
+    Fenced --> Unowned : cleanup completes
+    Active --> Tombstoned : DeleteAll CAS
+    Unowned --> Tombstoned : DeleteAll CAS
+    Tombstoned --> Claiming : recreate new generation
+```
+
+### 9.2 Publication, journal sealing and PITR confirmation
+
+- **What changes:** Serial `.ltx` → `.json` → hint → CAS → `.ack` is replaced by a direct 1-RTT manifest CAS when inline bytes fit the 64 KiB binary trailer. On overflow, independent pre-CAS PUTs (single-object `.seg` seal or external `.ltx` spill, plus new/earlier alarm hints) run concurrently. PITR `observed_ns` is recorded in memory and piggybacked onto the next CAS (with a debounced `.ack` only if the actor goes warm-idle).
+
+**Diagram 9.2a — Existing (`godo` today)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ready
+    state "Ready (head H confirmed)" as Ready
+    state "Speculating (SQLite turn + LTX encode)" as Speculating
+    state "StagingLTX (PUT .ltx)" as StagingLTX
+    state "StagingParent (PUT .json predecessor)" as StagingParent
+    state "StagingHint (optional PUT alarm hint)" as StagingHint
+    state "ManifestCAS (PUT leader.json)" as ManifestCAS
+    state "Settling (GET leader.json + walk .json chain)" as Settling
+    state "ProvenCommitted (reply once, stop session)" as ProvenCommitted
+    state "ConfirmingPITR (sync PUT .ack)" as ConfirmingPITR
+    state "OutputGateRelease (check lease, broadcast, reply)" as OutputGateRelease
+    state "Checkpointing (WAL over 8 MiB)" as Checkpointing
+    state "Fenced (stop incarnation)" as Fenced
+
+    Ready --> Speculating : mutation admitted
+    Speculating --> StagingLTX : group folded
+    Speculating --> Fenced : SQLite or capture error
+    StagingLTX --> StagingParent : LTX created
+    StagingLTX --> Fenced : PUT error
+    StagingParent --> StagingHint : new or changed alarm
+    StagingParent --> ManifestCAS : alarm unchanged
+    StagingHint --> ManifestCAS : hint created
+    ManifestCAS --> ConfirmingPITR : CAS ok (PITR enabled)
+    ManifestCAS --> OutputGateRelease : CAS ok (legacy)
+    ManifestCAS --> Settling : OutcomeUnknown
+    ManifestCAS --> Fenced : guard rejected
+    Settling --> ProvenCommitted : exact op found
+    Settling --> Fenced : unproven or missing
+    ProvenCommitted --> [*]
+    ConfirmingPITR --> OutputGateRelease : .ack ok or deferred
+    OutputGateRelease --> Checkpointing : WAL over 8 MiB
+    OutputGateRelease --> Ready : WAL within limit
+    Checkpointing --> Ready : truncate ok
+    Checkpointing --> Fenced : checkpoint error
+    Fenced --> [*]
+```
+
+**Diagram 9.2b — Revised (64 KiB binary journal, single-`.seg` seal, piggybacked `observed_ns`, parallel staging)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Ready
+    state "Ready (head H confirmed, prior observed_ns in RAM)" as Ready
+    state "Speculating (turn + ltx.Compactor fold)" as Speculating
+    state "ParallelStagingSpill (concurrent external .ltx + optional hint)" as ParallelStagingSpill
+    state "ParallelStagingSeal (concurrent .seg PUT + verify + optional .ltx/hint)" as ParallelStagingSeal
+    state "ManifestCAS (1 CAS installs seal + prev observed_ns + entry + optional release)" as ManifestCAS
+    state "Settling (walk open journal + .seg within 7d horizon)" as Settling
+    state "ProvenCommitted (reply once, stop session)" as ProvenCommitted
+    state "ObservedInRAM (record observed_ns, release Output Gate)" as ObservedInRAM
+    state "IdleAckEmit (debounced .ack only if warm-idle)" as IdleAckEmit
+    state "Checkpointing (WAL over 8 MiB)" as Checkpointing
+    state "Fenced (stop incarnation)" as Fenced
+
+    Ready --> Speculating : mutation admitted
+    Speculating --> ManifestCAS : fits inline and no new hint
+    Speculating --> ParallelStagingSpill : overflow with under min_seal_entries
+    Speculating --> ParallelStagingSeal : overflow with at least min_seal_entries
+    ParallelStagingSpill --> ManifestCAS : staging ok
+    ParallelStagingSeal --> ManifestCAS : seal verified
+    ParallelStagingSpill --> Fenced : staging error
+    ParallelStagingSeal --> Fenced : seal or verify error
+    ManifestCAS --> ObservedInRAM : CAS ok
+    ManifestCAS --> Settling : OutcomeUnknown
+    ManifestCAS --> Fenced : guard rejected
+    Settling --> ProvenCommitted : exact op found in 7d horizon
+    Settling --> Fenced : unproven or outside horizon
+    ProvenCommitted --> [*]
+    ObservedInRAM --> Checkpointing : WAL over 8 MiB
+    ObservedInRAM --> Ready : WAL within limit
+    ObservedInRAM --> IdleAckEmit : warm-idle timer expires
+    IdleAckEmit --> Ready : .ack ok or deferred
+    Checkpointing --> Ready : truncate ok
+    Checkpointing --> Fenced : checkpoint error
+    Fenced --> [*]
+```
+
+### 9.3 Write-behind / provisional mode (new opt-in vs. durable default)
+
+Durable mode (`WriteBehindWindow == 0`, the default) never releases a reply until §9.2 `ManifestCAS` proves the write. Opt-in write-behind (`WriteBehindWindow = X > 0`) introduces the provisional state machine below.
+
+- **What changes:** Provisional replies check only the local monotonic lease (0 object-store RTTs) while keeping `gate.go`'s `flight`/`pending` overlap during flushes. Stalling past `X` stops admission rather than silently extending crash-loss exposure, and graceful shutdown/eviction commits through an atomic `PublishAndRelease` CAS.
+
+**Diagram 9.3 — Revised opt-in write-behind (`WriteBehindWindow = X > 0`)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Clean
+    state "Clean (local head equals published head)" as Clean
+    state "DirtyAccumulating (monotonic timer X running, 0 RTT provisional replies)" as DirtyAccumulating
+    state "PipelinedFlushing (flight/pending overlap via CAS)" as PipelinedFlushing
+    state "AdmissionStopped (missed deadline X, alert oldest age)" as AdmissionStopped
+    state "DrainBarrier (stop admission, finish turns, atomic PublishAndRelease)" as DrainBarrier
+    state "CleanReleased (all accepted writes durable)" as CleanReleased
+    state "DrainFailed (timeout or unresolved CAS, visible error)" as DrainFailed
+    state "FencedSuffixLost (discard local DB, restore last CAS prefix)" as FencedSuffixLost
+
+    Clean --> DirtyAccumulating : 1st provisional write under live lease
+    DirtyAccumulating --> DirtyAccumulating : subsequent writes (timer not reset)
+    DirtyAccumulating --> PipelinedFlushing : reserve window, byte/WAL pressure, or durable barrier
+    PipelinedFlushing --> Clean : CAS ok and no pending writes
+    PipelinedFlushing --> DirtyAccumulating : CAS ok and newer writes queued
+    PipelinedFlushing --> AdmissionStopped : upload stalled past deadline X
+    DirtyAccumulating --> AdmissionStopped : timer X expired before flush
+    AdmissionStopped --> PipelinedFlushing : storage recovers
+    AdmissionStopped --> FencedSuffixLost : lease lost or fatal error
+    PipelinedFlushing --> FencedSuffixLost : CAS rejected or lease lost
+    Clean --> DrainBarrier : SIGTERM, close, or eviction
+    DirtyAccumulating --> DrainBarrier : SIGTERM, close, or eviction
+    PipelinedFlushing --> DrainBarrier : SIGTERM, close, or eviction
+    DrainBarrier --> CleanReleased : PublishAndRelease CAS ok
+    DrainBarrier --> DrainFailed : drain timeout or unresolved CAS
+    CleanReleased --> [*]
+    DrainFailed --> [*]
+    FencedSuffixLost --> [*]
+```
+
+### 9.4 Background compaction and alarm lifecycle
+
+- **What changes (Compaction):** Discretionary compaction shifts from `max(128 KiB, ratio * snap)` with a mandatory standalone CAS to restore-object count `>= 32` (or `max(1 MiB, ratio * snap)`) with parallel staging and a candidate held in RAM to piggyback on the next mutation's CAS.
+- **What changes (Alarms):** Pre-CAS hint writes happen only for new or earlier alarms. Postponements update `alarm_due_ms` in the manifest with 0 PUTs, scanning uses 1–2 shards with lexical early-stop `Walk`, and `RepairAlarms` runs daily scoped to alarm-enabled namespaces.
+
+**Diagram 9.4a — Existing compaction (`godo` today)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> BelowThreshold
+    state "BelowThreshold (log under max(128 KiB, ratio * snap))" as BelowThreshold
+    state "Freezing (snapshot frozen boundary)" as Freezing
+    state "StagingSerial (PUT snapshot, PUT .idx, 2 GET readbacks)" as StagingSerial
+    state "StandaloneCAS (PUT leader.json snapshot pointer)" as StandaloneCAS
+    state "Fenced (discard session)" as Fenced
+
+    BelowThreshold --> Freezing : size threshold or 512/240 MiB barrier
+    Freezing --> StagingSerial : image encoded
+    StagingSerial --> StandaloneCAS : readbacks verified
+    StagingSerial --> BelowThreshold : staging error
+    StandaloneCAS --> BelowThreshold : CAS ok
+    StandaloneCAS --> Fenced : CAS rejected or OutcomeUnknown
+    Fenced --> [*]
+```
+
+**Diagram 9.4b — Revised compaction (shared CAS and object-count gate)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> BelowThreshold
+    state "BelowThreshold (objects under 32 and log under max(1 MiB, ratio * snap))" as BelowThreshold
+    state "Freezing (snapshot frozen boundary)" as Freezing
+    state "StagingParallel (concurrent PUT + verify)" as StagingParallel
+    state "CandidateStagedInRAM (awaiting next mutation CAS)" as CandidateStagedInRAM
+    state "PiggybackedOnMutationCAS (0 extra CAS PUTs)" as PiggybackedOnMutationCAS
+    state "StandaloneCASFallback (timer, drain, or 512/240 MiB barrier)" as StandaloneCASFallback
+    state "CandidateDiscarded (superseded by newer state)" as CandidateDiscarded
+    state "Fenced (discard session)" as Fenced
+
+    BelowThreshold --> Freezing : 32+ objects, 1 MiB*ratio, or hard barrier
+    Freezing --> StagingParallel : image encoded
+    StagingParallel --> CandidateStagedInRAM : parallel verify ok
+    StagingParallel --> BelowThreshold : staging error
+    CandidateStagedInRAM --> PiggybackedOnMutationCAS : next mutation arrives
+    CandidateStagedInRAM --> StandaloneCASFallback : timer, drain, or hard barrier
+    CandidateStagedInRAM --> CandidateDiscarded : superseded or closed
+    PiggybackedOnMutationCAS --> BelowThreshold : CAS ok
+    PiggybackedOnMutationCAS --> Fenced : CAS rejected or OutcomeUnknown
+    StandaloneCASFallback --> BelowThreshold : CAS ok
+    StandaloneCASFallback --> Fenced : CAS rejected or OutcomeUnknown
+    CandidateDiscarded --> BelowThreshold : ready for retry
+    Fenced --> [*]
+```
+
+**Diagram 9.4c — Existing alarm lifecycle (`godo` today)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoAlarm
+    state "NoAlarm" as NoAlarm
+    state "StagingHint (PUT on every set, earlier, or postponed alarm)" as StagingHint
+    state "ArmedGlobalPoll (16 shards every 5s, 1-min full meta/do repair)" as ArmedGlobalPoll
+    state "DueDelivering (acquire exact hint and invoke Alarm)" as DueDelivering
+
+    NoAlarm --> StagingHint : set alarm
+    StagingHint --> ArmedGlobalPoll : manifest CAS ok
+    ArmedGlobalPoll --> StagingHint : earlier or postponed alarm (async DELETE old)
+    ArmedGlobalPoll --> DueDelivering : scan finds hint due
+    DueDelivering --> NoAlarm : alarm cleared
+    DueDelivering --> StagingHint : alarm rescheduled
+```
+
+**Diagram 9.4d — Revised alarm lifecycle (deferred postponement and scoped repair)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> NoAlarm
+    state "NoAlarm" as NoAlarm
+    state "StagingHint (PUT only on new or earlier alarm)" as StagingHint
+    state "Armed (1-2 shards, lexical early-stop Walk, daily ns-scoped repair)" as Armed
+    state "ArmedDeferred (alarm_due_ms = t2, keep hint t1, 0 PUTs)" as ArmedDeferred
+    state "RestagingDeferredHint (stage t2, retire t1)" as RestagingDeferredHint
+    state "DueDelivering (acquire exact hint and invoke Alarm)" as DueDelivering
+
+    NoAlarm --> StagingHint : set alarm at t1
+    StagingHint --> Armed : manifest CAS ok
+    Armed --> StagingHint : earlier alarm (t0 under t1)
+    Armed --> ArmedDeferred : postponed (t2 over t1, 0 PUTs)
+    ArmedDeferred --> ArmedDeferred : postponed further (t3 over t2, 0 PUTs)
+    ArmedDeferred --> RestagingDeferredHint : t1 fires before alarm_due_ms
+    RestagingDeferredHint --> Armed : t2 hint staged and t1 retired
+    Armed --> DueDelivering : now at or past alarm_due_ms
+    DueDelivering --> NoAlarm : alarm cleared
+    DueDelivering --> StagingHint : alarm rescheduled
+```
+
+### 9.5 Node membership, lease and peer discovery
+
+- **What changes:** Startup probing also verifies lexical ASCII ordering across two probe keys. Lease renewals keep `meta/nodes/{boot}.json` immutable-lifetime (fail-closed) while publishing a separate sweepable `meta/peers/{boot}` entry so `Discover()` stays at 1 LIST page permanently. Every bucket response passively checks HTTP `Date` skew against `clockError` (1s), and control I/O may hedge stalled requests (`http::prompt`).
+
+**Diagram 9.5a — Existing (`godo` today)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Probing
+    state "Probing (conditional-write startup probe)" as Probing
+    state "Active (renew meta/nodes/{boot}.json every TTL/6, LIST meta/nodes/)" as Active
+    state "Draining (create .draining + standalone actor releases)" as Draining
+    state "StoppedOrFenced (meta/nodes/ retained forever, LIST pages grow)" as StoppedOrFenced
+
+    Probing --> Active : probe ok and heartbeat created
+    Active --> Active : renewal ok
+    Active --> Draining : SIGTERM
+    Active --> StoppedOrFenced : lease deadline or guard lost
+    Draining --> StoppedOrFenced : drain completes or expires
+    StoppedOrFenced --> [*]
+```
+
+**Diagram 9.5b — Revised (`meta/peers/` split, passive HTTP `Date` skew guard and hedged control I/O)**
+
+```mermaid
+stateDiagram-v2
+    [*] --> Probing
+    state "Probing (conditional writes + lexical ASCII order check)" as Probing
+    state "Active (hedged renew meta/nodes/{boot}.json + advisory meta/peers/{boot})" as Active
+    state "ClockSkewAlertOrFence (passive HTTP Date skew over 1s)" as ClockSkewAlertOrFence
+    state "Draining (mark draining + hottest-first PublishAndRelease)" as Draining
+    state "LeaseFenced (hard local deadline reached)" as LeaseFenced
+    state "Stopped (meta/nodes retained forever, meta/peers swept after 10*TTL)" as Stopped
+
+    Probing --> Active : probe ok and records created
+    Active --> Active : renewal ok and skew within 1s
+    Active --> ClockSkewAlertOrFence : abs skew over 1s
+    ClockSkewAlertOrFence --> Active : skew recovers (alert-only mode)
+    ClockSkewAlertOrFence --> LeaseFenced : strict fence mode
+    Active --> Draining : SIGTERM
+    Active --> LeaseFenced : hard deadline or guard lost
+    Draining --> Stopped : drain completes
+    Draining --> LeaseFenced : drain timeout or lease lost
+    LeaseFenced --> Stopped : process exits
+    Stopped --> [*]
+```
+
+---
+
+## 10. Rollout and evidence required
 
 | Stage | Deliverable | Gate before proceeding |
 |---|---|---|
