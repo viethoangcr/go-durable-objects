@@ -47,6 +47,19 @@ func (m *Memory) Get(ctx context.Context, key string) ([]byte, string, error) {
 	return bytes.Clone(obj.body), obj.version, nil
 }
 
+// Streaming wraps *Memory and adds streaming Open() support without promoting
+// Open() onto structs that embed *Memory to intercept Get().
+type Streaming struct{ *Memory }
+
+// Open streams an object body matching store's streamingStore interface.
+func (s Streaming) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	body, version, err := s.Get(ctx, key)
+	if err != nil {
+		return nil, "", err
+	}
+	return io.NopCloser(bytes.NewReader(body)), version, nil
+}
+
 func (m *Memory) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	return m.put(ctx, key, body, "", true)
 }

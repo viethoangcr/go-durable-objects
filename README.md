@@ -78,14 +78,14 @@ without applying the increment twice.
   budget for requests, results and captured changes still applies.
 * **WebSocket**: `GET /v1/actors/chatroom/{room}/ws` for subscriptions,
   ephemeral broadcasts and streamed invocations. See
-  [resumable streams](docs/streams.md) for the frame contract and reconnect
+  [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
   rules.
 
 Mutations require a key that is unique within the actor. Reusing a key for a
 different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
 outcome with the identical request and key. Admission overload returns HTTP
 429 / gRPC `ResourceExhausted`. See
-[embedding](docs/embedding.md#idempotency-and-errors) for the full semantics.
+[embedding](docs/guides/embedding.md#idempotency-and-errors) for the full semantics.
 
 ## Persistence and deployment
 
@@ -97,9 +97,10 @@ Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` and the
 bucket before opening listeners and stores actors under an exclusive cluster
 prefix.
 
-See [R2 storage and recovery](docs/r2.md) for leases, group commit, offline
-`doctl export`, point-in-time retention, compaction, admission bounds and the
-working-copy disk cache. Export a past or current actor state offline with:
+See [storage and recovery](docs/guides/storage.md) for R2, S3 and Azure Blob
+setup, leases, group commit, v2 binary journal, offline `doctl export`,
+point-in-time retention, compaction, admission bounds and the working-copy disk
+cache. Export a past or current actor state offline with:
 
 ```sh
 go build -o doctl ./cmd/doctl
@@ -113,39 +114,40 @@ go build -o doctl ./cmd/doctl
 deployment. [`deploy/multi.yaml`](deploy/multi.yaml) runs three replicas with
 peer routing, mTLS handoff and `POD_IP` discovery. Both expect a `godo-r2`
 Secret with the R2 settings; multi-replica also requires a `godo-peer` TLS
-Secret. See [Kubernetes deployment](docs/kubernetes.md) for secrets, network
+Secret. See [Kubernetes deployment](docs/guides/kubernetes.md) for secrets, network
 policy, routing, leases and graceful shutdown.
 
-[Operations](docs/operations.md) covers rollout gates, alarms, telemetry and
-incident response. [Testing and verification](docs/testing.md) documents the
-R2, integration, rollback and kind failure suites.
+[Operations](docs/operations/operations.md) covers rollout gates, alarms, telemetry and
+incident response. [Testing and verification](docs/guides/testing.md) documents the
+R2, integration, rollback, kind failure, and cloud latency benchmark suites.
 
 ### Alarms and operations
 
 With `ALARMS_ENABLED=1`, the counter example supports `set_alarm`,
 `get_alarm` and `delete_alarm` through HTTP or gRPC. Delivery is at least
 once, so external effects should use durable business IDs and recipient
-deduplication. See [operations](docs/operations.md) for rollout order,
+deduplication. See [operations](docs/operations/operations.md) for rollout order,
 retry bounds and repair behavior.
 
 ## Embedding
 
 Build an `actor.Registry` from a namespace, ordered SQL migrations and named
 handlers. See [`counter()`](cmd/godo/main.go) for a working registry and
-[embedding](docs/embedding.md) for handler rules, transactions, `AfterCommit`
+[embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
-R2 storage; `actor.NewVolatile` is the in-memory testing alternative.
+object storage; `actor.NewVolatile` is the in-memory testing alternative.
 
 ## Development
 
 ```sh
-./scripts/proto.sh    # regenerate protobuf code after editing proto/
-./scripts/verify.sh   # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
-./scripts/coverage.sh # race tests with the 60% statement coverage baseline
-go tool govulncheck ./... # dependency vulnerability scan
+./scripts/proto.sh                       # regenerate protobuf code after editing proto/
+./scripts/run-validation.sh --suite fast # <15s offline lint + -short -race inner loop
+./scripts/verify.sh                      # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
+./scripts/coverage.sh                    # race tests with the 60% statement coverage baseline
+go tool govulncheck ./...                # dependency vulnerability scan
 ```
 
-Additional suites are described in [testing](docs/testing.md):
+Additional suites are described in [testing](docs/guides/testing.md):
 
 * `./scripts/test-r2.sh` exercises the signed adapter against a temporary
   Miniflare bucket.
@@ -171,11 +173,14 @@ Additional suites are described in [testing](docs/testing.md):
 
 ## Documentation
 
-* [Resumable streams](docs/streams.md)
-* [R2 storage and recovery](docs/r2.md)
-* [Kubernetes deployment](docs/kubernetes.md)
-* [Operations and alarms](docs/operations.md)
-* [Embedding](docs/embedding.md)
-* [Testing and verification](docs/testing.md)
-* [Implementation plan](docs/implementation-plan.md)
-* [Design proposal](docs/go-durable-objects-proposal.md)
+See the [documentation index](docs/README.md) for the complete map:
+
+* [Architecture overview](docs/architecture.md)
+* [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
+* [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
+* [Resumable streams](docs/guides/streams.md)
+* [Kubernetes deployment](docs/guides/kubernetes.md)
+* [Operations and alarms](docs/operations/operations.md)
+* [Embedding](docs/guides/embedding.md)
+* [Testing and verification](docs/guides/testing.md)
+* [Active RFC: Adaptive idle-actor eviction](docs/rfcs/adaptive-eviction.md)

@@ -9,7 +9,6 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
@@ -90,20 +89,6 @@ func (b *batch) publish(ctx context.Context, s Session) (err error) {
 	return s.Publish(ctx, b.base, b.next, payload)
 }
 
-func markProvisional(r *result) {
-	if r.err != nil {
-		return
-	}
-	if r.response == nil {
-		r.response = &Response{}
-	}
-	if r.response.Metadata == nil {
-		r.response.Metadata = map[string]string{"provisional": "true"}
-	} else {
-		r.response.Metadata["provisional"] = "true"
-	}
-}
-
 func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var publishing chan error
@@ -121,18 +106,8 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	var pending, flight *batch
 	var held chan *call
 	var flush <-chan time.Time
-	wbWindow := a.def.WriteBehindWindow
-	var wbDeadline time.Time
-	var wbMissed bool
-	clearDirty := func() {
-		if a.dirty.CompareAndSwap(true, false) {
-			a.dirtySince.Store(0)
-			telemetry.WriteBehindDirty.Dec()
-			a.m.dirtyActors.Add(-1)
-		}
-		wbDeadline = time.Time{}
-	}
-	defer clearDirty()
+	wb := newWBState(a)
+	defer wb.clearDirty()
 	maint, _ := session.(interface {
 		WriteBarrier() bool
 		PrepareWrite(context.Context) error
@@ -216,7 +191,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				continue
 			}
 			held = nil
-			if wbMissed && !c.method.ReadOnly {
+			if wb.missed && !c.method.ReadOnly {
 				a.reply(c, result{err: ErrOverloaded})
 				continue
 			}
@@ -258,8 +233,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 					continue
 				}
 			}
-			if wbWindow > 0 && !wbDeadline.IsZero() && time.Now().After(wbDeadline) {
-				wbMissed = true
+			if wb.checkDeadline(time.Now()) {
 				flush = nil
 				a.reply(c, result{err: ErrOverloaded})
 				continue
@@ -267,17 +241,8 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
 				(c.method.LeaseBoundedRead || a.m.opts.LeaseBoundedReads)
 			if pending == nil {
-				deadline := time.Now().Add(a.m.opts.MaxPendingAge)
-				if wbWindow > 0 && !c.method.RequireDurable && c.method.alarmHint == "" {
-					if minWB := time.Now().Add(wbWindow + 10*time.Second); minWB.After(deadline) {
-						deadline = minWB
-					}
-					if !wbDeadline.IsZero() {
-						if minWB := wbDeadline.Add(10 * time.Second); minWB.After(deadline) {
-							deadline = minWB
-						}
-					}
-				} else if a.m.opts.GroupWindow > 0 {
+				deadline := wb.extendBatchDeadline(time.Now().Add(a.m.opts.MaxPendingAge), c)
+				if (!wb.enabled() || c.method.RequireDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {
 					flush = time.After(a.m.opts.GroupWindow)
 				}
 				pending = &batch{base: head, deadline: deadline, leaseBounded: allowLeaseBounded}
@@ -327,37 +292,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			head, pending.next = next, next
 			// Opt-in write-behind: reply provisionally with 0 object-store RTTs when
 			// safe (no migrations, alarms, stream events, AfterCommit, or RequireDurable).
-			canProvisional := wbWindow > 0 && !c.method.RequireDurable && c.method.alarmHint == "" &&
-				next.Schema == pending.base.Schema && next.Alarm == pending.base.Alarm &&
-				len(r.events) == 0 && len(r.effects) == 0 && r.err == nil && a.m.live()
-			if canProvisional && !a.dirty.Load() && a.m.opts.MaxDirtyActors > 0 && int(a.m.dirtyActors.Load()) >= a.m.opts.MaxDirtyActors {
-				canProvisional = false
-			}
+			canProvisional := wb.canProvisional(c, pending, next, r)
 			if canProvisional && !c.method.ReadOnly {
-				now := time.Now()
-				if pending.firstDirtyAt.IsZero() {
-					pending.firstDirtyAt = now
-				}
-				if a.dirty.CompareAndSwap(false, true) {
-					wbDeadline = now.Add(wbWindow)
-					a.dirtySince.Store(now.UnixNano())
-					a.m.dirtyActors.Add(1)
-					telemetry.WriteBehindDirty.Inc()
-					reserve := min(time.Second, wbWindow/5)
-					if flushDelay := wbWindow - reserve; flushDelay > 0 {
-						flush = time.After(flushDelay)
-					} else {
-						flush = nil
-					}
-				}
-				if minDL := wbDeadline.Add(10 * time.Second); minDL.After(pending.deadline) {
-					pending.deadline = minDL
-				}
-				pending.provisional = true
-				pending.retainedBytes += len(data)
-				if pending.dataBytes >= store.MaxBatchBytes/2 || pending.retainedBytes >= a.m.opts.MaxBytes/2 {
-					flush = nil
-				}
+				flush = wb.recordMutation(pending, len(data), flush)
 				markProvisional(&r)
 				a.replyProvisional(c, r, len(data))
 				// Do not retain caller delivery after already replying provisionally.
@@ -365,9 +302,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				markProvisional(&r)
 				a.reply(c, r)
 			} else {
-				if wbWindow > 0 && !canProvisional {
-					flush = nil
-				} else if c.method.ReadOnly && wbWindow > 0 && !a.dirty.Load() && len(pending.files) == 0 {
+				if wb.enabled() && (!canProvisional || (c.method.ReadOnly && !a.dirty.Load() && len(pending.files) == 0)) {
 					flush = nil
 				}
 				pending.results = append(pending.results, delivery{c, r})
@@ -403,19 +338,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if err != nil {
 				return ErrUnavailable
 			}
-			if pending == nil || len(pending.files) == 0 {
-				clearDirty()
-				wbMissed = false
-			} else if wbWindow > 0 && !pending.firstDirtyAt.IsZero() {
-				wbDeadline = pending.firstDirtyAt.Add(wbWindow)
-				a.dirtySince.Store(pending.firstDirtyAt.UnixNano())
-				reserve := min(time.Second, wbWindow/5)
-				if rem := time.Until(wbDeadline) - reserve; rem > 0 {
-					flush = time.After(rem)
-				} else {
-					flush = nil
-				}
-			}
+			flush = wb.onFlightDone(pending, flush)
 			flight = nil
 		}
 	}

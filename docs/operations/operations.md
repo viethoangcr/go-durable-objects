@@ -2,12 +2,12 @@
 
 ## Rollout
 
-Use [single](kubernetes.md#single-replica-on-kubernetes) for a standalone
-`Recreate` deployment or [multi](kubernetes.md#multiple-replicas) for three
+Use [single](../guides/kubernetes.md#single-replica-on-kubernetes) for a standalone
+`Recreate` deployment or [multi](../guides/kubernetes.md#multiple-replicas) for three
 peers, never both against one prefix. Build the versioned image, pin its
 digest, and mount the R2 and (for multi) peer Secrets described there. Tagged
 releases publish a signed image with SBOM and provenance attestations to GHCR
-through [the release workflow](../.github/workflows/release.yml).
+through [the release workflow](../../.github/workflows/release.yml).
 Use an exclusive bucket prefix and least privilege: signed GET/LIST and
 conditional PUT, plus exact-key DELETE on immutable data and alarm hints.
 Protect the bucket from lifecycle expiration. Keep client ports private,
@@ -27,7 +27,7 @@ draining a pod. Monitor the replacement through activation and stream replay.
    compatible owners for all committed schemas. New mutations, **including
    alarm completion and retry turns**, can migrate SQLite. Roll back a
    release by keeping the compatible pool serving migrated actors.
-3. Follow [retention and export](r2.md#offline-export-and-retention).
+3. Follow [retention and export](../guides/storage.md#offline-export-and-retention).
    Keep independent, consistent backups of both metadata and data. Rehearse
    `doctl export` at the latest and selected retained batch boundaries on
    an isolated copy. Check SQLite integrity, `user_version`, idempotency
@@ -45,7 +45,7 @@ at least `minimum` (default zero); otherwise the attempt fails and retries.
 requires a mutation key. The same methods work over `Invoke`. These methods
 are unavailable in `-local`.
 
-For Go handlers, see [the counter](../cmd/godo/alarm.go). Standalone embedders
+For Go handlers, see [the counter](../../cmd/godo/alarm.go). Standalone embedders
 start `go pub.RunAlarms(ctx, manager, registry, nil)` and cancel and join the
 scanner before closing the manager. Multi-pod `godo` provides an `AlarmRouter`.
 `Turn.SetAlarm`, `GetAlarm` and `DeleteAlarm` share the user transaction.
@@ -99,7 +99,7 @@ one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
 cost before enabling alarms at high cardinality. Long walks, outages, clock
 error, saturation and lease takeover can delay delivery. Monitor actual
 bucket traffic rather than treating the proposal's example prices as quotes.
-For the six tuning settings and their limits see [R2 mode](r2.md#r2-mode).
+For the six tuning settings and their limits see [R2 mode](../guides/storage.md#r2-mode).
 
 ## Observe and recover
 
@@ -142,7 +142,7 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
 
 ## Local bounded chat soak
 
-Use the [kind prerequisites](testing.md#distributed-verification). No cloud
+Use the [kind prerequisites](../guides/testing.md#distributed-verification). No cloud
 credentials are used. Run `./scripts/test-kind.sh soak` for the CI smoke
 (90 seconds) or `SOAK_SECONDS=180 ./scripts/test-kind.sh soak` for a short
 run. For the full day:
@@ -227,7 +227,7 @@ pilot or day doesn't establish a seven-day retention plateau.
 
 ### Phase 4 acceptance
 
-[RFC §13](go-durable-objects-proposal.md#13-phased-implementation-roadmap-simplified)
+[architecture overview](../architecture.md)
 also requires a 24-hour bounded-resource test **at target scale**. §14
 leaves peak writes, read/write ratio and concurrent stream count open;
 §10's 100,000 actors at 1,000 RPS is a cost scenario. `test-kind.sh multi`

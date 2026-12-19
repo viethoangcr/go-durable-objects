@@ -1,10 +1,23 @@
-# R2 storage and recovery
+# Object storage and recovery
 
-`godo` can persist durable actors and their history in Cloudflare R2. The
-[local mode](../README.md#quick-start) uses a volatile in-memory publisher
-instead; stopping the process loses all state.
+`godo` persists durable actors and their history in Cloudflare R2 (`r2://`),
+Amazon S3 (`s3://`), or Azure Blob Storage (`az://`). Configuration and
+credentials are centralized in `internal/config` (shared by `cmd/godo` and
+`cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
+in-memory publisher instead; stopping the process loses all state and rejects
+all durable-only environment flags.
 
 ## R2 mode
+
+> **Other providers:** For Amazon S3, set `BUCKET_URL=s3://bucket[/prefix]` with
+> standard AWS env vars (`AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+> `AWS_SECRET_ACCESS_KEY`, optional `AWS_ENDPOINT_URL_S3` / `AWS_SESSION_TOKEN`
+> / `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`). For Azure Blob, set
+> `BUCKET_URL=az://container[/prefix]` with `AZURE_STORAGE_ACCOUNT` and
+> `AZURE_STORAGE_KEY` (or `AZURE_STORAGE_TOKEN`) and optional
+> `AZURE_STORAGE_SERVICE_ENDPOINT`. For v2 binary journal, `.seg` seals,
+> `LeaseBoundedReads`, `OpenFresh`, and opt-in `WRITE_BEHIND_WINDOWS`, see
+> [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md).
 
 Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` to the account's
 HTTPS S3 endpoint (`https://<account-id>.r2.cloudflarestorage.com`), and

@@ -1,0 +1,62 @@
+# Documentation Index
+
+This directory is the canonical documentation home for `godo`. Stale draft RFCs
+and superseded single-run reports have been removed so every document below
+reflects the current implementation or an active proposal.
+
+## Start Here
+
+- **[Architecture Overview](architecture.md)** — Package boundaries, request and
+  publication data flow, lock ordering, and actor/storage state machines.
+- **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
+  Self-contained technical reference covering Litestream/`superfly/ltx`,
+  `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
+  comparison, the 5-layer test taxonomy, and all measured benchmarks (loopback,
+  AWS S3, Cloudflare R2, brownout/blackout chaos, and 2C/4G 1k RPS `pprof`).
+
+## Guides
+
+- **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
+  `AfterCommit`, idempotency, and error semantics.
+- **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
+  and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
+  and offline `doctl export`.
+- **[Resumable Streams](guides/streams.md)** — WebSocket & gRPC stream frames,
+  cursors, reconnects, and replay guarantees.
+- **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica
+  manifests, Secrets, mTLS peer routing, and graceful drain.
+- **[Testing & Verification](guides/testing.md)** — Fast inner loop (`-short`),
+  DST, S3Mock, Miniflare R2, `kind` suites, and cloud latency benchmarks.
+
+## Operations
+
+- **[Alarms & Operations](operations/operations.md)** — Rollout gates, alarm
+  scheduling/repair, Prometheus telemetry, and incident response.
+
+## Engineering Playbooks
+
+- **[Rolling-Safe Storage Format Changes](playbooks/storage-format-changes.md)** —
+  How to evolve manifests, `.seg` seals, or SQLite metadata without breaking
+  zero-downtime rolling upgrades or rollbacks.
+- **[Pre-Merge Invariant Review Checklist](playbooks/review-checklist.md)** —
+  Concurrency, CAS fencing, retention GC, and write-behind checklist.
+- **[Benchmarking & Baseline Comparison](playbooks/benchmarking.md)** — Running
+  local, S3/R2 latency, blackout, and 2C/4G stress suites against
+  [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
+
+## Active RFCs
+
+- **[Pressure-Aware Smart Idle-Actor Eviction](rfcs/adaptive-eviction.md)** —
+  Proposed multi-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`)
+  with composite resource-pressure control and scan-resistant GDSF scoring.
+
+## Subsystem Agent Guides
+
+- **[Root `AGENTS.md`](../AGENTS.md)** — Repo commands, global invariants, and
+  change checklist.
+- **[`actor/AGENTS.md`](../actor/AGENTS.md)** — Turn serialization, lock
+  ordering, admission budgets, and write-behind rules.
+- **[`durable/AGENTS.md`](../durable/AGENTS.md)** — Manifest CAS, lease fencing,
+  v1/v2 dual-format history, and PITR retention rules.
+- **[`internal/store/AGENTS.md`](../internal/store/AGENTS.md)** — Conditional
+  write contract, `PutIfSettled`, and adding new cloud storage adapters.
