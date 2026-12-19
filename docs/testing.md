@@ -141,10 +141,10 @@ and compare benchmark metrics against the checked-in baseline in
 ./scripts/run-validation.sh --suite bench \
   --net-profile r2_typical --modes resilience          # brownout 503/drop + short/long blackouts
 ./scripts/run-validation.sh --suite bench \
-  --replicas 2 --pod-cpu-limit 2 \
+  --replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --idle-close-s 60 \
   --net-profile s3_same_region \
   --modes stress,stress_warm_reads,stress_write_behind \
-  --param stress_rps=1000 --param stress_duration_s=20 --param stress_actors=1000 --param stress_dist=zipf
+  --param stress_rps=1000 --param stress_duration_s=20 --param stress_actors=5000 --param stress_dist=zipf
 ./scripts/run-validation.sh --compare-only <results.json>
 ./scripts/run-validation.sh --update-baseline <results.json>
 ```

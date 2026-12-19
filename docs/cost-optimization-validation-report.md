@@ -39,21 +39,21 @@
 All figures below are measured directly from Prometheus counters (`godo_store_requests_total`, `godo_store_bytes_total`) scraped across all 3 `godo` pods in cluster `godo-bench-b91e5899d3c4` (`results.json`).
 
 Projected Class A/B costs per 1M operations use list pricing:
-- **Cloudflare R2:** \$4.50/M Class A (`PUT`/`LIST`), \$0.36/M Class B (`GET`)
-- **AWS S3:** \$5.00/M `PUT`/`LIST`, \$0.40/M `GET`
-- **Azure Blob:** \$6.50/M `PUT`, \$0.50/M `GET`
+- **Cloudflare R2:** $4.50/M Class A (`PUT`/`LIST`), $0.36/M Class B (`GET`)
+- **AWS S3:** $5.00/M `PUT`/`LIST`, $0.40/M `GET`
+- **Azure Blob:** $6.50/M `PUT`, $0.50/M `GET`
 
 ### 3.1 Workload Scenarios
 
-| Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 \$/M | S3 \$/M | Azure \$/M |
+| Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 $/M | S3 $/M | Azure $/M |
 | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Warm serial mutations** (`GROUP_COMMIT_WINDOW_MS=0`) | Baseline (v1 PITR) | 40 | 34.85 | 27.81 / 35.02 / 38.18 | 4.050 | 0.075 | 0.225 | \$19.26 | \$21.40 | \$27.82 |
-| **Warm serial mutations** (`GROUP_COMMIT_WINDOW_MS=0`) | **Optimized (v2 journal + inline)** | 40 | **95.76** | **9.70 / 15.72 / 18.45** | **1.050** | 0.100 | **0.025** | **\$4.87** | **\$5.42** | **\$7.04** |
-| **Hot batched mutations** (`8w × 20`, `10ms` window) | Baseline (v1 PITR) | 160 | 196.03 | 39.68 / 47.89 / 48.82 | 0.512 | 0.019 | 0.037 | \$2.48 | \$2.75 | \$3.58 |
-| **Hot batched mutations** (`8w × 20`, `10ms` window) | **Optimized (v2 journal + inline)** | 160 | **359.62** | **21.43 / 24.66 / 34.94** | **0.131** | 0.025 | **0.000** | **\$0.60** | **\$0.67** | **\$0.86** |
+| **Warm serial mutations** (`GROUP_COMMIT_WINDOW_MS=0`) | Baseline (v1 PITR) | 40 | 34.85 | 27.81 / 35.02 / 38.18 | 4.050 | 0.075 | 0.225 | $19.26 | $21.40 | $27.82 |
+| **Warm serial mutations** (`GROUP_COMMIT_WINDOW_MS=0`) | **Optimized (v2 journal + inline)** | 40 | **95.76** | **9.70 / 15.72 / 18.45** | **1.050** | 0.100 | **0.025** | **$4.87** | **$5.42** | **$7.04** |
+| **Hot batched mutations** (`8w × 20`, `10ms` window) | Baseline (v1 PITR) | 160 | 196.03 | 39.68 / 47.89 / 48.82 | 0.512 | 0.019 | 0.037 | $2.48 | $2.75 | $3.58 |
+| **Hot batched mutations** (`8w × 20`, `10ms` window) | **Optimized (v2 journal + inline)** | 160 | **359.62** | **21.43 / 24.66 / 34.94** | **0.131** | 0.025 | **0.000** | **$0.60** | **$0.67** | **$0.86** |
 | **Warm clean reads** | Baseline (strong `Validate`) | 40 | 273.41 | 3.25 / 5.60 / 10.68 | 0.000 | 1.075 | 0.000 | — | — | — |
 | **Warm clean reads** | **Optimized (lease-bounded)** | 40 | **1,025.01** | **0.59 / 3.76 / 7.38** | 0.000 | **0.075** | 0.000 | — | — | — |
-| **Write-behind** (`counter: 2s`, buffered window) | **Write-Behind + v2** | 20 | — | **0.84 / 6.66 / 8.18** | **0.000** | 0.150 | 0.000 | **\$0.05** | **\$0.06** | **\$0.07** |
+| **Write-behind** (`counter: 2s`, buffered window) | **Write-Behind + v2** | 20 | — | **0.84 / 6.66 / 8.18** | **0.000** | 0.150 | 0.000 | **$0.05** | **$0.06** | **$0.07** |
 
 > **Key takeaways:**
 > - **Warm serial mutations:** **−74.1% PUTs/op** (`4.05` → `1.05`), **−74.7% R2 cost** (`$19.26` → `$4.87/M`), **2.75× throughput**, **−65.1% p50 latency** (`27.81ms` → `9.70ms`). The single extra `put_absent:seal` over 40 mutations sealed 32 inline entries into one `.seg` object (`avg_journal_seal_entries = 32.0`).
@@ -121,15 +121,15 @@ and drop-after-apply faults, and complete storage blackouts (`hang` mode).
 
 ### 6.1 Measured Performance Under Real Cloud Latency (`kind` 3-worker)
 
-| Network Profile | Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 \$/M | S3 \$/M |
+| Network Profile | Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 $/M | S3 $/M |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| `s3_same_region` *(avg GET `25.9ms`, PUT `42.3ms`, LIST `73.8ms`)* | Warm serial mutations | Baseline (v1) | 25 | 5.71 | 165.35 / 254.37 / 274.72 | 4.200 | 0.120 | 0.520 | \$21.28 | \$23.65 |
-| `s3_same_region` | Warm serial mutations | **Optimized (v2)** | 25 | **16.46** | **51.92 / 134.85 / 163.46** | **1.120** | 0.120 | **0.160** | **\$5.80** | **\$6.45** |
+| `s3_same_region` *(avg GET `25.9ms`, PUT `42.3ms`, LIST `73.8ms`)* | Warm serial mutations | Baseline (v1) | 25 | 5.71 | 165.35 / 254.37 / 274.72 | 4.200 | 0.120 | 0.520 | $21.28 | $23.65 |
+| `s3_same_region` | Warm serial mutations | **Optimized (v2)** | 25 | **16.46** | **51.92 / 134.85 / 163.46** | **1.120** | 0.120 | **0.160** | **$5.80** | **$6.45** |
 | `s3_same_region` | Warm clean reads | Baseline (strong) | 25 | 27.81 | 33.53 / 61.50 / 95.83 | 0.080 | 1.120 | 0.320 | — | — |
 | `s3_same_region` | Warm clean reads | **Optimized (lease-bounded)** | 25 | **261.29** | **0.88 / 28.00 / 29.66** | **0.000** | **0.120** | **0.000** | — | — |
-| `s3_same_region` | Write-behind (`counter: 2s`) | **Write-Behind + v2** | 20 | — | **1.05 / 17.27 / 23.63** | **0.000** | 0.150 | **0.000** | **\$0.05** | **\$0.06** |
-| `r2_typical` *(avg GET `113–205ms`, PUT `190–229ms`, LIST `86–142ms`)* | Warm serial mutations | Baseline (v1) | 15 | 1.05 | 816.13 / 2533.37 / 2533.37 | 5.133 | 0.533 | 4.200 | \$42.19 | \$46.88 |
-| `r2_typical` | Warm serial mutations | **Optimized (v2)** | 15 | **3.87** | **194.76 / 583.85 / 583.85** | **1.267** | **0.200** | **0.333** | **\$7.27** | **\$8.08** |
+| `s3_same_region` | Write-behind (`counter: 2s`) | **Write-Behind + v2** | 20 | — | **1.05 / 17.27 / 23.63** | **0.000** | 0.150 | **0.000** | **$0.05** | **$0.06** |
+| `r2_typical` *(avg GET `113–205ms`, PUT `190–229ms`, LIST `86–142ms`)* | Warm serial mutations | Baseline (v1) | 15 | 1.05 | 816.13 / 2533.37 / 2533.37 | 5.133 | 0.533 | 4.200 | $42.19 | $46.88 |
+| `r2_typical` | Warm serial mutations | **Optimized (v2)** | 15 | **3.87** | **194.76 / 583.85 / 583.85** | **1.267** | **0.200** | **0.333** | **$7.27** | **$8.08** |
 | `r2_typical` | Warm clean reads | Baseline (strong) | 15 | 3.73 | 142.20 / 1855.54 / 1855.54 | 0.333 | 1.200 | 1.400 | — | — |
 | `r2_typical` | Warm clean reads | **Optimized (lease-bounded)** | 15 | **63.69** | **1.00 / 106.11 / 106.11** | **0.067** | **0.200** | **0.067** | — | — |
 
@@ -162,3 +162,14 @@ Driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](.
 > 2. **`internal/cluster/router.go:306` invalidates warm routes on `429`:** Any `ErrOverloaded` error clears `r.routes[key]`, triggering a positive feedback loop (`429` → delete route → `get:route` `~26ms` GET → more `429`s). That is why even `stress_warm_reads` recorded `18,423` `get:route` GETs and `7.19` GETs/read instead of `~0.00` GETs/read.
 > 3. **`test-kind-bench.sh` uses `IDLE_DB_CLOSE_DELAY_S=5` (`IdleEvict=10s`):** Long-tail Zipf actors touched less frequently than every 10s are evicted, released (`put_match:release: 540`), and forced back through the `3`-restore/pod bottleneck.
 > 4. **Correctness held under extreme saturation:** **0 transport errors**, **100% pass rate on all post-stress counter and idempotency replay checks** (`16/16` in both v1 and v2 runs).
+
+### 7.2 v3 (`2 CPU / 4 GiB`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=60`)
+
+After adding configurable `ACTOR_RESTORE_RESERVE_MIB`, `MAX_ACTORS_PER_POD`, and `2 CPU / 4 GiB` pod limits (cluster `godo-bench-af052fbda9c0`, `512` workers, `s3_same_region` latency):
+
+| Mode | Dist / Actors | Target RPS | Achieved RPS | `200` OK | `429` Rate | p50 / p95 / p99 (ms) | `get:route` | `put_match:release` | GETs/read | R2 $/M | Verify |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
+| **`stress_warm_reads`** (100% R) | zipf / `256` warm | 1,000 | **999.45** | **19,989** | **0.00%** | **10.6 / 11.4 / 47.8** | **~0** | **0** | **0.072** | **$0.25** | **PASS** |
+| **`stress`** (70/30 R/W) | zipf / `5,000` (`1,106` hit) | 1,000 | **269.40** | **5,389** | **6.08%** | 1,443.3 / 4,397.3 / 5,654.6 | **3,004** | **0** | 1.43 | **$3.61** | **PASS** (`16/16`) |
+
+See [performance-profiling-report.md](performance-profiling-report.md) for live `pprof` CPU/heap/`alloc_space`/goroutine breakdowns and [architecture-evolution-v1-to-v3.md](architecture-evolution-v1-to-v3.md) for the full `v1 → v2 → v3` synthesis.

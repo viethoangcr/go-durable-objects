@@ -53,7 +53,7 @@ Over three architectural iterations we evolved `godo` from a correctness-first b
 - **v2 → v3 (High-RPS scaling on `2 CPU / 4 GiB` pods):** Removed artificial route-cache and reservation ceilings exposed by 1,000 RPS Zipf stress tests (`30s` route cache TTL with `16,384` cap and cold-claim caching, configurable `ACTOR_GROWTH_RESERVE_MIB`, `ACTOR_RESTORE_RESERVE_MIB`, `MAX_ACTORS_PER_POD`).
   - **Target achieved for warm reads:** **`999.45 RPS` (`19,989/19,989`, `0.00%` errors, `0` `429`s, `10.6 ms` p50 / `11.4 ms` p95 / `47.8 ms` p99, `0.072` GETs/read, `$0.25/M` R2)** on 2 pods using only **`~9%` of 2 CPUs** and **`8.14 MB` Go heap**.
   - **Mixed 70/30 R/W (`5,000` Zipf actors, `1,106` unique hit):** **`269.40 RPS`** (**6.5×** vs v1's `41.59 RPS`), **`0` evictions**, **`6.08%` `429`** (down from `92.6%`), `16/16` exact idempotent replays passed.
-  - **`pprof` insight:** CPU and heap are nowhere near saturated; **`38%–40%` of `alloc_space`** is repeated `regexp` compilation and **`16.2%`** is `superfly/ltx.NewEncoder`. Under scarcity, static idle timers/reservations trigger `429` shedding — motivating the [Adaptive Eviction RFC](adaptive-eviction-proposal.md).
+  - **`pprof` insight:** CPU and heap are nowhere near saturated; **`~33%–41%` of `alloc_space`** is repeated `regexp` compilation and **`16.2%`** is `superfly/ltx.NewEncoder`. Under scarcity, static idle timers/reservations trigger `429` shedding — motivating the [Adaptive Eviction RFC](adaptive-eviction-proposal.md).
 - **Versus Cloudflare `workerd` (`12d79f4`):** `godo` v2/v3 matches or beats `workerd`'s per-mutation cost (**$4.87/M** measured warm serial vs **$4.86/M** analytical; **$0.60/M** hot batched) and cuts cross-node cold restores nearly **9×** (**$7.74/M** vs **$68.22/M**), **while retaining** 7-day PITR (`doctl export`), authoritative manifest CAS fencing (suffix-loss proofs), and transactional `_do_requests` idempotency.
 
 ---
@@ -265,7 +265,7 @@ When we moved from single-actor microbenchmarks to a **2-pod (`2 CPU / 4 GiB`), 
 **Result & discovery from live `pprof` on `2 CPU / 4 GiB` pods:**
 - Warm reads hit **`999.45 RPS` (`0.00%` errors, `0` `429`s, `10.6 ms` p50, `$0.25/M` R2)** using only **`~9%` of 2 CPUs** and **`8.14 MB` Go heap**.
 - Mixed 70/30 R/W (`5,000` Zipf actors, `1,106` unique hit) hit **`269.40 RPS` (`6.5×` vs v1, `0` evictions, `6.08%` `429`)**.
-- **`pprof` hotspot discovery:** **`38%–40%` of all `alloc_space`** is repeated **`regexp` compilation** (`~110 MB/8s` on reads, `~236 MB/8s` on mixed), followed by **`superfly/ltx.NewEncoder` (`16.2%`, `93.5 MB/8s`)**.
+- **`pprof` hotspot discovery:** **`~33%–41%` of all `alloc_space`** is repeated **`regexp` compilation** (`~110 MB/8s` on reads, `~236 MB/8s` on mixed), followed by **`superfly/ltx.NewEncoder` (`16.2%`, `93.5 MB/8s`)**.
 - **Resource model discovery:** Each open SQLite actor holds **`~5.4` FDs** and **`~2.4` goroutines** (`sql.DB.connectionOpener` = `20.2%` of goroutines). Closing the DB handle (**Warm Dormant**) drops FDs and `sql.DB` goroutines to **0** with **0 PUTs** — motivating the [Adaptive Eviction RFC](adaptive-eviction-proposal.md).
 
 ### 3.4 Commit Path Comparison (`v1` vs `v2/v3`)
@@ -557,7 +557,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (2
 | --- | --- | --- |
 | **CPU** | `1.46s / 8s` (`~9%` of 2 CPU): `Syscall6` `19.2%`, `cgocall` `15.1%`, `futex` `4.1%` | `2.01s / 8s` (`~12.5%` of 2 CPU): `cgocall` `34.8%`, `Syscall6` `10.5%`, GC/stack unwind `10.9%` |
 | **Heap `inuse_space`** | **`8.14 MB`** (`mallocgc` `18.9%`, `zstd` `23.2%`, gRPC pool `13.0%`, `sql.OpenDB` `6.3%`) | **`18.28 MB`** (`bufio` `17.0%`, `mallocgc` `14.0%`, `enqueue` `11.3%`, `growSlice` `8.5%`) |
-| **Heap `alloc_space` (8s)** | **`332.12 MB` (`41.5 MB/s`)**: **`regexp` `~110 MB` (`33.1%`)**, `ltx.NewEncoder` `18.4 MB` (`5.5%`) | **`576.93 MB` (`72.1 MB/s`)**: **`regexp` `~235.7 MB` (`~40.8%`)**, **`ltx.NewEncoder` `93.5 MB` (`16.2%`)** |
+| **Heap `alloc_space` (8s)** | **`332.12 MB` (`41.5 MB/s`)**: **`regexp` `~110 MB` (`33.2%`)**, `ltx.NewEncoder` `18.4 MB` (`5.5%`) | **`576.93 MB` (`72.1 MB/s`)**: **`regexp` `~235.7 MB` (`~40.8%`)**, **`ltx.NewEncoder` `93.5 MB` (`16.2%`)** |
 | **Goroutines & FDs (2 pods)** | `586` goroutines, `1,501` FDs | `2,651` goroutines (`372` `sql.DB.connectionOpener` = `20.2%` of 1 pod), `5,957` FDs |
 
 #### Empirical Per-Actor Resource Model (`2 CPU / 4 GiB` Pod)
@@ -604,7 +604,7 @@ All suites are driven by [`scripts/run-validation.sh`](../scripts/run-validation
 ## 6. Known Limitations & Engineering Roadmap
 
 1. **Eliminate hot-path allocations (`pprof` top 2 wins):**
-   - Cache/replace repeated `regexp` compilation (**~38%–40% of `alloc_space`**).
+   - Cache/replace repeated `regexp` compilation (**~33%–41% of `alloc_space`**).
    - Pool/reuse `github.com/superfly/ltx.NewEncoder` buffers (**16.2% of `alloc_space`** during writes).
 2. **Pressure-aware adaptive idle-actor eviction ([adaptive-eviction-proposal.md](adaptive-eviction-proposal.md)):**
    - Decouple closing SQLite DBs (**Warm Dormant**: `0` FDs, `0` PUTs) from releasing durable ownership (**Cold Evicted**: `1` PUT).
