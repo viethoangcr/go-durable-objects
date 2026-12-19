@@ -119,3 +119,79 @@ subset of hints before recovery and checks 400 committed deliveries through
 the production scanner and simulated RPC. Kind exercises the actual transport;
 a frozen Docker worker is not an AZ outage. No production R2, SLA or failover
 bound is implied.
+
+## Reproducible validation and cost benchmark suite
+
+Use `./scripts/run-validation.sh` to rerun every automated and manual check
+(static lint, race coverage, rollback, Node upstream tests, S3Mock integration,
+Miniflare R2, `kind` single/multi/rolling, and the parameterized cost benchmark)
+and compare benchmark metrics against the checked-in baseline in
+`scripts/bench/baseline.json`.
+
+```sh
+./scripts/run-validation.sh --list                     # show suites, stages, modes, scenarios, params
+./scripts/run-validation.sh --suite quick              # lint, unit, rollback, node, integration, r2
+./scripts/run-validation.sh --suite bench              # 3-worker kind benchmark + baseline comparison
+./scripts/run-validation.sh --suite bench \
+  --modes optimized,optimized_batched \
+  --param warm_single_ops=100 \
+  --fail-on-regression                                 # override parameters & gate on thresholds
+./scripts/run-validation.sh --suite bench \
+  --net-profile s3_same_region --net-seed 42           # simulate real S3/R2 latency
+./scripts/run-validation.sh --suite bench \
+  --net-profile r2_typical --modes resilience          # brownout 503/drop + short/long blackouts
+./scripts/run-validation.sh --suite bench \
+  --replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --idle-close-s 60 \
+  --net-profile s3_same_region \
+  --modes stress,stress_warm_reads,stress_write_behind \
+  --param stress_rps=1000 --param stress_duration_s=20 --param stress_actors=5000 --param stress_dist=zipf
+./scripts/run-validation.sh --compare-only <results.json>
+./scripts/run-validation.sh --update-baseline <results.json>
+```
+
+### Production latency & outage simulation
+
+The Miniflare proxy (`scripts/r2/netem.mjs`, wired into `scripts/r2/barrier.mjs`)
+injects seeded log-normal latency per S3 verb (`GET`, `PUT`, `LIST`, `DELETE`,
+`HEAD`), optional tail spikes, random pre-apply `503`s, drop-after-apply lost
+PUT responses, and full storage blackouts (`hang`, `503`, `reset`):
+
+| Profile | Description | GET p50/p95 (ms) | PUT p50/p95 (ms) | LIST p50/p95 (ms) | Extra faults |
+| --- | --- | --- | --- | --- | --- |
+| `local` | Default zero added delay | 0 / 0 | 0 / 0 | 0 / 0 | None |
+| `s3_express_one_zone` | AWS S3 Express One Zone (single-AZ) | 3 / 7 | 4 / 8 | 8 / 18 | None |
+| `s3_same_region` | AWS S3 Standard same-region VPC | 25 / 45 | 35 / 95 | 55 / 140 | None |
+| `r2_typical` | Cloudflare R2 direct S3 API (small objects) | 85 / 240 | 190 / 380 | 120 / 320 | 1% +1.5s tail spike |
+| `r2_degraded` | Congested / cross-region R2 | 150 / 500 | 320 / 900 | 220 / 700 | 3% 503, 3% +2.5s spike |
+
+The `resilience` mode adds two correctness scenarios:
+- `brownout_chaos` — concurrent mutations with randomized latency, `503`s, and
+  drop-after-apply lost responses; checks exact idempotent replay, zero
+  duplicates, and offline `doctl` export integrity.
+- `outage_blackout` — hangs all object storage traffic for both a short window
+  (`< LEASE_TTL_S`, `4s`) and an extended window (`> LEASE_TTL_S`, `18s` triggering
+  lease expiry self-fencing and pod restarts); verifies zero lost acks, zero
+  duplicates, exact replays, and offline `doctl` export integrity.
+
+### Structure and customization
+
+- `scripts/bench/config.json` — declarative cluster settings, cloud pricing
+  rates, regression thresholds, default scenario parameters, and mode
+  definitions (each with `env` overrides, `scenarios`, and optional
+  `scenario_params`).
+- `scripts/bench/baseline.json` — verified baseline metrics captured from the
+  real `kind` cluster run in
+  [cost-optimization-validation-report.md](cost-optimization-validation-report.md).
+- `scripts/bench/scenarios.py` — `@register("name")` scenario registry. Add a
+  new scenario by defining a decorated function returning a JSON-serializable
+  dict and listing its name in `scripts/bench/config.json`.
+- `scripts/bench/metrics.py` — Prometheus text parser, diffing, percentiles,
+  and USD/M cost projection.
+- `scripts/bench/compare.py` — baseline comparator emitting terminal and
+  Markdown tables with `BETTER` / `SAME` / `WARN` / `REGRESSION` classification
+  and correctness proof checks.
+- `scripts/bench/runner.py` — CLI driver invoked by
+  `./scripts/test-kind-bench.sh`.
+- `scripts/bench/test_bench.py` — Python `unittest` suite covering config
+  completeness, parameter coercion, metrics parsing/costing, and regression
+  detection (`python3 -B -m unittest discover -s scripts/bench -v`).

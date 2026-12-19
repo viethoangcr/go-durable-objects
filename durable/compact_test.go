@@ -118,7 +118,7 @@ func TestRetentionLedger(t *testing.T) {
 	rejectExport(t, p, Point{Time: early}, time.Now())
 	rejectExport(t, p, Point{Time: time.Now().Add(time.Hour)}, time.Now())
 	rejectExport(t, p, Point{TXID: 99}, time.Now())
-	if after, _ := current(t, p); after != before {
+	if after, _ := current(t, p); !manifestsEqual(after, before) {
 		t.Fatal("export mutated actor")
 	}
 	cutoff := confirmedAt(t, p, points[2]).Add(time.Nanosecond)
@@ -459,7 +459,7 @@ func TestPausedSnapshot(t *testing.T) {
 			if err := q.collect(ctx, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if after, _ := current(t, q); after != currentHead {
+			if after, _ := current(t, q); !manifestsEqual(after, currentHead) {
 				t.Fatal("overwrote successor")
 			}
 			if action == "recreate" {
@@ -543,7 +543,7 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 	if err := compact(ctx, s); err == nil {
 		t.Fatal("installed corrupt snapshot")
 	}
-	if after, _ := current(t, p); after != before {
+	if after, _ := current(t, p); !manifestsEqual(after, before) {
 		t.Fatal("moved manifest")
 	}
 	st.corrupt = false

@@ -83,13 +83,33 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Bucket.Scheme != "r2" {
-		return errors.New("export requires r2:// BUCKET_URL")
+	dc := durable.Config{
+		Scheme: cfg.Bucket.Scheme,
+		Bucket: cfg.Bucket.Name,
+		Prefix: cfg.Bucket.Prefix,
 	}
-	head, err := durable.Export(ctx, durable.Config{
-		Endpoint: os.Getenv("R2_ENDPOINT"), Bucket: cfg.Bucket.Name, Prefix: cfg.Bucket.Prefix,
-		AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
-	}, key, at, path)
+	switch cfg.Bucket.Scheme {
+	case "s3":
+		dc.Endpoint = os.Getenv("AWS_ENDPOINT_URL_S3")
+		if dc.Endpoint == "" {
+			dc.Endpoint = os.Getenv("AWS_ENDPOINT_URL")
+		}
+		dc.Region = os.Getenv("AWS_REGION")
+		dc.AccessKeyID = os.Getenv("AWS_ACCESS_KEY_ID")
+		dc.SecretAccessKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
+		dc.SessionToken = os.Getenv("AWS_SESSION_TOKEN")
+		dc.VirtualHostedStyle = os.Getenv("AWS_VIRTUAL_HOSTED_STYLE_REQUEST") == "true" || os.Getenv("AWS_VIRTUAL_HOSTED_STYLE_REQUEST") == "1"
+	case "az":
+		dc.Endpoint = os.Getenv("AZURE_STORAGE_SERVICE_ENDPOINT")
+		dc.Account = os.Getenv("AZURE_STORAGE_ACCOUNT")
+		dc.SecretAccessKey = os.Getenv("AZURE_STORAGE_KEY")
+		dc.BearerToken = os.Getenv("AZURE_STORAGE_TOKEN")
+	default:
+		dc.Endpoint = os.Getenv("R2_ENDPOINT")
+		dc.AccessKeyID = os.Getenv("R2_ACCESS_KEY_ID")
+		dc.SecretAccessKey = os.Getenv("R2_SECRET_ACCESS_KEY")
+	}
+	head, err := durable.Export(ctx, dc, key, at, path)
 	if err != nil {
 		return err
 	}

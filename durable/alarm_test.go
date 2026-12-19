@@ -35,7 +35,7 @@ func (s *alarmStore) PutIfMatch(ctx context.Context, key string, body []byte, ve
 }
 
 func (s *alarmStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	if s.repairStarted != nil && prefix == "meta/do/" {
+	if s.repairStarted != nil && strings.HasPrefix(prefix, "meta/do/") {
 		close(s.repairStarted)
 		<-ctx.Done()
 		return ctx.Err()

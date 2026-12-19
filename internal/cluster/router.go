@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"math/rand/v2"
@@ -37,6 +38,14 @@ type directory interface {
 	AnnounceDrain(context.Context, bool) error
 }
 
+type ownerFlight struct {
+	done   chan struct{}
+	id     store.ID
+	epoch  uint64
+	schema uint32
+	err    error
+}
+
 type Router struct {
 	pb.UnimplementedInternalActorServiceServer
 	// Borrow and Jitter are replaceable before first use for deterministic
@@ -51,6 +60,7 @@ type Router struct {
 	mu          sync.Mutex
 	peers       map[store.ID]durable.Peer
 	routes      map[actor.Key]route
+	ownerCalls  map[actor.Key]*ownerFlight
 	conns       map[store.ID]*peerConn
 	streams     map[store.ID]*streamPool
 	streamPeers int // includes detached pools with active borrowers
@@ -67,9 +77,9 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
-		routes: make(map[actor.Key]route), conns: make(map[store.ID]*peerConn),
-		streams: make(map[store.ID]*streamPool),
-		wrong:   make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
+		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
+		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
+		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
 	go r.discover(run, ttl/6)
@@ -190,10 +200,10 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 	cached, ok := r.routes[key]
 	draining := r.peers[cached.peer.Node].Draining
 	r.mu.Unlock()
-	if ok && !refresh && !draining && time.Since(cached.at) < 5*time.Second {
+	if ok && !refresh && !draining && time.Since(cached.at) < 30*time.Second {
 		return cached, nil
 	}
-	id, epoch, schema, err := r.pub.Owner(ctx, key)
+	id, epoch, schema, err := r.ownerShared(ctx, key)
 	if err != nil {
 		return route{}, err
 	}
@@ -215,7 +225,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 			}
 			target := route{p, epoch, time.Now()}
 			r.mu.Lock()
-			if len(r.routes) >= 4096 {
+			if len(r.routes) >= 16384 {
 				clear(r.routes)
 			}
 			r.routes[key] = target
@@ -278,6 +288,19 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			}
 		}
 		if err == nil {
+			if target.epoch == 0 && target.peer.Node == r.pub.Self().Node {
+				if ep, ok := r.manager.LocalEpoch(key); ok {
+					target.epoch = ep
+				}
+			}
+			if target.epoch != 0 {
+				r.mu.Lock()
+				if len(r.routes) >= 16384 {
+					clear(r.routes)
+				}
+				r.routes[key] = route{peer: target.peer, epoch: target.epoch, at: time.Now()}
+				r.mu.Unlock()
+			}
 			return response, nil
 		}
 		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {
@@ -326,8 +349,55 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 	}
 }
 
+func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint64, uint32, error) {
+	r.mu.Lock()
+	if f, ok := r.ownerCalls[key]; ok {
+		r.mu.Unlock()
+		select {
+		case <-f.done:
+			return f.id, f.epoch, f.schema, f.err
+		case <-ctx.Done():
+			return store.ID{}, 0, 0, ctx.Err()
+		}
+	}
+	f := &ownerFlight{done: make(chan struct{})}
+	r.ownerCalls[key] = f
+	r.mu.Unlock()
+
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				f.err = fmt.Errorf("owner lookup panic: %v", rec)
+			}
+			r.mu.Lock()
+			delete(r.ownerCalls, key)
+			r.mu.Unlock()
+			close(f.done)
+		}()
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		f.id, f.epoch, f.schema, f.err = r.pub.Owner(lookupCtx, key)
+	}()
+
+	select {
+	case <-f.done:
+		return f.id, f.epoch, f.schema, f.err
+	case <-ctx.Done():
+		return store.ID{}, 0, 0, ctx.Err()
+	}
+}
+
 func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	// Warm resident fast path: skip redundant pre-enqueue Owner GET when this
+	// pod already owns the incarnation at epoch under a live lease. Mutations
+	// are fenced by manifest CAS and strong reads by session.Validate.
+	if epoch != 0 && r.manager.HasEpoch(key, epoch) && r.pub.Ready() {
+		resp, err := r.manager.InvokeAt(ctx, req, epoch)
+		if !errors.Is(err, actor.ErrMoved) {
+			return resp, err
+		}
+	}
 	epoch, err := r.localEpoch(ctx, key, epoch)
 	if err != nil {
 		return nil, err
@@ -370,9 +440,13 @@ func (r *Router) BeginDrain(ctx context.Context) {
 }
 
 func (r *Router) Drain(ctx context.Context) {
+	_ = r.DrainErr(ctx)
+}
+
+func (r *Router) DrainErr(ctx context.Context) error {
 	r.BeginDrain(ctx)
 	self := r.pub.Self()
-	r.manager.Drain(func(key actor.Key) {
+	return r.manager.DrainErr(func(key actor.Key) {
 		if ctx.Err() != nil {
 			return
 		}

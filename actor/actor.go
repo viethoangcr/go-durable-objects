@@ -53,14 +53,23 @@ type Definition struct {
 	Methods    map[string]Method
 	Streams    *StreamConfig
 	Alarm      AlarmHandler
+	// WriteBehindWindow enables opt-in provisional replies for mutations in this
+	// namespace. Zero (default) keeps every reply behind the durable CAS gate.
+	WriteBehindWindow time.Duration
+	// IdempotencyWindow optionally prunes _do_requests entries older than this
+	// duration using a monotonic cutoff watermark. Expired keys are no longer
+	// retained for replay; zero retains keys for the entire generation.
+	IdempotencyWindow time.Duration
 }
 
 // Method routes one method name to its handler and retry semantics.
 type Method struct {
-	ReadOnly  bool
-	Retryable bool
-	Handle    func(context.Context, *Turn, *Request) (*Response, error)
-	alarmHint string // internal only; never selected by an InvokeRequest
+	ReadOnly         bool
+	Retryable        bool
+	LeaseBoundedRead bool // allow serving clean reads under local lease without Validate GET
+	RequireDurable   bool // force durable CAS gate even in write-behind namespaces
+	Handle           func(context.Context, *Turn, *Request) (*Response, error)
+	alarmHint        string // internal only; never selected by an InvokeRequest
 }
 
 // Turn is the transaction context passed to one method handler. It must be
@@ -130,6 +139,17 @@ type Options struct {
 	MaxPendingAge     time.Duration
 	// ActivationTimeout bounds cold restore independently of mailbox wait.
 	ActivationTimeout time.Duration
+	// OpenFresh skips eager _do_requests baseline upload on empty actors.
+	OpenFresh bool
+	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
+	LeaseBoundedReads bool
+	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
+	MaxDirtyActors int
+	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
+	GrowthReserveBytes int64
+	// RestoreReserveBytes overrides the initial disk reservation per cold restore
+	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default).
+	RestoreReserveBytes int64
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -155,6 +175,13 @@ func (o *Options) defaults() {
 	}
 	if o.DiskLow == 0 {
 		o.DiskLow = o.DiskHigh / 7 * 5
+	}
+	if o.GrowthReserveBytes == 0 {
+		o.GrowthReserveBytes = 32 << 20
+	} else if o.GrowthReserveBytes < 2<<20 {
+		o.GrowthReserveBytes = 2 << 20
+	} else if o.GrowthReserveBytes > 32<<20 {
+		o.GrowthReserveBytes = 32 << 20
 	}
 	if o.MaxRequests == 0 {
 		o.MaxRequests = 128

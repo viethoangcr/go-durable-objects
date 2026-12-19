@@ -1,5 +1,7 @@
 # Technical Proposal: Distributed Durable Objects Service in Go on Kubernetes
 
+Follow-up RFC: [Reduce publication costs on R2, Amazon S3 and Azure Blob Storage](object-storage-cost-proposal.md). It keeps §§3.1 and 15.2 as the default, revisits §10 pricing and proposes [opt-in write-behind](object-storage-cost-proposal.md#optional-write-behind) as an exception to §1's exclusion of lossy acknowledgements.
+
 **Status:** Draft RFC (v2 — Hardened & Simplified)  
 **Target Stack:** Go 1.24+, SQLite (WAL + `superfly/ltx` v3), Kubernetes (`Deployment`), S3 / R2 / Azure Blob Storage, gRPC + REST  
 **Design Principle:** Maximum simplicity and provable reliability — zero-control-plane object-storage consensus + per-actor SQLite + LTX v3, aligned with Cloudflare Durable Objects semantics without unnecessary distributed machinery.

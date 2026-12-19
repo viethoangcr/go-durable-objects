@@ -3,12 +3,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
@@ -44,6 +46,40 @@ func main() {
 	}
 }
 
+func parseBoolEnv(name string, defaultVal bool) (bool, error) {
+	switch os.Getenv(name) {
+	case "":
+		return defaultVal, nil
+	case "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be 0 or 1", name)
+	}
+}
+
+func rejectDurableEnvInLocal() error {
+	for _, name := range []string{
+		"WRITE_BEHIND_WINDOWS",
+		"JOURNAL_ENABLED",
+		"JOURNAL_INLINE",
+		"OPEN_FRESH",
+		"LEASE_BOUNDED_READS",
+		"ALARM_SHARDS",
+		"ALARM_REPAIR_INTERVAL_S",
+		"MAX_DIRTY_ACTORS_PER_POD",
+		"PITR_ENABLED",
+		"ALARMS_ENABLED",
+		"BUCKET_URL",
+	} {
+		if os.Getenv(name) != "" {
+			return fmt.Errorf("%s cannot be used with -local", name)
+		}
+	}
+	return nil
+}
+
 func serve(ctx context.Context, local, pod bool) error {
 	shutdown, err := telemetry.Configure(ctx)
 	if err != nil {
@@ -54,6 +90,9 @@ func serve(ctx context.Context, local, pod bool) error {
 		if pod {
 			return fmt.Errorf("-pod requires durable mode")
 		}
+		if err := rejectDurableEnvInLocal(); err != nil {
+			return err
+		}
 		log.Print("VOLATILE development server: all state lost on exit")
 		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0)
 	}
@@ -61,25 +100,87 @@ func serve(ctx context.Context, local, pod bool) error {
 	if err != nil {
 		return err
 	}
-	if cfg.Bucket.Scheme != "r2" {
-		return fmt.Errorf("durable mode requires r2:// BUCKET_URL")
+	openFresh, err := parseBoolEnv("OPEN_FRESH", false)
+	if err != nil {
+		return err
+	}
+	leaseBounded, err := parseBoolEnv("LEASE_BOUNDED_READS", false)
+	if err != nil {
+		return err
 	}
 	opts := actor.Options{
 		BucketPrefix: cfg.Bucket.Prefix, GroupWindow: cfg.GroupCommitWindow,
 		IdleDBClose: cfg.IdleDBCloseDelay, MaxOpenDBs: cfg.MaxOpenDBsPerPod,
 		ActivationTimeout: 6 * time.Hour,
+		OpenFresh:         openFresh,
+		LeaseBoundedReads: leaseBounded,
+	}
+	if raw := os.Getenv("MAX_DIRTY_ACTORS_PER_POD"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return fmt.Errorf("MAX_DIRTY_ACTORS_PER_POD must be a positive integer")
+		}
+		opts.MaxDirtyActors = n
+	}
+	if raw := os.Getenv("MAX_ACTORS_PER_POD"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 256 || n > 100000 {
+			return fmt.Errorf("MAX_ACTORS_PER_POD must be 256..100000")
+		}
+		opts.MaxActors = n
+	}
+	if raw := os.Getenv("ACTOR_GROWTH_RESERVE_MIB"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 || n > 32 {
+			return fmt.Errorf("ACTOR_GROWTH_RESERVE_MIB must be 2..32")
+		}
+		opts.GrowthReserveBytes = int64(n) << 20
+	}
+	if raw := os.Getenv("ACTOR_RESTORE_RESERVE_MIB"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 4 || n > 1024 {
+			return fmt.Errorf("ACTOR_RESTORE_RESERVE_MIB must be 4..1024")
+		}
+		opts.RestoreReserveBytes = int64(n) << 20
 	}
 	registry := counter()
-	switch os.Getenv("ALARMS_ENABLED") {
-	case "", "0":
-	case "1":
-		enableAlarms(registry)
-	default:
-		return fmt.Errorf("ALARMS_ENABLED must be 0 or 1")
+	alarmsEnabled, err := parseBoolEnv("ALARMS_ENABLED", false)
+	if err != nil {
+		return err
 	}
-	rollout := os.Getenv("PITR_ENABLED")
-	if rollout != "" && rollout != "0" && rollout != "1" {
-		return fmt.Errorf("PITR_ENABLED must be 0 or 1")
+	if alarmsEnabled {
+		enableAlarms(registry)
+	}
+	if err := applyWriteBehind(registry, os.Getenv("WRITE_BEHIND_WINDOWS")); err != nil {
+		return err
+	}
+	pitrEnabled, err := parseBoolEnv("PITR_ENABLED", false)
+	if err != nil {
+		return err
+	}
+	journalEnabled, err := parseBoolEnv("JOURNAL_ENABLED", false)
+	if err != nil {
+		return err
+	}
+	inlineEnabled, err := parseBoolEnv("JOURNAL_INLINE", journalEnabled)
+	if err != nil {
+		return err
+	}
+	alarmShards := 16
+	if raw := os.Getenv("ALARM_SHARDS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 16 {
+			return fmt.Errorf("ALARM_SHARDS must be an integer in [1, 16]")
+		}
+		alarmShards = n
+	}
+	repairInterval := time.Minute
+	if raw := os.Getenv("ALARM_REPAIR_INTERVAL_S"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return fmt.Errorf("ALARM_REPAIR_INTERVAL_S must be a positive integer")
+		}
+		repairInterval = time.Duration(n) * time.Second
 	}
 	var peer durable.Peer
 	var creds credentials.TransportCredentials
@@ -112,13 +213,9 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	pub, err := durable.Open(startup, durable.Config{
-		Endpoint: os.Getenv("R2_ENDPOINT"), Bucket: cfg.Bucket.Name, Prefix: cfg.Bucket.Prefix,
-		AccessKeyID: os.Getenv("R2_ACCESS_KEY_ID"), SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
-		LeaseTTL: cfg.LeaseTTL, Peer: peer, CompactionRatio: cfg.CompactionRatio, EnablePITR: rollout == "1",
-	})
+	pub, err := durable.Open(startup, storeConfig(cfg, peer, pitrEnabled, journalEnabled, inlineEnabled, alarmShards, repairInterval))
 	if err != nil {
-		return fmt.Errorf("R2 startup: %w", err)
+		return fmt.Errorf("storage startup: %w", err)
 	}
 	cancel()
 	defer pub.Close()
@@ -208,6 +305,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		defer router.Close()
 		alarmRouter = router
+		p.SetGCOwner(router.OwnsGC)
 		api.Route = router.Invoke
 		invoke = router.Invoke
 		api.RouteStream = router.Stream
@@ -256,6 +354,17 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	if opts.Dir != "" {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", promhttp.Handler())
+		pprofEnabled, err := parseBoolEnv("PPROF_ENABLED", false)
+		if err != nil {
+			return err
+		}
+		if pprofEnabled {
+			mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+			mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+			mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+			mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+			mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+		}
 		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
 			if ctx.Err() != nil || !p.Ready() {
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -295,10 +404,15 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		if router != nil {
 			handoff, stop := context.WithTimeout(context.Background(), 30*time.Second)
 			defer stop()
-			router.Drain(handoff)
+			drainErr := router.DrainErr(handoff)
 			if err := p.AnnounceDrain(handoff, true); err != nil {
 				log.Printf("deregister: %v", err)
 			}
+			if drainErr != nil {
+				return fmt.Errorf("drain failed: %w", drainErr)
+			}
+		} else if err := m.DrainErr(nil); err != nil {
+			return fmt.Errorf("drain failed: %w", err)
 		}
 		return nil
 	case <-fenced:
@@ -306,6 +420,67 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	case err := <-errs:
 		return fmt.Errorf("serve: %w", err)
 	}
+}
+
+func applyWriteBehind(registry actor.Registry, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	var policy map[string]string
+	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
+		return fmt.Errorf("invalid WRITE_BEHIND_WINDOWS JSON: %w", err)
+	}
+	for ns, val := range policy {
+		def, ok := registry[ns]
+		if !ok {
+			return fmt.Errorf("unknown namespace %q in WRITE_BEHIND_WINDOWS", ns)
+		}
+		d, err := time.ParseDuration(val)
+		if err != nil || d < 0 {
+			return fmt.Errorf("invalid write-behind duration %q for %q", val, ns)
+		}
+		def.WriteBehindWindow = d
+		registry[ns] = def
+	}
+	return nil
+}
+
+func storeConfig(cfg config.Config, peer durable.Peer, pitr, journal, inline bool, alarmShards int, repairInterval time.Duration) durable.Config {
+	dc := durable.Config{
+		Scheme:              cfg.Bucket.Scheme,
+		Bucket:              cfg.Bucket.Name,
+		Prefix:              cfg.Bucket.Prefix,
+		LeaseTTL:            cfg.LeaseTTL,
+		Peer:                peer,
+		CompactionRatio:     cfg.CompactionRatio,
+		EnablePITR:          pitr,
+		EnableJournal:       journal,
+		EnableInline:        inline,
+		AlarmShards:         alarmShards,
+		AlarmRepairInterval: repairInterval,
+	}
+	switch cfg.Bucket.Scheme {
+	case "s3":
+		dc.Endpoint = os.Getenv("AWS_ENDPOINT_URL_S3")
+		if dc.Endpoint == "" {
+			dc.Endpoint = os.Getenv("AWS_ENDPOINT_URL")
+		}
+		dc.Region = os.Getenv("AWS_REGION")
+		dc.AccessKeyID = os.Getenv("AWS_ACCESS_KEY_ID")
+		dc.SecretAccessKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
+		dc.SessionToken = os.Getenv("AWS_SESSION_TOKEN")
+		dc.VirtualHostedStyle = os.Getenv("AWS_VIRTUAL_HOSTED_STYLE_REQUEST") == "true" || os.Getenv("AWS_VIRTUAL_HOSTED_STYLE_REQUEST") == "1"
+	case "az":
+		dc.Endpoint = os.Getenv("AZURE_STORAGE_SERVICE_ENDPOINT")
+		dc.Account = os.Getenv("AZURE_STORAGE_ACCOUNT")
+		dc.SecretAccessKey = os.Getenv("AZURE_STORAGE_KEY")
+		dc.BearerToken = os.Getenv("AZURE_STORAGE_TOKEN")
+	default:
+		dc.Endpoint = os.Getenv("R2_ENDPOINT")
+		dc.AccessKeyID = os.Getenv("R2_ACCESS_KEY_ID")
+		dc.SecretAccessKey = os.Getenv("R2_SECRET_ACCESS_KEY")
+	}
+	return dc
 }
 
 func counter() actor.Registry {

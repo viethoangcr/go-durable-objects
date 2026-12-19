@@ -14,7 +14,20 @@ var (
 	ErrOutcomeUnknown = errors.New("write may have been applied")
 	ErrGuardLost      = errors.New("conditional write guard no longer holds")
 	ErrThrottled      = errors.New("object store throttled")
+	ErrStopWalk       = errors.New("stop walk")
 )
+
+// ContentionPauser optionally provides a provider-specific retry pause when a
+// conditional write's guard still matches after an ambiguous failure.
+type ContentionPauser interface {
+	ContentionPause() time.Duration
+}
+
+// ClockSkewSource optionally reports passively observed local-minus-store
+// clock skew from HTTP Date response headers.
+type ClockSkewSource interface {
+	ClockSkew() (time.Duration, bool)
+}
 
 // Compacted snapshots allow the entire 1 GiB DB plus LTX framing and index.
 const MaxBatchBytes = 16 << 20

@@ -73,10 +73,14 @@ func ParseLeader(key string) (ActorKey, bool) {
 	return parseActor(p[2], p[3])
 }
 
-// Each schedule gets a unique suffix. Delayed DELETEs cannot remove a
-// replacement, even at the same millisecond or after recreation.
+// Hint returns the alarm hint key using the full 16-shard layout.
 func (k ActorKey) Hint(atMillis uint64, generation, nonce ID) string {
-	return k.Alarm(atMillis) + "/" + generation.String() + "-" + nonce.String()
+	return k.HintSharded(atMillis, generation, nonce, 16)
+}
+
+// HintSharded returns the alarm hint key mapped into shards in [1, 16].
+func (k ActorKey) HintSharded(atMillis uint64, generation, nonce ID, shards int) string {
+	return k.AlarmSharded(atMillis, shards) + "/" + generation.String() + "-" + nonce.String()
 }
 
 type AlarmHint struct {
@@ -86,9 +90,29 @@ type AlarmHint struct {
 	Millis            uint64
 }
 
+// ParseDrainNotice validates an advisory drain-notice key under meta/nodes/.
+// It never matches live .json heartbeats.
+func ParseDrainNotice(key string) (ID, bool) {
+	const prefix = "meta/nodes/"
+	const suffix = ".draining"
+	if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
+		return ID{}, false
+	}
+	raw := strings.TrimSuffix(strings.TrimPrefix(key, prefix), suffix)
+	var id ID
+	if err := id.UnmarshalText([]byte(raw)); err != nil || key != prefix+id.String()+suffix {
+		return ID{}, false
+	}
+	return id, true
+}
+
 func ParseHint(key string) (AlarmHint, bool) {
 	p := strings.Split(key, "/")
-	if len(p) != 7 || len(p[3]) < 3 {
+	if len(p) != 7 || p[0] != "meta" || p[1] != "alarms" || len(p[2]) != 2 || len(p[3]) < 3 {
+		return AlarmHint{}, false
+	}
+	shard, err := strconv.ParseUint(p[2], 16, 8)
+	if err != nil || shard >= 16 || fmt.Sprintf("%02x", shard) != p[2] {
 		return AlarmHint{}, false
 	}
 	k, ok := parseActor(p[4], p[5])
@@ -96,7 +120,7 @@ func ParseHint(key string) (AlarmHint, bool) {
 	var generation, nonce ID
 	ms, err := strconv.ParseUint(p[3][2:], 16, 63)
 	if !ok || err != nil || generation.UnmarshalText([]byte(g)) != nil || nonce.UnmarshalText([]byte(n)) != nil ||
-		key != k.Hint(ms, generation, nonce) {
+		key != fmt.Sprintf("meta/alarms/%02x/%s/%s/%s-%s", shard, asc(ms), k.path, generation.String(), nonce.String()) {
 		return AlarmHint{}, false
 	}
 	id, _ := base64.RawURLEncoding.DecodeString(p[5])
@@ -112,7 +136,20 @@ func actorShard(ns, actorID string) uint32 {
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
 
 func (k ActorKey) Alarm(atMillis uint64) string {
-	return fmt.Sprintf("meta/alarms/%02x/%s/%s", k.shard, asc(atMillis), k.path)
+	return k.AlarmSharded(atMillis, 16)
+}
+
+// AlarmShardPrefix returns the LIST prefix for one alarm shard in [0, 15].
+func AlarmShardPrefix(shard int) string {
+	return fmt.Sprintf("meta/alarms/%02x/", shard)
+}
+
+func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
+	s := k.shard
+	if shards > 0 && shards < 16 {
+		s = k.shard % uint32(shards)
+	}
+	return fmt.Sprintf("meta/alarms/%02x/%s/%s", s, asc(atMillis), k.path)
 }
 
 // DataPrefix isolates deletion and late uploads from a recreated actor (§15.2).
@@ -128,6 +165,11 @@ func (k ActorKey) Snapshot(generation ID, epoch, frame uint64, operation ID) str
 	return k.DataPrefix(generation) + "snapshot/" + desc(epoch) + "/" + desc(frame) + "-" + operation.String() + ".ltx"
 }
 
+// Segment returns the key for a single-object sealed journal segment (.seg).
+func (k ActorKey) Segment(generation ID, epoch, endTXID uint64, operation ID) string {
+	return k.DataPrefix(generation) + "seg/" + desc(epoch) + "/" + asc(endTXID) + "-" + operation.String() + ".seg"
+}
+
 func asc(n uint64) string {
 	digits := strconv.FormatUint(n, 16)
 	return fmt.Sprintf("%02x%s", len(digits), digits)
@@ -141,6 +183,7 @@ type DataKey struct {
 	Generation  ID
 	Epoch, TXID uint64
 	Snapshot    bool
+	Segment     bool
 	Extension   string
 }
 
@@ -158,14 +201,14 @@ func parseActor(hash, encoded string) (ActorKey, bool) {
 
 func ParseDataKey(key string) (DataKey, bool) {
 	p := strings.Split(key, "/")
-	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" {
+	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" && p[5] != "seg" {
 		return DataKey{}, false
 	}
 	actor, ok := parseActor(p[2], p[3])
 	if !ok {
 		return DataKey{}, false
 	}
-	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot"}
+	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot", Segment: p[5] == "seg"}
 	frame, tail, _ := strings.Cut(p[7], "-")
 	op, ext, _ := strings.Cut(tail, ".")
 	var operation ID
@@ -181,13 +224,21 @@ func ParseDataKey(key string) (DataKey, bool) {
 		return DataKey{}, false
 	}
 	d.Epoch, d.TXID, d.Extension = ^epoch, tx, ext
-	expected := d.Actor.Log(d.Generation, d.Epoch, tx, operation)
-	if d.Snapshot {
+	var expected string
+	switch {
+	case d.Segment:
+		expected = d.Actor.Segment(d.Generation, d.Epoch, tx, operation)
+	case d.Snapshot:
 		d.TXID = ^tx
 		expected = d.Actor.Snapshot(d.Generation, d.Epoch, d.TXID, operation)
-	}
-	if ext == "idx" && d.Snapshot || ext == "json" && !d.Snapshot || ext == "ack" {
-		expected = strings.TrimSuffix(expected, "ltx") + ext
+		if ext == "idx" || ext == "ack" {
+			expected = strings.TrimSuffix(expected, "ltx") + ext
+		}
+	default:
+		expected = d.Actor.Log(d.Generation, d.Epoch, tx, operation)
+		if ext == "json" || ext == "ack" {
+			expected = strings.TrimSuffix(expected, "ltx") + ext
+		}
 	}
 	return d, key == expected && d.Epoch != 0 && d.TXID != 0 && d.Generation != (ID{}) && operation != (ID{})
 }

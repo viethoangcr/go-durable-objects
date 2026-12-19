@@ -60,10 +60,16 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 		if attempt == maxRetries {
 			return "", false, ErrOutcomeUnknown
 		}
+		delay := (10 * time.Millisecond) << attempt
+		if p, ok := s.(ContentionPauser); ok {
+			if custom := p.ContentionPause(); custom > 0 {
+				delay = custom
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return "", false, errors.Join(ErrOutcomeUnknown, ctx.Err())
-		case <-time.After((10 * time.Millisecond) << attempt):
+		case <-time.After(delay):
 		}
 	}
 }

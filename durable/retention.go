@@ -51,8 +51,10 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 		// A later generation observed on another page has a strictly
 		// higher epoch. It was not retired by this manifest.
 		retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
+		// Single-object .seg files are covered atomically once their highest
+		// TXID is at or below the verified 7-day snapshot floor.
 		covered := d.Generation == m.Generation && d.Extension != "json" &&
-			(d.TXID < floor || d.Extension == "ltx" && !d.Snapshot && d.TXID == floor)
+			(d.TXID < floor || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == floor)
 		// Only a prior epoch can be proven unable to install its staged
 		// suffix. Never infer orphanhood from the age of a pending upload.
 		frontier := m.Latest
@@ -80,7 +82,7 @@ func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cut
 		if err != nil {
 			return 0, err
 		}
-		confirmed, err := p.confirmedBy(ctx, k, m.Generation, link.Source)
+		confirmed, err := p.confirmedByLink(ctx, k, m.Generation, m, link)
 		if err != nil {
 			return 0, err
 		}

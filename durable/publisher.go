@@ -2,45 +2,69 @@
 package durable
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
+	"github.com/viethoangcr/go-durable-objects/internal/store/factory"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-// Config selects the R2 bucket, credentials, lease, retention and peer settings.
+// Config selects the object store backend, credentials, lease, retention and
+// cost-optimization rollout flags.
 type Config struct {
+	Scheme                       string // r2 (default), s3 or az
 	Endpoint, Bucket, Prefix     string // Prefix includes the layout version and trailing slash.
+	Region, Account              string
 	AccessKeyID, SecretAccessKey string
+	SessionToken, BearerToken    string
+	VirtualHostedStyle           bool
 	LeaseTTL                     time.Duration
 	CompactionRatio              float64
+	CompactionMinBytes           int64
+	CompactionMinObjects         int
+	ShareCompactionCAS           bool
 	EnablePITR                   bool // opt in only after all readers support the new format
+	EnableJournal                bool // opt in to v2 binary-framed manifest + .seg seals
+	EnableInline                 bool // inline small LTX deltas in manifest trailer (with EnableJournal)
+	AlarmShards                  int  // 1..16 (default 16)
+	AlarmRepairInterval          time.Duration
+	IdleConfirmDelay             time.Duration
 	Peer                         Peer
 }
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
 type Publisher struct {
-	data              store.Store
-	prefix            string
-	lease             lease
-	active            sync.Map // one local activation per actor, including during restore
-	restores, uploads chan struct{}
-	releases          chan struct{}
-	ratio             float64
-	maintenance       context.CancelFunc
-	workers           sync.WaitGroup
-	budget            stagingBudget
-	legacyWrites      bool
-	clockError        time.Duration
-	retiredHints      chan string
+	data                store.Store
+	prefix              string
+	lease               lease
+	active              sync.Map // one local activation per actor, including during restore
+	restores, uploads   chan struct{}
+	releases            chan struct{}
+	ratio               float64
+	minCompactBytes     int64
+	minCompactObjects   int
+	shareCompactionCAS  bool
+	maintenance         context.CancelFunc
+	workers             sync.WaitGroup
+	budget              stagingBudget
+	legacyWrites        bool
+	enableJournal       bool
+	enableInline        bool
+	alarmShards         int
+	alarmRepairInterval time.Duration
+	idleConfirmDelay    time.Duration
+	clockError          time.Duration
+	retiredHints        chan string
+	gcOwner             atomic.Pointer[func() bool]
+	alarmNamespaces     atomic.Pointer[map[string]bool]
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
@@ -52,15 +76,37 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if !(cfg.CompactionRatio >= 1 && cfg.CompactionRatio <= 4) {
 		return nil, errors.New("compaction ratio must be in [1, 4]")
 	}
-	client := func() (*r2.Client, error) {
-		return r2.New(cfg.Endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
+	if cfg.AlarmShards == 0 {
+		cfg.AlarmShards = 16
 	}
-	data, err := client()
+	if cfg.AlarmShards < 1 || cfg.AlarmShards > 16 {
+		return nil, errors.New("alarm shards must be in [1, 16]")
+	}
+	if cfg.AlarmRepairInterval == 0 {
+		cfg.AlarmRepairInterval = time.Minute
+	}
+	if cfg.IdleConfirmDelay == 0 && cfg.EnableJournal {
+		cfg.IdleConfirmDelay = 2 * time.Second
+	}
+	fopts := factory.Options{
+		Scheme:             cfg.Scheme,
+		Endpoint:           cfg.Endpoint,
+		Region:             cfg.Region,
+		Bucket:             cfg.Bucket,
+		Prefix:             cfg.Prefix,
+		Account:            cfg.Account,
+		AccessKeyID:        cfg.AccessKeyID,
+		SecretAccessKey:    cfg.SecretAccessKey,
+		SessionToken:       cfg.SessionToken,
+		BearerToken:        cfg.BearerToken,
+		VirtualHostedStyle: cfg.VirtualHostedStyle,
+	}
+	data, err := factory.Open(fopts)
 	if err != nil {
 		return nil, err
 	}
 	// Lease I/O must not queue behind LTX traffic on the same transport.
-	control, err := client()
+	control, err := factory.Open(fopts)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +114,25 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.legacyWrites = !cfg.EnablePITR
+	p.legacyWrites = !cfg.EnablePITR && !cfg.EnableJournal
+	p.enableJournal = cfg.EnableJournal
+	p.enableInline = cfg.EnableJournal && cfg.EnableInline
+	p.alarmShards = cfg.AlarmShards
+	p.alarmRepairInterval = cfg.AlarmRepairInterval
+	p.idleConfirmDelay = cfg.IdleConfirmDelay
+	p.minCompactBytes = cfg.CompactionMinBytes
+	if p.minCompactBytes == 0 {
+		if cfg.EnableJournal {
+			p.minCompactBytes = 1 << 20
+		} else {
+			p.minCompactBytes = 128 << 10
+		}
+	}
+	p.minCompactObjects = cfg.CompactionMinObjects
+	if p.minCompactObjects == 0 && cfg.EnableJournal {
+		p.minCompactObjects = 32
+	}
+	p.shareCompactionCAS = cfg.ShareCompactionCAS || cfg.EnableJournal
 	p.clockError = r2ClockError
 	p.runMaintenance(cfg.CompactionRatio)
 	return p, nil
@@ -86,9 +150,16 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 		return nil, err
 	}
 	p := &Publisher{
-		retiredHints: make(chan string, 256),
-		data:         data, prefix: prefix, lease: lease{store: control, ttl: ttl, self: peer},
-		restores: make(chan struct{}, 4), uploads: make(chan struct{}, 16), releases: make(chan struct{}, 256),
+		retiredHints:        make(chan string, 256),
+		data:                data,
+		prefix:              prefix,
+		lease:               lease{store: control, ttl: ttl, self: peer},
+		restores:            make(chan struct{}, 4),
+		uploads:             make(chan struct{}, 16),
+		releases:            make(chan struct{}, 256),
+		alarmShards:         16,
+		alarmRepairInterval: time.Minute,
+		minCompactBytes:     128 << 10,
 	}
 	if err := p.lease.start(ctx); err != nil {
 		return nil, err
@@ -113,17 +184,35 @@ func (p *Publisher) Close() {
 }
 
 type manifest struct {
-	Transition store.ID  `json:"transition_id"`
-	Generation store.ID  `json:"generation"`
-	Owner      store.ID  `json:"owner"`
-	Epoch      uint64    `json:"epoch"`
-	Deleted    bool      `json:"deleted"`
-	Snapshot   reference `json:"snapshot"`
-	Latest     reference `json:"latest"`
+	Format     int            `json:"format,omitempty"` // 0 = legacy v1 JSON, 2 = binary-framed journal
+	Transition store.ID       `json:"transition_id"`
+	Generation store.ID       `json:"generation"`
+	Owner      store.ID       `json:"owner"`
+	Epoch      uint64         `json:"epoch"`
+	Deleted    bool           `json:"deleted"`
+	Snapshot   reference      `json:"snapshot"`
+	Latest     reference      `json:"latest"`
+	PrevSeg    *segRef        `json:"prev_seg,omitempty"`
+	Journal    []journalEntry `json:"journal,omitempty"`
 }
 
 func putJSON(ctx context.Context, st store.Store, key string, value any, version string) (string, error) {
 	body, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	v, ok, err := store.PutIfSettled(ctx, st, key, body, version)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", ErrFenced
+	}
+	return v, nil
+}
+
+func putManifest(ctx context.Context, st store.Store, key string, m manifest, version string) (string, error) {
+	body, err := encodeManifest(m)
 	if err != nil {
 		return "", err
 	}
@@ -150,14 +239,8 @@ func (p *Publisher) read(ctx context.Context, k store.ActorKey) (manifest, strin
 	if err != nil {
 		return manifest{}, "", err
 	}
-	var m manifest
-	if err := json.Unmarshal(body, &m); err != nil {
-		return manifest{}, "", err
-	}
-	// v1 uses canonical encoding. Don't silently zero a missing field or
-	// overwrite a record from a newer protocol with fields we don't know.
-	canonical, err := json.Marshal(m)
-	if err != nil || !bytes.Equal(body, canonical) || v == "" || !m.valid() {
+	m, err := decodeManifest(body)
+	if err != nil || v == "" {
 		return manifest{}, "", errors.New("invalid actor manifest")
 	}
 	if key := m.Latest.Head.Alarm; key != "" {
@@ -177,7 +260,7 @@ func (p *Publisher) transition(ctx context.Context, key store.ActorKey, m *manif
 	if !m.valid() {
 		return "", errors.New("invalid manifest transition")
 	}
-	return putJSON(ctx, p.data, key.Leader(), m, v)
+	return putManifest(ctx, p.data, key.Leader(), *m, v)
 }
 
 // Acquire claims an actor and restores its committed database to path.
@@ -241,32 +324,58 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if hint != "" && (m.Deleted || m.Latest.Head.Alarm != hint) {
 		return nil, ErrFenced
 	}
-	prior := m
+	prior := cloneManifest(m)
 	if m.Deleted || err != nil {
 		m = manifest{Generation: store.NewID(), Epoch: m.Epoch}
+		if p.enableJournal {
+			m.Format = manifestFormatV2
+		}
+	} else if m.Format == manifestFormatV2 && len(m.Journal) > 0 {
+		// On takeover, preserve any existing idle .ack observation timestamp;
+		// only stamp wall-clock now when no prior confirmation exists.
+		last := &m.Journal[len(m.Journal)-1]
+		if last.Ref.Started != 0 && last.Observed == 0 {
+			obs, obsErr := p.observation(ctx, k, m.Generation, last.Ref)
+			switch {
+			case obsErr == nil:
+				last.Observed = obs
+			case errors.Is(obsErr, store.ErrNotFound):
+				last.Observed = max(last.Ref.Started, time.Now().UnixNano())
+			default:
+				return nil, obsErr
+			}
+		}
 	}
 	if m.Latest.Head.Schema > maxSchema {
 		return nil, errors.New("committed schema exceeds supported version")
 	}
-	if err := p.lease.eligible(ctx, m.Owner); err != nil {
+	if err := p.lease.eligible(telemetry.WithPurpose(ctx, "claim"), m.Owner); err != nil {
 		return nil, err
 	}
 	m.Owner = p.lease.node
 	m.Epoch++
-	next, err := p.transition(ctx, k, &m, v)
+	next, err := p.transition(telemetry.WithPurpose(ctx, "claim"), k, &m, v)
 	if errors.Is(err, store.ErrOutcomeUnknown) {
 		// Fence a delayed claim on its original guard. Keep any previous
 		// history (including a tombstone), or reserve the empty generation.
 		if v == "" {
-			prior = m
+			prior = cloneManifest(m)
 		}
 		prior.Epoch = m.Epoch
-		return &session{p: p, key: k, m: prior, version: v, attempted: &m}, err
+		att := cloneManifest(m)
+		return &session{p: p, key: k, m: prior, version: v, attempted: &att}, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &session{p: p, key: k, m: m, version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}, nil
+	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}
+	if m.Format == manifestFormatV2 && len(m.Journal) > 0 {
+		last := m.Journal[len(m.Journal)-1]
+		if last.Observed != 0 {
+			s.confirmed = last.Observed
+		}
+	}
+	return s, nil
 }
 
 // The publication lane and snapshot installation share the same CAS guard.
@@ -280,11 +389,15 @@ type session struct {
 	tracker                 *ltxlog.Tracker
 	attempted               *manifest // exact bytes of an unresolved claim or publication
 	closed                  bool
+	released                bool // PublishAndRelease cleared owner; Close still frees image and active entry
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
-	prepared                *reference // unpublished bridge from legacy history
+	prepared                *reference // unpublished bridge or staged compaction snapshot
+	preparedLogs            int64
 	confirmed               int64
+	objectCount             int
+	idleAck                 *time.Timer
 }
 
 func (s *session) Epoch() uint64 {
@@ -306,7 +419,7 @@ func (p *Publisher) Owner(ctx context.Context, key actor.Key) (store.ID, uint64,
 	if err != nil {
 		return store.ID{}, 0, 0, actor.ErrInvalid
 	}
-	m, _, err := p.read(ctx, k)
+	m, _, err := p.read(telemetry.WithPurpose(ctx, "route"), k)
 	if errors.Is(err, store.ErrNotFound) || m.Deleted {
 		return store.ID{}, 0, 0, nil
 	}
@@ -315,27 +428,54 @@ func (p *Publisher) Owner(ctx context.Context, key actor.Key) (store.ID, uint64,
 
 // Observe reads a peer heartbeat and reports whether it is currently live.
 func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error) {
-	peer, err := p.lease.observe(ctx, id)
+	peer, err := p.lease.observe(telemetry.WithPurpose(ctx, "lease"), id)
 	if errors.Is(err, ErrOwned) {
 		return peer, false, nil
 	}
 	return peer, err == nil, classify(err)
 }
 
+// AlarmShards returns the configured alarm shard count in [1, 16].
+func (p *Publisher) AlarmShards() int {
+	if p.alarmShards <= 0 || p.alarmShards > 16 {
+		return 16
+	}
+	return p.alarmShards
+}
+
+// SetGCOwner installs the single-owner GC predicate safely from any goroutine.
+func (p *Publisher) SetGCOwner(fn func() bool) {
+	if fn == nil {
+		p.gcOwner.Store(nil)
+		return
+	}
+	p.gcOwner.Store(&fn)
+}
+
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
+	if s.closed || s.released || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
 		return ErrFenced
 	}
-	m, v, err := s.p.read(ctx, s.key)
+	m, v, err := s.p.read(telemetry.WithPurpose(ctx, "validate"), s.key)
 	if err != nil {
 		return classify(err)
 	}
-	if m != s.m || v != s.version || !s.p.lease.live() {
+	if !manifestsEqual(m, s.m) || v != s.version || !s.p.lease.live() {
 		return ErrFenced
 	}
 	return ctx.Err()
+}
+
+// ValidateLocal verifies session ownership and lease liveness with zero object-store RPCs.
+func (s *session) ValidateLocal(expected actor.Head) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.released || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
+		return ErrFenced
+	}
+	return nil
 }
 
 const releaseTimeout = 5 * time.Second
@@ -347,11 +487,18 @@ func (s *session) Close(ctx context.Context) error {
 		return nil
 	}
 	s.closed = true
+	if s.idleAck != nil {
+		s.idleAck.Stop()
+		s.idleAck = nil
+	}
 	if s.image != nil {
 		s.image.Close()
 	}
 	s.tracker = nil
 	defer s.p.active.Delete(s.key)
+	if s.m.Owner == (store.ID{}) && s.attempted == nil {
+		return nil
+	}
 	err := s.release(ctx)
 	if err != nil && !errors.Is(err, ErrFenced) {
 		// A data-plane outage can outlive Close while the independent lease
@@ -386,23 +533,29 @@ func (s *session) retryRelease() {
 func (s *session) release(ctx context.Context) error {
 	// Compete with any in-flight claim or commit on its original guard.
 	// A fresh ownerless PUT consumes even an absent or already released guard.
-	m := s.m
+	m := cloneManifest(s.m)
 	m.Owner = store.ID{}
-	_, err := s.p.transition(ctx, s.key, &m, s.version)
+	if m.Format == manifestFormatV2 && len(m.Journal) > 0 && s.confirmed != 0 {
+		last := &m.Journal[len(m.Journal)-1]
+		if last.Observed == 0 && s.confirmed >= last.Ref.Started {
+			last.Observed = s.confirmed
+		}
+	}
+	_, err := s.p.transition(telemetry.WithPurpose(ctx, "release"), s.key, &m, s.version)
 	if !errors.Is(err, ErrFenced) || s.attempted == nil {
 		return err
 	}
 	// Never adopt an arbitrary newer guard, even for the same boot. Only
 	// release the exact transition we sent, preserving its committed head.
-	m, v, err := s.p.read(ctx, s.key)
+	m, v, err := s.p.read(telemetry.WithPurpose(ctx, "release"), s.key)
 	if err != nil {
 		return err
 	}
-	if m != *s.attempted {
+	if !manifestsEqual(m, *s.attempted) {
 		return ErrFenced
 	}
 	m.Owner = store.ID{}
-	_, err = s.p.transition(ctx, s.key, &m, v)
+	_, err = s.p.transition(telemetry.WithPurpose(ctx, "release"), s.key, &m, v)
 	return err
 }
 
@@ -441,6 +594,8 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 		return err
 	}
 	m.Owner, m.Deleted = store.ID{}, true
+	m.Journal = nil
+	m.PrevSeg = nil
 	m.Epoch++
 	_, err = p.transition(ctx, k, &m, v)
 	if err == nil {
