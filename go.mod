@@ -8,7 +8,7 @@ require (
 	github.com/aws/smithy-go v1.31.0
 	github.com/coder/acp-go-sdk v0.20.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/klauspost/compress v1.20.1
+	github.com/klauspost/compress v1.20.2
 	github.com/mattn/go-sqlite3 v1.14.55
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/pierrec/lz4/v4 v4.1.35
