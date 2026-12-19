@@ -16,7 +16,8 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
+	"github.com/viethoangcr/go-durable-objects/internal/store/factory"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 const retention = 7 * 24 * time.Hour
@@ -75,7 +76,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 			return manifest{}, err
 		}
 		if !at.Time.IsZero() {
-			confirmed, err := p.confirmedBy(ctx, k, m.Generation, link.Source)
+			confirmed, err := p.confirmedByFor(ctx, k, m.Generation, m, link.Source)
 			if err != nil {
 				return manifest{}, err
 			}
@@ -84,6 +85,65 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 			}
 		}
 		m.Latest, m.Snapshot = link.Source, link.Previous
+	}
+	if m.Format == manifestFormatV2 {
+		// Walk v2 open journal + .seg chain to locate the target boundary.
+		entries, err := p.collectV2Entries(ctx, k, m)
+		if err != nil {
+			return manifest{}, err
+		}
+		var chosen *journalEntry
+		for i := len(entries) - 1; i >= 0; i-- {
+			e := &entries[i]
+			if at.TXID != 0 {
+				if at.TXID >= e.Ref.Head.Pos.TXID {
+					chosen = e
+					break
+				}
+			} else {
+				if e.Ref.Started == 0 {
+					return manifest{}, errors.New("legacy batch has no publication time")
+				}
+				confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
+				if err != nil {
+					return manifest{}, err
+				}
+				if !at.Time.Before(confirmed) {
+					chosen = e
+					break
+				}
+			}
+		}
+		if chosen == nil {
+			return manifest{}, errors.New("missing recovery boundary")
+		}
+		if at.TXID != 0 && chosen.Ref.Head.Pos.TXID != at.TXID {
+			return manifest{}, errors.New("TXID is not a published batch boundary")
+		}
+		if chosen.Ref != head && chosen.Ref.Started != 0 {
+			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *chosen)
+			if err != nil {
+				return manifest{}, err
+			}
+			if confirmed.Before(cutoff) {
+				return manifest{}, errors.New("TXID precedes retained history")
+			}
+		}
+		m.Latest = chosen.Ref
+		// Trim open journal entries after chosen so validJournal() holds.
+		if len(m.Journal) > 0 {
+			kept := m.Journal[:0]
+			for _, e := range m.Journal {
+				if e.Ref.Batch <= chosen.Ref.Batch {
+					kept = append(kept, e)
+				}
+			}
+			m.Journal = kept
+		}
+		if !m.valid() {
+			return manifest{}, errors.New("inconsistent recovery segment")
+		}
+		return m, nil
 	}
 	for {
 		if at.TXID != 0 {
@@ -133,12 +193,72 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 // Export uses only signed reads. It neither opens a publisher lease nor
 // invokes any actor code or migrations.
 func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path string) (actor.Head, error) {
-	data, err := r2.New(cfg.Endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
+	ctx = telemetry.WithPurpose(ctx, "export")
+	data, err := factory.Open(factory.Options{
+		Scheme:             cfg.Scheme,
+		Endpoint:           cfg.Endpoint,
+		Region:             cfg.Region,
+		Bucket:             cfg.Bucket,
+		Prefix:             cfg.Prefix,
+		Account:            cfg.Account,
+		AccessKeyID:        cfg.AccessKeyID,
+		SecretAccessKey:    cfg.SecretAccessKey,
+		SessionToken:       cfg.SessionToken,
+		BearerToken:        cfg.BearerToken,
+		VirtualHostedStyle: cfg.VirtualHostedStyle,
+	})
 	if err != nil {
 		return actor.Head{}, err
 	}
 	p := Publisher{data: data, prefix: cfg.Prefix, restores: make(chan struct{}, 1), clockError: r2ClockError}
 	return p.export(ctx, key, at, path, time.Now())
+}
+
+func (p *Publisher) collectV2Entries(ctx context.Context, k store.ActorKey, m manifest) ([]journalEntry, error) {
+	var segs []decodedSegment
+	for segPtr := m.PrevSeg; segPtr != nil; {
+		seg, err := p.readSegment(ctx, k, m.Generation, *segPtr)
+		if err != nil {
+			return nil, err
+		}
+		segs = append(segs, seg)
+		if seg.Index.MinBatch <= m.Snapshot.Batch {
+			break
+		}
+		segPtr = seg.Index.PrevSeg
+	}
+	var out []journalEntry
+	for i := len(segs) - 1; i >= 0; i-- {
+		for _, e := range segs[i].Index.Entries {
+			if e.Ref.Batch >= m.Snapshot.Batch && e.Ref.Batch <= m.Latest.Batch {
+				out = append(out, e)
+			}
+		}
+	}
+	for _, e := range m.Journal {
+		if e.Ref.Batch >= m.Snapshot.Batch && e.Ref.Batch <= m.Latest.Batch {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (p *Publisher) confirmedByEntry(ctx context.Context, k store.ActorKey, gen store.ID, e journalEntry) (time.Time, error) {
+	if e.Observed != 0 && e.Observed >= e.Ref.Started {
+		return time.Unix(0, e.Observed).Add(p.clockError), nil
+	}
+	return p.confirmedBy(ctx, k, gen, e.Ref)
+}
+
+func (p *Publisher) confirmedByFor(ctx context.Context, k store.ActorKey, gen store.ID, m manifest, r reference) (time.Time, error) {
+	if m.Format == manifestFormatV2 {
+		for _, e := range m.Journal {
+			if e.Ref == r && e.Observed != 0 && e.Observed >= r.Started {
+				return time.Unix(0, e.Observed).Add(p.clockError), nil
+			}
+		}
+	}
+	return p.confirmedBy(ctx, k, gen, r)
 }
 
 func (p *Publisher) export(ctx context.Context, key actor.Key, at Point, path string, now time.Time) (actor.Head, error) {

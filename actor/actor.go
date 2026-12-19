@@ -53,14 +53,22 @@ type Definition struct {
 	Methods    map[string]Method
 	Streams    *StreamConfig
 	Alarm      AlarmHandler
+	// WriteBehindWindow enables opt-in provisional replies for mutations in this
+	// namespace. Zero (default) keeps every reply behind the durable CAS gate.
+	WriteBehindWindow time.Duration
+	// IdempotencyWindow optionally prunes _do_requests entries older than this
+	// duration using a monotonic watermark. Zero retains keys for the generation.
+	IdempotencyWindow time.Duration
 }
 
 // Method routes one method name to its handler and retry semantics.
 type Method struct {
-	ReadOnly  bool
-	Retryable bool
-	Handle    func(context.Context, *Turn, *Request) (*Response, error)
-	alarmHint string // internal only; never selected by an InvokeRequest
+	ReadOnly         bool
+	Retryable        bool
+	LeaseBoundedRead bool // allow serving clean reads under local lease without Validate GET
+	RequireDurable   bool // force durable CAS gate even in write-behind namespaces
+	Handle           func(context.Context, *Turn, *Request) (*Response, error)
+	alarmHint        string // internal only; never selected by an InvokeRequest
 }
 
 // Turn is the transaction context passed to one method handler. It must be
@@ -89,9 +97,10 @@ func (t *Turn) AfterCommit(effect func(context.Context) error) {
 
 // Head is the committed database position, schema version and alarm hint.
 type Head struct {
-	Pos    ltx.Pos
-	Schema uint32
-	Alarm  string `json:"alarm,omitempty"` // repair projection of _do_meta
+	Pos        ltx.Pos
+	Schema     uint32
+	Alarm      string `json:"alarm,omitempty"`        // repair projection of _do_meta
+	AlarmDueMs uint64 `json:"alarm_due_ms,omitempty"` // actual due time for deferred postponement
 }
 
 // Publisher acquires exclusive ownership and restores the committed database
@@ -130,6 +139,14 @@ type Options struct {
 	MaxPendingAge     time.Duration
 	// ActivationTimeout bounds cold restore independently of mailbox wait.
 	ActivationTimeout time.Duration
+	// OpenFresh skips eager _do_requests baseline upload on empty actors.
+	OpenFresh bool
+	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
+	LeaseBoundedReads bool
+	// DormantMax caps same-boot dormant actors whose ownership is retained across idle DB close.
+	DormantMax int
+	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
+	MaxDirtyActors int
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }

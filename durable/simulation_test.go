@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/cryptotest"
@@ -27,6 +28,7 @@ import (
 // depend on them. Heartbeats have separate, scheduled pause faults.
 type faultStore struct {
 	store.Store
+	mu      sync.Mutex
 	random  *rand.Rand
 	enabled bool
 	counts  [3]int
@@ -41,20 +43,29 @@ func (s *faultStore) DeleteImmutable(ctx context.Context, key string) error {
 }
 
 func (s *faultStore) put(send func() (string, bool, error)) (string, bool, error) {
-	if !s.enabled {
-		return send()
+	s.mu.Lock()
+	enabled := s.enabled
+	var n int
+	if enabled {
+		n = s.random.IntN(100)
+		if n < 8 {
+			s.counts[0]++
+			s.mu.Unlock()
+			return "", false, errors.New("503 before apply")
+		}
 	}
-	n := s.random.IntN(100)
-	if n < 8 {
-		s.counts[0]++
-		return "", false, errors.New("503 before apply")
+	s.mu.Unlock()
+	if !enabled {
+		return send()
 	}
 	v, ok, err := send()
 	if !ok || n >= 16 {
 		return v, ok, err
 	}
 	if n < 12 {
+		s.mu.Lock()
 		s.counts[1]++
+		s.mu.Unlock()
 		// A transparent repeat after a lost success encounters a 412 on the
 		// original guard. Neither response alone proves the write committed.
 		if _, applied, repeatErr := send(); applied || repeatErr != nil {
@@ -62,7 +73,9 @@ func (s *faultStore) put(send func() (string, bool, error)) (string, bool, error
 		}
 		return "", false, errors.Join(store.ErrOutcomeUnknown, context.DeadlineExceeded)
 	}
+	s.mu.Lock()
 	s.counts[2]++
+	s.mu.Unlock()
 	return "", false, errors.Join(store.ErrOutcomeUnknown, errors.New("503 after apply"))
 }
 

@@ -56,7 +56,7 @@ func Probe(ctx context.Context, s Store, node ID) error {
 		}
 		current = next
 	}
-	return nil
+	return probeOrder(ctx, s, node)
 }
 
 func probeBody(deleted bool) []byte {
@@ -70,6 +70,42 @@ func probeRead(ctx context.Context, s Store, key string, expected []byte, versio
 	}
 	if observed != version || !bytes.Equal(body, expected) {
 		return errors.New("probe readback body or version mismatch")
+	}
+	return nil
+}
+
+// probeOrder verifies ASCII lexical ordering across two sibling probe keys,
+// required for safe early-stop alarm walks across R2, S3 and Azure.
+func probeOrder(ctx context.Context, s Store, node ID) error {
+	prefix := "meta/probes/" + node.String() + "/ord-" + NewID().String() + "/"
+	keyA, keyB := prefix+"a", prefix+"b"
+	for _, k := range []string{keyB, keyA} {
+		v, created, err := s.PutIfAbsent(ctx, k, probeBody(true))
+		if err != nil {
+			return fmt.Errorf("probe order create: %w", err)
+		}
+		if !created || !validVersion(v) {
+			return errors.New("probe order create: expected new version")
+		}
+	}
+	items, err := s.List(ctx, prefix)
+	if err != nil {
+		return fmt.Errorf("probe order list: %w", err)
+	}
+	idxA, idxB := -1, -1
+	for i, item := range items {
+		switch item.Key {
+		case keyA:
+			idxA = i
+		case keyB:
+			idxB = i
+		}
+	}
+	if idxA < 0 || idxB < 0 {
+		return errors.New("probe order keys missing from list")
+	}
+	if idxA >= idxB {
+		return errors.New("probe order violation: listing is not in ASCII lexical order")
 	}
 	return nil
 }

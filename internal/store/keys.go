@@ -128,6 +128,11 @@ func (k ActorKey) Snapshot(generation ID, epoch, frame uint64, operation ID) str
 	return k.DataPrefix(generation) + "snapshot/" + desc(epoch) + "/" + desc(frame) + "-" + operation.String() + ".ltx"
 }
 
+// Segment returns the key for a single-object sealed journal segment (.seg).
+func (k ActorKey) Segment(generation ID, epoch, endTXID uint64, operation ID) string {
+	return k.DataPrefix(generation) + "seg/" + desc(epoch) + "/" + asc(endTXID) + "-" + operation.String() + ".seg"
+}
+
 func asc(n uint64) string {
 	digits := strconv.FormatUint(n, 16)
 	return fmt.Sprintf("%02x%s", len(digits), digits)
@@ -141,6 +146,7 @@ type DataKey struct {
 	Generation  ID
 	Epoch, TXID uint64
 	Snapshot    bool
+	Segment     bool
 	Extension   string
 }
 
@@ -158,14 +164,14 @@ func parseActor(hash, encoded string) (ActorKey, bool) {
 
 func ParseDataKey(key string) (DataKey, bool) {
 	p := strings.Split(key, "/")
-	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" {
+	if len(p) != 8 || p[0] != "data" || p[1] != "do" || p[5] != "log" && p[5] != "snapshot" && p[5] != "seg" {
 		return DataKey{}, false
 	}
 	actor, ok := parseActor(p[2], p[3])
 	if !ok {
 		return DataKey{}, false
 	}
-	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot"}
+	d := DataKey{Actor: actor, Snapshot: p[5] == "snapshot", Segment: p[5] == "seg"}
 	frame, tail, _ := strings.Cut(p[7], "-")
 	op, ext, _ := strings.Cut(tail, ".")
 	var operation ID
@@ -181,13 +187,21 @@ func ParseDataKey(key string) (DataKey, bool) {
 		return DataKey{}, false
 	}
 	d.Epoch, d.TXID, d.Extension = ^epoch, tx, ext
-	expected := d.Actor.Log(d.Generation, d.Epoch, tx, operation)
-	if d.Snapshot {
+	var expected string
+	switch {
+	case d.Segment:
+		expected = d.Actor.Segment(d.Generation, d.Epoch, tx, operation)
+	case d.Snapshot:
 		d.TXID = ^tx
 		expected = d.Actor.Snapshot(d.Generation, d.Epoch, d.TXID, operation)
-	}
-	if ext == "idx" && d.Snapshot || ext == "json" && !d.Snapshot || ext == "ack" {
-		expected = strings.TrimSuffix(expected, "ltx") + ext
+		if ext == "idx" || ext == "ack" {
+			expected = strings.TrimSuffix(expected, "ltx") + ext
+		}
+	default:
+		expected = d.Actor.Log(d.Generation, d.Epoch, tx, operation)
+		if ext == "json" || ext == "ack" {
+			expected = strings.TrimSuffix(expected, "ltx") + ext
+		}
 	}
 	return d, key == expected && d.Epoch != 0 && d.TXID != 0 && d.Generation != (ID{}) && operation != (ID{})
 }

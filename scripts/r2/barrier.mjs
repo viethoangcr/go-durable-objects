@@ -82,7 +82,14 @@ export function serveFixture(port, bucket) {
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
       if (target && reply.statusCode === 200) accepted[method]++;
       if (observe && reply.statusCode === 200) {
-        const value = JSON.parse(Buffer.concat(chunks));
+        const raw = Buffer.concat(chunks);
+        let value;
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          const nl = raw.indexOf(10);
+          value = JSON.parse(nl === -1 ? raw : raw.subarray(0, nl));
+        }
         if (member) {
           nodes[value.node] = value;
           renewed[value.node] = start;

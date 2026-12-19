@@ -29,6 +29,13 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if len(names) == 0 {
 		return
 	}
+	p.alarmNamespaces = make(map[string]bool, len(names))
+	for nsHash := range names {
+		p.alarmNamespaces[nsHash] = true
+	}
+	if gc, ok := router.(interface{ OwnsGC() bool }); ok {
+		p.gcOwner = gc.OwnsGC
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -59,9 +66,17 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 			}
 		}
 	}
+	shards := p.alarmShards
+	if shards <= 0 || shards > 16 {
+		shards = 16
+	}
+	repairInterval := p.alarmRepairInterval
+	if repairInterval <= 0 {
+		repairInterval = time.Minute
+	}
 	var group sync.WaitGroup
-	group.Go(func() { run(0, time.Minute, "alarm.repair", p.RepairAlarms) })
-	for shard := range 16 {
+	group.Go(func() { run(0, repairInterval, "alarm.repair", p.RepairAlarms) })
+	for shard := range shards {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
 			run(shard, 5*time.Second, "alarm.scan", s.scan)

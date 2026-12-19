@@ -105,42 +105,53 @@ func (a *instance) run() {
 
 	// Only the runtime table belongs in the empty baseline. User migrations
 	// commit with the first mutation, even for a brand-new generation.
-	initial := capture{actor: a}
-	pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
+	// With OpenFresh enabled, defer even _do_requests creation to the first
+	// mutation so cold reads on absent actors cost 0 PUTs.
+	if head.Pos.IsZero() && a.m.opts.OpenFresh {
 		var version uint32
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != head.Schema {
-			return ErrUnavailable
+		if err := db.Preview(ctx, func(tx sqlite.Tx) error {
+			return tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+		}, func(sqlite.Tx) error { return nil }); err != nil || version != head.Schema {
+			return
 		}
-		if !head.Pos.IsZero() {
-			return nil
-		}
-		_, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
-			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
-		) WITHOUT ROWID`)
-		return err
-	})
-	if err != nil {
-		if errors.Is(err, errCaptureBudget) {
-			failure = ErrOverloaded
-		}
-		return
-	}
-	if !head.Pos.IsZero() && pos != head.Pos {
-		return
-	}
-	if head.Pos.IsZero() {
-		next := Head{Pos: pos}
-		if err := session.Publish(ctx, head, next, initial.Bytes()); err != nil {
-			if errors.Is(err, ErrOverloaded) {
+	} else {
+		initial := capture{actor: a}
+		pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
+			var version uint32
+			if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != head.Schema {
+				return ErrUnavailable
+			}
+			if !head.Pos.IsZero() {
+				return nil
+			}
+			_, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
+				key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
+			) WITHOUT ROWID`)
+			return err
+		})
+		if err != nil {
+			if errors.Is(err, errCaptureBudget) {
 				failure = ErrOverloaded
 			}
 			return
 		}
-		a.reserve(nil, -initial.Len())
-		if db.Checkpoint(ctx, pos) != nil {
+		if !head.Pos.IsZero() && pos != head.Pos {
 			return
 		}
-		head = next
+		if head.Pos.IsZero() {
+			next := Head{Pos: pos}
+			if err := session.Publish(ctx, head, next, initial.Bytes()); err != nil {
+				if errors.Is(err, ErrOverloaded) {
+					failure = ErrOverloaded
+				}
+				return
+			}
+			a.reserve(nil, -initial.Len())
+			if db.Checkpoint(ctx, pos) != nil {
+				return
+			}
+			head = next
+		}
 	}
 	cancel()
 	a.releaseWarmSlot()
@@ -216,6 +227,13 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return r, nil, base
 	}
 	mutate := func(tx sqlite.Tx) error {
+		if base.Pos.IsZero() && a.m.opts.OpenFresh {
+			if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
+				key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
+			) WITHOUT ROWID`); err != nil {
+				return err
+			}
+		}
 		// Upgrade on the first new mutation, never on a read or key replay.
 		if base.Schema < uint32(len(a.def.Migrations)) {
 			if err := a.migrate(ctx, tx, base.Schema); err != nil {
@@ -248,7 +266,11 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		sum := sha256.Sum256(raw)
 		key := c.req.IdempotencyKey
 		var stored, payload []byte
-		err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", key).Scan(&stored, &payload)
+		if base.Pos.IsZero() && a.m.opts.OpenFresh {
+			err = sql.ErrNoRows
+		} else {
+			err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", key).Scan(&stored, &payload)
+		}
 		if err == nil {
 			if !bytes.Equal(stored, sum[:]) {
 				return ErrConflict
@@ -262,6 +284,14 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if a.def.IdempotencyWindow > 0 {
+			if err := ensureRequestMeta(ctx, tx); err != nil {
+				return err
+			}
+			if err := pruneRequests(ctx, tx, time.Now().Add(-a.def.IdempotencyWindow).UnixNano()); err != nil {
+				return err
+			}
+		}
 		if err := mutate(tx); err != nil {
 			return err
 		}
@@ -272,7 +302,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		if payload == nil {
 			payload = []byte{}
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO _do_requests VALUES(?,?,?)", key, sum[:], payload)
+		if _, err = tx.ExecContext(ctx, "INSERT INTO _do_requests VALUES(?,?,?)", key, sum[:], payload); err != nil {
+			return err
+		}
+		if a.def.IdempotencyWindow > 0 {
+			_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_meta(key, created_ns) VALUES(?,?)", key, time.Now().UnixNano())
+		}
 		return err
 	})
 	if err != nil {
@@ -281,6 +316,41 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+func ensureRequestMeta(ctx context.Context, tx sqlite.Tx) error {
+	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_request_meta (
+		key TEXT PRIMARY KEY, created_ns INTEGER NOT NULL
+	) WITHOUT ROWID`)
+	return err
+}
+
+func pruneRequests(ctx context.Context, tx sqlite.Tx, cutoffNS int64) error {
+	rows, err := tx.QueryContext(ctx, "SELECT key FROM _do_request_meta WHERE created_ns < ? LIMIT 16", cutoffNS)
+	if err != nil {
+		return err
+	}
+	var expired []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			rows.Close()
+			return err
+		}
+		expired = append(expired, k)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, k := range expired {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM _do_requests WHERE key=?", k); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM _do_request_meta WHERE key=?", k); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *instance) acquire(ctx context.Context, path string, schema uint32) (Session, Head, error) {

@@ -101,7 +101,7 @@ func TestSchemaAndRecreation(t *testing.T) {
 	if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); err == nil {
 		t.Fatal("older binary claimed newer schema")
 	}
-	if m, _ := current(t, p); m != after {
+	if m, _ := current(t, p); !manifestsEqual(m, after) {
 		t.Fatal("incompatible claim changed the manifest")
 	}
 	s, h, err := p.Acquire(ctx, testKey, dbPath(t), 2)

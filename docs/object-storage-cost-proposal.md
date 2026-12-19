@@ -2,6 +2,8 @@
 
 **Revised draft for review · 2026-12-18 · Baseline: godo `f1118af` · Reference comparison: workerd `12d79f4`**
 
+> **Implemented & validated (2026-12-19):** See [cost-optimization-validation-report.md](cost-optimization-validation-report.md) for measured `kind` + Miniflare R2 benchmarks, cost reductions, `doctl` PITR export proofs, and write-behind durability checks.
+
 ## 1. Decision
 
 Keep one authoritative `leader.json` per actor and **make its conditional update do more work**:

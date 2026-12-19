@@ -137,7 +137,10 @@ func (p *Publisher) runMaintenance(ratio float64) {
 				return
 			case now := <-tick.C:
 				tick.Reset(24 * time.Hour)
-				if err := p.collect(ctx, now); err != nil {
+				if p.gcOwner != nil && !p.gcOwner() {
+					continue
+				}
+				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
 					log.Printf("retention: %v", err)
 				}
 			}
@@ -167,8 +170,23 @@ func (s *session) upgradedWrites() bool {
 }
 
 func (s *session) due() bool {
-	return !s.closed && s.tracker != nil && s.m.Latest.Started != 0 && s.compacting == nil && (s.full() ||
-		float64(s.logBytes) >= max(128<<10, s.p.ratio*float64(s.snapshotBytes)))
+	if s.closed || s.tracker == nil || s.m.Latest.Started == 0 || s.compacting != nil {
+		return false
+	}
+	if s.prepared != nil {
+		return false
+	}
+	if s.full() {
+		return true
+	}
+	minBytes := s.p.minCompactBytes
+	if minBytes == 0 {
+		minBytes = 128 << 10
+	}
+	if s.p.minCompactObjects > 0 && s.objectCount >= s.p.minCompactObjects {
+		return true
+	}
+	return float64(s.logBytes) >= max(float64(minBytes), s.p.ratio*float64(s.snapshotBytes))
 }
 
 // PrepareWrite is called only when no speculative group is outstanding.
@@ -219,7 +237,7 @@ func (s *session) compact(ctx context.Context) (err error) {
 	if s.compacting != nil || s.image == nil || s.closed || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded
 	}
-	if s.m.Latest.Started != 0 && s.confirmed == 0 {
+	if s.m.Format != manifestFormatV2 && s.m.Latest.Started != 0 && s.confirmed == 0 {
 		if err := s.observeHead(ctx); err != nil {
 			return err
 		}
@@ -241,7 +259,7 @@ func (s *session) compact(ctx context.Context) (err error) {
 	defer out.Close()
 	h := sha256.New()
 	w := &boundedWriter{w: io.MultiWriter(out, h), left: size}
-	frozen, logs := s.m, s.logBytes
+	frozen, logs := cloneManifest(s.m), s.logBytes
 	if err := s.tracker.Snapshot(ctx, w, s.image, time.Unix(0, s.confirmed)); err != nil {
 		return err
 	}
@@ -266,28 +284,36 @@ func (s *session) compact(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	m := s.m
+	m := cloneManifest(s.m)
 	if s.closed || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}
-	if frozen.Latest.Started == 0 {
+	if frozen.Latest.Started == 0 || (s.p.shareCompactionCAS && !s.full()) {
 		// Do not upgrade on a read, warmup, failed turn or exact retry.
-		// The first actual mutation installs this bridge in its own CAS.
-		s.prepared = &r
+		// When ShareCompactionCAS is active (and not at the hard replay barrier),
+		// hold the verified snapshot candidate for the next mutation CAS (saves 1 PUT).
+		cp := r
+		s.prepared = &cp
+		s.preparedLogs = logs
 		return nil
 	}
 	m.Snapshot = r
-	v, err := s.p.transition(ctx, s.key, &m, s.version)
+	v, err := s.p.transition(telemetry.WithPurpose(ctx, "compact"), s.key, &m, s.version)
 	if err != nil {
 		if errors.Is(err, store.ErrOutcomeUnknown) || errors.Is(err, ErrFenced) {
 			s.tracker = nil
-			s.attempted = &m
+			att := cloneManifest(m)
+			s.attempted = &att
 		}
 		return err
 	}
 	s.m, s.version = m, v
 	s.snapshotBytes, s.logBytes = r.Size, s.logBytes-logs
+	if s.logBytes < 0 {
+		s.logBytes = 0
+	}
+	s.objectCount = 1
 	return nil
 }
 
@@ -322,13 +348,20 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 	if !applied && err == nil {
 		return errors.New("snapshot already exists")
 	}
-	if err := s.create(ctx, indexKey(key), link); err != nil {
+	cctx := telemetry.WithPurpose(ctx, "compact")
+	if err := s.create(cctx, indexKey(key), link); err != nil {
 		return err
 	}
-	if _, err := s.p.previous(ctx, s.key, generation, r); err != nil {
-		return err
-	}
-	return s.p.verifySnapshot(ctx, s.key, generation, r)
+	var errPrev, errSnap error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, errPrev = s.p.previous(cctx, s.key, generation, r)
+	})
+	wg.Go(func() {
+		errSnap = s.p.verifySnapshot(cctx, s.key, generation, r)
+	})
+	wg.Wait()
+	return errors.Join(errPrev, errSnap)
 }
 
 func (p *Publisher) verifySnapshot(ctx context.Context, key store.ActorKey, gen store.ID, r reference) error {

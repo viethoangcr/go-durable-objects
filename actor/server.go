@@ -97,6 +97,9 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, message, code)
 		return
 	}
+	if response.GetMetadata()["provisional"] == "true" {
+		w.Header().Set("X-Actor-Provisional", "true")
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(response.Payload)
 }

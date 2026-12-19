@@ -154,8 +154,9 @@ func (m *Manager) sweep() {
 				}
 				age := now.Sub(a.last)
 				if age >= m.opts.IdleEvict && a.hub.empty() {
+					a.releasing.Store(true)
 					a.drain()
-				} else if a.open && age >= m.opts.IdleDBClose {
+				} else if a.open && age >= m.opts.IdleDBClose && !a.dirty.Load() {
 					a.requestClose()
 				}
 			}
