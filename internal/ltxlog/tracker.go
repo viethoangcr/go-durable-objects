@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"slices"
 	"time"
@@ -119,23 +118,28 @@ func (t *Tracker) truncate(commit uint32) error {
 // Encode emits one committed transaction to a local writer. On error the
 // caller must discard this tracker and any partial output, not retry in-place.
 func (t *Tracker) Encode(w io.Writer, commit uint32, pages map[uint32][]byte) error {
+	return t.encodeAt(w, commit, pages, time.Now().UnixMilli())
+}
+
+func (t *Tracker) encodeAt(w io.Writer, commit uint32, pages map[uint32][]byte, tsMillis int64) error {
 	id := t.pos.TXID + 1
 	if id == 0 || commit == 0 || commit > MaxPages {
 		return errors.New("invalid LTX transaction or database size")
 	}
-	enc, err := ltx.NewEncoder(w)
-	if err != nil {
-		return err
-	}
-	defer enc.Cleanup()
-	if err := enc.EncodeHeader(ltx.Header{
+	enc := acquireEncoder(w)
+	defer releaseEncoder(enc)
+	if err := enc.encodeHeader(ltx.Header{
 		Version: ltx.Version, PageSize: PageSize, Commit: commit,
 		MinTXID: id, MaxTXID: id, PreApplyChecksum: t.pos.PostApplyChecksum,
-		Timestamp: time.Now().UnixMilli(),
+		Timestamp: tsMillis,
 	}); err != nil {
 		return err
 	}
-	for _, pgno := range slices.Sorted(maps.Keys(pages)) {
+	for pgno := range pages {
+		enc.pgnos = append(enc.pgnos, pgno)
+	}
+	slices.Sort(enc.pgnos)
+	for _, pgno := range enc.pgnos {
 		if pgno > commit { // A page dirtied before a shrink.
 			break
 		}
@@ -143,17 +147,17 @@ func (t *Tracker) Encode(w io.Writer, commit uint32, pages map[uint32][]byte) er
 		if err := t.replace(pgno, data); err != nil {
 			return err
 		}
-		if err := enc.EncodePage(ltx.PageHeader{Pgno: pgno}, data); err != nil {
+		if err := enc.encodePage(pgno, data); err != nil {
 			return err
 		}
 	}
 	if err := t.truncate(commit); err != nil {
 		return err
 	}
-	enc.SetPostApplyChecksum(t.sum)
-	if err := enc.Close(); err != nil {
+	pos, err := enc.close(t.sum)
+	if err != nil {
 		return err
 	}
-	t.pos = enc.PostApplyPos()
+	t.pos = pos
 	return nil
 }

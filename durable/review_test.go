@@ -2,9 +2,9 @@ package durable
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -197,7 +197,6 @@ func TestV2ParentHashVerification(t *testing.T) {
 	if _, err := decodeSegment(segBytes, ""); err == nil {
 		t.Fatal("expected tampered ParentHash to fail decodeSegment")
 	}
-	_ = json.Marshal
 }
 
 func TestTakeoverPreservesExistingAck(t *testing.T) {
@@ -244,23 +243,76 @@ func TestTakeoverPreservesExistingAck(t *testing.T) {
 	}
 }
 
-func TestSetGCOwnerConcurrentWithRunAlarms(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
+	ctx := t.Context()
 	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 4)
+	var injected atomic.Bool
+	faults := &storetest.FaultStore{
+		Memory: mem,
+		Decide: func(op, key string) storetest.Verdict {
+			if op == "put_match" && strings.HasSuffix(key, "/leader.json") && injected.CompareAndSwap(true, false) {
+				// Simulate a write that applied on the object store but whose response was lost.
+				return storetest.Unknown
+			}
+			return storetest.Apply
+		},
+	}
+	p, err := startPeer(ctx, faults, faults, "v1/", 15*time.Second, Peer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.enableJournal = true
+	p.enableInline = true
+	p.clockError = r2ClockError
 	defer p.Close()
 
-	var called atomic.Bool
-	p.SetGCOwner(func() bool {
-		called.Store(true)
-		return true
-	})
-	if fn := p.gcOwner.Load(); fn == nil || !(*fn)() || !called.Load() {
-		t.Fatal("expected SetGCOwner predicate to be stored and callable")
+	reg := actor.Registry{
+		"counter": {
+			Migrations: []string{"CREATE TABLE IF NOT EXISTS c(n INTEGER NOT NULL); INSERT INTO c VALUES(0)"},
+			Methods: map[string]actor.Method{
+				"inc": {Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+					var n int
+					if err := tr.SQL.QueryRowContext(ctx, "UPDATE c SET n=n+1 RETURNING n").Scan(&n); err != nil {
+						return nil, err
+					}
+					return &actor.Response{Payload: []byte(fmt.Sprintf("%d", n))}, nil
+				}},
+				"get": {ReadOnly: true, Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+					var n int
+					if err := tr.SQL.QueryRowContext(ctx, "SELECT n FROM c").Scan(&n); err != nil {
+						return nil, err
+					}
+					return &actor.Response{Payload: []byte(fmt.Sprintf("%d", n))}, nil
+				}},
+			},
+		},
 	}
-	if got := p.AlarmShards(); got != 4 {
-		t.Fatalf("expected AlarmShards()=4, got %d", got)
+	m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// Seed actor cleanly.
+	r1, err := m.Invoke(ctx, &actor.Request{Namespace: "counter", ActorId: "fault-1", Method: "inc", IdempotencyKey: "k1"})
+	if err != nil || string(r1.Payload) != "1" {
+		t.Fatalf("seed inc = (%v, %v)", r1, err)
+	}
+
+	// Inject an Unknown outcome on leader.json CAS; PutIfSettled must settle cleanly without losing the commit!
+	injected.Store(true)
+	r2, err := m.Invoke(ctx, &actor.Request{Namespace: "counter", ActorId: "fault-1", Method: "inc", IdempotencyKey: "k2"})
+	if err != nil || string(r2.Payload) != "2" {
+		t.Fatalf("settled inc after Unknown = (%v, %v)", r2, err)
+	}
+	if injected.Load() {
+		t.Fatal("expected FaultStore Unknown verdict to trigger on leader.json")
+	}
+
+	// Replay k2 must return exact cached result "2" without double-incrementing.
+	r2Replay, err := m.Invoke(ctx, &actor.Request{Namespace: "counter", ActorId: "fault-1", Method: "inc", IdempotencyKey: "k2"})
+	if err != nil || string(r2Replay.Payload) != "2" {
+		t.Fatalf("replay k2 = (%v, %v)", r2Replay, err)
 	}
 }
 

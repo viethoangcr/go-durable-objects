@@ -11,7 +11,8 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 - `probe.go` — Startup capability & conditional-write probe.
 - `instrument.go` — Prometheus request/byte/duration wrapper (`InstrumentedStore`).
 - `factory/` — Unified `r2` / `s3` / `az` constructor (`factory.Open`).
-- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters.
+- `s3api/` — Shared S3-compatible conditional client used by `r2/` and `s3store/`.
+- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options).
 - `storetest/` — In-memory `Memory`, `Streaming`, and composable `FaultStore` (`Apply`, `FailBefore`, `FailAfter`, `Unknown`).
 
 ## Invariants
