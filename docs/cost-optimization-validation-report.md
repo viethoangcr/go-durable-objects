@@ -2,8 +2,9 @@
 
 > **Branch:** `docs/object-storage-cost-proposal` (PR #28)  
 > **Date:** 2026-12-19  
-> **Proposal:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md)  
-> **Benchmark harness:** [`scripts/test-kind-bench.sh`](../scripts/test-kind-bench.sh) + [`scripts/kind/bench.py`](../scripts/kind/bench.py)
+> **Proposal:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md) · [performance-profiling-report.md](performance-profiling-report.md)  
+> **Benchmark harness:** [`scripts/run-validation.sh`](../scripts/run-validation.sh) · [`scripts/test-kind-bench.sh`](../scripts/test-kind-bench.sh) · [`scripts/bench/`](../scripts/bench/)  
+> **Config & baseline:** [`scripts/bench/config.json`](../scripts/bench/config.json) · [`scripts/bench/baseline.json`](../scripts/bench/baseline.json)
 
 ## 1. Test Environment & Topology
 
@@ -110,4 +111,54 @@ Projected Class A/B costs per 1M operations use list pricing:
 | `worker3` | `1.20%` / `160.7MiB` / `1.62MB / 1.05MB` | `1.32%` / `181.9MiB` / `3.07MB / 5.19MB` | `2.99%` / `160.3MiB` / `5.41MB / 5.87MB` |
 | `control-plane` | `8.32%` / `862.8MiB` / `3.87MB / 9.42MB` | `7.59%` / `991.4MiB` / `12.4MB / 18.2MB` | `7.63%` / `1.018GiB` / `16.2MB / 29.1MB` |
 
-> **Note on `pprof`:** During cluster run `godo-bench-b91e5899d3c4`, `/debug/pprof/*` returned `404` because `scripts/test-kind-bench.sh`'s `awk` patch inserted `PPROF_ENABLED=1` into the `wait-storage` init container instead of the `godo` container. That patch line is fixed in `scripts/test-kind-bench.sh` for future profiling runs; all Prometheus runtime counters and `docker stats` snapshots above were collected successfully.
+> **Note on `pprof`:** During cluster run `godo-bench-b91e5899d3c4`, `/debug/pprof/*` returned `404` because `scripts/test-kind-bench.sh`'s `awk` patch inserted `PPROF_ENABLED=1` into the `wait-storage` init container instead of the `godo` container. That patch line is fixed in `scripts/test-kind-bench.sh` and verified on subsequent runs (real CPU/heap/goroutine profiles captured cleanly from the `godo` container).
+
+## 6. Production Latency & Outage Resilience Simulation
+
+In addition to zero-latency loopback testing, the `scripts/r2/netem.mjs` proxy
+simulates real-world seeded log-normal object-storage latency, randomized `503`
+and drop-after-apply faults, and complete storage blackouts (`hang` mode).
+
+### 6.1 Measured Performance Under Real Cloud Latency (`kind` 3-worker)
+
+| Network Profile | Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 \$/M | S3 \$/M |
+| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `s3_same_region` *(avg GET `25.9ms`, PUT `42.3ms`, LIST `73.8ms`)* | Warm serial mutations | Baseline (v1) | 25 | 5.71 | 165.35 / 254.37 / 274.72 | 4.200 | 0.120 | 0.520 | \$21.28 | \$23.65 |
+| `s3_same_region` | Warm serial mutations | **Optimized (v2)** | 25 | **16.46** | **51.92 / 134.85 / 163.46** | **1.120** | 0.120 | **0.160** | **\$5.80** | **\$6.45** |
+| `s3_same_region` | Warm clean reads | Baseline (strong) | 25 | 27.81 | 33.53 / 61.50 / 95.83 | 0.080 | 1.120 | 0.320 | — | — |
+| `s3_same_region` | Warm clean reads | **Optimized (lease-bounded)** | 25 | **261.29** | **0.88 / 28.00 / 29.66** | **0.000** | **0.120** | **0.000** | — | — |
+| `s3_same_region` | Write-behind (`counter: 2s`) | **Write-Behind + v2** | 20 | — | **1.05 / 17.27 / 23.63** | **0.000** | 0.150 | **0.000** | **\$0.05** | **\$0.06** |
+| `r2_typical` *(avg GET `113–205ms`, PUT `190–229ms`, LIST `86–142ms`)* | Warm serial mutations | Baseline (v1) | 15 | 1.05 | 816.13 / 2533.37 / 2533.37 | 5.133 | 0.533 | 4.200 | \$42.19 | \$46.88 |
+| `r2_typical` | Warm serial mutations | **Optimized (v2)** | 15 | **3.87** | **194.76 / 583.85 / 583.85** | **1.267** | **0.200** | **0.333** | **\$7.27** | **\$8.08** |
+| `r2_typical` | Warm clean reads | Baseline (strong) | 15 | 3.73 | 142.20 / 1855.54 / 1855.54 | 0.333 | 1.200 | 1.400 | — | — |
+| `r2_typical` | Warm clean reads | **Optimized (lease-bounded)** | 15 | **63.69** | **1.00 / 106.11 / 106.11** | **0.067** | **0.200** | **0.067** | — | — |
+
+> **Real-world impact:** Under `s3_same_region`, v2 cuts warm mutation p50 by **−68.6%** (`2.88×` req/s) and clean read p50 by **−97.4%** (`9.4×` req/s). Under `r2_typical`, v2 cuts warm mutation p50 by **−76.1%** (`3.69×` req/s, **−82.8% R2 cost**) and clean read p50 by **−99.3%** (`17.1×` req/s).
+
+### 6.2 Brownout & Complete Blackout Resilience Proofs (`r2_typical`)
+
+| Scenario | Cluster | Injected Faults | Result | Verification |
+| --- | --- | --- | --- | --- |
+| `brownout_chaos` (`24` ops, `4` workers) | `godo-bench-b2a6329c1d0f` | `r2_typical` + `8%` `503` (`1` hit) + `5%` drop-after-apply (`1` hit) | **PASS** | `24/24` unique commits, `24/24` exact idempotent replays, `final_counter = 24`, `doctl export` `PRAGMA integrity_check = ok` |
+| `outage_blackout` (short `4s` `< LEASE_TTL_S` + extended `18s` `> LEASE_TTL_S`) | `godo-bench-b2a6329c1d0f` | `44` requests hung in short blackout (`5` client errors), `90` requests hung in extended blackout (`3` client errors, self-fence/restart) | **PASS** | `18/18` unique commits, `18/18` exact replays across both blackouts and pod restart, `final_counter = 18`, `doctl export` `PRAGMA integrity_check = ok` |
+| `write_behind` (`s3_same_region`) | `godo-bench-25c7d98bc8ad` | `s3_same_region` + graceful `SIGTERM` rollout + abrupt `SIGKILL` | **PASS** | `20/20` `X-Actor-Provisional: true`, `0` PUTs during buffering, `11/11` `SIGTERM` drain persisted, `7/7` `SIGKILL` recovery |
+
+## 7. 1,000 RPS Stress Test (2 Pods, `s3_same_region`)
+
+Driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go)) against 2-worker `kind` clusters (`REPLICAS=2`, `POD_CPU_LIMIT=2`, `128` concurrent workers, `20s` steady state, `s3_same_region` latency):
+
+### 7.1 Before vs. After (Route Cache TTL `5s`→`30s` + `ACTOR_GROWTH_RESERVE_MIB=2`)
+
+| Run / Mode | Dist / Actors | Target RPS | Achieved RPS | `200` OK | `429` | Transport Errs | p50 / p95 (ms) | `get:route` | `put_match:release` | GETs/read | Verify |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| v1 `stress` (70/30 R/W) | uniform / `128` | 1,000 | 41.59 | 832 | 10,338 | **0** | 178.1 / 646.7 | 23,124 | 353 | — | **PASS** (`16/16`) |
+| v1 `stress_write_behind` (100% W) | uniform / `128` | 1,000 | 34.90 | 698 | 9,612 | **0** | 193.0 / 687.9 | 21,567 | 339 | — | **PASS** (`16/16`) |
+| **v2 `stress` (70/30 R/W)** | **zipf / `1,000`** (`810` hit) | 1,000 | **217.53** (`5.2×`) | 4,351 | 5,869 | **0** | 152.2 / 669.1 | 14,484 | 435 | 5.22 | **PASS** (`16/16`) |
+| **v2 `stress_warm_reads` (100% R)** | **zipf / `1,000`** (`802` hit) | 1,000 | **140.68** | 2,814 | 7,055 | **0** | 116.6 / 720.7 | 18,423 | 540 | 7.19 | **PASS** |
+| **v2 `stress_write_behind` (100% W)** | **zipf / `1,000`** (`676` hit) | 1,000 | **74.19** (`2.1×`) | 1,484 | 4,600 | **0** | 153.7 / 1,149.0 | 12,801 | 446 | — | **PASS** (`16/16`) |
+
+> **Why it still caps at ~218 RPS on 2 pods (exact root causes found):**
+> 1. **`actor/cache.go:64` reserves `2 GiB` per concurrent cold restore:** `ltxlog.MaxPages * ltxlog.PageSize` is **`1 GiB`** (`internal/ltxlog/tracker.go:21`), and `withImage()` doubles it to **`2 GiB`** during `claimSlot()` before the actor's actual size is known. Inside the default `7 GiB` `DiskHigh`, each pod can only run **`3` concurrent cold restores/opens** (`6` total across 2 pods!). Across 1,000 Zipf actors with `128` workers, this causes constant `429 ErrOverloaded` shedding (`57%`–`76%`).
+> 2. **`internal/cluster/router.go:306` invalidates warm routes on `429`:** Any `ErrOverloaded` error clears `r.routes[key]`, triggering a positive feedback loop (`429` → delete route → `get:route` `~26ms` GET → more `429`s). That is why even `stress_warm_reads` recorded `18,423` `get:route` GETs and `7.19` GETs/read instead of `~0.00` GETs/read.
+> 3. **`test-kind-bench.sh` uses `IDLE_DB_CLOSE_DELAY_S=5` (`IdleEvict=10s`):** Long-tail Zipf actors touched less frequently than every 10s are evicted, released (`put_match:release: 540`), and forced back through the `3`-restore/pod bottleneck.
+> 4. **Correctness held under extreme saturation:** **0 transport errors**, **100% pass rate on all post-stress counter and idempotency replay checks** (`16/16` in both v1 and v2 runs).

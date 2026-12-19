@@ -2,7 +2,7 @@
 
 **Revised draft for review · 2026-12-18 · Baseline: godo `f1118af` · Reference comparison: workerd `12d79f4`**
 
-> **Implemented & validated (2026-12-19):** See [cost-optimization-validation-report.md](cost-optimization-validation-report.md) for measured `kind` + Miniflare R2 benchmarks, cost reductions, `doctl` PITR export proofs, and write-behind durability checks.
+> **Implemented & validated (2026-12-19):** See [cost-optimization-validation-report.md](cost-optimization-validation-report.md) for measured `kind` + Miniflare R2 benchmarks, cost reductions, `doctl` PITR export proofs, and write-behind durability checks; [performance-profiling-report.md](performance-profiling-report.md) for the `2 CPU / 4 GiB` stress & `pprof` report; and [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md) for pressure-aware smart idle-actor eviction.
 
 ## 1. Decision
 

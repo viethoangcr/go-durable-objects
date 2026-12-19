@@ -212,7 +212,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if err != nil {
 					return ErrUnavailable
 				}
-				if err := db.ReserveGrowth(ctx, a.reserveDisk); err != nil {
+				if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
 					if errors.Is(err, ErrOverloaded) {
 						return ErrOverloaded
 					}
@@ -355,7 +355,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.NeedsCheckpoint() {
 				err = db.Checkpoint(ctx, flight.next.Pos)
 				if err == nil {
-					err = db.ReserveGrowth(ctx, a.reserveDisk)
+					err = db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk)
 				}
 			}
 			for _, d := range flight.results {

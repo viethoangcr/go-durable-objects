@@ -96,7 +96,7 @@ func (a *instance) run() {
 			db.Discard()
 		}
 	}()
-	if err := db.ReserveGrowth(ctx, a.reserveDisk); err != nil {
+	if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
 		if errors.Is(err, ErrOverloaded) {
 			failure = ErrOverloaded
 		}

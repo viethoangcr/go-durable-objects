@@ -199,7 +199,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 	cached, ok := r.routes[key]
 	draining := r.peers[cached.peer.Node].Draining
 	r.mu.Unlock()
-	if ok && !refresh && !draining && time.Since(cached.at) < 5*time.Second {
+	if ok && !refresh && !draining && time.Since(cached.at) < 30*time.Second {
 		return cached, nil
 	}
 	id, epoch, schema, err := r.ownerShared(ctx, key)
@@ -224,7 +224,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 			}
 			target := route{p, epoch, time.Now()}
 			r.mu.Lock()
-			if len(r.routes) >= 4096 {
+			if len(r.routes) >= 16384 {
 				clear(r.routes)
 			}
 			r.routes[key] = target
@@ -287,6 +287,19 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			}
 		}
 		if err == nil {
+			if target.epoch == 0 && target.peer.Node == r.pub.Self().Node {
+				if ep, ok := r.manager.LocalEpoch(key); ok {
+					target.epoch = ep
+				}
+			}
+			if target.epoch != 0 {
+				r.mu.Lock()
+				if len(r.routes) >= 16384 {
+					clear(r.routes)
+				}
+				r.routes[key] = route{peer: target.peer, epoch: target.epoch, at: time.Now()}
+				r.mu.Unlock()
+			}
 			return response, nil
 		}
 		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {

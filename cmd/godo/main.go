@@ -80,6 +80,27 @@ func serve(ctx context.Context, local, pod bool) error {
 		}
 		opts.MaxDirtyActors = n
 	}
+	if raw := os.Getenv("MAX_ACTORS_PER_POD"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 256 || n > 100000 {
+			return fmt.Errorf("MAX_ACTORS_PER_POD must be 256..100000")
+		}
+		opts.MaxActors = n
+	}
+	if raw := os.Getenv("ACTOR_GROWTH_RESERVE_MIB"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 || n > 32 {
+			return fmt.Errorf("ACTOR_GROWTH_RESERVE_MIB must be 2..32")
+		}
+		opts.GrowthReserveBytes = int64(n) << 20
+	}
+	if raw := os.Getenv("ACTOR_RESTORE_RESERVE_MIB"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 4 || n > 1024 {
+			return fmt.Errorf("ACTOR_RESTORE_RESERVE_MIB must be 4..1024")
+		}
+		opts.RestoreReserveBytes = int64(n) << 20
+	}
 	registry := counter()
 	switch os.Getenv("ALARMS_ENABLED") {
 	case "", "0":

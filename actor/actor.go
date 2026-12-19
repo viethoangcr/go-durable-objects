@@ -147,6 +147,11 @@ type Options struct {
 	DormantMax int
 	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
 	MaxDirtyActors int
+	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
+	GrowthReserveBytes int64
+	// RestoreReserveBytes overrides the initial disk reservation per cold restore
+	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default).
+	RestoreReserveBytes int64
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -172,6 +177,13 @@ func (o *Options) defaults() {
 	}
 	if o.DiskLow == 0 {
 		o.DiskLow = o.DiskHigh / 7 * 5
+	}
+	if o.GrowthReserveBytes == 0 {
+		o.GrowthReserveBytes = 32 << 20
+	} else if o.GrowthReserveBytes < 2<<20 {
+		o.GrowthReserveBytes = 2 << 20
+	} else if o.GrowthReserveBytes > 32<<20 {
+		o.GrowthReserveBytes = 32 << 20
 	}
 	if o.MaxRequests == 0 {
 		o.MaxRequests = 128

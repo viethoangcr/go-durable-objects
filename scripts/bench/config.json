@@ -1,0 +1,335 @@
+{
+  "schema_version": 1,
+  "cluster": {
+    "replicas": 3,
+    "lease_ttl_s": 15,
+    "idle_db_close_delay_s": 5,
+    "pprof_enabled": true
+  },
+  "pricing": {
+    "r2": {"class_a": 4.50, "class_b": 0.36},
+    "s3": {"class_a": 5.00, "class_b": 0.40},
+    "az": {"class_a": 6.50, "class_b": 0.50}
+  },
+  "network_profiles": {
+    "local": {
+      "description": "Zero added latency (in-cluster Miniflare loopback)",
+      "enabled": false
+    },
+    "s3_same_region": {
+      "description": "AWS S3 Standard same-region EC2/VPC Gateway Endpoint (small objects)",
+      "enabled": true,
+      "ops": {
+        "GET": {"p50_ms": 25, "p95_ms": 45, "max_ms": 250},
+        "PUT": {"p50_ms": 35, "p95_ms": 95, "max_ms": 400},
+        "LIST": {"p50_ms": 55, "p95_ms": 140, "max_ms": 600},
+        "DELETE": {"p50_ms": 25, "p95_ms": 60, "max_ms": 300},
+        "HEAD": {"p50_ms": 20, "p95_ms": 40, "max_ms": 200}
+      }
+    },
+    "s3_express_one_zone": {
+      "description": "AWS S3 Express One Zone (single-AZ co-located directory bucket)",
+      "enabled": true,
+      "ops": {
+        "GET": {"p50_ms": 3, "p95_ms": 7, "max_ms": 30},
+        "PUT": {"p50_ms": 4, "p95_ms": 8, "max_ms": 40},
+        "LIST": {"p50_ms": 8, "p95_ms": 18, "max_ms": 80},
+        "DELETE": {"p50_ms": 4, "p95_ms": 10, "max_ms": 40},
+        "HEAD": {"p50_ms": 3, "p95_ms": 7, "max_ms": 30}
+      }
+    },
+    "r2_typical": {
+      "description": "Cloudflare R2 direct S3 API (small objects with occasional tail spikes)",
+      "enabled": true,
+      "ops": {
+        "GET": {"p50_ms": 85, "p95_ms": 240, "max_ms": 900},
+        "PUT": {"p50_ms": 190, "p95_ms": 380, "max_ms": 1500},
+        "LIST": {"p50_ms": 120, "p95_ms": 320, "max_ms": 1200},
+        "DELETE": {"p50_ms": 80, "p95_ms": 220, "max_ms": 800},
+        "HEAD": {"p50_ms": 75, "p95_ms": 200, "max_ms": 800}
+      },
+      "tail_spike_prob": 0.01,
+      "tail_spike_ms": 1500
+    },
+    "r2_degraded": {
+      "description": "Congested / cross-region Cloudflare R2 with 3% 503s and tail spikes",
+      "enabled": true,
+      "ops": {
+        "GET": {"p50_ms": 150, "p95_ms": 500, "max_ms": 2000},
+        "PUT": {"p50_ms": 320, "p95_ms": 900, "max_ms": 3000},
+        "LIST": {"p50_ms": 220, "p95_ms": 700, "max_ms": 2500},
+        "DELETE": {"p50_ms": 120, "p95_ms": 400, "max_ms": 1500},
+        "HEAD": {"p50_ms": 130, "p95_ms": 450, "max_ms": 1800}
+      },
+      "error_503_prob": 0.03,
+      "tail_spike_prob": 0.03,
+      "tail_spike_ms": 2500
+    }
+  },
+  "thresholds": {
+    "max_puts_per_op_increase_pct": 15.0,
+    "max_gets_per_op_increase_pct": 20.0,
+    "max_lists_per_s_increase_pct": 25.0,
+    "max_p50_ms_increase_pct": 35.0,
+    "max_r2_usd_per_m_increase_pct": 15.0
+  },
+  "params": {
+    "warm_single_ops": 40,
+    "hot_batch_workers": 8,
+    "hot_batch_per_worker": 20,
+    "warm_read_ops": 40,
+    "restore_mutations": 100,
+    "restore_pitr_txid": 50,
+    "restore_clock_sleep_s": 1.5,
+    "restore_evict_sleep_s": 7.0,
+    "idle_window_s": 15,
+    "write_behind_ops": 20,
+    "write_behind_drain_ops": 11,
+    "write_behind_kill_ops": 7,
+    "pprof_seconds": 8,
+    "rollout_settle_s": 4,
+    "brownout_ops": 24,
+    "brownout_workers": 4,
+    "brownout_503_prob": 0.08,
+    "brownout_drop_after_apply_prob": 0.05,
+    "blackout_short_s": 4,
+    "blackout_long_s": 18,
+    "stress_rps": 1000,
+    "stress_duration_s": 20,
+    "stress_warmup_s": 6,
+    "stress_actors": 5000,
+    "stress_hot_actors": 0,
+    "stress_dist": "zipf",
+    "stress_zipf_s": 1.15,
+    "stress_read_ratio": 0.7,
+    "stress_concurrency": 512,
+    "stress_verify_sample": 16,
+    "stress_pprof_seconds": 8
+  },
+  "modes": [
+    {
+      "name": "baseline",
+      "description": "v1 PITR default (unbatched GROUP_COMMIT_WINDOW_MS=0)",
+      "bucket_suffix": "baseline",
+      "env": {
+        "JOURNAL_ENABLED": null,
+        "JOURNAL_INLINE": null,
+        "OPEN_FRESH": null,
+        "ALARM_SHARDS": null,
+        "ALARM_REPAIR_INTERVAL_S": null,
+        "LEASE_BOUNDED_READS": null,
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "0"
+      },
+      "scenarios": [
+        "warm_single",
+        "warm_reads",
+        "cold_open_fresh",
+        "idle_fleet",
+        "docker_stats"
+      ]
+    },
+    {
+      "name": "baseline_batched",
+      "description": "v1 PITR default (batched GROUP_COMMIT_WINDOW_MS=10)",
+      "bucket_suffix": "baseline-batched",
+      "env": {
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "hot_batch",
+        "pprof"
+      ]
+    },
+    {
+      "name": "optimized",
+      "description": "v2 binary journal + inline + open-fresh + 1 alarm shard + 3600s repair + lease-bounded reads (unbatched)",
+      "bucket_suffix": "optimized",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "0"
+      },
+      "scenarios": [
+        "warm_single",
+        "warm_reads",
+        "cold_open_fresh",
+        "restore_and_pitr",
+        "idle_fleet",
+        "docker_stats"
+      ],
+      "scenario_params": {
+        "restore_and_pitr": {
+          "do_export": true
+        }
+      }
+    },
+    {
+      "name": "optimized_batched",
+      "description": "v2 optimized (batched GROUP_COMMIT_WINDOW_MS=10)",
+      "bucket_suffix": "optimized-batched",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "hot_batch",
+        "pprof"
+      ]
+    },
+    {
+      "name": "write_behind",
+      "description": "v2 optimized + write-behind counter window 2s",
+      "bucket_suffix": "writebehind",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "WRITE_BEHIND_WINDOWS": "{\"counter\":\"2s\"}",
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "write_behind",
+        "docker_stats"
+      ]
+    },
+    {
+      "name": "resilience",
+      "description": "v2 optimized under randomized 503/drop-after-apply brownouts and short/extended storage blackouts",
+      "bucket_suffix": "resilience",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "brownout_chaos",
+        "outage_blackout"
+      ]
+    },
+    {
+      "name": "stress",
+      "description": "High-RPS mixed 70/30 read/write stress test (v2 optimized, Zipf across 5000 actors, batched 10ms) with live pprof",
+      "bucket_suffix": "stress",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "MAX_ACTORS_PER_POD": "16384",
+        "ACTOR_GROWTH_RESERVE_MIB": "2",
+        "ACTOR_RESTORE_RESERVE_MIB": "16",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "stress_load",
+        "docker_stats"
+      ]
+    },
+    {
+      "name": "stress_warm_reads",
+      "description": "High-RPS 100% warm-read stress test (256 pre-warmed actors, lease-bounded, near-zero store GETs) with live pprof",
+      "bucket_suffix": "stress-reads",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "MAX_ACTORS_PER_POD": "16384",
+        "ACTOR_GROWTH_RESERVE_MIB": "2",
+        "ACTOR_RESTORE_RESERVE_MIB": "16",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "stress_load",
+        "docker_stats"
+      ],
+      "scenario_params": {
+        "stress_load": {
+          "stress_read_ratio": 1.0,
+          "stress_actors": 256,
+          "stress_hot_actors": 256
+        }
+      }
+    },
+    {
+      "name": "stress_write_behind",
+      "description": "High-RPS 100% write stress test (v2 optimized + write-behind counter 2s, Zipf across 5000 actors) with live pprof",
+      "bucket_suffix": "stress-wb",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "MAX_ACTORS_PER_POD": "16384",
+        "ACTOR_GROWTH_RESERVE_MIB": "2",
+        "ACTOR_RESTORE_RESERVE_MIB": "16",
+        "WRITE_BEHIND_WINDOWS": "{\"counter\":\"2s\"}",
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "stress_load",
+        "docker_stats"
+      ],
+      "scenario_params": {
+        "stress_load": {
+          "stress_read_ratio": 0.0
+        }
+      }
+    },
+    {
+      "name": "stress_saturation",
+      "description": "Unthrottled closed-loop saturation test (v2 optimized 70/30 R/W, Zipf across 5000 actors, 512 workers) with live pprof",
+      "bucket_suffix": "stress-sat",
+      "env": {
+        "JOURNAL_ENABLED": "1",
+        "JOURNAL_INLINE": "1",
+        "OPEN_FRESH": "1",
+        "ALARM_SHARDS": "1",
+        "ALARM_REPAIR_INTERVAL_S": "3600",
+        "LEASE_BOUNDED_READS": "1",
+        "MAX_ACTORS_PER_POD": "16384",
+        "ACTOR_GROWTH_RESERVE_MIB": "2",
+        "ACTOR_RESTORE_RESERVE_MIB": "16",
+        "WRITE_BEHIND_WINDOWS": null,
+        "GROUP_COMMIT_WINDOW_MS": "10"
+      },
+      "scenarios": [
+        "stress_load",
+        "docker_stats"
+      ],
+      "scenario_params": {
+        "stress_load": {
+          "stress_rps": 0
+        }
+      }
+    }
+  ]
+}

@@ -61,7 +61,11 @@ func (a *instance) claimSlot() bool {
 	// assume a small final head means the intermediate database was small.
 	size := a.disk
 	if size == 0 {
-		size = a.withImage(ltxlog.MaxPages * ltxlog.PageSize)
+		reserve := m.opts.RestoreReserveBytes
+		if reserve <= 0 {
+			reserve = ltxlog.MaxPages * ltxlog.PageSize
+		}
+		size = a.withImage(reserve)
 	}
 	if !a.resize(size + 1<<20) {
 		return false

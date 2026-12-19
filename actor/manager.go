@@ -141,6 +141,19 @@ func (m *Manager) HasEpoch(key Key, epoch uint64) bool {
 	return ok
 }
 
+// LocalEpoch returns the epoch of key if this manager currently owns an active,
+// non-closing local incarnation.
+func (m *Manager) LocalEpoch(key Key) (uint64, bool) {
+	m.mu.Lock()
+	a := m.actors[key]
+	var epoch uint64
+	if a != nil && !a.closed && !a.closing && a.epoch != 0 {
+		epoch = a.epoch
+	}
+	m.mu.Unlock()
+	return epoch, epoch != 0
+}
+
 // Invoke runs one actor request through local activation and ownership checks.
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	return m.InvokeAt(ctx, req, 0)

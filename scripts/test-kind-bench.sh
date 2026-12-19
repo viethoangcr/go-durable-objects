@@ -8,6 +8,12 @@ umask 077
 name=godo-bench-$(openssl rand -hex 6)
 tmp=$(mktemp -d)
 out_dir=${BENCH_OUT:-$tmp/bench-out}
+lease_ttl_s=${LEASE_TTL_S:-15}
+idle_close_s=${IDLE_DB_CLOSE_DELAY_S:-5}
+replicas=${REPLICAS:-3}
+pod_cpu_limit=${POD_CPU_LIMIT:-}
+pod_mem_limit=${POD_MEM_LIMIT:-}
+if (( replicas < 1 )); then echo 'REPLICAS must be >= 1' >&2; exit 2; fi
 mkdir -p "$out_dir"
 export KUBECONFIG="$tmp/kubeconfig"
 owned=false
@@ -38,9 +44,10 @@ echo "Benchmark output directory: $out_dir"
 timeout 480 docker build -q -t "$app" .
 timeout 240 docker build -q -t "$fixture" scripts/r2
 CGO_ENABLED=1 timeout 180 go build -o "$tmp/doctl" ./cmd/doctl
+CGO_ENABLED=0 timeout 180 go build -o "$tmp/loadgen" ./scripts/bench/loadgen
 
 cp scripts/kind/cluster.yaml "$tmp/cluster.yaml"
-for _ in 1 2 3; do
+for _ in $(seq 1 "$replicas"); do
   echo '  - role: worker' >>"$tmp/cluster.yaml"
   grep 'image: kindest/node:' scripts/kind/cluster.yaml >>"$tmp/cluster.yaml"
 done
@@ -77,8 +84,26 @@ k apply -f "$tmp/storage.yaml"
 k wait --for=condition=Ready pod/miniflare --timeout=90s
 
 cp deploy/multi.yaml "$tmp/base.yaml"
-awk '/LEASE_TTL_S/ { print; print "            - {name: PPROF_ENABLED, value: \"1\"}"; next } { print }' \
-  scripts/kind/single.yaml >"$tmp/patch.yaml"
+if (( replicas != 3 )); then
+  min_avail=$(( replicas > 1 ? replicas - 1 : 1 ))
+  sed -i -E "s/^  replicas: 3$/  replicas: ${replicas}/" "$tmp/base.yaml"
+  sed -i -E "s/^  minAvailable: 2$/  minAvailable: ${min_avail}/" "$tmp/base.yaml"
+fi
+if [[ -n $pod_cpu_limit ]]; then
+  sed -i -E "s/limits: \{memory:/limits: {cpu: \"${pod_cpu_limit}\", memory:/" "$tmp/base.yaml"
+fi
+if [[ -n $pod_mem_limit ]]; then
+  sed -i -E "s/memory: 2Gi/memory: ${pod_mem_limit}/" "$tmp/base.yaml"
+fi
+awk -v lease="$lease_ttl_s" -v idle="$idle_close_s" '
+  /IDLE_DB_CLOSE_DELAY_S/ { print "            - {name: IDLE_DB_CLOSE_DELAY_S, value: \"" idle "\"}"; next }
+  /LEASE_TTL_S/ {
+    print "            - {name: LEASE_TTL_S, value: \"" lease "\"}"
+    print "            - {name: PPROF_ENABLED, value: \"1\"}"
+    next
+  }
+  { print }
+' scripts/kind/single.yaml >"$tmp/patch.yaml"
 
 cat >"$tmp/kustomization.yaml" <<EOF
 resources: [base.yaml]
@@ -97,8 +122,9 @@ k rollout status deployment/godo --timeout=120s
 export KUBE_CTX="kind-$name"
 export CLUSTER_NAME="$name"
 export DOCTL_BIN="$tmp/doctl"
+export LOADGEN_BIN="$tmp/loadgen"
 export CA_CRT="$tmp/cert"
 export R2_ACCESS_KEY_ID="$r2_key"
 export R2_SECRET_ACCESS_KEY="$r2_secret"
 export BENCH_OUT="$out_dir"
-timeout 1200 python3 -I -B -u scripts/kind/bench.py "$address" "$name"
+timeout 1200 python3 -B -u -m scripts.bench.runner "$address" "$name" --out-dir "$out_dir" "$@"
