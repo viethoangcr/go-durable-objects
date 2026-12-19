@@ -49,7 +49,10 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if rt.AlarmShards != 16 || rt.AlarmRepairInterval != time.Minute || rt.JournalEnabled || rt.JournalInline {
+	if rt.AlarmShards != 16 || rt.AlarmRepairInterval != time.Minute || rt.JournalEnabled || rt.JournalInline ||
+		rt.EvictionPolicy != "static" || rt.EvictionMemLowPct != 55 || rt.EvictionMemHighPct != 85 ||
+		rt.EvictionFDLowPct != 50 || rt.EvictionFDHighPct != 85 || rt.EvictionDiskLowPct != 60 ||
+		rt.EvictionDiskHighPct != 85 || rt.EvictionSampleK != 8 {
 		t.Fatalf("unexpected defaults: %+v", rt)
 	}
 
@@ -63,13 +66,24 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"MAX_ACTORS_PER_POD":        "4096",
 		"ACTOR_GROWTH_RESERVE_MIB":  "2",
 		"ACTOR_RESTORE_RESERVE_MIB": "16",
+		"EVICTION_POLICY":           "adaptive",
+		"EVICTION_MEM_LOW_PCT":      "50",
+		"EVICTION_MEM_HIGH_PCT":     "80",
+		"EVICTION_FD_LOW_PCT":       "45",
+		"EVICTION_FD_HIGH_PCT":      "75",
+		"EVICTION_DISK_LOW_PCT":     "55",
+		"EVICTION_DISK_HIGH_PCT":    "82",
+		"EVICTION_SAMPLE_K":         "12",
 	}
 	rt, err = loadRuntime(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("overrides: %v", err)
 	}
 	if !rt.JournalInline || rt.AlarmShards != 1 || rt.AlarmRepairInterval != time.Hour ||
-		rt.MaxActorsPerPod != 4096 || rt.ActorGrowthReserveBytes != 2<<20 || rt.ActorRestoreReserveBytes != 16<<20 {
+		rt.MaxActorsPerPod != 4096 || rt.ActorGrowthReserveBytes != 2<<20 || rt.ActorRestoreReserveBytes != 16<<20 ||
+		rt.EvictionPolicy != "adaptive" || rt.EvictionMemLowPct != 50 || rt.EvictionMemHighPct != 80 ||
+		rt.EvictionFDLowPct != 45 || rt.EvictionFDHighPct != 75 || rt.EvictionDiskLowPct != 55 ||
+		rt.EvictionDiskHighPct != 82 || rt.EvictionSampleK != 12 {
 		t.Fatalf("unexpected overrides: %+v", rt)
 	}
 
@@ -88,6 +102,13 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"MAX_ACTORS_PER_POD", "100"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},
 		{"ACTOR_RESTORE_RESERVE_MIB", "2"},
+		{"EVICTION_POLICY", "lru"},
+		{"EVICTION_MEM_LOW_PCT", "90"},
+		{"EVICTION_MEM_HIGH_PCT", "50"},
+		{"EVICTION_FD_LOW_PCT", "0"},
+		{"EVICTION_DISK_HIGH_PCT", "100"},
+		{"EVICTION_SAMPLE_K", "0"},
+		{"EVICTION_SAMPLE_K", "200"},
 	} {
 		if _, err := loadRuntime(func(k string) string {
 			if k == tc.k {

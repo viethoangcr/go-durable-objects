@@ -76,6 +76,14 @@ type Runtime struct {
 	ActorGrowthReserveBytes  int64
 	ActorRestoreReserveBytes int64
 	WriteBehindWindows       string
+	EvictionPolicy           string
+	EvictionMemLowPct        int
+	EvictionMemHighPct       int
+	EvictionFDLowPct         int
+	EvictionFDHighPct        int
+	EvictionDiskLowPct       int
+	EvictionDiskHighPct      int
+	EvictionSampleK          int
 }
 
 // ParseBoolEnv parses a strict "0" / "1" boolean environment variable.
@@ -110,6 +118,14 @@ var DurableOnlyEnvVars = []string{
 	"PITR_ENABLED",
 	"ALARMS_ENABLED",
 	"BUCKET_URL",
+	"EVICTION_POLICY",
+	"EVICTION_MEM_LOW_PCT",
+	"EVICTION_MEM_HIGH_PCT",
+	"EVICTION_FD_LOW_PCT",
+	"EVICTION_FD_HIGH_PCT",
+	"EVICTION_DISK_LOW_PCT",
+	"EVICTION_DISK_HIGH_PCT",
+	"EVICTION_SAMPLE_K",
 }
 
 // RejectDurableEnvInLocal rejects any durable-only environment variable when
@@ -202,5 +218,50 @@ func loadRuntime(getenv func(string) string) (Runtime, error) {
 		r.AlarmRepairInterval = time.Duration(n) * time.Second
 	}
 	r.WriteBehindWindows = getenv("WRITE_BEHIND_WINDOWS")
+	r.EvictionPolicy = getenv("EVICTION_POLICY")
+	if r.EvictionPolicy == "" {
+		r.EvictionPolicy = "static"
+	} else if r.EvictionPolicy != "static" && r.EvictionPolicy != "adaptive" {
+		return Runtime{}, fmt.Errorf("EVICTION_POLICY must be static or adaptive")
+	}
+	if r.EvictionMemLowPct, r.EvictionMemHighPct, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", 55, "EVICTION_MEM_HIGH_PCT", 85); err != nil {
+		return Runtime{}, err
+	}
+	if r.EvictionFDLowPct, r.EvictionFDHighPct, err = parsePctBand(getenv, "EVICTION_FD_LOW_PCT", 50, "EVICTION_FD_HIGH_PCT", 85); err != nil {
+		return Runtime{}, err
+	}
+	if r.EvictionDiskLowPct, r.EvictionDiskHighPct, err = parsePctBand(getenv, "EVICTION_DISK_LOW_PCT", 60, "EVICTION_DISK_HIGH_PCT", 85); err != nil {
+		return Runtime{}, err
+	}
+	r.EvictionSampleK = 8
+	if raw := getenv("EVICTION_SAMPLE_K"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 128 {
+			return Runtime{}, fmt.Errorf("EVICTION_SAMPLE_K must be 1..128")
+		}
+		r.EvictionSampleK = n
+	}
 	return r, nil
+}
+
+func parsePctBand(getenv func(string) string, lowKey string, defaultLow int, highKey string, defaultHigh int) (int, int, error) {
+	low, high := defaultLow, defaultHigh
+	if raw := getenv(lowKey); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 98 {
+			return 0, 0, fmt.Errorf("%s must be 1..98", lowKey)
+		}
+		low = n
+	}
+	if raw := getenv(highKey); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 2 || n > 99 {
+			return 0, 0, fmt.Errorf("%s must be 2..99", highKey)
+		}
+		high = n
+	}
+	if low >= high {
+		return 0, 0, fmt.Errorf("%s (%d) must be less than %s (%d)", lowKey, low, highKey, high)
+	}
+	return low, high, nil
 }

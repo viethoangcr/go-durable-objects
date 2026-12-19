@@ -12,6 +12,7 @@ disk cache, resumable streams, and alarms.
 - `gate.go` — Turn loop, group-commit batching, output gate, `LeaseBoundedReads`, checkpointing, `PublishAndRelease` handoff.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
+- `eviction.go` — Adaptive pressure-aware eviction controller (`EVICTION_POLICY=adaptive`), composite pressure EWMA + hysteresis, scan-resistant GDSF scoring, `O(k)` sampled victim selection, and two-stage restore reservation.
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
 - `stream.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 

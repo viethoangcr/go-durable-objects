@@ -59,6 +59,7 @@ func (a *instance) run() {
 	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
+	acquireStart := time.Now()
 	session, head, err := a.acquire(ctx, path, maxSchema)
 	if err != nil {
 		if errors.Is(err, ErrOverloaded) {
@@ -68,12 +69,24 @@ func (a *instance) run() {
 		}
 		return
 	}
-	if owned, ok := session.(interface{ Epoch() uint64 }); ok {
-		epoch := owned.Epoch()
-		a.m.mu.Lock()
-		a.epoch = epoch
-		a.m.mu.Unlock()
+	restoreMS := float64(time.Since(acquireStart).Milliseconds())
+	var restoredBytes int64
+	if fi, serr := os.Stat(path); serr == nil {
+		restoredBytes = fi.Size()
 	}
+	var epoch uint64
+	if owned, ok := session.(interface{ Epoch() uint64 }); ok {
+		epoch = owned.Epoch()
+	}
+	a.m.mu.Lock()
+	a.restoreMS = restoreMS
+	if restoredBytes > 0 {
+		a.m.recordKnownSizeLocked(a.key, restoredBytes)
+	}
+	if epoch != 0 {
+		a.epoch = epoch
+	}
+	a.m.mu.Unlock()
 	if gen, ok := session.(interface{ AlarmGeneration() store.ID }); ok {
 		a.generation = gen.AlarmGeneration()
 	}

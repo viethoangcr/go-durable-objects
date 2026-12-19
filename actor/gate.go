@@ -201,6 +201,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if err != nil {
 					return ErrUnavailable
 				}
+				telemetry.ActorReopens.WithLabelValues("from_warm").Inc()
 				if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
 					if errors.Is(err, ErrOverloaded) {
 						return ErrOverloaded

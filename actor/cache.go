@@ -35,6 +35,13 @@ func (m *Manager) oldest(openOnly bool) *instance {
 	return oldest
 }
 
+func (m *Manager) selectVictimLocked(openOnly bool) *instance {
+	if m.eviction != nil {
+		return m.pickVictimLocked(openOnly, 0, m.eviction.now())
+	}
+	return m.oldest(openOnly)
+}
+
 // One rejected admission needs one slot. While a prior victim is still
 // releasing that resource, retries must not displace more idle actors.
 func (m *Manager) reclaimSlot(handle bool) {
@@ -43,12 +50,11 @@ func (m *Manager) reclaimSlot(handle bool) {
 			return
 		}
 	}
-	if victim := m.oldest(handle); victim != nil {
+	if victim := m.selectVictimLocked(handle); victim != nil {
 		if handle {
 			victim.requestClose()
 		} else {
-			victim.releasing.Store(true)
-			victim.drain()
+			m.evictIdleLocked(victim)
 		}
 	}
 }
@@ -64,7 +70,17 @@ func (a *instance) claimSlot() bool {
 	size := a.disk
 	if size == 0 {
 		reserve := m.opts.RestoreReserveBytes
-		if reserve <= 0 {
+		if m.eviction != nil {
+			if reserve <= 0 {
+				reserve = adaptiveRestoreDefault
+			}
+			if known := m.lastKnownSize[a.key]; known > reserve {
+				reserve = known
+			}
+			if maxDB := int64(ltxlog.MaxPages * ltxlog.PageSize); reserve > maxDB {
+				reserve = maxDB
+			}
+		} else if reserve <= 0 {
 			reserve = ltxlog.MaxPages * ltxlog.PageSize
 		}
 		size = a.withImage(reserve)
@@ -97,12 +113,11 @@ func (a *instance) resize(n int64) bool {
 			}
 		}
 		for projected > min(m.opts.DiskLow, m.opts.DiskHigh-(n-a.disk)) {
-			v := m.oldest(false)
+			v := m.selectVictimLocked(false)
 			if v == nil {
 				break
 			}
-			v.releasing.Store(true)
-			v.drain()
+			m.evictIdleLocked(v)
 			projected -= v.disk
 		}
 		return false
@@ -136,6 +151,8 @@ func (a *instance) closedDB(path string) error {
 	defer a.m.mu.Unlock()
 	a.m.open--
 	a.open, a.closing = false, false
+	a.m.recordKnownSizeLocked(a.key, fi.Size())
+	telemetry.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
 	if !a.resize(a.withImage(fi.Size())) {
 		return ErrUnavailable
 	}
@@ -154,6 +171,11 @@ func (m *Manager) sweep() {
 		case <-m.stop:
 			return
 		case now := <-ticker.C:
+			var sample pressureSample
+			if m.eviction != nil {
+				sample = m.eviction.sampleOS()
+				now = m.eviction.now()
+			}
 			m.mu.Lock()
 			var maxDirtyAge float64
 			for _, a := range m.actors {
@@ -162,15 +184,20 @@ func (m *Manager) sweep() {
 						maxDirtyAge = age
 					}
 				}
-				if !a.idle() {
-					continue
-				}
-				age := now.Sub(a.last)
-				if age >= m.opts.IdleEvict && a.hub.empty() {
-					a.releasing.Store(true)
-					a.drain()
-				} else if a.open && age >= m.opts.IdleDBClose && !a.dirty.Load() {
-					a.requestClose()
+			}
+			if m.eviction != nil {
+				m.sweepAdaptiveLocked(now, sample)
+			} else {
+				for _, a := range m.actors {
+					if !a.idle() {
+						continue
+					}
+					age := now.Sub(a.last)
+					if age >= m.opts.IdleEvict && a.hub.empty() {
+						m.evictIdleLocked(a)
+					} else if a.open && age >= m.opts.IdleDBClose && !a.dirty.Load() {
+						a.requestClose()
+					}
 				}
 			}
 			m.mu.Unlock()

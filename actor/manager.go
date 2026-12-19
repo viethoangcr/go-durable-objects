@@ -28,6 +28,9 @@ type Manager struct {
 
 	mu              sync.Mutex
 	actors          map[Key]*instance
+	actorRing       []*instance
+	lastKnownSize   map[Key]int64
+	eviction        *evictionController
 	streams         map[*streamSlot]struct{}
 	drainingStreams bool
 	bytes           int
@@ -58,6 +61,11 @@ type instance struct {
 	closing     bool
 	closeDB     chan struct{}
 	epoch, hits uint64
+	ringIdx     int
+	rate        float64
+	rateAt      time.Time
+	hitHint     uint8
+	restoreMS   float64
 	hub         streamHub
 	coldHint    string
 	warmSlot    bool // owned by run until activation succeeds or cleanup finishes
@@ -99,7 +107,12 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxStreams < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
 		opts.MaxOpenDBs < 1 || opts.IdleDBClose <= 0 || opts.IdleEvict <= opts.IdleDBClose ||
 		opts.DiskHigh < maxWorkingSet || opts.DiskLow < 1 || opts.DiskLow >= opts.DiskHigh ||
-		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 {
+		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 ||
+		(opts.EvictionPolicy != "static" && opts.EvictionPolicy != "adaptive") ||
+		opts.Eviction.SampleK < 1 ||
+		opts.Eviction.MemLowPct < 1 || opts.Eviction.MemHighPct > 99 || opts.Eviction.MemLowPct >= opts.Eviction.MemHighPct ||
+		opts.Eviction.FDLowPct < 1 || opts.Eviction.FDHighPct > 99 || opts.Eviction.FDLowPct >= opts.Eviction.FDHighPct ||
+		opts.Eviction.DiskLowPct < 1 || opts.Eviction.DiskHighPct > 99 || opts.Eviction.DiskLowPct >= opts.Eviction.DiskHighPct {
 		return nil, errors.New("invalid actor configuration")
 	}
 	if opts.Dir != "" {
@@ -109,8 +122,12 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	}
 	loading, cancel := context.WithCancel(context.Background())
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
-		warming: make(chan struct{}, 2),
-		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
+		lastKnownSize: make(map[Key]int64),
+		warming:       make(chan struct{}, 2),
+		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
+	if opts.EvictionPolicy == "adaptive" {
+		m.eviction = newEvictionController(opts.Eviction)
+	}
 	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
 		m.fenced = p.Done()
 	}
@@ -241,7 +258,7 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 	defer func() {
 		m.mu.Lock()
 		c.actor.callers--
-		c.actor.last = time.Now()
+		c.actor.last = m.eviction.now()
 		m.mu.Unlock()
 		m.wg.Done()
 	}()
@@ -311,11 +328,16 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		return ErrOverloaded
 	}
 	if a == nil {
+		if m.eviction != nil && m.eviction.band == bandCritical {
+			m.reclaimSlot(false)
+			return ErrOverloaded
+		}
 		if len(m.actors) >= m.opts.MaxActors {
 			m.reclaimSlot(false)
 			return ErrOverloaded
 		}
 		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}), coldHint: c.method.alarmHint,
+			ringIdx: -1,
 			closeDB: make(chan struct{}, 1), inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
 		if !a.claimSlot() {
 			return ErrOverloaded
@@ -323,6 +345,9 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		// A shared restore can outlive the initiating caller's deadline.
 		a.warmSlot, c.warm = c.warm, false
 		m.actors[key] = a
+		a.ringIdx = len(m.actorRing)
+		m.actorRing = append(m.actorRing, a)
+		telemetry.ActorReopens.WithLabelValues("from_cold").Inc()
 		m.wg.Add(1)
 		go a.run()
 	} else if c.warm {
@@ -349,6 +374,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	}
 	a.callers++
 	a.hits++
+	a.touchLocked(m.eviction.now())
 	m.wg.Add(1)
 	a.calls[c] = size
 	a.bytes += size
@@ -386,7 +412,7 @@ func (a *instance) reply(c *call, r result) {
 	a.m.mu.Lock()
 	a.releaseLocked(c, 0)
 	delete(a.calls, c)
-	a.last = time.Now()
+	a.last = a.m.eviction.now()
 	a.m.mu.Unlock()
 	c.result <- r
 }
@@ -402,7 +428,7 @@ func (a *instance) replyProvisional(c *call, r result, retain int) {
 		a.m.bytes += retain
 		telemetry.Pending.Add(float64(retain))
 	}
-	a.last = time.Now()
+	a.last = a.m.eviction.now()
 	a.m.mu.Unlock()
 	c.result <- r
 }
@@ -430,6 +456,14 @@ func (a *instance) finish(failure error) {
 	m := a.m
 	m.mu.Lock()
 	delete(m.actors, a.key)
+	if idx := a.ringIdx; idx >= 0 && idx < len(m.actorRing) && m.actorRing[idx] == a {
+		last := m.actorRing[len(m.actorRing)-1]
+		m.actorRing[idx] = last
+		last.ringIdx = idx
+		m.actorRing[len(m.actorRing)-1] = nil
+		m.actorRing = m.actorRing[:len(m.actorRing)-1]
+		a.ringIdx = -1
+	}
 	if a.open {
 		m.open--
 	}

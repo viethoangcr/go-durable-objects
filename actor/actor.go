@@ -148,8 +148,13 @@ type Options struct {
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
-	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default).
+	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
+	// static mode, or 16 MiB Stage-1 default in adaptive mode).
 	RestoreReserveBytes int64
+	// EvictionPolicy selects "static" (default) or "adaptive" pressure-aware eviction.
+	EvictionPolicy string
+	// Eviction tunes the adaptive eviction controller when EvictionPolicy == "adaptive".
+	Eviction EvictionConfig
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -203,5 +208,20 @@ func (o *Options) defaults() {
 	}
 	if o.ActivationTimeout == 0 {
 		o.ActivationTimeout = 15 * time.Minute
+	}
+	if o.EvictionPolicy == "" {
+		o.EvictionPolicy = "static"
+	}
+	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {
+		o.Eviction.MemLowPct, o.Eviction.MemHighPct = 55, 85
+	}
+	if o.Eviction.FDLowPct == 0 && o.Eviction.FDHighPct == 0 {
+		o.Eviction.FDLowPct, o.Eviction.FDHighPct = 50, 85
+	}
+	if o.Eviction.DiskLowPct == 0 && o.Eviction.DiskHighPct == 0 {
+		o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = 60, 85
+	}
+	if o.Eviction.SampleK == 0 {
+		o.Eviction.SampleK = 8
 	}
 }

@@ -1,6 +1,6 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
-> **Status:** Active Proposal · 2026-12-19  
+> **Status:** Implemented (opt-in via `EVICTION_POLICY=adaptive`, default `static`) · 2026-12-19  
 > **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)  
 > **Related:** [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
 

@@ -50,6 +50,16 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 		MaxActors:           rt.MaxActorsPerPod,
 		GrowthReserveBytes:  rt.ActorGrowthReserveBytes,
 		RestoreReserveBytes: rt.ActorRestoreReserveBytes,
+		EvictionPolicy:      rt.EvictionPolicy,
+		Eviction: actor.EvictionConfig{
+			MemLowPct:   rt.EvictionMemLowPct,
+			MemHighPct:  rt.EvictionMemHighPct,
+			FDLowPct:    rt.EvictionFDLowPct,
+			FDHighPct:   rt.EvictionFDHighPct,
+			DiskLowPct:  rt.EvictionDiskLowPct,
+			DiskHighPct: rt.EvictionDiskHighPct,
+			SampleK:     rt.EvictionSampleK,
+		},
 	}
 }
 
