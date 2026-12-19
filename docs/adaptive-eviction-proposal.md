@@ -2,7 +2,7 @@
 
 > **Status:** Proposal · 2026-12-19  
 > **Grounded in:** [performance-profiling-report.md](performance-profiling-report.md) (`2 CPU / 4 GiB` pod profile)  
-> **Related:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md)
+> **Related:** [architecture-evolution-v1-to-v3.md](architecture-evolution-v1-to-v3.md) · [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md)
 
 ## 1. Motivation & Profiling Evidence
 

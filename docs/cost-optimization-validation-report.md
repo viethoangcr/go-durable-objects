@@ -2,7 +2,7 @@
 
 > **Branch:** `docs/object-storage-cost-proposal` (PR #28)  
 > **Date:** 2026-12-19  
-> **Proposal:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md) · [performance-profiling-report.md](performance-profiling-report.md)  
+> **Proposal:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [architecture-evolution-v1-to-v3.md](architecture-evolution-v1-to-v3.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md) · [performance-profiling-report.md](performance-profiling-report.md)  
 > **Benchmark harness:** [`scripts/run-validation.sh`](../scripts/run-validation.sh) · [`scripts/test-kind-bench.sh`](../scripts/test-kind-bench.sh) · [`scripts/bench/`](../scripts/bench/)  
 > **Config & baseline:** [`scripts/bench/config.json`](../scripts/bench/config.json) · [`scripts/bench/baseline.json`](../scripts/bench/baseline.json)
 

@@ -3,7 +3,7 @@
 > **Date:** 2026-12-19  
 > **Cluster:** `godo-bench-af052fbda9c0` (`2` `godo` replicas, `2 CPU` / `4 GiB RAM` limits per pod, `IDLE_DB_CLOSE_DELAY_S=60`, `s3_same_region` latency)  
 > **Load Generator:** [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (Zipf `s=1.15`, up to `5,000` actors, `512` concurrent workers)  
-> **Related Docs:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md)
+> **Related Docs:** [architecture-evolution-v1-to-v3.md](architecture-evolution-v1-to-v3.md) · [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md)
 
 ## 1. Executive Summary
 
