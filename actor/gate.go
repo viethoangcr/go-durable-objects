@@ -9,6 +9,7 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
@@ -22,17 +23,24 @@ type delivery struct {
 // Each batch is owned by the turn loop until handed to the one publication
 // goroutine. The next batch may speculate against its unacknowledged state.
 type batch struct {
-	base, next   Head
-	deadline     time.Time
-	files        [][]byte
-	results      []delivery
-	leaseBounded bool
-	release      bool
-	provisional  bool
+	base, next    Head
+	deadline      time.Time
+	firstDirtyAt  time.Time
+	files         [][]byte
+	dataBytes     int
+	retainedBytes int
+	results       []delivery
+	leaseBounded  bool
+	release       bool
+	provisional   bool
 }
 
 type publishReleaser interface {
 	PublishAndRelease(ctx context.Context, base, next Head, data []byte) error
+}
+
+type localValidator interface {
+	ValidateLocal(expected Head) error
 }
 
 func (b *batch) publish(ctx context.Context, s Session) (err error) {
@@ -49,6 +57,9 @@ func (b *batch) publish(ctx context.Context, s Session) (err error) {
 	defer cancel()
 	if len(b.files) == 0 {
 		if b.leaseBounded {
+			if lv, ok := s.(localValidator); ok {
+				return lv.ValidateLocal(b.base)
+			}
 			return nil
 		}
 		return s.Validate(ctx, b.base)
@@ -152,7 +163,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 		}
 		if pending != nil && publishing == nil && (flush == nil || inbox == nil) {
 			flight, pending = pending, nil
-			if inbox == nil && a.releasing.Load() && len(flight.files) > 0 {
+			if inbox == nil && held == nil && a.releasing.Load() && len(flight.files) > 0 {
 				flight.release = true
 			}
 			if len(flight.files) > 0 {
@@ -182,6 +193,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 		select {
 		case <-a.closeDB:
 			if a.dirty.Load() || pending != nil || flight != nil {
+				a.m.mu.Lock()
+				a.closing = false
+				a.m.mu.Unlock()
 				continue
 			}
 			if db.Close(head.Pos) != nil || a.closedDB(path) != nil {
@@ -250,20 +264,24 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				a.reply(c, result{err: ErrOverloaded})
 				continue
 			}
+			allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
+				(c.method.LeaseBoundedRead || a.m.opts.LeaseBoundedReads)
 			if pending == nil {
 				deadline := time.Now().Add(a.m.opts.MaxPendingAge)
 				if wbWindow > 0 && !c.method.RequireDurable && c.method.alarmHint == "" {
-					if wbDeadline.IsZero() {
-						reserve := min(time.Second, wbWindow/5)
-						if flushDelay := wbWindow - reserve; flushDelay > 0 {
-							flush = time.After(flushDelay)
+					if minWB := time.Now().Add(wbWindow + 10*time.Second); minWB.After(deadline) {
+						deadline = minWB
+					}
+					if !wbDeadline.IsZero() {
+						if minWB := wbDeadline.Add(10 * time.Second); minWB.After(deadline) {
+							deadline = minWB
 						}
 					}
 				} else if a.m.opts.GroupWindow > 0 {
 					flush = time.After(a.m.opts.GroupWindow)
 				}
-				pending = &batch{base: head, deadline: deadline, leaseBounded: c.method.ReadOnly && (c.method.LeaseBoundedRead || a.m.opts.LeaseBoundedReads)}
-			} else if !c.method.ReadOnly || (!c.method.LeaseBoundedRead && !a.m.opts.LeaseBoundedReads) {
+				pending = &batch{base: head, deadline: deadline, leaseBounded: allowLeaseBounded}
+			} else if !allowLeaseBounded {
 				pending.leaseBounded = false
 			}
 			if !a.m.live() {
@@ -294,7 +312,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				// work remaining after that drain can be reported overloaded.
 				failure = ErrOverloaded
 				inbox = nil
-				if len(pending.results) == 0 {
+				if len(pending.results) == 0 && len(pending.files) == 0 {
 					pending = nil
 				}
 				continue
@@ -304,6 +322,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			}
 			if len(data) > 0 {
 				pending.files = append(pending.files, data)
+				pending.dataBytes += len(data)
 			}
 			head, pending.next = next, next
 			// Opt-in write-behind: reply provisionally with 0 object-store RTTs when
@@ -315,21 +334,40 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				canProvisional = false
 			}
 			if canProvisional && !c.method.ReadOnly {
+				now := time.Now()
+				if pending.firstDirtyAt.IsZero() {
+					pending.firstDirtyAt = now
+				}
 				if a.dirty.CompareAndSwap(false, true) {
-					wbDeadline = time.Now().Add(wbWindow)
-					a.dirtySince.Store(time.Now().UnixNano())
+					wbDeadline = now.Add(wbWindow)
+					a.dirtySince.Store(now.UnixNano())
 					a.m.dirtyActors.Add(1)
 					telemetry.WriteBehindDirty.Inc()
+					reserve := min(time.Second, wbWindow/5)
+					if flushDelay := wbWindow - reserve; flushDelay > 0 {
+						flush = time.After(flushDelay)
+					} else {
+						flush = nil
+					}
+				}
+				if minDL := wbDeadline.Add(10 * time.Second); minDL.After(pending.deadline) {
+					pending.deadline = minDL
 				}
 				pending.provisional = true
+				pending.retainedBytes += len(data)
+				if pending.dataBytes >= store.MaxBatchBytes/2 || pending.retainedBytes >= a.m.opts.MaxBytes/2 {
+					flush = nil
+				}
 				markProvisional(&r)
-				a.reply(c, r)
+				a.replyProvisional(c, r, len(data))
 				// Do not retain caller delivery after already replying provisionally.
 			} else if canProvisional && c.method.ReadOnly && a.dirty.Load() {
 				markProvisional(&r)
 				a.reply(c, r)
 			} else {
 				if wbWindow > 0 && !canProvisional {
+					flush = nil
+				} else if c.method.ReadOnly && wbWindow > 0 && !a.dirty.Load() && len(pending.files) == 0 {
 					flush = nil
 				}
 				pending.results = append(pending.results, delivery{c, r})
@@ -338,14 +376,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			flush = nil
 		case err := <-publishing:
 			publishing = nil
+			a.releaseRetained(flight.retainedBytes)
 			if errors.Is(err, ErrOverloaded) {
-				if a.releasing.Load() {
+				if a.releasing.Load() && a.m.isClosed() {
 					a.m.recordDrainErr(err)
 				}
 				return ErrOverloaded
 			}
 			if err != nil {
-				if a.releasing.Load() {
+				if a.releasing.Load() && a.m.isClosed() {
 					a.m.recordDrainErr(err)
 				}
 				return ErrUnavailable
@@ -367,6 +406,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if pending == nil || len(pending.files) == 0 {
 				clearDirty()
 				wbMissed = false
+			} else if wbWindow > 0 && !pending.firstDirtyAt.IsZero() {
+				wbDeadline = pending.firstDirtyAt.Add(wbWindow)
+				a.dirtySince.Store(pending.firstDirtyAt.UnixNano())
+				reserve := min(time.Second, wbWindow/5)
+				if rem := time.Until(wbDeadline) - reserve; rem > 0 {
+					flush = time.After(rem)
+				} else {
+					flush = nil
+				}
 			}
 			flight = nil
 		}

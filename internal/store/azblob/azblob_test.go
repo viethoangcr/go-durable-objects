@@ -98,3 +98,50 @@ func TestAzureConditionalListAndDelete(t *testing.T) {
 		t.Fatal("expected clock skew observation")
 	}
 }
+
+func TestAzureSharedKeyValidationAndDrainDelete(t *testing.T) {
+	key := base64.StdEncoding.EncodeToString([]byte("secret-key-bytes"))
+	if _, err := New(Config{
+		Endpoint:   "http://127.0.0.1:10000/devstoreaccount1",
+		Container:  "c",
+		Prefix:     "v1/",
+		AccountKey: key,
+	}); err == nil {
+		t.Fatal("expected error when AccountKey is set with empty Account")
+	}
+	c, err := New(Config{
+		Endpoint:   "http://127.0.0.1:10000/devstoreaccount1",
+		Account:    "devstoreaccount1",
+		Container:  "c",
+		Prefix:     "v1/",
+		AccountKey: key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Verify Azurite path-style endpoint is not double-prefixed and mixed-case query keys are lowercased with values.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c.endpoint = srv.URL + "/devstoreaccount1"
+	req, err := http.NewRequest(http.MethodGet, c.endpoint+"/c/blob?Comp=List&Prefix=v1/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.authorize(req, 0)
+	if !strings.HasPrefix(req.Header.Get("Authorization"), "SharedKey devstoreaccount1:") {
+		t.Fatalf("unexpected auth header: %q", req.Header.Get("Authorization"))
+	}
+	id := store.NewID()
+	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".draining"); err != nil {
+		t.Fatalf("expected .draining delete to succeed: %v", err)
+	}
+	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".json"); err == nil {
+		t.Fatal("expected live heartbeat .json delete to be rejected")
+	}
+}

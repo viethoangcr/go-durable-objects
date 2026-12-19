@@ -319,13 +319,31 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 }
 
 func ensureRequestMeta(ctx context.Context, tx sqlite.Tx) error {
-	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_request_meta (
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_request_meta (
 		key TEXT PRIMARY KEY, created_ns INTEGER NOT NULL
-	) WITHOUT ROWID`)
+	) WITHOUT ROWID`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS _do_request_meta_created ON _do_request_meta(created_ns)`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_request_watermark (
+		id INTEGER PRIMARY KEY CHECK (id=1), cutoff_ns INTEGER NOT NULL
+	)`)
 	return err
 }
 
 func pruneRequests(ctx context.Context, tx sqlite.Tx, cutoffNS int64) error {
+	var prev int64
+	if err := tx.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if cutoffNS < prev {
+		cutoffNS = prev
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_watermark(id, cutoff_ns) VALUES(1,?)", cutoffNS); err != nil {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, "SELECT key FROM _do_request_meta WHERE created_ns < ? LIMIT 16", cutoffNS)
 	if err != nil {
 		return err

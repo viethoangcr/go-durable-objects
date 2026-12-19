@@ -46,6 +46,40 @@ func main() {
 	}
 }
 
+func parseBoolEnv(name string, defaultVal bool) (bool, error) {
+	switch os.Getenv(name) {
+	case "":
+		return defaultVal, nil
+	case "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s must be 0 or 1", name)
+	}
+}
+
+func rejectDurableEnvInLocal() error {
+	for _, name := range []string{
+		"WRITE_BEHIND_WINDOWS",
+		"JOURNAL_ENABLED",
+		"JOURNAL_INLINE",
+		"OPEN_FRESH",
+		"LEASE_BOUNDED_READS",
+		"ALARM_SHARDS",
+		"ALARM_REPAIR_INTERVAL_S",
+		"MAX_DIRTY_ACTORS_PER_POD",
+		"PITR_ENABLED",
+		"ALARMS_ENABLED",
+		"BUCKET_URL",
+	} {
+		if os.Getenv(name) != "" {
+			return fmt.Errorf("%s cannot be used with -local", name)
+		}
+	}
+	return nil
+}
+
 func serve(ctx context.Context, local, pod bool) error {
 	shutdown, err := telemetry.Configure(ctx)
 	if err != nil {
@@ -56,8 +90,8 @@ func serve(ctx context.Context, local, pod bool) error {
 		if pod {
 			return fmt.Errorf("-pod requires durable mode")
 		}
-		if os.Getenv("WRITE_BEHIND_WINDOWS") != "" {
-			return fmt.Errorf("WRITE_BEHIND_WINDOWS cannot be used with -local")
+		if err := rejectDurableEnvInLocal(); err != nil {
+			return err
 		}
 		log.Print("VOLATILE development server: all state lost on exit")
 		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0)
@@ -66,12 +100,20 @@ func serve(ctx context.Context, local, pod bool) error {
 	if err != nil {
 		return err
 	}
+	openFresh, err := parseBoolEnv("OPEN_FRESH", false)
+	if err != nil {
+		return err
+	}
+	leaseBounded, err := parseBoolEnv("LEASE_BOUNDED_READS", false)
+	if err != nil {
+		return err
+	}
 	opts := actor.Options{
 		BucketPrefix: cfg.Bucket.Prefix, GroupWindow: cfg.GroupCommitWindow,
 		IdleDBClose: cfg.IdleDBCloseDelay, MaxOpenDBs: cfg.MaxOpenDBsPerPod,
 		ActivationTimeout: 6 * time.Hour,
-		OpenFresh:         os.Getenv("OPEN_FRESH") == "1",
-		LeaseBoundedReads: os.Getenv("LEASE_BOUNDED_READS") == "1",
+		OpenFresh:         openFresh,
+		LeaseBoundedReads: leaseBounded,
 	}
 	if raw := os.Getenv("MAX_DIRTY_ACTORS_PER_POD"); raw != "" {
 		n, err := strconv.Atoi(raw)
@@ -102,27 +144,27 @@ func serve(ctx context.Context, local, pod bool) error {
 		opts.RestoreReserveBytes = int64(n) << 20
 	}
 	registry := counter()
-	switch os.Getenv("ALARMS_ENABLED") {
-	case "", "0":
-	case "1":
+	alarmsEnabled, err := parseBoolEnv("ALARMS_ENABLED", false)
+	if err != nil {
+		return err
+	}
+	if alarmsEnabled {
 		enableAlarms(registry)
-	default:
-		return fmt.Errorf("ALARMS_ENABLED must be 0 or 1")
 	}
 	if err := applyWriteBehind(registry, os.Getenv("WRITE_BEHIND_WINDOWS")); err != nil {
 		return err
 	}
-	rollout := os.Getenv("PITR_ENABLED")
-	if rollout != "" && rollout != "0" && rollout != "1" {
-		return fmt.Errorf("PITR_ENABLED must be 0 or 1")
+	pitrEnabled, err := parseBoolEnv("PITR_ENABLED", false)
+	if err != nil {
+		return err
 	}
-	journalEnabled := os.Getenv("JOURNAL_ENABLED") == "1"
-	inlineEnabled := journalEnabled
-	if raw := os.Getenv("JOURNAL_INLINE"); raw != "" {
-		if raw != "0" && raw != "1" {
-			return fmt.Errorf("JOURNAL_INLINE must be 0 or 1")
-		}
-		inlineEnabled = raw == "1"
+	journalEnabled, err := parseBoolEnv("JOURNAL_ENABLED", false)
+	if err != nil {
+		return err
+	}
+	inlineEnabled, err := parseBoolEnv("JOURNAL_INLINE", journalEnabled)
+	if err != nil {
+		return err
 	}
 	alarmShards := 16
 	if raw := os.Getenv("ALARM_SHARDS"); raw != "" {
@@ -171,7 +213,7 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	pub, err := durable.Open(startup, storeConfig(cfg, peer, rollout == "1", journalEnabled, inlineEnabled, alarmShards, repairInterval))
+	pub, err := durable.Open(startup, storeConfig(cfg, peer, pitrEnabled, journalEnabled, inlineEnabled, alarmShards, repairInterval))
 	if err != nil {
 		return fmt.Errorf("storage startup: %w", err)
 	}
@@ -263,6 +305,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		}
 		defer router.Close()
 		alarmRouter = router
+		p.SetGCOwner(router.OwnsGC)
 		api.Route = router.Invoke
 		invoke = router.Invoke
 		api.RouteStream = router.Stream
@@ -311,7 +354,11 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	if opts.Dir != "" {
 		mux := http.NewServeMux()
 		mux.Handle("GET /metrics", promhttp.Handler())
-		if os.Getenv("PPROF_ENABLED") == "1" {
+		pprofEnabled, err := parseBoolEnv("PPROF_ENABLED", false)
+		if err != nil {
+			return err
+		}
+		if pprofEnabled {
 			mux.HandleFunc("GET /debug/pprof/", pprof.Index)
 			mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
 			mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
@@ -400,18 +447,17 @@ func applyWriteBehind(registry actor.Registry, raw string) error {
 
 func storeConfig(cfg config.Config, peer durable.Peer, pitr, journal, inline bool, alarmShards int, repairInterval time.Duration) durable.Config {
 	dc := durable.Config{
-		Scheme:               cfg.Bucket.Scheme,
-		Bucket:               cfg.Bucket.Name,
-		Prefix:               cfg.Bucket.Prefix,
-		LeaseTTL:             cfg.LeaseTTL,
-		Peer:                 peer,
-		CompactionRatio:      cfg.CompactionRatio,
-		EnablePITR:           pitr,
-		EnableJournal:        journal,
-		EnableInline:         inline,
-		EnableDeferredAlarms: os.Getenv("DEFERRED_ALARMS") == "1" || journal,
-		AlarmShards:          alarmShards,
-		AlarmRepairInterval:  repairInterval,
+		Scheme:              cfg.Bucket.Scheme,
+		Bucket:              cfg.Bucket.Name,
+		Prefix:              cfg.Bucket.Prefix,
+		LeaseTTL:            cfg.LeaseTTL,
+		Peer:                peer,
+		CompactionRatio:     cfg.CompactionRatio,
+		EnablePITR:          pitr,
+		EnableJournal:       journal,
+		EnableInline:        inline,
+		AlarmShards:         alarmShards,
+		AlarmRepairInterval: repairInterval,
 	}
 	switch cfg.Bucket.Scheme {
 	case "s3":

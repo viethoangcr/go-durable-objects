@@ -94,7 +94,13 @@ func (t *Turn) schedule(ctx context.Context, at time.Time, retries int) error {
 	if err != nil {
 		return err
 	}
-	hint := k.Hint(uint64(at.UnixMilli()), a.generation, store.NewID())
+	shards := 16
+	if s, ok := a.m.pub.(interface{ AlarmShards() int }); ok {
+		if n := s.AlarmShards(); n > 0 && n <= 16 {
+			shards = n
+		}
+	}
+	hint := k.HintSharded(uint64(at.UnixMilli()), a.generation, store.NewID(), shards)
 	if _, err := t.SQL.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_meta (
 		id INTEGER PRIMARY KEY CHECK(id=1), alarm_at_ms INTEGER NOT NULL,
 		retry_count INTEGER NOT NULL, indexed_hint_key TEXT NOT NULL)`); err != nil {

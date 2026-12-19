@@ -88,9 +88,9 @@ func (p *Publisher) RepairAlarms(ctx context.Context) error {
 		return actor.ErrInvalid
 	}
 	prefixes := []string{"meta/do/"}
-	if len(p.alarmNamespaces) > 0 {
+	if nsPtr := p.alarmNamespaces.Load(); nsPtr != nil && len(*nsPtr) > 0 {
 		prefixes = prefixes[:0]
-		for nsHash := range p.alarmNamespaces {
+		for nsHash := range *nsPtr {
 			prefixes = append(prefixes, "meta/do/"+nsHash+"/")
 		}
 	}

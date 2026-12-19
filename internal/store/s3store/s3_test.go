@@ -34,6 +34,10 @@ func TestS3ConditionalAndErrors(t *testing.T) {
 			_, _ = w.Write([]byte(`<Error><Code>ConditionalRequestConflict</Code></Error>`))
 		case 3:
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<Error><Code>NoSuchKey</Code></Error>`))
+		case 4:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<Error><Code>NoSuchBucket</Code></Error>`))
 		default:
 			w.Header().Set("ETag", `"v2"`)
 			w.WriteHeader(http.StatusOK)
@@ -67,7 +71,10 @@ func TestS3ConditionalAndErrors(t *testing.T) {
 		t.Fatalf("409 ConditionalRequestConflict: ok=%v err=%v", ok, err)
 	}
 	if _, ok, err := c.PutIfMatch(ctx, "k", []byte("a"), `"v1"`); ok || err != nil {
-		t.Fatalf("guarded 404: ok=%v err=%v", ok, err)
+		t.Fatalf("guarded 404 NoSuchKey: ok=%v err=%v", ok, err)
+	}
+	if _, ok, err := c.PutIfMatch(ctx, "k", []byte("a"), `"v1"`); ok || err == nil {
+		t.Fatalf("guarded 404 NoSuchBucket must fail loudly: ok=%v err=%v", ok, err)
 	}
 	v, ok, err := c.PutIfMatch(ctx, "k", []byte("a"), `"v1"`)
 	if err != nil || !ok || v != `"v2"` {

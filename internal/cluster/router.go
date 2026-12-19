@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"math/rand/v2"
@@ -363,12 +364,27 @@ func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint
 	r.ownerCalls[key] = f
 	r.mu.Unlock()
 
-	f.id, f.epoch, f.schema, f.err = r.pub.Owner(ctx, key)
-	r.mu.Lock()
-	delete(r.ownerCalls, key)
-	r.mu.Unlock()
-	close(f.done)
-	return f.id, f.epoch, f.schema, f.err
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				f.err = fmt.Errorf("owner lookup panic: %v", rec)
+			}
+			r.mu.Lock()
+			delete(r.ownerCalls, key)
+			r.mu.Unlock()
+			close(f.done)
+		}()
+		lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		f.id, f.epoch, f.schema, f.err = r.pub.Owner(lookupCtx, key)
+	}()
+
+	select {
+	case <-f.done:
+		return f.id, f.epoch, f.schema, f.err
+	case <-ctx.Done():
+		return store.ID{}, 0, 0, ctx.Err()
+	}
 }
 
 func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64) (*actor.Response, error) {

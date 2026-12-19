@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -33,7 +34,6 @@ type Config struct {
 	EnablePITR                   bool // opt in only after all readers support the new format
 	EnableJournal                bool // opt in to v2 binary-framed manifest + .seg seals
 	EnableInline                 bool // inline small LTX deltas in manifest trailer (with EnableJournal)
-	EnableDeferredAlarms         bool // defer postponed alarm hint PUTs (0 PUTs on postponement)
 	AlarmShards                  int  // 1..16 (default 16)
 	AlarmRepairInterval          time.Duration
 	IdleConfirmDelay             time.Duration
@@ -42,30 +42,29 @@ type Config struct {
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
 type Publisher struct {
-	data                 store.Store
-	prefix               string
-	lease                lease
-	active               sync.Map // one local activation per actor, including during restore
-	restores, uploads    chan struct{}
-	releases             chan struct{}
-	ratio                float64
-	minCompactBytes      int64
-	minCompactObjects    int
-	shareCompactionCAS   bool
-	maintenance          context.CancelFunc
-	workers              sync.WaitGroup
-	budget               stagingBudget
-	legacyWrites         bool
-	enableJournal        bool
-	enableInline         bool
-	enableDeferredAlarms bool
-	alarmShards          int
-	alarmRepairInterval  time.Duration
-	idleConfirmDelay     time.Duration
-	clockError           time.Duration
-	retiredHints         chan string
-	gcOwner              func() bool
-	alarmNamespaces      map[string]bool
+	data                store.Store
+	prefix              string
+	lease               lease
+	active              sync.Map // one local activation per actor, including during restore
+	restores, uploads   chan struct{}
+	releases            chan struct{}
+	ratio               float64
+	minCompactBytes     int64
+	minCompactObjects   int
+	shareCompactionCAS  bool
+	maintenance         context.CancelFunc
+	workers             sync.WaitGroup
+	budget              stagingBudget
+	legacyWrites        bool
+	enableJournal       bool
+	enableInline        bool
+	alarmShards         int
+	alarmRepairInterval time.Duration
+	idleConfirmDelay    time.Duration
+	clockError          time.Duration
+	retiredHints        chan string
+	gcOwner             atomic.Pointer[func() bool]
+	alarmNamespaces     atomic.Pointer[map[string]bool]
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
@@ -118,7 +117,6 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	p.legacyWrites = !cfg.EnablePITR && !cfg.EnableJournal
 	p.enableJournal = cfg.EnableJournal
 	p.enableInline = cfg.EnableJournal && cfg.EnableInline
-	p.enableDeferredAlarms = cfg.EnableDeferredAlarms
 	p.alarmShards = cfg.AlarmShards
 	p.alarmRepairInterval = cfg.AlarmRepairInterval
 	p.idleConfirmDelay = cfg.IdleConfirmDelay
@@ -333,10 +331,19 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 			m.Format = manifestFormatV2
 		}
 	} else if m.Format == manifestFormatV2 && len(m.Journal) > 0 {
-		// On takeover, conservatively stamp any unconfirmed head observation time.
+		// On takeover, preserve any existing idle .ack observation timestamp;
+		// only stamp wall-clock now when no prior confirmation exists.
 		last := &m.Journal[len(m.Journal)-1]
 		if last.Ref.Started != 0 && last.Observed == 0 {
-			last.Observed = max(last.Ref.Started, time.Now().UnixNano())
+			obs, obsErr := p.observation(ctx, k, m.Generation, last.Ref)
+			switch {
+			case obsErr == nil:
+				last.Observed = obs
+			case errors.Is(obsErr, store.ErrNotFound):
+				last.Observed = max(last.Ref.Started, time.Now().UnixNano())
+			default:
+				return nil, obsErr
+			}
 		}
 	}
 	if m.Latest.Head.Schema > maxSchema {
@@ -382,6 +389,7 @@ type session struct {
 	tracker                 *ltxlog.Tracker
 	attempted               *manifest // exact bytes of an unresolved claim or publication
 	closed                  bool
+	released                bool // PublishAndRelease cleared owner; Close still frees image and active entry
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
@@ -427,10 +435,27 @@ func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error
 	return peer, err == nil, classify(err)
 }
 
+// AlarmShards returns the configured alarm shard count in [1, 16].
+func (p *Publisher) AlarmShards() int {
+	if p.alarmShards <= 0 || p.alarmShards > 16 {
+		return 16
+	}
+	return p.alarmShards
+}
+
+// SetGCOwner installs the single-owner GC predicate safely from any goroutine.
+func (p *Publisher) SetGCOwner(fn func() bool) {
+	if fn == nil {
+		p.gcOwner.Store(nil)
+		return
+	}
+	p.gcOwner.Store(&fn)
+}
+
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
+	if s.closed || s.released || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
 		return ErrFenced
 	}
 	m, v, err := s.p.read(telemetry.WithPurpose(ctx, "validate"), s.key)
@@ -441,6 +466,16 @@ func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 		return ErrFenced
 	}
 	return ctx.Err()
+}
+
+// ValidateLocal verifies session ownership and lease liveness with zero object-store RPCs.
+func (s *session) ValidateLocal(expected actor.Head) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.released || s.tracker == nil || expected != s.m.Latest.Head || !s.p.lease.live() {
+		return ErrFenced
+	}
+	return nil
 }
 
 const releaseTimeout = 5 * time.Second

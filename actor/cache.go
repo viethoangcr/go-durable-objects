@@ -7,6 +7,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 const maxWorkingSet = sqlite.MaxWorkingSet
@@ -14,7 +15,7 @@ const maxWorkingSet = sqlite.MaxWorkingSet
 // Admission, idle selection and transitions all hold Manager.mu. SQLite
 // operations (including last-close checkpoint) stay on the turn goroutine.
 func (a *instance) idle() bool {
-	return !a.closed && !a.closing && a.callers == 0 && len(a.calls) == 0 && !a.m.alarms[a.key]
+	return !a.closed && !a.closing && !a.dirty.Load() && a.callers == 0 && len(a.calls) == 0 && !a.m.alarms[a.key]
 }
 
 func (a *instance) evictable() bool {
@@ -46,6 +47,7 @@ func (m *Manager) reclaimSlot(handle bool) {
 		if handle {
 			victim.requestClose()
 		} else {
+			victim.releasing.Store(true)
 			victim.drain()
 		}
 	}
@@ -99,6 +101,7 @@ func (a *instance) resize(n int64) bool {
 			if v == nil {
 				break
 			}
+			v.releasing.Store(true)
 			v.drain()
 			projected -= v.disk
 		}
@@ -152,7 +155,13 @@ func (m *Manager) sweep() {
 			return
 		case now := <-ticker.C:
 			m.mu.Lock()
+			var maxDirtyAge float64
 			for _, a := range m.actors {
+				if ds := a.dirtySince.Load(); ds > 0 {
+					if age := now.Sub(time.Unix(0, ds)).Seconds(); age > maxDirtyAge {
+						maxDirtyAge = age
+					}
+				}
 				if !a.idle() {
 					continue
 				}
@@ -165,6 +174,7 @@ func (m *Manager) sweep() {
 				}
 			}
 			m.mu.Unlock()
+			telemetry.WriteBehindAge.Set(maxDirtyAge)
 		}
 	}
 }

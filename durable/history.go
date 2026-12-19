@@ -185,6 +185,11 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 	need := m.Latest.Batch - m.Snapshot.Batch + 1
 	items := make([]resolved, need)
 	seen := make([]bool, need)
+	missingTail := int(need) - 1
+	if m.Latest.Batch == m.Snapshot.Batch {
+		items[0] = resolved{ref: m.Snapshot}
+		seen[0] = true
+	}
 	fill := func(e journalEntry, raw []byte) error {
 		if e.Ref.Batch < m.Snapshot.Batch || e.Ref.Batch > m.Latest.Batch {
 			return nil
@@ -203,6 +208,7 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 		}
 		items[idx] = resolved{ref: e.Ref, raw: raw}
 		seen[idx] = true
+		missingTail--
 		return nil
 	}
 
@@ -223,7 +229,7 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 		}
 	}
 	segPtr := m.PrevSeg
-	for !seen[0] && segPtr != nil {
+	for missingTail > 0 && segPtr != nil && segPtr.MaxBatch > m.Snapshot.Batch {
 		seg, err := s.p.readSegment(ctx, s.key, m.Generation, *segPtr)
 		if err != nil {
 			return err
@@ -248,14 +254,13 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 			return errors.New("gap in journal recovery chain")
 		}
 		if i == 0 {
-			if !m.Snapshot.covers(items[1].ref) {
-				prev, err := s.p.parent(ctx, s.key, m.Generation, items[1].ref)
-				if err != nil {
-					return err
+			if m.Snapshot.Batch == 1 {
+				snapJSON, err := json.Marshal(m.Snapshot)
+				if err != nil || digest(snapJSON) != items[1].ref.ParentHash {
+					return errors.New("snapshot parent hash mismatch")
 				}
-				if !m.Snapshot.covers(prev) {
-					return errors.New("snapshot reference mismatch")
-				}
+			} else if items[1].ref.ParentHash != m.Snapshot.SourceHash {
+				return errors.New("snapshot source hash mismatch")
 			}
 			items[0] = resolved{ref: m.Snapshot}
 			seen[0] = true
@@ -268,6 +273,19 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 		items[i] = resolved{ref: prev}
 		seen[i] = true
 		objs++
+	}
+	// Verify ParentHash continuity across the entire resolved v2 chain.
+	for i := 1; i < len(items); i++ {
+		if i == 1 && m.Snapshot.SourceHash != "" {
+			if items[i].ref.ParentHash != m.Snapshot.SourceHash {
+				return errors.New("broken journal snapshot hash link")
+			}
+			continue
+		}
+		prevJSON, err := json.Marshal(items[i-1].ref)
+		if err != nil || digest(prevJSON) != items[i].ref.ParentHash {
+			return errors.New("broken journal parent hash chain")
+		}
 	}
 	s.objectCount = objs
 	return s.tracker.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
@@ -346,7 +364,7 @@ func (s *session) publish(ctx context.Context, base, next actor.Head, data []byt
 		}
 	}
 	m := cloneManifest(s.m)
-	if s.closed || !s.p.lease.live() || m.Latest.Head != base || next.Schema < base.Schema ||
+	if s.closed || s.released || !s.p.lease.live() || m.Latest.Head != base || next.Schema < base.Schema ||
 		next.Schema > s.maxSchema || next.Pos.TXID <= base.Pos.TXID {
 		return ErrFenced
 	}
@@ -430,7 +448,7 @@ func (s *session) publish(ctx context.Context, base, next actor.Head, data []byt
 	}
 	s.m, s.version, s.tracker = m, v, tracker
 	if release {
-		s.closed = true
+		s.released = true
 	}
 	if base.Alarm != next.Alarm {
 		s.p.retireHint(base.Alarm)
@@ -533,7 +551,6 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	}
 	// Check if appending entry would overflow the 64 KiB manifest or 32-entry cap.
 	var sealed *segRef
-	var sealedCount int
 	if len(m.Journal) > 0 {
 		trial := cloneManifest(m)
 		trial.Latest = r
@@ -554,7 +571,6 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 					return err
 				}
 				sealed = &sr
-				sealedCount = len(m.Journal)
 				m.PrevSeg = sealed
 				m.Journal = nil
 			}
@@ -573,14 +589,7 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 		if !ok || h.Actor != s.key || h.Generation != m.Generation {
 			return ErrFenced
 		}
-		// Deferred alarm postponement: if already armed earlier than AlarmDueMs, skip hint PUT.
-		if !(s.p.enableDeferredAlarms && base.Alarm != "" && next.AlarmDueMs != 0 && next.AlarmDueMs > base.AlarmDueMs) {
-			hintKey = next.Alarm
-		} else {
-			next.Alarm = base.Alarm
-			r.Head.Alarm = base.Alarm
-			entry.Ref.Head.Alarm = base.Alarm
-		}
+		hintKey = next.Alarm
 	}
 	if err := s.stageParallel(pctx, []stageItem{
 		{key: extKey, data: extData},
@@ -614,7 +623,7 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	observed := max(r.Started, time.Now().UnixNano())
 	s.m, s.version, s.tracker, s.confirmed = m, v, tracker, observed
 	if release {
-		s.closed = true
+		s.released = true
 	}
 	if base.Alarm != next.Alarm {
 		s.p.retireHint(base.Alarm)
@@ -636,7 +645,6 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 		}
 		if sealed != nil {
 			s.objectCount++
-			_ = sealedCount
 		}
 	}
 	// If warm actor goes idle (and we are not releasing), emit one debounced .ack.
@@ -652,7 +660,7 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 
 func (s *session) emitIdleAck(gen store.ID, r reference, observed int64) {
 	s.mu.Lock()
-	if s.closed || s.m.Generation != gen || s.m.Latest != r {
+	if s.closed || s.released || s.m.Generation != gen || s.m.Latest != r {
 		s.mu.Unlock()
 		return
 	}

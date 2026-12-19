@@ -137,7 +137,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 				return
 			case now := <-tick.C:
 				tick.Reset(24 * time.Hour)
-				if p.gcOwner != nil && !p.gcOwner() {
+				if fnPtr := p.gcOwner.Load(); fnPtr != nil && !(*fnPtr)() {
 					continue
 				}
 				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
@@ -170,7 +170,7 @@ func (s *session) upgradedWrites() bool {
 }
 
 func (s *session) due() bool {
-	if s.closed || s.tracker == nil || s.m.Latest.Started == 0 || s.compacting != nil {
+	if s.closed || s.released || s.tracker == nil || s.m.Latest.Started == 0 || s.compacting != nil {
 		return false
 	}
 	if s.prepared != nil {
@@ -219,7 +219,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	if s.closed || s.tracker == nil {
+	if s.closed || s.released || s.tracker == nil {
 		return ErrFenced
 	}
 	if s.full() {
@@ -234,7 +234,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 func (s *session) compact(ctx context.Context) (err error) {
 	ctx, done := telemetry.Start(ctx, "compact")
 	defer func() { done(err) }()
-	if s.compacting != nil || s.image == nil || s.closed || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
+	if s.compacting != nil || s.image == nil || s.closed || s.released || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded
 	}
 	if s.m.Format != manifestFormatV2 && s.m.Latest.Started != 0 && s.confirmed == 0 {
@@ -267,7 +267,11 @@ func (s *session) compact(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	link, err := json.Marshal(snapshotLink{frozen.Latest, frozen.Snapshot})
+	var observed int64
+	if frozen.Format == manifestFormatV2 && s.confirmed >= frozen.Latest.Started {
+		observed = s.confirmed
+	}
+	link, err := json.Marshal(snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed})
 	if err != nil {
 		return err
 	}
@@ -285,7 +289,7 @@ func (s *session) compact(ctx context.Context) (err error) {
 		return err
 	}
 	m := cloneManifest(s.m)
-	if s.closed || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
+	if s.closed || s.released || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}

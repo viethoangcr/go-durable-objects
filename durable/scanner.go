@@ -20,6 +20,9 @@ type AlarmRouter interface {
 // RunAlarms scans until canceled or fenced. Pass nil for standalone use.
 // Share the manager's immutable registry and stop before closing the manager.
 func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router AlarmRouter) {
+	if gc, ok := router.(interface{ OwnsGC() bool }); ok {
+		p.SetGCOwner(gc.OwnsGC)
+	}
 	names := make(map[string]string)
 	for name, def := range registry {
 		if def.Alarm != nil {
@@ -29,13 +32,11 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if len(names) == 0 {
 		return
 	}
-	p.alarmNamespaces = make(map[string]bool, len(names))
+	nsMap := make(map[string]bool, len(names))
 	for nsHash := range names {
-		p.alarmNamespaces[nsHash] = true
+		nsMap[nsHash] = true
 	}
-	if gc, ok := router.(interface{ OwnsGC() bool }); ok {
-		p.gcOwner = gc.OwnsGC
-	}
+	p.alarmNamespaces.Store(&nsMap)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -66,10 +67,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 			}
 		}
 	}
-	shards := p.alarmShards
-	if shards <= 0 || shards > 16 {
-		shards = 16
-	}
+	shards := p.AlarmShards()
 	repairInterval := p.alarmRepairInterval
 	if repairInterval <= 0 {
 		repairInterval = time.Minute
@@ -80,6 +78,30 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
 			run(shard, 5*time.Second, "alarm.scan", s.scan)
+			s.calls.Wait()
+		})
+	}
+	// Drain any pre-existing hints on legacy shards [shards..15] without
+	// paying steady-state LIST overhead once those shards are empty.
+	for shard := shards; shard < 16; shard++ {
+		group.Go(func() {
+			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				if p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
+					empty, _ := s.scanLegacy(ctx)
+					if empty {
+						break
+					}
+				}
+				select {
+				case <-ctx.Done():
+					s.calls.Wait()
+					return
+				case <-ticker.C:
+				}
+			}
 			s.calls.Wait()
 		})
 	}
@@ -115,4 +137,20 @@ func (s *alarmScanner) scan(ctx context.Context) error {
 		})
 		return nil
 	})
+}
+
+func (s *alarmScanner) scanLegacy(ctx context.Context) (empty bool, err error) {
+	st, ok := s.pub.data.(collector)
+	if !ok {
+		return true, nil
+	}
+	hasAny := false
+	err = st.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(s.shard), func(store.ObjectMeta) error {
+		hasAny = true
+		return store.ErrStopWalk
+	})
+	if err != nil || !hasAny {
+		return err == nil && !hasAny, err
+	}
+	return false, s.scan(ctx)
 }

@@ -206,16 +206,17 @@ func decodeManifest(body []byte) (manifest, error) {
 		if !e.Inline {
 			continue
 		}
-		if pos+4 > len(trailer) {
+		if uint64(pos)+4 > uint64(len(trailer)) {
 			return manifest{}, errors.New("truncated inline trailer length")
 		}
-		n := int(binary.BigEndian.Uint32(trailer[pos : pos+4]))
+		n := uint64(binary.BigEndian.Uint32(trailer[pos : pos+4]))
 		pos += 4
-		if uint32(pos-4) != e.Offset || uint32(n) != e.Length || pos+n > len(trailer) {
+		if uint64(pos-4) != uint64(e.Offset) || n != uint64(e.Length) || uint64(pos)+n > uint64(len(trailer)) {
 			return manifest{}, errors.New("corrupt inline trailer framing")
 		}
-		encoded := bytes.Clone(trailer[pos : pos+n])
-		pos += n
+		end := pos + int(n)
+		encoded := bytes.Clone(trailer[pos:end])
+		pos = end
 		raw, err := decompressEntry(encoded, e.Compressed, e.Ref.Size)
 		if err != nil || digest(raw) != e.Ref.DataHash {
 			return manifest{}, errors.New("inline payload digest or decode mismatch")
@@ -251,6 +252,10 @@ func (m manifest) validJournal() bool {
 			if prev.Ref.Batch+1 != e.Ref.Batch || prev.Ref.Epoch > e.Ref.Epoch ||
 				prev.Ref.Head.Schema > e.Ref.Head.Schema ||
 				prev.Ref.Head.Pos.TXID >= e.Ref.Head.Pos.TXID {
+				return false
+			}
+			prevJSON, err := json.Marshal(prev.Ref)
+			if err != nil || digest(prevJSON) != e.Ref.ParentHash {
 				return false
 			}
 		}
@@ -338,6 +343,10 @@ func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 			if prev.Ref.Batch+1 != e.Ref.Batch || prev.Ref.Head.Pos.TXID >= e.Ref.Head.Pos.TXID {
 				return decodedSegment{}, errors.New("non-contiguous segment entries")
 			}
+			prevJSON, err := json.Marshal(prev.Ref)
+			if err != nil || digest(prevJSON) != e.Ref.ParentHash {
+				return decodedSegment{}, errors.New("broken segment parent hash chain")
+			}
 		}
 		if e.Packed {
 			end := uint64(e.Offset) + uint64(e.Length)
@@ -359,7 +368,9 @@ func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 }
 
 func (p *Publisher) readSegment(ctx context.Context, k store.ActorKey, gen store.ID, sr segRef) (decodedSegment, error) {
-	ctx = telemetry.WithPurpose(ctx, "restore")
+	if telemetry.Purpose(ctx) == "other" {
+		ctx = telemetry.WithPurpose(ctx, "restore")
+	}
 	body, _, err := p.data.Get(ctx, sr.key(k, gen))
 	if err != nil {
 		return decodedSegment{}, err

@@ -1,0 +1,184 @@
+package actor
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type localCheckSession struct {
+	pubCalls   atomic.Int32
+	valCalls   atomic.Int32
+	localCalls atomic.Int32
+	localErr   error
+}
+
+func (s *localCheckSession) Publish(context.Context, Head, Head, []byte) error {
+	s.pubCalls.Add(1)
+	return nil
+}
+
+func (s *localCheckSession) Validate(context.Context, Head) error {
+	s.valCalls.Add(1)
+	return nil
+}
+
+func (s *localCheckSession) ValidateLocal(Head) error {
+	s.localCalls.Add(1)
+	return s.localErr
+}
+
+func (s *localCheckSession) Close(context.Context) error { return nil }
+
+type localCheckPub struct{ sess *localCheckSession }
+
+func (p localCheckPub) Acquire(context.Context, Key, string, uint32) (Session, Head, error) {
+	return p.sess, Head{}, nil
+}
+
+func TestLeaseBoundedReadsRespectsRequireDurableAndValidateLocal(t *testing.T) {
+	sess := &localCheckSession{}
+	reg := Registry{
+		"kv": {
+			Migrations: []string{"CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)"},
+			Methods: map[string]Method{
+				"get": {ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+					return &Response{Payload: []byte("ok")}, nil
+				}},
+				"strong": {ReadOnly: true, RequireDurable: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+					return &Response{Payload: []byte("strong")}, nil
+				}},
+			},
+		},
+	}
+	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
+		Dir: t.TempDir(), LeaseBoundedReads: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err != nil {
+		t.Fatalf("lease-bounded get: %v", err)
+	}
+	if sess.localCalls.Load() != 1 || sess.valCalls.Load() != 0 {
+		t.Fatalf("expected ValidateLocal=1 Validate=0, got local=%d val=%d", sess.localCalls.Load(), sess.valCalls.Load())
+	}
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "strong"}); err != nil {
+		t.Fatalf("require-durable get: %v", err)
+	}
+	if sess.valCalls.Load() != 1 {
+		t.Fatalf("RequireDurable must call Validate, got %d", sess.valCalls.Load())
+	}
+	// If ValidateLocal fails (e.g. session superseded), the read must fail closed.
+	sess.localErr = ErrUnavailable
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err == nil {
+		t.Fatal("expected failed ValidateLocal to reject read")
+	}
+}
+
+func TestWriteBehindCleanReadFastAndCloseDBNotWedged(t *testing.T) {
+	sess := &localCheckSession{}
+	reg := Registry{
+		"wb": {
+			WriteBehindWindow: 2 * time.Second,
+			Migrations:        []string{"CREATE TABLE IF NOT EXISTS c(v INTEGER NOT NULL)"},
+			Methods: map[string]Method{
+				"inc": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					_, err := tx.SQL.ExecContext(ctx, "INSERT INTO c VALUES(1)")
+					return &Response{Payload: []byte("1")}, err
+				}},
+				"get": {ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+					return &Response{Payload: []byte("0")}, nil
+				}},
+			},
+		},
+	}
+	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
+		Dir: t.TempDir(), MaxOpenDBs: 1, MaxPendingAge: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// H2: clean read on write-behind actor must return immediately, not wait 2s.
+	start := time.Now()
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "get"}); err != nil {
+		t.Fatalf("clean read: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("clean read stalled for %v (expected <500ms)", elapsed)
+	}
+	// Warm schema migration (0->1) before testing provisional write-behind dirtiness.
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "inc", IdempotencyKey: "k0"}); err != nil {
+		t.Fatalf("wb schema init: %v", err)
+	}
+	// C3: dirty actor must never be wedged by closeDB reclamation.
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "inc", IdempotencyKey: "k1"}); err != nil {
+		t.Fatalf("wb inc: %v", err)
+	}
+	m.mu.Lock()
+	a := m.actors[Key{Namespace: "wb", ID: "clean"}]
+	if a.idle() {
+		m.mu.Unlock()
+		t.Fatal("dirty write-behind actor must not report idle()")
+	}
+	a.requestClose() // simulate race where closeDB arrives while dirty
+	m.mu.Unlock()
+	time.Sleep(30 * time.Millisecond)
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "inc", IdempotencyKey: "k2"}); err != nil {
+		t.Fatalf("actor was wedged after declined closeDB: %v", err)
+	}
+}
+
+func TestIdempotencyWindowIndexAndMonotonicWatermark(t *testing.T) {
+	sess := &localCheckSession{}
+	reg := Registry{
+		"iw": {
+			IdempotencyWindow: time.Hour,
+			Migrations:        []string{"CREATE TABLE IF NOT EXISTS c(v INTEGER NOT NULL)"},
+			Methods: map[string]Method{
+				"inc": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					_, err := tx.SQL.ExecContext(ctx, "INSERT INTO c VALUES(1)")
+					return &Response{Payload: []byte("1")}, err
+				}},
+				"check": {ReadOnly: true, Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					var idxName string
+					err := tx.SQL.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE type='index' AND name='_do_request_meta_created'").Scan(&idxName)
+					if errors.Is(err, sql.ErrNoRows) {
+						return nil, errors.New("missing _do_request_meta_created index")
+					}
+					if err != nil {
+						return nil, err
+					}
+					var wm int64
+					if err := tx.SQL.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&wm); err != nil {
+						return nil, err
+					}
+					if wm <= 0 {
+						return nil, errors.New("expected positive monotonic watermark")
+					}
+					return &Response{Payload: []byte(idxName)}, nil
+				}},
+			},
+		},
+	}
+	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "inc", IdempotencyKey: "k1"}); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "check"})
+	if err != nil || string(resp.Payload) != "_do_request_meta_created" {
+		t.Fatalf("check failed: resp=%v err=%v", resp, err)
+	}
+}

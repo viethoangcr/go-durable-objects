@@ -82,7 +82,7 @@ func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cut
 		if err != nil {
 			return 0, err
 		}
-		confirmed, err := p.confirmedBy(ctx, k, m.Generation, link.Source)
+		confirmed, err := p.confirmedByLink(ctx, k, m.Generation, m, link)
 		if err != nil {
 			return 0, err
 		}

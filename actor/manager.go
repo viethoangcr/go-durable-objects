@@ -391,6 +391,39 @@ func (a *instance) reply(c *call, r result) {
 	c.result <- r
 }
 
+// replyProvisional completes caller c while retaining retain bytes of
+// unpublished LTX payload against actor and pod memory budgets until flushed.
+func (a *instance) replyProvisional(c *call, r result, retain int) {
+	a.m.mu.Lock()
+	a.releaseLocked(c, 0)
+	delete(a.calls, c)
+	if retain > 0 {
+		a.bytes += retain
+		a.m.bytes += retain
+		telemetry.Pending.Add(float64(retain))
+	}
+	a.last = time.Now()
+	a.m.mu.Unlock()
+	c.result <- r
+}
+
+func (a *instance) releaseRetained(n int) {
+	if n <= 0 {
+		return
+	}
+	a.m.mu.Lock()
+	a.bytes -= n
+	a.m.bytes -= n
+	telemetry.Pending.Sub(float64(n))
+	a.m.mu.Unlock()
+}
+
+func (m *Manager) isClosed() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.closed
+}
+
 // finish runs after all publication and local cleanup. A retry seeing the
 // failure can immediately start a fresh activation from committed history.
 func (a *instance) finish(failure error) {

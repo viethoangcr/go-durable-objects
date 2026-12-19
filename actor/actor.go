@@ -57,7 +57,8 @@ type Definition struct {
 	// namespace. Zero (default) keeps every reply behind the durable CAS gate.
 	WriteBehindWindow time.Duration
 	// IdempotencyWindow optionally prunes _do_requests entries older than this
-	// duration using a monotonic watermark. Zero retains keys for the generation.
+	// duration using a monotonic cutoff watermark. Expired keys are no longer
+	// retained for replay; zero retains keys for the entire generation.
 	IdempotencyWindow time.Duration
 }
 
@@ -97,10 +98,9 @@ func (t *Turn) AfterCommit(effect func(context.Context) error) {
 
 // Head is the committed database position, schema version and alarm hint.
 type Head struct {
-	Pos        ltx.Pos
-	Schema     uint32
-	Alarm      string `json:"alarm,omitempty"`        // repair projection of _do_meta
-	AlarmDueMs uint64 `json:"alarm_due_ms,omitempty"` // actual due time for deferred postponement
+	Pos    ltx.Pos
+	Schema uint32
+	Alarm  string `json:"alarm,omitempty"` // repair projection of _do_meta
 }
 
 // Publisher acquires exclusive ownership and restores the committed database
@@ -143,8 +143,6 @@ type Options struct {
 	OpenFresh bool
 	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
 	LeaseBoundedReads bool
-	// DormantMax caps same-boot dormant actors whose ownership is retained across idle DB close.
-	DormantMax int
 	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
 	MaxDirtyActors int
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).

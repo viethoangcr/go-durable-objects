@@ -254,8 +254,8 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 		code := status(err)
 		apiCode := errorCode(err)
 		if code == http.StatusPreconditionFailed ||
-			(code == http.StatusConflict && (apiCode == "ConditionalRequestConflict" || apiCode == "")) ||
-			(match != nil && code == http.StatusNotFound) {
+			(code == http.StatusConflict && apiCode == "ConditionalRequestConflict") ||
+			(match != nil && code == http.StatusNotFound && apiCode == "NoSuchKey") {
 			return "", false, nil
 		}
 		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || code >= 500) {
@@ -318,7 +318,9 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 
 // DeleteImmutable deletes an exact immutable actor data or hint key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	if _, hint := store.ParseHint(key); !hint && !strings.HasPrefix(key, "data/do/") && !strings.HasPrefix(key, "meta/peers/") {
+	_, hint := store.ParseHint(key)
+	_, drain := store.ParseDrainNotice(key)
+	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not deletable immutable key")
 	}
 	_, err := request(ctx, func() (*s3.DeleteObjectOutput, error) {

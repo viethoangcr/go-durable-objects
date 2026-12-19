@@ -21,9 +21,9 @@ var (
 		Name: "godo_operation_seconds", Help: "Operation latency including failed attempts.",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .5, 1, 5, 15, 30, 60, 300, 900},
 	}, []string{"operation", "outcome"})
-	// StoreRequests counts every object-store attempt by provider, operation, bounded purpose and outcome.
+	// StoreRequests counts object-store client calls by provider, operation, bounded purpose and outcome.
 	StoreRequests = promauto.NewCounterVec(prometheus.CounterOpts{
-		Name: "godo_store_requests_total", Help: "Object-store API attempts including retries and pages.",
+		Name: "godo_store_requests_total", Help: "Object-store client calls by provider, operation, purpose and outcome.",
 	}, []string{"provider", "operation", "purpose", "outcome"})
 	// StoreBytes counts bytes sent to and received from object storage by provider, direction and purpose.
 	StoreBytes = promauto.NewCounterVec(prometheus.CounterOpts{

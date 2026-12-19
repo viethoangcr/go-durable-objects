@@ -66,6 +66,9 @@ func New(cfg Config) (*Client, error) {
 		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
 		return nil, errors.New("invalid Azure endpoint URL")
 	}
+	if cfg.AccountKey != "" && cfg.Account == "" {
+		return nil, errors.New("azure storage account name is required with Shared Key")
+	}
 	var key []byte
 	if cfg.AccountKey != "" {
 		key, err = base64.StdEncoding.DecodeString(strings.TrimSpace(cfg.AccountKey))
@@ -185,15 +188,24 @@ func (c *Client) authorize(req *http.Request, contentLength int64) {
 		}
 	}
 	sort.Strings(msHeaders)
-	canonResource := "/" + c.account + req.URL.EscapedPath()
+	escapedPath := req.URL.EscapedPath()
+	canonResource := "/" + c.account + escapedPath
+	if escapedPath == "/"+c.account || strings.HasPrefix(escapedPath, "/"+c.account+"/") {
+		canonResource = escapedPath
+	}
 	q := req.URL.Query()
-	var qKeys []string
-	for k := range q {
-		qKeys = append(qKeys, strings.ToLower(k))
+	lowerQ := make(map[string][]string, len(q))
+	for k, vals := range q {
+		lk := strings.ToLower(k)
+		lowerQ[lk] = append(lowerQ[lk], vals...)
+	}
+	qKeys := make([]string, 0, len(lowerQ))
+	for k := range lowerQ {
+		qKeys = append(qKeys, k)
 	}
 	sort.Strings(qKeys)
 	for _, k := range qKeys {
-		vals := q[k]
+		vals := lowerQ[k]
 		sort.Strings(vals)
 		canonResource += "\n" + k + ":" + strings.Join(vals, ",")
 	}
@@ -439,9 +451,11 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	}
 }
 
-// DeleteImmutable deletes an exact immutable actor data, hint, or peer key.
+// DeleteImmutable deletes an exact immutable actor data, hint, or drain-notice key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	if _, hint := store.ParseHint(key); !hint && !strings.HasPrefix(key, "data/do/") && !strings.HasPrefix(key, "meta/peers/") {
+	_, hint := store.ParseHint(key)
+	_, drain := store.ParseDrainNotice(key)
+	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not deletable immutable key")
 	}
 	req, err := http.NewRequest(http.MethodDelete, c.blobURL(key, nil), nil)

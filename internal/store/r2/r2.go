@@ -102,6 +102,14 @@ func status(err error) int {
 	return 0
 }
 
+func errorCode(err error) string {
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		return api.ErrorCode()
+	}
+	return ""
+}
+
 // R2 can throttle concurrent writes to one key. Only retry explicit rejections;
 // settlement of a possibly committed request belongs to PutIfSettled.
 func request[T any](ctx context.Context, send func() (*T, error)) (*T, error) {
@@ -217,10 +225,12 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	})
 	if err != nil {
 		code := status(err)
-		if code == http.StatusPreconditionFailed || (code == http.StatusConflict && (match != nil || absent != nil)) {
+		apiCode := errorCode(err)
+		if code == http.StatusPreconditionFailed ||
+			(code == http.StatusConflict && apiCode == "ConditionalRequestConflict" && (match != nil || absent != nil)) {
 			return "", false, nil
 		}
-		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || code >= 500) {
+		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || code == http.StatusConflict || code >= 500) {
 			err = errors.Join(store.ErrOutcomeUnknown, err)
 		}
 		return "", false, err
@@ -279,7 +289,9 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 // DeleteImmutable is never a consensus primitive. Its caller must prove
 // permanent unreachability; repeating a delayed DELETE must always be safe.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	if _, hint := store.ParseHint(key); !hint && !strings.HasPrefix(key, "data/do/") {
+	_, hint := store.ParseHint(key)
+	_, drain := store.ParseDrainNotice(key)
+	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not actor data")
 	}
 	_, err := request(ctx, func() (*s3.DeleteObjectOutput, error) {

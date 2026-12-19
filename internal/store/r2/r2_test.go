@@ -23,10 +23,14 @@ func TestConditionalPut(t *testing.T) {
 		case 1:
 			w.WriteHeader(412)
 		case 2:
+			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(409)
+			w.Write([]byte(`<Error><Code>ConditionalRequestConflict</Code></Error>`))
 		case 3:
-			w.WriteHeader(503)
+			w.WriteHeader(409)
 		case 4:
+			w.WriteHeader(503)
+		case 5:
 			w.WriteHeader(429)
 		default:
 			w.Header().Set("ETag", `"new"`)
@@ -50,12 +54,15 @@ func TestConditionalPut(t *testing.T) {
 		t.Fatal("412", err)
 	}
 	if _, ok, err := put(); ok || err != nil {
-		t.Fatal("409 on guarded put must return conflict without hard error", err)
+		t.Fatal("409 ConditionalRequestConflict on guarded put must return conflict without hard error", err)
 	}
-	if _, ok, err := put(); ok || !errors.Is(err, store.ErrOutcomeUnknown) || attempts.Load() != 3 {
+	if _, ok, err := put(); ok || !errors.Is(err, store.ErrOutcomeUnknown) {
+		t.Fatal("ambiguous 409 on guarded put must return ErrOutcomeUnknown for settlement", err)
+	}
+	if _, ok, err := put(); ok || !errors.Is(err, store.ErrOutcomeUnknown) || attempts.Load() != 4 {
 		t.Fatal("503 or hidden retry", err)
 	}
-	if v, ok, err := put(); !ok || v != `"new"` || err != nil || attempts.Load() != 5 {
+	if v, ok, err := put(); !ok || v != `"new"` || err != nil || attempts.Load() != 6 {
 		t.Fatal("429", err)
 	}
 }
