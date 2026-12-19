@@ -27,13 +27,14 @@
    - [Analytical Cost & Latency Comparison (per 1M Operations)](#43-analytical-cost--latency-comparison-per-1m-operations)
    - [What `godo` Adopted from `workerd` vs. Intentionally Rejected](#44-what-godo-adopted-from-workerd-vs-intentionally-rejected)
 5. [Benchmark Methodology & Measured Results](#5-benchmark-methodology--measured-results)
-   - [Test Environment & Seeded Cloud Latency Profiles](#51-test-environment--seeded-cloud-latency-profiles)
-   - [Suite 1 — Local Loopback (`kind` 3-Worker, `godo-bench-b91e5899d3c4`)](#52-suite-1--local-loopback-kind-3-worker-godo-bench-b91e5899d3c4)
-   - [Suite 2 — Realistic Cloud Latency (`s3_same_region` & `r2_typical`)](#53-suite-2--realistic-cloud-latency-s3_same_region--r2_typical)
-   - [Suite 3 — Brownout Chaos & Complete Blackout Resilience (`r2_typical`)](#54-suite-3--brownout-chaos--complete-blackout-resilience-r2_typical)
-   - [Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`](#55-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)
-   - [Suite 5 — Functional, Integration & Zero-Downtime Rolling Verification](#56-suite-5--functional-integration--zero-downtime-rolling-verification)
-   - [Reproducing These Benchmarks](#57-reproducing-these-benchmarks)
+   - [Test Suite Taxonomy & Setup (All 5 Layers)](#51-test-suite-taxonomy--setup-all-5-layers)
+   - [Test Environment & Seeded Cloud Latency Profiles](#52-test-environment--seeded-cloud-latency-profiles)
+   - [Suite 1 — Local Loopback (`kind` 3-Worker, `godo-bench-b91e5899d3c4`)](#53-suite-1--local-loopback-kind-3-worker-godo-bench-b91e5899d3c4)
+   - [Suite 2 — Realistic Cloud Latency (`s3_same_region` & `r2_typical`)](#54-suite-2--realistic-cloud-latency-s3_same_region--r2_typical)
+   - [Suite 3 — Brownout Chaos & Complete Blackout Resilience (`r2_typical`)](#55-suite-3--brownout-chaos--complete-blackout-resilience-r2_typical)
+   - [Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`](#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)
+   - [Suite 5 — Functional, Integration & Zero-Downtime Rolling Verification](#57-suite-5--functional-integration--zero-downtime-rolling-verification)
+   - [Reproducing These Benchmarks](#58-reproducing-these-benchmarks)
 6. [Known Limitations & Engineering Roadmap](#6-known-limitations--engineering-roadmap)
 
 ---
@@ -383,7 +384,70 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 
 ## 5. Benchmark Methodology & Measured Results
 
-### 5.1 Test Environment & Seeded Cloud Latency Profiles
+### 5.1 Test Suite Taxonomy & Setup (All 5 Layers)
+
+`godo` validates correctness, resilience, cost, and high-RPS scaling across **5 test layers**, orchestrated individually or through [`scripts/run-validation.sh`](../scripts/run-validation.sh).
+
+#### Layer 1 — Static Checks, Unit Tests, Race Coverage, DST & Fuzzing
+
+- **Static & race suite (`scripts/verify.sh`, `scripts/coverage.sh`):** Runs `gofmt`, `go mod tidy`, protobuf drift check (`scripts/proto.sh`), `go vet`, `staticcheck`, `revive` (exported comment rules via `revive.toml`), `CGO_ENABLED=1 go test -race ./...`, a 60% statement coverage floor, and binary build. Supports `lint` and `test` stages separately.
+- **Deterministic Simulation Tests (DST):** `go test ./durable -run TestDistributedSimulation` and `TestJournalV2DeterministicSimulation` execute 50 seeded virtual-time scenarios across 3 processes and 8 actors with injected faults (`8%` pre-apply `503`, `4%` lost response, `4%` post-apply `503`), lease renewal stalls, and removed alarm hints.
+- **Fuzz targets:** `FuzzParseBucket` (`./internal/config`), `FuzzParseDataKey` (`./internal/store`), `FuzzCursorApply`, and `FuzzStreamFrameJSON` (`./actor`).
+- **Benchmark harness & proxy unit tests:** `python3 -B -m unittest discover -s scripts/bench -v` (`scripts/bench/test_bench.py`) verifies config completeness, cost math, and regression thresholds; `node --test scripts/r2/netem.test.mjs` verifies deterministic log-normal latency sampling and blackout controls.
+
+#### Layer 2 — Storage Adapter Integration Tests
+
+- **`scripts/test-integration.sh`:** Runs `adobe/s3mock:5.2.3` via Testcontainers for both legacy and PITR storage formats (startup probes, conditional writes, recovery, alarms, streams, export, deletion).
+- **`scripts/test-r2.sh`:** Runs a temporary loopback Miniflare R2 bucket (Node 24) to test SigV4 signing, invalid-signature rejection, restart recovery, snapshots, retention, and offline `doctl` export.
+- **`scripts/test-rollback.sh`:** Builds a prior pinned commit from Git history, seeds a bucket, upgrades, and verifies rollback compatibility.
+
+#### Layer 3 — Kubernetes (`kind`) Functional & Failure Tests (`scripts/test-kind.sh`)
+
+Runs on disposable `kind` clusters with an in-cluster signed Miniflare R2 pod (`scripts/r2/barrier.mjs`):
+
+| Mode | Topology | What It Validates |
+| --- | --- | --- |
+| `single` | 1 pod (`deploy/single.yaml`) | 10,000 acknowledged increments + exact replays, `SIGKILL` & forced pod replacement while holding a committed manifest PUT response, and 96 cold actors disk reclamation / `429` backpressure. |
+| `multi` | 3 workers / 3 pods (`deploy/multi.yaml`) | Concurrent conditional claims, warm handoffs, stale epoch rejection, gRPC/WebSocket streams through owner/proxy failures, mid-takeover `SIGKILL` recovery, remote alarms, and `doctl` export parity. |
+| `mixed` | Stable + canary Deployments | Disjoint migration sets sharing one bucket; ensures migrated state routes only to schema-capable owners and survives targeted GET/PUT interruptions. |
+| `rolling` | 3 pods (`ffa7edc9` ↔ current) | Zero-downtime forward upgrade and rollback under continuous traffic with **0** retries, **0** failures, and **0** traffic gaps. |
+
+#### Layer 4 — Parameterized Benchmark, Cloud Latency & Resilience Suite (`scripts/bench/`)
+
+Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured declaratively in [`scripts/bench/config.json`](../scripts/bench/config.json), and compared against [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
+
+**How it runs:**
+1. Provisions a `kind` cluster (`--replicas 3` default, or `2` for 2-pod stress) with optional resource limits (`--pod-cpu-limit`, `--pod-mem-limit`) and `PPROF_ENABLED=1`.
+2. Places [`scripts/r2/netem.mjs`](../scripts/r2/netem.mjs) in front of Miniflare R2 to inject seeded log-normal latency per S3 verb, tail spikes, `503`s, drop-after-apply faults, and full blackouts.
+3. For each **mode** below, patches the `godo` Deployment env vars (feature flags + isolated bucket suffix), waits for rollout, executes the mode's **scenarios** (`scripts/bench/scenarios.py`), diffs Prometheus counters (`:7001/metrics`) before/after, and projects R2/S3/Azure USD per 1M ops.
+
+| Mode | Pod Env Flags | Scenarios Executed & Purpose |
+| --- | --- | --- |
+| `baseline` | v1 defaults, `GROUP_COMMIT_WINDOW_MS=0` | `warm_single` (40 serial writes), `warm_reads` (40 sequential reads), `cold_open_fresh` (cold read + 1st write), `idle_fleet` (15s idle ops), `docker_stats`. |
+| `baseline_batched` | v1 defaults, `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` (8 workers × 20 writes to 1 hot actor), `pprof`. |
+| `optimized` | v2 (`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `LEASE_BOUNDED_READS=1`, unbatched) | Same as `baseline` **plus** `restore_and_pitr` (100 mutations → idle evict → cold `.seg` restore + offline `doctl export` at `latest`, `--at-txid 50`, `--at-time`). |
+| `optimized_batched` | v2 + `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` + `pprof`. |
+| `write_behind` | v2 + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `write_behind` (`X-Actor-Provisional: true`, `0` buffering PUTs, graceful `SIGTERM` drain, abrupt `SIGKILL` recovery), `docker_stats`. |
+| `resilience` | v2 batched | `brownout_chaos` (4 workers, `8%` `503` + `5%` drop-after-apply) and `outage_blackout` (`4s` short `< LEASE_TTL_S` + `18s` long `> LEASE_TTL_S` full hangs triggering self-fencing/restart); verifies exact replays & `doctl` integrity. |
+| `stress` | v2 batched + v3 density (`MAX_ACTORS_PER_POD=16384`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`) | `stress_load` (70/30 R/W, `1,000 RPS`, `5,000` Zipf actors `s=1.15`, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
+| `stress_warm_reads` | Same as `stress` | `stress_load` (**100% reads**, **`256` pre-warmed actors**, `1,000 RPS`, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
+| `stress_write_behind` | Same as `stress` + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `stress_load` (**100% writes**, `1,000 RPS`, `5,000` Zipf actors, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
+| `stress_saturation` | Same as `stress` | `stress_load` (**unthrottled closed-loop**, `stress_rps=0`, 70/30 R/W, `5,000` Zipf actors, `512` workers) + live 8s `pprof` + `docker_stats`. |
+
+#### Layer 5 / Deep Dive — High-RPS `loadgen` Stress Setup & What `stress_warm_reads` Does
+
+All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go)):
+- Uses a pooled `http.Transport` (keep-alive enabled, `MaxIdleConnsPerHost >= 2 * concurrency`), an open-loop 1 ms pacer (or closed-loop when `stress_rps=0`), and `zipf`, `tiered` (80% hot / 15% warm / 5% cold), or `uniform` actor selection.
+- Records separate read vs. write p50/p95/p99 latencies, `200`/`429`/transport error counts, and runs a background 8-second `pprof` capture (`:7001/debug/pprof/`) mid-run.
+- After steady state completes, verifies sampled actors' final counter values and idempotent replays (`verify_ok = true`).
+
+**How `stress_warm_reads` specifically is set up:**
+1. **Pod environment:** v2/v3 flags enabled (`LEASE_BOUNDED_READS=1`, `OPEN_FRESH=1`, `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `ALARM_SHARDS=1`, `MAX_ACTORS_PER_POD=16384`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`), typically deployed with `--replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --idle-close-s 60 --net-profile s3_same_region`.
+2. **Pre-warm phase (`warmup_s = 6s`, `stress_hot_actors = 256`):** Sends one initial `increment` to each of the **256 actors** (`stress_warm_reads-st-0000` .. `0255`) so all 256 are claimed, opened on the pods, and cached in `cluster.Router`'s 30s route cache. *(By contrast, `stress` sets `stress_actors = 5000` and `stress_hot_actors = 0`, which only pre-warms 5% = 250 actors and forces cold claims/restores on the remaining 4,750 Zipf tail actors during measurement.)*
+3. **Steady state (`duration_s = 20s`, `stress_rps = 1000`, `stress_read_ratio = 1.0`, `concurrency = 512`):** Dispatches 1,000 req/s of `POST /v1/actors/counter/{id}/get` across the 256 warm actors (Zipf `s=1.15`). With `LEASE_BOUNDED_READS=1` and warm routes, reads execute locally in SQLite with near-zero object-storage GETs (`0.072` GETs/read in our 2C/4G run).
+4. **Post-run verification:** Diffs Prometheus metrics before/after, captures 8s CPU/heap/`alloc_space`/goroutine `pprof` profiles, and confirms sampled actors return the exact expected counter value (`1`, from the pre-warm increment).
+
+### 5.2 Test Environment & Seeded Cloud Latency Profiles
 
 - **Host:** Linux (`amd64`), Docker `29.10.1`, Go `1.27.5`, Node `v24.24.0`, `kind v0.33.0`.
 - **Kubernetes:** `kind` clusters (`control-plane` + `2` or `3` worker nodes), `deploy/multi.yaml`, mutual peer TLS (`godo-peer`), `COUNTER_SCHEMA=1`, `LEASE_TTL_S=15`, `PPROF_ENABLED=1`, Prometheus metrics scraped from `:7001`.
@@ -399,7 +463,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 | `r2_typical` | Cloudflare R2 direct S3 API (small objects) | `85 / 240 / 900 ms` | `190 / 380 / 1,500 ms` | `120 / 320 / 1,200 ms` | `1%` tail spike (`+1,500 ms`) |
 | `r2_degraded` | Congested / cross-region Cloudflare R2 | `150 / 500 / 2,000 ms` | `320 / 900 / 3,000 ms` | `220 / 700 / 2,500 ms` | `3%` `503` + `3%` spike (`+2,500 ms`) |
 
-### 5.2 Suite 1 — Local Loopback (`kind` 3-Worker, `godo-bench-b91e5899d3c4`)
+### 5.3 Suite 1 — Local Loopback (`kind` 3-Worker, `godo-bench-b91e5899d3c4`)
 
 #### Foreground Workloads (`scripts/bench/baseline.json`)
 
@@ -444,7 +508,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 | Write-behind graceful `SIGTERM` drain (`kubectl rollout restart`) | **PASS** | `11/11` buffered writes persisted atomically via `PublishAndRelease` |
 | Write-behind abrupt `SIGKILL` (`--grace-period=0 --force`) | **PASS** | `7/7` recovered cleanly with zero corruption |
 
-### 5.3 Suite 2 — Realistic Cloud Latency (`s3_same_region` & `r2_typical`)
+### 5.4 Suite 2 — Realistic Cloud Latency (`s3_same_region` & `r2_typical`)
 
 | Network Profile | Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 $/M | S3 $/M |
 | --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
@@ -460,7 +524,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 
 Real cloud RTT amplifies every eliminated round trip: under `r2_typical`, v2 drops warm mutation p50 by **−76.1%** (`3.69×` throughput, **−82.8% cost**) and clean read p50 by **−99.3%** (`17.1×` throughput).
 
-### 5.4 Suite 3 — Brownout Chaos & Complete Blackout Resilience (`r2_typical`)
+### 5.5 Suite 3 — Brownout Chaos & Complete Blackout Resilience (`r2_typical`)
 
 | Scenario | Cluster | Injected Faults | Result | Verification |
 | --- | --- | --- | --- | --- |
@@ -468,7 +532,7 @@ Real cloud RTT amplifies every eliminated round trip: under `r2_typical`, v2 dro
 | `outage_blackout` (`4s` short `< LEASE_TTL_S` + `18s` long `> LEASE_TTL_S`) | `godo-bench-b2a6329c1d0f` | `44` hung requests in short blackout (`5` client errs); `90` hung requests in extended blackout (`3` client errs, self-fence/restart) | **PASS** | `18/18` unique commits, `18/18` exact replays across both blackouts and pod restart, `final_counter = 18`, `doctl export` `PRAGMA integrity_check = ok` |
 | `write_behind` (`s3_same_region`) | `godo-bench-25c7d98bc8ad` | `s3_same_region` + `SIGTERM` rollout + abrupt `SIGKILL` | **PASS** | `20/20` provisional, `0` buffering PUTs, `11/11` `SIGTERM` drain persisted, `7/7` `SIGKILL` recovery |
 
-### 5.5 Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`
+### 5.6 Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`
 
 Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (20s steady state, `s3_same_region` latency, `REPLICAS=2`, `target = 1,000 RPS`):
 
@@ -504,7 +568,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (2
 | **Warm Dormant (DB closed, owner kept)** | `~2 KB` | `0` | **`0`** | **`0` PUTs** | `2–5 ms` (local reopen) |
 | **Cold Evicted (released)** | `0` | `0` | `0` | `1` `PublishAndRelease` | `25–200 ms` (claim + restore) |
 
-### 5.6 Suite 5 — Functional, Integration & Zero-Downtime Rolling Verification
+### 5.7 Suite 5 — Functional, Integration & Zero-Downtime Rolling Verification
 
 | Suite | Command | Result | Highlights |
 | --- | --- | --- | --- |
@@ -515,7 +579,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (2
 | `kind` multi-replica | `./scripts/test-kind.sh multi` | **PASS** (`7m18s`) | Concurrent claims, warm transfers, stale epoch rejection, drain handoff, remote alarms, 71 unique acks & replays |
 | `kind` rolling upgrade & rollback | `./scripts/test-kind.sh rolling` | **PASS** (`4m57s`) | `ffa7edc9` → v2 (`95.03s`, 369 ops, **0** failures) and v2 → `ffa7edc9` (`98.12s`, 508 ops, **0** failures) |
 
-### 5.7 Reproducing These Benchmarks
+### 5.8 Reproducing These Benchmarks
 
 All suites are driven by [`scripts/run-validation.sh`](../scripts/run-validation.sh) and parameterized via [`scripts/bench/config.json`](../scripts/bench/config.json):
 
