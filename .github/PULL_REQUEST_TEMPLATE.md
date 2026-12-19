@@ -1,3 +1,7 @@
+<!-- PR Title Convention: <type>(<scope>): <summary>
+     Types: feat | fix | refactor | perf | docs | test | chore | ci | build | revert
+     Examples: feat(actor): add adaptive eviction | fix(durable): preserve ack on takeover -->
+
 ## Summary
 
 <!-- Briefly describe what changed and why. Link related issues (e.g., Closes #29). -->

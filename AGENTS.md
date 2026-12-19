@@ -70,6 +70,18 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
 - Update docs and cross-links when moving files or changing public behavior.
   Keep `README.md` readable and move long operational detail into `docs/`.
 
+## PR & commit convention
+
+Use Conventional Commits format for PR titles (enforced by `.github/workflows/pr-title.yml`) and commit subjects:
+
+```text
+<type>(<scope>): <concise imperative summary>
+```
+
+- **Allowed types:** `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`, `ci`, `build`, `revert` (add `!` before `:` for breaking changes).
+- **Recommended scopes:** `actor`, `durable`, `store`, `cluster`, `config`, `sqlite`, `ltxlog`, `godo`, `doctl`, `bench`, `kind`, `docs`, `ci`, `repo` (scope is optional for cross-cutting changes).
+- **Examples:** `feat(actor): add pressure-aware idle eviction`, `fix(durable): preserve idle ack on takeover`, `refactor(config): centralize cloud credential loading`.
+
 ## Change checklist
 
 1. Keep changes minimal and consistent with adjacent code.

@@ -1,0 +1,27 @@
+name: PR Title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  conventional-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|refactor|perf|docs|test|chore|ci|build|revert)(\([a-z0-9._/-]+\))?!?: .+$'
+          if [[ ! $PR_TITLE =~ $pattern ]]; then
+            echo "Invalid PR title: $PR_TITLE" >&2
+            echo "Expected Conventional Commits format: <type>(<scope>): <summary>" >&2
+            echo "Allowed types: feat, fix, refactor, perf, docs, test, chore, ci, build, revert" >&2
+            echo "Examples: feat(actor): add adaptive idle eviction | fix(durable): preserve ack on takeover | docs: restructure guides" >&2
+            exit 1
+          fi
+          echo "PR title OK: $PR_TITLE"
