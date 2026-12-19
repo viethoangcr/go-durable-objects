@@ -2,7 +2,6 @@
 package r2
 
 import (
-	"context"
 	"errors"
 	"net/url"
 	"time"
@@ -37,8 +36,4 @@ func New(endpoint, bucket, prefix, access, secret string) (*Client, error) {
 			Ambiguous409Unknown: true,
 		}),
 	}, nil
-}
-
-func request[T any](ctx context.Context, send func() (*T, error)) (*T, error) {
-	return s3api.Request(ctx, send)
 }

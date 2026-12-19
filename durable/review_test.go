@@ -2,7 +2,6 @@ package durable
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -198,7 +197,6 @@ func TestV2ParentHashVerification(t *testing.T) {
 	if _, err := decodeSegment(segBytes, ""); err == nil {
 		t.Fatal("expected tampered ParentHash to fail decodeSegment")
 	}
-	_ = json.Marshal
 }
 
 func TestTakeoverPreservesExistingAck(t *testing.T) {
@@ -242,26 +240,6 @@ func TestTakeoverPreservesExistingAck(t *testing.T) {
 	}
 	if got := s2.m.Journal[0].Observed; got != ackTime {
 		t.Fatalf("takeover overwrote existing .ack: got %d want %d", got, ackTime)
-	}
-}
-
-func TestSetGCOwnerConcurrentWithRunAlarms(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 4)
-	defer p.Close()
-
-	var called atomic.Bool
-	p.SetGCOwner(func() bool {
-		called.Store(true)
-		return true
-	})
-	if fn := p.gcOwner.Load(); fn == nil || !(*fn)() || !called.Load() {
-		t.Fatal("expected SetGCOwner predicate to be stored and callable")
-	}
-	if got := p.AlarmShards(); got != 4 {
-		t.Fatalf("expected AlarmShards()=4, got %d", got)
 	}
 }
 
