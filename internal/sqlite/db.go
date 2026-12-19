@@ -28,12 +28,24 @@ const MaxWorkingSet = 2*ltxlog.MaxPages*ltxlog.PageSize + 32<<20
 // dirty page spills so repeated updates cannot write unbounded WAL frames
 // within a turn. The WAL capture limit alone is a post-commit check.
 func (d *DB) ReserveGrowth(ctx context.Context, reserve func(int64) error) error {
+	return d.ReserveGrowthStep(ctx, 32<<20, reserve)
+}
+
+// ReserveGrowthStep reserves up to step bytes of growth headroom (clamped to
+// [2 MiB, 32 MiB]) on open and after each truncating checkpoint.
+func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int64) error) error {
+	if step <= 0 || step > 32<<20 {
+		step = 32 << 20
+	}
+	if step < 2<<20 {
+		step = 2 << 20
+	}
 	var pages int64
 	if err := d.conn.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
 		return err
 	}
-	limit := min(ltxlog.MaxPages, pages+(32<<20)/ltxlog.PageSize)
-	if err := reserve(2*limit*ltxlog.PageSize + 32<<20); err != nil {
+	limit := min(ltxlog.MaxPages, pages+step/ltxlog.PageSize)
+	if err := reserve(2*limit*ltxlog.PageSize + step); err != nil {
 		return err
 	}
 	if _, err := d.conn.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA cache_spill=OFF"); err != nil {

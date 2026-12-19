@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -79,6 +80,9 @@ func (m *Memory) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	}
 	for _, item := range items {
 		if err := visit(item); err != nil {
+			if errors.Is(err, store.ErrStopWalk) {
+				return nil
+			}
 			return err
 		}
 	}

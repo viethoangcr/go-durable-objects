@@ -37,6 +37,9 @@ type Manager struct {
 	closed          bool
 	wg              sync.WaitGroup
 	alarms          map[Key]bool
+	dirtyActors     atomic.Int64
+	drainMu         sync.Mutex
+	drainErr        error
 }
 
 type instance struct {
@@ -60,6 +63,9 @@ type instance struct {
 	warmSlot    bool // owned by run until activation succeeds or cleanup finishes
 	generation  store.ID
 	alarmWork   *alarmWork // protected by Manager.mu
+	releasing   atomic.Bool
+	dirty       atomic.Bool
+	dirtySince  atomic.Int64
 }
 
 type call struct {
@@ -120,6 +126,32 @@ func (m *Manager) validateKey(ctx context.Context, key Key) error {
 		return ErrInvalid
 	}
 	return nil
+}
+
+// HasEpoch reports whether this manager currently holds an active non-closed
+// incarnation of key at epoch.
+func (m *Manager) HasEpoch(key Key, epoch uint64) bool {
+	if epoch == 0 {
+		return false
+	}
+	m.mu.Lock()
+	a := m.actors[key]
+	ok := a != nil && !a.closed && a.epoch == epoch
+	m.mu.Unlock()
+	return ok
+}
+
+// LocalEpoch returns the epoch of key if this manager currently owns an active,
+// non-closing local incarnation.
+func (m *Manager) LocalEpoch(key Key) (uint64, bool) {
+	m.mu.Lock()
+	a := m.actors[key]
+	var epoch uint64
+	if a != nil && !a.closed && !a.closing && a.epoch != 0 {
+		epoch = a.epoch
+	}
+	m.mu.Unlock()
+	return epoch, epoch != 0
 }
 
 // Invoke runs one actor request through local activation and ownership checks.
@@ -395,6 +427,7 @@ func (m *Manager) Evict(key Key) bool {
 		m.mu.Unlock()
 		return false
 	}
+	a.releasing.Store(true)
 	a.drain()
 	m.mu.Unlock()
 	<-a.done
@@ -409,6 +442,12 @@ func (m *Manager) Close() {
 // Drain stops admission, then releases the hottest instances first. A
 // successor still has to win its own conditional claim after release.
 func (m *Manager) Drain(handoff func(Key)) {
+	_ = m.DrainErr(handoff)
+}
+
+// DrainErr behaves like Drain and returns any flush or release failure
+// observed while draining dirty write-behind actors.
+func (m *Manager) DrainErr(handoff func(Key)) error {
 	m.DrainStreams(context.Background(), 0)
 	m.mu.Lock()
 	if !m.closed {
@@ -426,6 +465,7 @@ func (m *Manager) Drain(handoff func(Key)) {
 	for _, a := range actors {
 		limit <- struct{}{}
 		m.mu.Lock()
+		a.releasing.Store(true)
 		a.drain()
 		m.mu.Unlock()
 		transfers.Go(func() {
@@ -439,4 +479,17 @@ func (m *Manager) Drain(handoff func(Key)) {
 	transfers.Wait()
 	m.wg.Wait()
 	m.stopLoading()
+	m.drainMu.Lock()
+	err := m.drainErr
+	m.drainMu.Unlock()
+	return err
+}
+
+func (m *Manager) recordDrainErr(err error) {
+	if err == nil {
+		return
+	}
+	m.drainMu.Lock()
+	m.drainErr = errors.Join(m.drainErr, err)
+	m.drainMu.Unlock()
 }

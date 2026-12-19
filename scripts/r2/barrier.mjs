@@ -3,8 +3,27 @@
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import { NetemController, classifyOp } from "./netem.mjs";
+
+function readJSONBody(req) {
+  return new Promise((resolve, reject) => {
+    const parts = [];
+    req.on("data", (c) => parts.push(c));
+    req.on("end", () => {
+      const raw = Buffer.concat(parts).toString("utf8").trim();
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
 
 export function serveFixture(port, bucket) {
+  const netem = new NetemController();
   let waiter;
   let held;
   let recipient, resume;
@@ -18,7 +37,31 @@ export function serveFixture(port, bucket) {
   const race = new Promise(resolve => { release = resolve; });
   // Control is accessible only inside the fixture pod via kubectl exec.
   http.createServer((req, res) => {
-    if (req.url === "/drop-hint") {
+    if (req.url === "/netem" && req.method === "GET") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(netem.stats()));
+    } else if (req.url === "/netem" && req.method === "POST") {
+      readJSONBody(req)
+        .then((body) => {
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify(netem.configure(body)));
+        })
+        .catch((err) => res.writeHead(400).end(JSON.stringify({ error: String(err) })));
+    } else if (req.url === "/netem/blackout" && req.method === "POST") {
+      readJSONBody(req)
+        .then((body) => {
+          res.setHeader("content-type", "application/json");
+          if (body.stop) {
+            res.end(JSON.stringify(netem.stopBlackout()));
+          } else {
+            res.end(JSON.stringify(netem.startBlackout(body.mode || "hang", body.duration_ms ?? 5000)));
+          }
+        })
+        .catch((err) => res.writeHead(400).end(JSON.stringify({ error: String(err) })));
+    } else if (req.url === "/netem/reset" && req.method === "POST") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify(netem.reset()));
+    } else if (req.url === "/drop-hint") {
       const key = actors.missing.latest.head.alarm;
       const path = new URL(process.env.BUCKET_URL).pathname.slice(1) + "/v1/" + key;
       (async () => {
@@ -70,8 +113,49 @@ export function serveFixture(port, bucket) {
       res.writeHead(503).end();
       return;
     }
+    const op = classifyOp(method, path);
     const member = key.includes("/meta/nodes/") && key.endsWith(".json");
     const actor = key.endsWith("/leader.json");
+    const signed = headers.authorization?.startsWith("AWS4-HMAC-SHA256 ");
+    // Full storage blackout: stop responding (hang), return 503, or drop TCP connection.
+    if (netem.isBlackoutActive()) {
+      netem.recordBlackoutHit();
+      const mode = netem.blackoutMode;
+      if (mode === "503") {
+        req.resume();
+        res.writeHead(503).end();
+        return;
+      }
+      if (mode === "reset") {
+        req.resume();
+        res.destroy();
+        return;
+      }
+      // "hang": hold silent without contacting upstream until blackout expires.
+      req.resume();
+      const waitMs = netem.remainingBlackoutMs();
+      let timer;
+      let untrack = () => {};
+      const finish = () => {
+        clearTimeout(timer);
+        untrack();
+        if (!res.destroyed) res.destroy();
+      };
+      untrack = netem.trackHeld(finish);
+      timer = setTimeout(finish, waitMs);
+      req.once("close", finish);
+      res.once("close", finish);
+      return;
+    }
+    // Random pre-apply 503 fault (only on signed non-heartbeat requests).
+    if (netem.enabled && signed && !member && netem.shouldFail503()) {
+      const delayMs = netem.sampleDelayMs(op);
+      req.resume();
+      setTimeout(() => {
+        if (!res.destroyed) res.writeHead(503).end();
+      }, delayMs);
+      return;
+    }
     const observe = process.env.DISTRIBUTED && method === "PUT" && (member || actor);
     const start = performance.now();
     const chunks = [];
@@ -82,7 +166,14 @@ export function serveFixture(port, bucket) {
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
       if (target && reply.statusCode === 200) accepted[method]++;
       if (observe && reply.statusCode === 200) {
-        const value = JSON.parse(Buffer.concat(chunks));
+        const raw = Buffer.concat(chunks);
+        let value;
+        try {
+          value = JSON.parse(raw);
+        } catch {
+          const nl = raw.indexOf(10);
+          value = JSON.parse(nl === -1 ? raw : raw.subarray(0, nl));
+        }
         if (member) {
           nodes[value.node] = value;
           renewed[value.node] = start;
@@ -151,8 +242,30 @@ export function serveFixture(port, bucket) {
           return;
         }
       }
-      res.writeHead(reply.statusCode, reply.headers);
-      reply.pipe(res);
+      const forwardReply = () => {
+        if (res.destroyed) {
+          reply.resume();
+          return;
+        }
+        res.writeHead(reply.statusCode, reply.headers);
+        reply.pipe(res);
+      };
+      if (netem.enabled) {
+        reply.pause();
+        const delayMs = netem.sampleDelayMs(op);
+        const dropAfter = method === "PUT" && reply.statusCode === 200 && signed && !member && netem.shouldDropAfterApply();
+        setTimeout(() => {
+          if (dropAfter) {
+            reply.resume();
+            res.destroy();
+            return;
+          }
+          forwardReply();
+          reply.resume();
+        }, delayMs);
+        return;
+      }
+      forwardReply();
     });
     upstream.on("error", () => res.destroy());
     // Force both contenders past their absent-manifest read before either

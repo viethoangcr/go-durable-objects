@@ -122,8 +122,8 @@ func TestProbe(t *testing.T) {
 		}
 	}
 	items, err := s.List(ctx, "meta/probes/")
-	if err != nil || len(items) != 2 {
-		t.Fatalf("expected two disposable keys: %v, %v", items, err)
+	if err != nil || len(items) != 6 {
+		t.Fatalf("expected six disposable keys: %v, %v", items, err)
 	}
 	for _, item := range items {
 		var tombstone struct {

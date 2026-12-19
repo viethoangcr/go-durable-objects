@@ -22,6 +22,17 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
 }
 
+// OwnsGC reports whether this pod is the rendezvous owner for periodic GC.
+func (r *Router) OwnsGC() bool {
+	if r.draining.Load() || !r.pub.Ready() {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := actor.Key{Namespace: "_do_gc", ID: "default"}
+	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
+}
+
 func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) error {
 	if !r.pub.Ready() || r.draining.Load() {
 		return actor.ErrMoved

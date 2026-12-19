@@ -49,8 +49,8 @@ func TestConditionalPut(t *testing.T) {
 	if _, ok, err := put(); ok || err != nil {
 		t.Fatal("412", err)
 	}
-	if _, ok, err := put(); ok || err == nil || errors.Is(err, store.ErrOutcomeUnknown) {
-		t.Fatal("409", err)
+	if _, ok, err := put(); ok || err != nil {
+		t.Fatal("409 on guarded put must return conflict without hard error", err)
 	}
 	if _, ok, err := put(); ok || !errors.Is(err, store.ErrOutcomeUnknown) || attempts.Load() != 3 {
 		t.Fatal("503 or hidden retry", err)

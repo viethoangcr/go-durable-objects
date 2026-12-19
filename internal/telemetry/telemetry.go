@@ -21,11 +21,64 @@ var (
 		Name: "godo_operation_seconds", Help: "Operation latency including failed attempts.",
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .5, 1, 5, 15, 30, 60, 300, 900},
 	}, []string{"operation", "outcome"})
+	// StoreRequests counts every object-store attempt by provider, operation, bounded purpose and outcome.
+	StoreRequests = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "godo_store_requests_total", Help: "Object-store API attempts including retries and pages.",
+	}, []string{"provider", "operation", "purpose", "outcome"})
+	// StoreBytes counts bytes sent to and received from object storage by provider, direction and purpose.
+	StoreBytes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "godo_store_bytes_total", Help: "Object-store payload bytes transferred.",
+	}, []string{"provider", "direction", "purpose"})
+	// StoreDuration tracks object-store call latency by provider, operation and outcome.
+	StoreDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "godo_store_request_seconds", Help: "Object-store request latency.",
+		Buckets: []float64{.001, .002, .005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
+	}, []string{"provider", "operation", "outcome"})
+	// ClockSkew records the passively observed local-minus-store clock skew in seconds.
+	ClockSkew = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "godo_clock_skew_seconds", Help: "Passively measured local minus object-store HTTP Date skew.",
+	})
+	// JournalGroupSize records how many turns were folded into each publication group.
+	JournalGroupSize = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name: "godo_journal_group_size", Help: "Turns folded per publication group.",
+		Buckets: []float64{1, 2, 4, 8, 16, 32, 64, 128},
+	})
+	// JournalSealEntries records how many descriptors were packed into each sealed .seg object.
+	JournalSealEntries = promauto.NewHistogram(prometheus.HistogramOpts{
+		Name: "godo_journal_seal_entries", Help: "Descriptors packed per sealed segment.",
+		Buckets: []float64{1, 2, 4, 8, 16, 32, 64},
+	})
+	// WriteBehindDirty tracks actors holding unpublished provisional commits.
+	WriteBehindDirty = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "godo_write_behind_dirty_actors", Help: "Actors with unpublished write-behind commits.",
+	})
+	// WriteBehindAge tracks the age in seconds of the oldest unpublished provisional commit.
+	WriteBehindAge = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "godo_write_behind_oldest_unpublished_seconds", Help: "Age of the oldest unpublished write-behind commit.",
+	})
 	Alarms   = promauto.NewCounterVec(prometheus.CounterOpts{Name: "godo_alarm_events_total", Help: "Alarm recovery, forwarding and retry events."}, []string{"event"})
 	AlarmLag = promauto.NewHistogram(prometheus.HistogramOpts{Name: "godo_alarm_lag_seconds", Help: "Time from due timestamp to handler start.", Buckets: []float64{1, 2, 5, 10, 30, 60, 300, 900}})
 	Streams  = promauto.NewGauge(prometheus.GaugeOpts{Name: "godo_streams", Help: "Admitted client and proxy streams."})
 	Pending  = promauto.NewGauge(prometheus.GaugeOpts{Name: "godo_pending_bytes", Help: "Bytes charged to unpublished actor work."})
 )
+
+type purposeKey struct{}
+
+// WithPurpose attaches a bounded static object-store purpose label to ctx.
+func WithPurpose(ctx context.Context, purpose string) context.Context {
+	if purpose == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, purposeKey{}, purpose)
+}
+
+// Purpose returns the bounded static object-store purpose label from ctx.
+func Purpose(ctx context.Context) string {
+	if v, ok := ctx.Value(purposeKey{}).(string); ok && v != "" {
+		return v
+	}
+	return "other"
+}
 
 func Configure(ctx context.Context) (func(), error) {
 	otel.SetTextMapPropagator(propagation.TraceContext{})

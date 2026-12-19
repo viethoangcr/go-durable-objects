@@ -47,12 +47,17 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, vi
 		return actor.ErrInvalid
 	}
 	var failure error
-	err := st.Walk(ctx, fmt.Sprintf("meta/alarms/%02x/", shard), func(item store.ObjectMeta) error {
+	err := st.Walk(telemetry.WithPurpose(ctx, "alarm"), fmt.Sprintf("meta/alarms/%02x/", shard), func(item store.ObjectMeta) error {
 		h, ok := store.ParseHint(item.Key)
-		if !ok || int64(h.Millis) > now.UnixMilli() {
+		if !ok {
 			return nil
 		}
-		m, _, err := p.read(ctx, h.Actor)
+		// asc(atMillis) is pure lowercase ASCII hex (verified by startup probe),
+		// so the first future hint terminates the scan cleanly.
+		if int64(h.Millis) > now.UnixMilli() {
+			return store.ErrStopWalk
+		}
+		m, _, err := p.read(telemetry.WithPurpose(ctx, "alarm"), h.Actor)
 		switch {
 		case err != nil:
 			failure = err
@@ -61,9 +66,9 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, vi
 				failure = err
 			}
 		default:
-			guard, _, err := p.data.Get(ctx, item.Key)
+			guard, _, err := p.data.Get(telemetry.WithPurpose(ctx, "alarm"), item.Key)
 			if err == nil && string(guard) != m.Transition.String() {
-				err = st.DeleteImmutable(ctx, item.Key)
+				err = st.DeleteImmutable(telemetry.WithPurpose(ctx, "alarm"), item.Key)
 			}
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				failure = err
@@ -75,23 +80,34 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, vi
 }
 
 // RepairAlarms walks the authoritative directory independently of the
-// wake index. Evicted actors and even a completely empty index recover
-// without traffic. A racing replacement can only leave a stale unique key.
+// wake index. When alarmNamespaces is populated it scans only those namespace
+// prefixes rather than every actor in the bucket.
 func (p *Publisher) RepairAlarms(ctx context.Context) error {
 	st, ok := p.data.(collector)
 	if !ok {
 		return actor.ErrInvalid
 	}
-	var failure error
-	err := st.Walk(ctx, "meta/do/", func(item store.ObjectMeta) error {
-		if k, ok := store.ParseLeader(item.Key); ok {
-			if err := p.repairAlarm(ctx, k); err != nil {
-				failure = err
-			}
+	prefixes := []string{"meta/do/"}
+	if len(p.alarmNamespaces) > 0 {
+		prefixes = prefixes[:0]
+		for nsHash := range p.alarmNamespaces {
+			prefixes = append(prefixes, "meta/do/"+nsHash+"/")
 		}
-		return ctx.Err()
-	})
-	return errors.Join(err, failure)
+	}
+	var failure error
+	actx := telemetry.WithPurpose(ctx, "alarm")
+	for _, prefix := range prefixes {
+		err := st.Walk(actx, prefix, func(item store.ObjectMeta) error {
+			if k, ok := store.ParseLeader(item.Key); ok {
+				if err := p.repairAlarm(actx, k); err != nil {
+					failure = err
+				}
+			}
+			return ctx.Err()
+		})
+		failure = errors.Join(failure, err)
+	}
+	return failure
 }
 
 func (p *Publisher) repairAlarm(ctx context.Context, k store.ActorKey) error {

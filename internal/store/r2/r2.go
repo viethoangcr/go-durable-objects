@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -20,9 +21,29 @@ import (
 )
 
 type Client struct {
-	s3     *s3.Client
-	bucket string
-	prefix string
+	s3       *s3.Client
+	bucket   string
+	prefix   string
+	skewNS   atomic.Int64
+	skewSeen atomic.Bool
+	pause    time.Duration
+}
+
+type dateTransport struct {
+	base http.RoundTripper
+	seen func(time.Duration)
+}
+
+func (t dateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if resp != nil {
+		if raw := resp.Header.Get("Date"); raw != "" {
+			if serverTime, perr := http.ParseTime(raw); perr == nil {
+				t.seen(time.Since(serverTime))
+			}
+		}
+	}
+	return resp, err
 }
 
 func New(endpoint, bucket, prefix, access, secret string) (*Client, error) {
@@ -32,14 +53,21 @@ func New(endpoint, bucket, prefix, access, secret string) (*Client, error) {
 		bucket == "" || access == "" || secret == "" {
 		return nil, errors.New("expected HTTPS R2 endpoint, bucket and static credentials")
 	}
+	c := &Client{bucket: bucket, prefix: prefix, pause: 100 * time.Millisecond}
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.IdleConnTimeout = 30 * time.Second
+	base.MaxIdleConnsPerHost = 64
 	api := s3.New(s3.Options{
 		BaseEndpoint: aws.String(endpoint), Region: "auto", UsePathStyle: true,
 		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
 			return aws.Credentials{AccessKeyID: access, SecretAccessKey: secret}, nil
 		}),
 		HTTPClient: &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
-			Timeout:   10 * time.Second,
+			Transport: dateTransport{base: base, seen: func(d time.Duration) {
+				c.skewNS.Store(int64(d))
+				c.skewSeen.Store(true)
+			}},
+			Timeout: 10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -48,8 +76,20 @@ func New(endpoint, bucket, prefix, access, secret string) (*Client, error) {
 		RequestChecksumCalculation:   aws.RequestChecksumCalculationWhenRequired,
 		ContinueHeaderThresholdBytes: -1,
 	})
-	return &Client{s3: api, bucket: bucket, prefix: prefix}, nil
+	c.s3 = api
+	return c, nil
 }
+
+// ClockSkew returns the passively observed local-minus-R2 HTTP Date skew.
+func (c *Client) ClockSkew() (time.Duration, bool) {
+	if !c.skewSeen.Load() {
+		return 0, false
+	}
+	return time.Duration(c.skewNS.Load()), true
+}
+
+// ContentionPause returns the retry delay for R2 concurrent-CAS conflicts.
+func (c *Client) ContentionPause() time.Duration { return c.pause }
 
 // A single strong ETag, including its quotes. Never accept wildcard/list guards.
 var etag = regexp.MustCompile(`^"[!#-~]+"$`)
@@ -82,8 +122,11 @@ func request[T any](ctx context.Context, send func() (*T, error)) (*T, error) {
 }
 
 func limit(key string) int64 {
-	if strings.HasSuffix(key, ".ltx") {
+	if strings.HasSuffix(key, ".ltx") || strings.HasSuffix(key, ".seg") {
 		return store.MaxBatchBytes
+	}
+	if strings.HasSuffix(key, "/leader.json") {
+		return 128 << 10
 	}
 	return 16 << 10
 }
@@ -174,7 +217,7 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	})
 	if err != nil {
 		code := status(err)
-		if code == http.StatusPreconditionFailed {
+		if code == http.StatusPreconditionFailed || (code == http.StatusConflict && (match != nil || absent != nil)) {
 			return "", false, nil
 		}
 		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || code >= 500) {
@@ -216,6 +259,9 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 			if err := visit(store.ObjectMeta{
 				Key: strings.TrimPrefix(key, c.prefix), Size: *entry.Size, LastModified: *entry.LastModified,
 			}); err != nil {
+				if errors.Is(err, store.ErrStopWalk) {
+					return nil
+				}
 				return err
 			}
 		}

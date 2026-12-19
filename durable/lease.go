@@ -63,11 +63,11 @@ func (l *lease) start(ctx context.Context) error {
 	l.update = make(chan leaseUpdate)
 	l.seen = make(map[store.ID]observation)
 	l.done = make(chan struct{})
-	if err := store.Probe(ctx, l.store, l.node); err != nil {
+	if err := store.Probe(telemetry.WithPurpose(ctx, "probe"), l.store, l.node); err != nil {
 		return err
 	}
 	start := time.Now()
-	v, err := l.write(ctx, 1, "", false, false)
+	v, err := l.write(telemetry.WithPurpose(ctx, "lease"), 1, "", false, false)
 	if err != nil {
 		return err
 	}
@@ -166,6 +166,7 @@ func (l *lease) keep(ctx context.Context, version string) {
 		}
 		round, cancel := context.WithDeadline(ctx, start.Add(min(until.Sub(start), timeout)))
 		round, done := telemetry.Start(round, "lease.renew")
+		round = telemetry.WithPurpose(round, "lease")
 		next, err := l.write(round, seq, version, draining, u.stop)
 		left := time.Until(*until)
 		// Never revive an expired boot, even on a delayed success. On a
@@ -259,22 +260,32 @@ func (p *Publisher) Ready() bool {
 
 // Discover uses LIST timestamps only to filter placement hints. Cache only
 // immutable boot attributes and monotonic drain notices between scans.
+// Lists meta/nodes/ (renewed every TTL/6) for compatibility with both new and
+// legacy pods, and sweeps expired advisory .draining notices.
 func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (map[store.ID]Peer, error) {
-	const prefix = "meta/nodes/"
-	items, err := p.data.List(ctx, prefix)
+	ctx = telemetry.WithPurpose(ctx, "discover")
+	const nodePrefix = "meta/nodes/"
+	items, err := p.data.List(ctx, nodePrefix)
 	if err != nil {
 		return nil, err
 	}
 	peers := map[store.ID]Peer{p.lease.node: p.Self()}
 	draining := make(map[string]bool)
+	del, canDel := p.data.(interface {
+		DeleteImmutable(context.Context, string) error
+	})
 	for _, item := range items {
 		if strings.HasSuffix(item.Key, ".draining") {
+			if canDel && time.Since(item.LastModified).Abs() > 10*p.lease.ttl {
+				_ = del.DeleteImmutable(ctx, item.Key)
+				continue
+			}
 			draining[item.Key] = true
 		}
 	}
 	for _, item := range items {
 		var id store.ID
-		s := strings.TrimSuffix(strings.TrimPrefix(item.Key, prefix), ".json")
+		s := strings.TrimSuffix(strings.TrimPrefix(item.Key, nodePrefix), ".json")
 		if time.Since(item.LastModified).Abs() > p.lease.ttl || id.UnmarshalText([]byte(s)) != nil ||
 			item.Key != store.NodeKey(id) || id == p.lease.node {
 			continue
