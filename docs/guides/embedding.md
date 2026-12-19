@@ -1,6 +1,6 @@
 # Embedding godo
 
-See [`counter()`](../cmd/godo/main.go) for an `actor.Registry`. A namespace
+See [`counter()`](../../cmd/godo/main.go) for an `actor.Registry`. A namespace
 provides ordered SQL migrations and named handlers. Keep the registry
 immutable. Empty generations start at schema zero. Until the first mutation
 commits, reads preview the migrations in a transaction that rolls back;
@@ -28,7 +28,7 @@ outcome with the identical request and key. Admission overload is HTTP 429 /
 `actor.NewManager` needs an explicit `actor.Publisher`. Its session must fence
 strong reads, atomically publish a batch against the expected head, and restore
 only committed history on activation. Use `durable.Open` as in
-[`cmd/godo`](../cmd/godo/main.go), watch `Publisher.Done()` and close the
+[`cmd/godo`](../../cmd/godo/main.go), watch `Publisher.Done()` and close the
 manager before the publisher. `actor.NewVolatile` provides an in-memory
 alternative for local testing. See the
-[design](go-durable-objects-proposal.md) for the deployment roadmap.
+[architecture overview](../architecture.md) for package boundaries and invariants.

@@ -118,7 +118,7 @@ replacing every application pod, the test compares the complete ordered
 ACP histories, checks for a single recipient effect and tests interruption
 of an unrelated `/wait` without rerunning it.
 
-For a [durable deployment](../../docs/operations.md), set
+For a [durable deployment](../../docs/operations/operations.md), set
 `ALARMS_ENABLED=1` on every pod before using `-server`. The sender stores
 its outbox and alarm in the same turn as the prompt. The alarm callback
 reads the outbox and invokes the recipient outside the transaction.

@@ -1,7 +1,7 @@
 # Resumable streams
 
 Run `CGO_ENABLED=1 go run ./cmd/godo -local` for a volatile room or use the
-[R2 and Kubernetes instructions](r2.md#r2-mode) for persistent rooms.
+[storage and Kubernetes instructions](storage.md#r2-mode) for persistent rooms.
 The command registers `chatroom` with one actor per room. `send_message`
 accepts 1–16,384 opaque bytes, requires a stable idempotency key and returns
 the ASCII decimal sequence. Try this from a second terminal:
@@ -29,7 +29,7 @@ key and bytes returns the same result without another event.
 
 ## Contract
 
-Both transports use [StreamMessage](../proto/actor/v1/actor.proto). WebSocket
+Both transports use [StreamMessage](../../proto/actor/v1/actor.proto). WebSocket
 uses protobuf JSON: bytes are base64, 64-bit integers are decimal strings,
 and zero values may be omitted. The URL supplies the namespace and ID;
 the server rejects conflicting values. For bidirectional gRPC, call
@@ -94,7 +94,7 @@ Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
 `Pong` together to customize auto-response types. `Manager.GetStreams(key,
 tag)` snapshots owner-local tags and attachments. Treat all supplied tags
 and bytes as untrusted routing data, never authorization. See
-[`chatroom()`](../cmd/godo/main.go) for `Turn.EmitBroadcast(ctx, tag, kind,
+[`chatroom()`](../../cmd/godo/main.go) for `Turn.EmitBroadcast(ctx, tag, kind,
 payload)`. Check its error and return it from the mutation. The event, its
 sequence, application SQL and idempotency record share one transaction.
 The reserved `_do_events` table is created lazily and retained for the

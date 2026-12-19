@@ -3,11 +3,14 @@ import collections
 import concurrent.futures
 import http.client
 import json
+from pathlib import Path
 import random
-import subprocess
 import sys
 import threading
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import common
 
 address, node, ledger = sys.argv[1:]
 operations = 10_000
@@ -17,13 +20,8 @@ lock = threading.Lock()
 retries = collections.Counter()
 disconnects = {}
 
-
-def run(*args):
-    return subprocess.check_output(args, text=True, timeout=30).strip()
-
-
-def k(*args):
-    return run("kubectl", *args)
+run = common.run
+k = common.kubectl
 
 
 def pod(label="godo"):

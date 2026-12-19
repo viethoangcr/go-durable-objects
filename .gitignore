@@ -1,0 +1,27 @@
+# Go build artifacts and coverage
+/godo
+/doctl
+*.out
+coverage.txt
+
+# SQLite temporary sidecars
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*-wal
+*-shm
+*-journal
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node / Miniflare / Wrangler
+node_modules/
+.wrangler/
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~

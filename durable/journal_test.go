@@ -1,10 +1,8 @@
 package durable
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,19 +12,9 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
 
-type openMem struct{ *storetest.Memory }
-
-func (m openMem) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
-	body, v, err := m.Get(ctx, key)
-	if err != nil {
-		return nil, "", err
-	}
-	return io.NopCloser(bytes.NewReader(body)), v, nil
-}
-
 func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	ctx := t.Context()
-	mem := openMem{storetest.New(time.Now)}
+	mem := storetest.Streaming{Memory: storetest.New(time.Now)}
 	inst := store.Instrumented("mem", mem)
 
 	p, err := start(ctx, inst, mem, "v1/", 15*time.Second)

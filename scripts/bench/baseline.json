@@ -3,7 +3,7 @@
   "source_cluster": "godo-bench-b91e5899d3c4",
   "source_commit": "00da22a",
   "timestamp": "2026-12-19T05:13:01.083846+00:00",
-  "notes": "Measured on 3-worker kind v0.33.0 cluster + in-cluster Miniflare R2 fixture (docs/cost-optimization-validation-report.md).",
+  "notes": "Measured on 3-worker kind v0.33.0 cluster + in-cluster Miniflare R2 fixture (docs/reference/evolution-v1-to-v3.md).",
   "modes": {
     "baseline": {
       "warm_single": {

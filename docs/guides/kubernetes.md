@@ -1,15 +1,15 @@
 # Kubernetes deployment
 
 For rollout order, alarms, telemetry and incident response, see
-[operations](operations.md). For the reproducible kind test suites, see
+[operations](../operations/operations.md). For the reproducible kind test suites, see
 [testing](testing.md).
 
 ## Single replica on Kubernetes
 
 Build `docker build -t godo:single .` and load the image on the node (or
-substitute the published image in [deploy/single.yaml](../deploy/single.yaml)).
+substitute the published image in [deploy/single.yaml](../../deploy/single.yaml)).
 Create a `godo-r2` Secret in the same namespace containing the four R2 settings
-from [R2 mode](r2.md#r2-mode), then `kubectl apply -f deploy/single.yaml`. The
+from [R2 mode](storage.md#r2-mode), then `kubectl apply -f deploy/single.yaml`. The
 container runs `-pod` as a non-root user, exposes plaintext HTTP and gRPC via a
 ClusterIP, and checks `:7000/ready` after the signed probe and lease
 registration. Restrict access to trusted clients. SIGTERM makes the pod unready
@@ -24,7 +24,7 @@ the CLI binds loopback and creates temporary directories in `TMPDIR`.
 
 ## Multiple replicas
 
-Start a **new** deployment with [deploy/multi.yaml](../deploy/multi.yaml),
+Start a **new** deployment with [deploy/multi.yaml](../../deploy/multi.yaml),
 the `godo:multi` image, and the same R2 settings on every pod. The manifest
 uses the downward API (`POD_IP`) to enable routing. Mount a `godo-peer`
 Secret containing `tls.crt`, `tls.key` and `ca.crt`. Use a CA dedicated

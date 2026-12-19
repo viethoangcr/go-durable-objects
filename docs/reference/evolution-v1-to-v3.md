@@ -1,9 +1,8 @@
 # `godo` Architecture Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmark Compendium
 
 > **Status:** Technical Reference · **Date:** 2026-12-19  
-> **Branch:** `docs/object-storage-cost-proposal` (PR #28)  
 > **Self-contained guide:** This document provides all background, design rationale, safety invariants, Litestream/`superfly/ltx` mechanics, Cloudflare `workerd` (`12d79f4`) comparison, and measured benchmarks across local loopback, AWS S3, Cloudflare R2, brownout/blackout chaos, and 2-pod `2 CPU / 4 GiB` 1,000 RPS stress profiling.  
-> **Companion documents:** [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md) · [performance-profiling-report.md](performance-profiling-report.md) · [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md) · [testing.md](testing.md)
+> **Related documents:** [architecture.md](../architecture.md) · [rfcs/adaptive-eviction.md](../rfcs/adaptive-eviction.md) · [guides/storage.md](../guides/storage.md) · [guides/testing.md](../guides/testing.md)
 
 ---
 
@@ -53,7 +52,7 @@ Over three architectural iterations we evolved `godo` from a correctness-first b
 - **v2 → v3 (High-RPS scaling on `2 CPU / 4 GiB` pods):** Removed artificial route-cache and reservation ceilings exposed by 1,000 RPS Zipf stress tests (`30s` route cache TTL with `16,384` cap and cold-claim caching, configurable `ACTOR_GROWTH_RESERVE_MIB`, `ACTOR_RESTORE_RESERVE_MIB`, `MAX_ACTORS_PER_POD`).
   - **Target achieved for warm reads:** **`999.45 RPS` (`19,989/19,989`, `0.00%` errors, `0` `429`s, `10.6 ms` p50 / `11.4 ms` p95 / `47.8 ms` p99, `0.072` GETs/read, `$0.25/M` R2)** on 2 pods using only **`~9%` of 2 CPUs** and **`8.14 MB` Go heap**.
   - **Mixed 70/30 R/W (`5,000` Zipf actors, `1,106` unique hit):** **`269.40 RPS`** (**6.5×** vs v1's `41.59 RPS`), **`0` evictions**, **`6.08%` `429`** (down from `92.6%`), `16/16` exact idempotent replays passed.
-  - **`pprof` insight:** CPU and heap are nowhere near saturated; **`~33%–41%` of `alloc_space`** is repeated `regexp` compilation and **`16.2%`** is `superfly/ltx.NewEncoder`. Under scarcity, static idle timers/reservations trigger `429` shedding — motivating the [Adaptive Eviction RFC](adaptive-eviction-proposal.md).
+  - **`pprof` insight:** CPU and heap are nowhere near saturated; **`~33%–41%` of `alloc_space`** is repeated `regexp` compilation and **`16.2%`** is `superfly/ltx.NewEncoder`. Under scarcity, static idle timers/reservations trigger `429` shedding — motivating the [Adaptive Eviction RFC](../rfcs/adaptive-eviction.md).
 - **Versus Cloudflare `workerd` (`12d79f4`):** `godo` v2/v3 matches or beats `workerd`'s per-mutation cost (**$4.87/M** measured warm serial vs **$4.86/M** analytical; **$0.60/M** hot batched) and cuts cross-node cold restores nearly **9×** (**$7.74/M** vs **$68.22/M**), **while retaining** 7-day PITR (`doctl export`), authoritative manifest CAS fencing (suffix-loss proofs), and transactional `_do_requests` idempotency.
 
 ---
@@ -252,7 +251,7 @@ Version 2 eliminated unnecessary round trips and object-storage operations while
 
 When we moved from single-actor microbenchmarks to a **2-pod (`2 CPU / 4 GiB`), 1,000 RPS stress test** under `s3_same_region` latency, **v2 topped out at ~41–218 RPS** with heavy `429` shedding. Profiling and trace inspection revealed four concrete runtime bottlenecks:
 
-1. **Uniform `128`-actor / `128`-worker client ceiling:** The initial stress run capped both actors and concurrency at `128`, masking real Zipf multi-tenant working sets. Replaced with a pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go)) supporting `zipf`, `tiered`, and `uniform` distributions up to `5,000+` actors and `512+` workers, open-loop 1 ms pacing, separate read/write percentiles, and post-run replay verification.
+1. **Uniform `128`-actor / `128`-worker client ceiling:** The initial stress run capped both actors and concurrency at `128`, masking real Zipf multi-tenant working sets. Replaced with a pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)) supporting `zipf`, `tiered`, and `uniform` distributions up to `5,000+` actors and `512+` workers, open-loop 1 ms pacing, separate read/write percentiles, and post-run replay verification.
 2. **Route-cache churn (`5s` TTL + `429` invalidation loop):** Every `429 ErrOverloaded` cleared `r.routes[key]`, triggering a positive feedback loop (`429` → delete route → `~26 ms` `get:route` GET → more `429`s). Under `stress_warm_reads`, that caused **`18,423` `get:route` GETs (`7.19` GETs/read)**!
    - **Fix (`internal/cluster/router.go`, `actor/manager.go`):** Raised route cache TTL **`5s → 30s`**, cap **`4,096 → 16,384`**, added `actor.(*Manager).LocalEpoch(key)`, and refreshed `r.routes[key]` on successful local and remote calls (including cold local claims).
 3. **Worst-case `2 GiB` restore & `32 MiB` growth reservations:** Inside `7 GiB` `DiskHigh`, reserving `2 GiB` per concurrent cold restore capped each pod to **`3` concurrent restores** (`6` across 2 pods).
@@ -266,7 +265,7 @@ When we moved from single-actor microbenchmarks to a **2-pod (`2 CPU / 4 GiB`), 
 - Warm reads hit **`999.45 RPS` (`0.00%` errors, `0` `429`s, `10.6 ms` p50, `$0.25/M` R2)** using only **`~9%` of 2 CPUs** and **`8.14 MB` Go heap**.
 - Mixed 70/30 R/W (`5,000` Zipf actors, `1,106` unique hit) hit **`269.40 RPS` (`6.5×` vs v1, `0` evictions, `6.08%` `429`)**.
 - **`pprof` hotspot discovery:** **`~33%–41%` of all `alloc_space`** is repeated **`regexp` compilation** (`~110 MB/8s` on reads, `~236 MB/8s` on mixed), followed by **`superfly/ltx.NewEncoder` (`16.2%`, `93.5 MB/8s`)**.
-- **Resource model discovery:** Each open SQLite actor holds **`~5.4` FDs** and **`~2.4` goroutines** (`sql.DB.connectionOpener` = `20.2%` of goroutines). Closing the DB handle (**Warm Dormant**) drops FDs and `sql.DB` goroutines to **0** with **0 PUTs** — motivating the [Adaptive Eviction RFC](adaptive-eviction-proposal.md).
+- **Resource model discovery:** Each open SQLite actor holds **`~5.4` FDs** and **`~2.4` goroutines** (`sql.DB.connectionOpener` = `20.2%` of goroutines). Closing the DB handle (**Warm Dormant**) drops FDs and `sql.DB` goroutines to **0** with **0 PUTs** — motivating the [Adaptive Eviction RFC](../rfcs/adaptive-eviction.md).
 
 ### 3.4 Commit Path Comparison (`v1` vs `v2/v3`)
 
@@ -375,7 +374,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
   3. Provider-aware `409`/`429` classification and `~1s` contended settle pause on R2 (vs `50–100 ms` on S3/Azure).
   4. Deferred alarm postponement (only new or earlier wakes block commits).
   5. Deterministic simulation testing (`durable/simulation_test.go`) controlling `Apply` / `FailBefore` / `FailAfter` / `Unknown` verdicts.
-  6. Dormant local caching (motivating `WarmDormant` in the [Adaptive Eviction RFC](adaptive-eviction-proposal.md)).
+  6. Dormant local caching (motivating `WarmDormant` in the [Adaptive Eviction RFC](../rfcs/adaptive-eviction.md)).
 - **Intentionally kept different:**
   - `godo` retains authoritative `leader.json` CAS fencing (suffix-loss proof), 7-day PITR history chains, transactional `_do_requests` idempotency, and linear peer discovery (`LIST meta/nodes/`) instead of $O(N^2)$ polling.
   - Note: An epoch-only unique-key log remains a documented R2-specific fallback *only* if a workload requires single-actor durable commits > 1 group/s on R2 that cannot be served by group commit or write-behind.
@@ -386,7 +385,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 
 ### 5.1 Test Suite Taxonomy & Setup (All 5 Layers)
 
-`godo` validates correctness, resilience, cost, and high-RPS scaling across **5 test layers**, orchestrated individually or through [`scripts/run-validation.sh`](../scripts/run-validation.sh).
+`godo` validates correctness, resilience, cost, and high-RPS scaling across **5 test layers**, orchestrated individually or through [`scripts/run-validation.sh`](../../scripts/run-validation.sh).
 
 #### Layer 1 — Static Checks, Unit Tests, Race Coverage, DST & Fuzzing
 
@@ -414,11 +413,11 @@ Runs on disposable `kind` clusters with an in-cluster signed Miniflare R2 pod (`
 
 #### Layer 4 — Parameterized Benchmark, Cloud Latency & Resilience Suite (`scripts/bench/`)
 
-Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured declaratively in [`scripts/bench/config.json`](../scripts/bench/config.json), and compared against [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
+Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured declaratively in [`scripts/bench/config.json`](../../scripts/bench/config.json), and compared against [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json).
 
 **How it runs:**
 1. Provisions a `kind` cluster (`--replicas 3` default, or `2` for 2-pod stress) with optional resource limits (`--pod-cpu-limit`, `--pod-mem-limit`) and `PPROF_ENABLED=1`.
-2. Places [`scripts/r2/netem.mjs`](../scripts/r2/netem.mjs) in front of Miniflare R2 to inject seeded log-normal latency per S3 verb, tail spikes, `503`s, drop-after-apply faults, and full blackouts.
+2. Places [`scripts/r2/netem.mjs`](../../scripts/r2/netem.mjs) in front of Miniflare R2 to inject seeded log-normal latency per S3 verb, tail spikes, `503`s, drop-after-apply faults, and full blackouts.
 3. For each **mode** below, patches the `godo` Deployment env vars (feature flags + isolated bucket suffix), waits for rollout, executes the mode's **scenarios** (`scripts/bench/scenarios.py`), diffs Prometheus counters (`:7001/metrics`) before/after, and projects R2/S3/Azure USD per 1M ops.
 
 | Mode | Pod Env Flags | Scenarios Executed & Purpose |
@@ -436,7 +435,7 @@ Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured d
 
 #### Layer 5 / Deep Dive — High-RPS `loadgen` Stress Setup & What `stress_warm_reads` Does
 
-All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go)):
+All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)):
 - Uses a pooled `http.Transport` (keep-alive enabled, `MaxIdleConnsPerHost >= 2 * concurrency`), an open-loop 1 ms pacer (or closed-loop when `stress_rps=0`), and `zipf`, `tiered` (80% hot / 15% warm / 5% cold), or `uniform` actor selection.
 - Records separate read vs. write p50/p95/p99 latencies, `200`/`429`/transport error counts, and runs a background 8-second `pprof` capture (`:7001/debug/pprof/`) mid-run.
 - After steady state completes, verifies sampled actors' final counter values and idempotent replays (`verify_ok = true`).
@@ -451,7 +450,7 @@ All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scri
 
 - **Host:** Linux (`amd64`), Docker `29.10.1`, Go `1.27.5`, Node `v24.24.0`, `kind v0.33.0`.
 - **Kubernetes:** `kind` clusters (`control-plane` + `2` or `3` worker nodes), `deploy/multi.yaml`, mutual peer TLS (`godo-peer`), `COUNTER_SCHEMA=1`, `LEASE_TTL_S=15`, `PPROF_ENABLED=1`, Prometheus metrics scraped from `:7001`.
-- **Object Storage Infra:** In-cluster Miniflare R2 fixture (`scripts/r2`) fronting TLS with `fixture-ca`, wrapped by the deterministic seeded latency & fault proxy ([`scripts/r2/netem.mjs`](../scripts/r2/netem.mjs)) exposing `/netem`, `/netem/blackout`, and `/netem/reset`.
+- **Object Storage Infra:** In-cluster Miniflare R2 fixture (`scripts/r2`) fronting TLS with `fixture-ca`, wrapped by the deterministic seeded latency & fault proxy ([`scripts/r2/netem.mjs`](../../scripts/r2/netem.mjs)) exposing `/netem`, `/netem/blackout`, and `/netem/reset`.
 
 #### Simulated Cloud Latency Profiles (`scripts/bench/config.json`)
 
@@ -534,7 +533,7 @@ Real cloud RTT amplifies every eliminated round trip: under `r2_typical`, v2 dro
 
 ### 5.6 Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`
 
-Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (20s steady state, `s3_same_region` latency, `REPLICAS=2`, `target = 1,000 RPS`):
+Driven by [`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go) (20s steady state, `s3_same_region` latency, `REPLICAS=2`, `target = 1,000 RPS`):
 
 #### Iteration Progression (`v1 → v2 → v3`)
 
@@ -549,7 +548,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (2
 | **v3** *(2C/4G, restore 16 MiB, idle 60s)* | **`stress` (70/30 R/W)** | **zipf / `5,000` (`1,106` hit) / `512`** | **269.40** | **5,389** | **6.08%** | 1,443.3 / 4,397.3 / 5,654.6 | **3,004** | **0** | 1.43 | **$3.61** |
 
 - Separate read vs write percentiles in v3 `stress`: Read `1,129.32 / 3,909.08 / 5,286.80 ms`; Write `1,779.36 / 5,357.33 / 6,503.34 ms`; `avg_journal_group_size = 1.54`; `store_puts_per_write = 2.45` (cold claims + first writes); `0` transport errors; `16/16` exact idempotent replays passed.
-- **Note on v3 `stress_write_behind`:** Rolling directly from `1,106` open actors in `stress` into `5,000` Zipf actors in `stress_write_behind` caused post-run check `stress_write_behind-st-0001` to return HTTP `429`, demonstrating why static bounds need the pressure-aware eviction in [adaptive-eviction-proposal.md](adaptive-eviction-proposal.md).
+- **Note on v3 `stress_write_behind`:** Rolling directly from `1,106` open actors in `stress` into `5,000` Zipf actors in `stress_write_behind` caused post-run check `stress_write_behind-st-0001` to return HTTP `429`, demonstrating why static bounds need the pressure-aware eviction in [adaptive-eviction-proposal.md](../rfcs/adaptive-eviction.md).
 
 #### Live Go `pprof` Profiles (8-Second Sample on One `2 CPU / 4 GiB` Pod)
 
@@ -581,7 +580,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../scripts/bench/loadgen/main.go) (2
 
 ### 5.8 Reproducing These Benchmarks
 
-All suites are driven by [`scripts/run-validation.sh`](../scripts/run-validation.sh) and parameterized via [`scripts/bench/config.json`](../scripts/bench/config.json):
+All suites are driven by [`scripts/run-validation.sh`](../../scripts/run-validation.sh) and parameterized via [`scripts/bench/config.json`](../../scripts/bench/config.json):
 
 ```sh
 # Fast unit, lint, and dry-run comparison check
@@ -606,7 +605,7 @@ All suites are driven by [`scripts/run-validation.sh`](../scripts/run-validation
 1. **Eliminate hot-path allocations (`pprof` top 2 wins):**
    - Cache/replace repeated `regexp` compilation (**~33%–41% of `alloc_space`**).
    - Pool/reuse `github.com/superfly/ltx.NewEncoder` buffers (**16.2% of `alloc_space`** during writes).
-2. **Pressure-aware adaptive idle-actor eviction ([adaptive-eviction-proposal.md](adaptive-eviction-proposal.md)):**
+2. **Pressure-aware adaptive idle-actor eviction ([adaptive-eviction-proposal.md](../rfcs/adaptive-eviction.md)):**
    - Decouple closing SQLite DBs (**Warm Dormant**: `0` FDs, `0` PUTs) from releasing durable ownership (**Cold Evicted**: `1` PUT).
    - Composite resource-pressure controller `P ∈ [0,1]` across memory, disk, FDs, actor count, and dirty write-behind count with hysteresis.
    - Scan-resistant cost-aware GDSF victim scoring with a 2-bit admission hint to stop Zipf tails from evicting warm actors.

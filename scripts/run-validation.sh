@@ -10,7 +10,7 @@ Unified runner for all automated and previously manual godo validation checks,
 with declarative cost benchmarks and baseline comparison.
 
 Options:
-  --suite <all|quick|kind|bench>   Preset stage list (default: all)
+  --suite <all|quick|fast|kind|bench>  Preset stage list (default: all)
   --stages <csv>                   Explicit comma-separated stages to run
   --out-dir <dir>                  Output directory for bench results/comparison
   --config <path>                  Bench config JSON (default: scripts/bench/config.json)
@@ -32,7 +32,9 @@ Options:
 
 Stages:
   lint          Static checks (verify lint, govulncheck, shell syntax, bench/kind unit tests)
+  lint-fast     Offline static checks (verify lint, shell syntax, bench/netem/kind unit tests)
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
+  unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
   node          Node chat-upstream example tests
   integration   S3Mock testcontainers suite (./scripts/test-integration.sh)
@@ -85,6 +87,7 @@ done
 
 if $list_only; then
   echo "Suites:"
+  echo "  fast  : lint-fast,unit-short"
   echo "  quick : lint,unit,rollback,node,integration,r2"
   echo "  kind  : kind-single,kind-multi,kind-rolling,bench"
   echo "  bench : bench"
@@ -113,6 +116,7 @@ fi
 
 if [[ -z $stages_csv ]]; then
   case "$suite" in
+    fast)  stages_csv="lint-fast,unit-short" ;;
     quick) stages_csv="lint,unit,rollback,node,integration,r2" ;;
     kind)  stages_csv="kind-single,kind-multi,kind-rolling,bench" ;;
     bench) stages_csv="bench" ;;
@@ -139,8 +143,22 @@ run_stage() {
       python3 -I -B scripts/kind/test_soak.py
       python3 -I -B scripts/kind/test_rolling.py
       ;;
+    lint-fast)
+      CGO_ENABLED=1 ./scripts/verify.sh lint
+      bash -n scripts/*.sh
+      if command -v shellcheck >/dev/null 2>&1; then
+        shellcheck scripts/*.sh
+      fi
+      python3 -B -m unittest discover -s scripts/bench -v
+      node --test scripts/r2/netem.test.mjs
+      python3 -I -B scripts/kind/test_soak.py
+      python3 -I -B scripts/kind/test_rolling.py
+      ;;
     unit)
       CGO_ENABLED=1 ./scripts/verify.sh test
+      ;;
+    unit-short)
+      CGO_ENABLED=1 go test -short -race ./...
       ;;
     rollback)
       ./scripts/test-rollback.sh

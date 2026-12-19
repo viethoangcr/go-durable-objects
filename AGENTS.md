@@ -1,22 +1,21 @@
 # Agent guide
 
 This repository is a single Go module implementing `godo`, a SQLite-backed
-durable actor runtime with HTTP, gRPC and WebSocket APIs and Cloudflare R2
-persistence.
+durable actor runtime with HTTP, gRPC and WebSocket APIs and object-storage
+persistence (Cloudflare R2, Amazon S3, Azure Blob).
 
 ## Layout
 
-- `actor/` — public actor runtime: registry, turns, streams, alarms, admission.
-- `durable/` — public R2 publisher: leases, recovery, compaction, PITR, export.
+- `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission (see `actor/AGENTS.md`).
+- `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `cmd/godo/` — server and bundled examples entrypoint.
-- `cmd/doctl/` — offline R2 export CLI.
+- `cmd/doctl/` — offline read-only export CLI.
 - `examples/` — Beacon chat, Folio editor, ACP agents and Node upstream example.
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
-- `internal/` — private packages: cluster routing, config, SQLite, LTX, R2 store,
-  telemetry and version.
+- `internal/` — private packages: cluster routing, centralized config, SQLite, LTX, R2/S3/Azure store adapters (`internal/store/AGENTS.md`), telemetry and version.
 - `proto/actor/v1/` — protobuf contract and generated Go files.
-- `docs/` — subsystem guides, operations, testing and design history.
-- `scripts/` — verification, proto generation and integration/kind test suites.
+- `docs/` — canonical index (`docs/README.md`), architecture (`docs/architecture.md`), `guides/`, `operations/`, `playbooks/`, `rfcs/`, and `reference/`.
+- `scripts/` — verification, proto generation, modular benchmark suite (`scripts/bench/`), and integration/kind test suites.
 - `deploy/` — Kubernetes single- and multi-replica manifests.
 
 ## Commands
@@ -24,18 +23,20 @@ persistence.
 Run from the repository root. Native SQLite requires CGO and a C compiler.
 
 ```sh
-CGO_ENABLED=1 ./scripts/verify.sh       # format, tidy, proto, vet, linters, coverage, build
-./scripts/verify.sh lint                # static checks only (CI lint job)
-./scripts/verify.sh test                # race coverage and build only (CI test job)
-./scripts/coverage.sh                   # race tests + 60% statement coverage baseline
-./scripts/proto.sh                      # regenerate protobuf Go files
-go tool govulncheck ./...               # vulnerability scan (needs network)
-shellcheck scripts/*.sh                 # shell lint
-actionlint                             # workflow lint (if installed)
+./scripts/run-validation.sh --suite fast # <15s offline lint + -short -race inner loop
+CGO_ENABLED=1 ./scripts/verify.sh        # format, tidy, proto, vet, linters, full coverage, build
+./scripts/verify.sh lint                 # static checks only (CI lint job)
+./scripts/verify.sh test                 # race coverage and build only (CI test job)
+./scripts/coverage.sh                    # race tests + 60% statement coverage baseline
+./scripts/proto.sh                       # regenerate protobuf Go files
+go tool govulncheck ./...                # vulnerability scan (needs network)
+shellcheck scripts/*.sh                  # shell lint
+actionlint                               # workflow lint (if installed)
+CGO_ENABLED=1 go test -short -race ./... # fast race run (5 DST seeds vs 50 in full/CI)
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
 
-Optional environment-dependent suites are documented in `docs/testing.md`:
+Optional environment-dependent suites are documented in `docs/guides/testing.md`:
 `./scripts/test-integration.sh`, `./scripts/test-r2.sh`,
 `./scripts/test-rollback.sh` and `./scripts/test-kind.sh <mode>`. Fuzz targets
 live beside their packages and can be run with
@@ -68,6 +69,18 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
   plaintext and unauthenticated; deploy behind trusted infrastructure.
 - Update docs and cross-links when moving files or changing public behavior.
   Keep `README.md` readable and move long operational detail into `docs/`.
+
+## PR & commit convention
+
+Use Conventional Commits format for PR titles (enforced by `.github/workflows/pr-title.yml`) and commit subjects:
+
+```text
+<type>(<scope>): <concise imperative summary>
+```
+
+- **Allowed types:** `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `chore`, `ci`, `build`, `revert` (add `!` before `:` for breaking changes).
+- **Recommended scopes:** `actor`, `durable`, `store`, `cluster`, `config`, `sqlite`, `ltxlog`, `godo`, `doctl`, `bench`, `kind`, `docs`, `ci`, `repo` (scope is optional for cross-cutting changes).
+- **Examples:** `feat(actor): add pressure-aware idle eviction`, `fix(durable): preserve idle ack on takeover`, `refactor(config): centralize cloud credential loading`.
 
 ## Change checklist
 

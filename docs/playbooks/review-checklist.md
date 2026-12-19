@@ -1,0 +1,44 @@
+# Playbook: Pre-Merge Invariant Review Checklist
+
+Use this checklist before opening or merging any non-trivial change to `actor/`,
+`durable/`, `internal/store/`, `internal/cluster/`, or `cmd/`.
+
+## 1. Ownership, Fencing & Lifecycle
+- [ ] Does `PublishAndRelease` leave `session.Close` able to close `s.image`,
+  clear `s.tracker`, and remove `s.key` from `p.active`?
+- [ ] Do read-only fast paths (`LeaseBoundedReads`) still enforce strong
+  `Validate` for `RequireDurable: true` and `alarmHint != ""` calls, and call
+  `ValidateLocal` (checking `!closed && !released && tracker != nil && lease.live()`)?
+- [ ] Does `claim()` takeover preserve any existing `.ack` timestamp rather than
+  overwriting it with late wall-clock time?
+
+## 2. Retention GC, Compaction & Restore
+- [ ] Does `durable/retention.go` (`floor` / `collect`) work on compacted v2
+  actors without requiring per-batch `.ack` files?
+- [ ] After GC deletes pre-snapshot `.seg` / `.ltx` objects (`TXID <= floor`),
+  do cold restore (`restoreV2`) and `doctl export` (latest, `--at-txid`,
+  `--at-time`) still succeed?
+- [ ] Are `ParentHash`, `SourceHash`, and `DataHash` verified across every
+  journal entry and `.seg` boundary?
+
+## 3. Write-Behind, Admission & Concurrency
+- [ ] Are dirty write-behind actors excluded from `idle()` and does a declined
+  `case <-a.closeDB:` reset `a.closing = false`?
+- [ ] On `errCaptureBudget`, are queued provisional `pending.files` flushed
+  rather than dropped, and are retained LTX bytes charged against `a.bytes` /
+  `m.bytes` until publication finishes?
+- [ ] Do clean reads in write-behind namespaces avoid arming the write-behind
+  flush timer, and does `pending.deadline` exceed `wbWindow`?
+- [ ] Are shared `Publisher` hooks (`gcOwner`, `alarmNamespaces`) accessed
+  atomically with no `-race` warnings?
+- [ ] Does `Router.ownerShared` isolate caller cancellation and clean up on
+  panic?
+
+## 4. Storage Adapters & Configuration
+- [ ] Are HTTP `409` / `404` / `412` classified by **both** status and service
+  error code (`ConditionalRequestConflict`, `NoSuchKey`, `BlobAlreadyExists`,
+  `ConditionNotMet`)?
+- [ ] Are all new env vars centralized in `internal/config/runtime.go` with
+  strict `0`/`1` validation and `-local` rejection?
+- [ ] Do `ALARM_SHARDS < 16` writers (`HintSharded`) and scanners agree on shard
+  placement while draining legacy shards?

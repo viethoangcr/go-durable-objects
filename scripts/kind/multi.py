@@ -18,6 +18,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import common
+
 service, control, ledger = sys.argv[1:]
 mixed = os.environ["KIND_MODE"] == "mixed"
 fleet_mode = os.environ["KIND_MODE"] == "fleet"
@@ -26,38 +29,13 @@ lock = threading.Lock()
 errors = collections.Counter()
 zero = "0" * 32
 
-
-def run(*args, timeout=30, data=None):
-    return subprocess.check_output(args, text=True, timeout=timeout, input=data).strip()
-
-
-def k(*args, **kw):
-    return run("kubectl", *args, **kw)
+run = common.run
+k = common.kubectl
+forward = common.port_forward
 
 
 def wait(check, seconds=90):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        result = check()
-        if result:
-            return result
-        time.sleep(.4)
-    raise TimeoutError((check, state(), errors))
-
-
-@contextlib.contextmanager
-def forward(pod, port, local=""):
-    with subprocess.Popen(["kubectl", "port-forward", "--address=127.0.0.1", "pod/"+pod,
-                           f"{local}:{port}"], stdout=subprocess.PIPE, text=True) as child:
-        try:
-            assert select.select([child.stdout], [], [], 12)[0], pod
-            line = child.stdout.readline()
-            match = re.search(r"127\.0\.0\.1:\d+", line)
-            assert match, line
-            threading.Thread(target=collections.deque, args=(child.stdout, 0), daemon=True).start()
-            yield match.group()
-        finally:
-            child.kill()
+    return common.wait_until(check, seconds=seconds, on_timeout=lambda: (check, state(), errors))
 
 
 def state(action="state"):
@@ -69,12 +47,7 @@ def state(action="state"):
 
 
 def fixture_request(addr, action):
-    conn = http.client.HTTPConnection(addr, timeout=6)
-    try:
-        conn.request("GET", "/"+action)
-        return json.loads(conn.getresponse().read())
-    finally:
-        conn.close()
+    return common.http_json(addr, "/" + action, timeout=6)
 
 
 def manifest(actor):

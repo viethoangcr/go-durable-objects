@@ -1,8 +1,8 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
-> **Status:** Proposal · 2026-12-19  
-> **Grounded in:** [performance-profiling-report.md](performance-profiling-report.md) (`2 CPU / 4 GiB` pod profile)  
-> **Related:** [architecture-evolution-v1-to-v3.md](architecture-evolution-v1-to-v3.md) · [object-storage-cost-proposal.md](object-storage-cost-proposal.md) · [cost-optimization-validation-report.md](cost-optimization-validation-report.md)
+> **Status:** Active Proposal · 2026-12-19  
+> **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)  
+> **Related:** [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
 
 ## 1. Motivation & Profiling Evidence
 
@@ -12,7 +12,7 @@
 - `actor/cache.go:64` (`claimSlot`) reserves up to **`2 GiB` per concurrent cold restore** (`ltxlog.MaxPages * PageSize` doubled by `withImage()`), which caps a default `7 GiB` `DiskHigh` pod at **`3` concurrent restores**.
 - `actor/cache.go:24-35` (`oldest`) uses pure **FIFO/LRU** across all idle actors — a single scan over long-tail Zipf actors evicts hotter, more expensive-to-restore actors equally with one-shot cold actors.
 
-Real profiling on **2 CPU / 4 GiB** pods ([performance-profiling-report.md](performance-profiling-report.md)) shows why this is backwards:
+Real profiling on **2 CPU / 4 GiB** pods ([reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)) shows why this is backwards:
 
 - **Under abundance** (`stress_warm_reads`: `256` warm actors at `999.45 RPS`), Go heap is only **`8.14 MB` (`0.2%` of 4 GiB)** and CPU is **`~9%` of 2 cores**. Keeping actors warm indefinitely gives **`0.072` GETs/read (`$0.25/M` R2)** and **`10.6ms` p50** — evicting them wastes S3/R2 `claim` + `restore` + `release` ops for zero benefit.
 - **Under scarcity** (`stress`: `1,106` unique Zipf actors on 2 pods), each open SQLite actor holds **`~5.4` FDs** (`5,957` FDs total across 2 pods) and **`~2.4` goroutines** (`2,651` total), while a **Warm Dormant** actor (SQLite closed, ownership & local file kept) costs **`0` FDs**, **`0` `sql.DB` opener goroutines**, and **`0` store PUTs** to demote!

@@ -1,0 +1,36 @@
+# `actor/` Agent Guide
+
+This package implements the per-actor SQLite runtime: lifecycle registry,
+serialized turns, group-commit output gate, opt-in write-behind, admission &
+disk cache, resumable streams, and alarms.
+
+## File Map
+
+- `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`, `Publisher`, `Session`).
+- `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `DrainErr`, provisional byte accounting.
+- `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, `OpenFresh` preview.
+- `gate.go` — Turn loop, group-commit batching, output gate, `LeaseBoundedReads`, checkpointing, `PublishAndRelease` handoff.
+- `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
+- `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
+- `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
+- `stream.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
+
+## Invariants
+
+1. **Lock order:** `Manager.mu` (`m.mu`) guards `m.actors`, `m.alarms`, `m.open`, `m.disk`, `m.bytes`, and instance flags (`closed`, `closing`, `open`, `disk`, `calls`). Never perform SQLite work, object-store I/O, or wait on `<-a.done` while holding `m.mu`.
+2. **No external I/O inside turns:** Handler SQL runs inside `BEGIN IMMEDIATE`. Side effects use `Turn.AfterCommit` (best-effort) or an outbox persisted in SQLite.
+3. **Dirty write-behind safety:**
+   - Dirty actors (`a.dirty.Load() == true`) must never be considered `idle()` for DB close.
+   - If `case <-a.closeDB:` declines a close, it **must** reset `a.closing = false` under `m.mu`.
+   - Provisional replies transfer captured LTX bytes into `batch.retainedBytes` (`replyProvisional` / `releaseRetained`) so memory budgets hold until flushed.
+   - `errCaptureBudget` must flush queued `pending.files` before exiting (`len(pending.results) == 0 && len(pending.files) == 0`).
+   - Clean reads in write-behind namespaces must not arm the write-behind flush timer.
+4. **Lease-bounded reads:** Never bypass `s.Validate` for `RequireDurable: true` or `alarmHint != ""` reads; always invoke `ValidateLocal` (0 RTTs) when the session supports it.
+5. **Backward-compatible defaults:** Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`1 GiB`) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
+
+## Recipe: Adding a New `actor.Options` Field
+
+1. Add the field and exported doc comment in `actor/actor.go` + default in `Options.defaults()`.
+2. Add env parsing & validation in `internal/config/runtime.go` (and `DurableOnlyEnvVars` if durable-only).
+3. Wire it in `cmd/godo/main.go`.
+4. Add unit/regression tests in `internal/config/runtime_test.go` and `actor/`.

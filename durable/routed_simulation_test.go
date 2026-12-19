@@ -23,7 +23,11 @@ import (
 )
 
 func TestDistributedSimulation(t *testing.T) {
-	for seed := uint64(1); seed <= 50; seed++ {
+	seeds := uint64(50)
+	if testing.Short() {
+		seeds = 5
+	}
+	for seed := uint64(1); seed <= seeds; seed++ {
 		t.Run(fmt.Sprintf("seed-%02d", seed), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				durable.Simulate(t, seed, func(pubs []*durable.Publisher, rooms []durable.SimulationRoom) {

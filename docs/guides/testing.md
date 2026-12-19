@@ -100,8 +100,8 @@ restore the unchanged head, replay every original result and match the
 exported SQLite receipts byte for byte before retrying the interrupted key.
 It requires a published replacement snapshot
 before killing the owner and compares historical and current `doctl` exports
-against the ledger after failover. See the [implementation plan](implementation-plan.md)
-for observed counts and scope.
+against the ledger after failover. See the [architecture overview](../architecture.md)
+and [v1–v3 reference](../reference/evolution-v1-to-v3.md) for details.
 
 ## Distributed simulation
 
@@ -130,6 +130,7 @@ and compare benchmark metrics against the checked-in baseline in
 
 ```sh
 ./scripts/run-validation.sh --list                     # show suites, stages, modes, scenarios, params
+./scripts/run-validation.sh --suite fast               # <15s offline lint + -short -race (5 DST seeds)
 ./scripts/run-validation.sh --suite quick              # lint, unit, rollback, node, integration, r2
 ./scripts/run-validation.sh --suite bench              # 3-worker kind benchmark + baseline comparison
 ./scripts/run-validation.sh --suite bench \
@@ -181,7 +182,7 @@ The `resilience` mode adds two correctness scenarios:
   `scenario_params`).
 - `scripts/bench/baseline.json` — verified baseline metrics captured from the
   real `kind` cluster run in
-  [cost-optimization-validation-report.md](cost-optimization-validation-report.md).
+  [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md).
 - `scripts/bench/scenarios.py` — `@register("name")` scenario registry. Add a
   new scenario by defining a decorated function returning a JSON-serializable
   dict and listing its name in `scripts/bench/config.json`.
