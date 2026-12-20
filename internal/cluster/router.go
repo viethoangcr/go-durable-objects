@@ -50,23 +50,24 @@ type Router struct {
 	pb.UnimplementedInternalActorServiceServer
 	// Borrow and Jitter are replaceable before first use for deterministic
 	// simulations. Each successful borrow requires one release after the RPC.
-	Borrow      func(durable.Peer) (pb.InternalActorServiceClient, func(), error)
-	Jitter      func(time.Duration) time.Duration
-	pub         directory
-	manager     *actor.Manager
-	registry    actor.Registry
-	creds       credentials.TransportCredentials
-	draining    atomic.Bool
-	mu          sync.Mutex
-	peers       map[store.ID]durable.Peer
-	routes      map[actor.Key]route
-	ownerCalls  map[actor.Key]*ownerFlight
-	conns       map[store.ID]*peerConn
-	streams     map[store.ID]*streamPool
-	streamPeers int // includes detached pools with active borrowers
-	wrong       map[store.ID]bool
-	cancel      context.CancelFunc
-	done        chan struct{}
+	Borrow                 func(durable.Peer) (pb.InternalActorServiceClient, func(), error)
+	Jitter                 func(time.Duration) time.Duration
+	pub                    directory
+	manager                *actor.Manager
+	registry               actor.Registry
+	creds                  credentials.TransportCredentials
+	draining               atomic.Bool
+	mu                     sync.Mutex
+	peers                  map[store.ID]durable.Peer
+	routes                 map[actor.Key]route
+	ownerCalls             map[actor.Key]*ownerFlight
+	conns                  map[store.ID]*peerConn
+	streams                map[store.ID]*streamPool
+	streamPeers            int // includes detached pools with active borrowers
+	wrong                  map[store.ID]bool
+	streamHandshakeTimeout time.Duration
+	cancel                 context.CancelFunc
+	done                   chan struct{}
 }
 
 func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) (*Router, error) {
@@ -109,6 +110,14 @@ func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.Cli
 	for id := range r.streams {
 		if _, ok := next[id]; !ok {
 			idle = append(idle, r.retireLocked(id)...)
+		}
+	}
+	self := r.pub.Self().Node
+	for key, rt := range r.routes {
+		if rt.peer.Node != self {
+			if _, ok := next[rt.peer.Node]; !ok {
+				delete(r.routes, key)
+			}
 		}
 	}
 	return idle
@@ -198,9 +207,11 @@ func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, ex
 func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[store.ID]bool) (route, error) {
 	r.mu.Lock()
 	cached, ok := r.routes[key]
-	draining := r.peers[cached.peer.Node].Draining
+	cachedPeer, present := r.peers[cached.peer.Node]
+	wrong := r.wrong[cached.peer.Node]
 	r.mu.Unlock()
-	if ok && !refresh && !draining && time.Since(cached.at) < 30*time.Second {
+	isSelf := cached.peer.Node == r.pub.Self().Node
+	if ok && !refresh && !wrong && (isSelf || (present && !cachedPeer.Draining)) && time.Since(cached.at) < 30*time.Second {
 		return cached, nil
 	}
 	id, epoch, schema, err := r.ownerShared(ctx, key)

@@ -249,8 +249,8 @@ def loss(nodes, worker):
 
 def bucket():
     assert invoke(service, "bucket", "before") == 1
-    before = manifest("bucket")
     for method, key in (("GET", None), ("PUT", "blocked")):
+        before = manifest("bucket")
         start = state("block-" + method)
         try:
             assert attempt(service, "bucket", key, 12) is None
@@ -259,7 +259,18 @@ def bucket():
             assert count > 0 and end["accepted"][method] == start["accepted"][method]
             if method == "PUT":
                 assert end["accepted"]["GET"] > start["accepted"]["GET"]
-            assert manifest("bucket") == before
+            after = manifest("bucket")
+            if method == "GET":
+                # A blocked Validate GET on the owner pod legitimately closes
+                # the local session and releases ownership via PUT (owner=zero)
+                # without advancing the epoch or committed head.
+                assert (
+                    after["latest"] == before["latest"]
+                    and after["epoch"] == before["epoch"]
+                    and after["owner"] in (before["owner"], zero)
+                ), (before, after)
+            else:
+                assert after == before, (before, after)
             print("rejected signed bucket manifest", method, count)
         finally:
             state("up")

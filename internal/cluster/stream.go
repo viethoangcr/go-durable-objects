@@ -16,7 +16,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-const hopsHeader = "x-forwarded-hops"
+const (
+	hopsHeader                    = "x-forwarded-hops"
+	defaultStreamHandshakeTimeout = 5 * time.Second
+)
 
 func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) error {
 	ctx := telemetry.Incoming(w.Context())
@@ -145,21 +148,30 @@ func (r *Router) proxy(ctx context.Context, first *actor.Frame, target route) (a
 	if err != nil {
 		return nil, err
 	}
+	timeout := r.streamHandshakeTimeout
+	if timeout <= 0 {
+		timeout = defaultStreamHandshakeTimeout
+	}
 	ctx, cancel := context.WithCancel(outgoing(ctx, target))
 	ctx = metadata.AppendToOutgoingContext(ctx, hopsHeader, "1")
+	timer := time.AfterFunc(timeout, cancel)
 	stream, err := client.ForwardStream(ctx)
 	if err == nil {
 		if err = stream.Send(first); err == nil || errors.Is(err, io.EOF) {
 			var ready *actor.Frame
 			ready, err = stream.Recv()
 			if err == nil {
-				return &proxyStream{stream, ready, cancel, release, r.done}, nil
+				if timer.Stop() {
+					return &proxyStream{stream, ready, cancel, release, r.done}, nil
+				}
+				err = context.DeadlineExceeded
 			}
 			if status.Code(err) == codes.FailedPrecondition {
 				r.rejected(target.peer.Node, status.Convert(err).Message(), stream.Trailer())
 			}
 		}
 	}
+	timer.Stop()
 	cancel()
 	release()
 	return nil, streamError(err)

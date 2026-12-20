@@ -2,7 +2,7 @@
 
 > **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
 > **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)  
-> **Reproducible Suite:** `CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`
+> **Reproducible Suite:** `EVICTION_SIM_FULL=1 CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`
 
 ## 1. Executive Summary
 

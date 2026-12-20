@@ -277,7 +277,7 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 		return read(ctx, tx, req)
 	}
 	reg[testKey.Namespace].Methods["get"] = get
-	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, MaxPendingAge: 100 * time.Millisecond})
+	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, MaxPendingAge: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,8 +310,8 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
-	opts := actor.Options{MaxPendingAge: 100 * time.Millisecond}
-	first := managerWithOptions(t, p, 1, opts)
+	opts := actor.Options{MaxPendingAge: 200 * time.Millisecond}
+	first := manager(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
 		expect(t, first, n, n)
