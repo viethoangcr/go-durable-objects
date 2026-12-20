@@ -5,7 +5,12 @@
 > **Related:** [eviction-policies-comparison.md](eviction-policies-comparison.md) · [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
 
 > [!NOTE]
-> **Evolution & Policy Evaluation:** Following systematic 8-scenario simulation testing ([eviction-policies-comparison.md](eviction-policies-comparison.md)), the production implementation in `internal/eviction` refines this design with **dimension-routed reclamation** (routing FD/OpenDB/growth-reserve pressure exclusively to Tier 1 `Hot → WarmDormant` at 0 PUTs, shedding cold admission only on instantaneous container RAM `>= 92%`), separate `actualDisk` tracking, write-behind **early-flush**, bounded `MaxConcurrentRestores`, and 8 pluggable policies (`adaptive` aliases `cost_wtinylfu`, the overall winner across all 8 scenarios).
+> **Historical Design RFC vs. Shipped Implementation:** Sections 1–4 below preserve the original proposal as written before simulation testing. The **shipped implementation** in `internal/eviction/` refined this design in three key ways:
+> 1. **Dimension-routed reclamation** — `SweepPlan` uses raw percentage thresholds (routing FD / `MaxOpenDBs` / reserved-disk pressure exclusively to Tier-1 `Hot → WarmDormant` at 0 PUTs and write-behind **early-flush**, never Tier-2 cold eviction); the smoothed EWMA band is telemetry/hysteresis state, and cold admission sheds `429` only on instantaneous container RAM `>= 92%`.
+> 2. **Separate `actualDisk` tracking** and bounded `MaxConcurrentRestores`.
+> 3. **8 pluggable policies** (`adaptive` aliases `cost_wtinylfu`, the overall winner across all 8 scenarios).
+>
+> For the exact shipped behavior and policy selection, see [eviction-policies-comparison.md](eviction-policies-comparison.md), [reference/state-machines.md](../reference/state-machines.md#27-eviction-pressure-hysteresis--policy-queues), and [reference/configuration.md](../reference/configuration.md#4-eviction-policy--pressure-configruntimeeviction).
 
 ## 1. Motivation & Profiling Evidence
 

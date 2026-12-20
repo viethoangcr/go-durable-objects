@@ -6,12 +6,16 @@ reflects the current implementation or an active proposal.
 
 ## Start Here
 
-- **[Architecture Overview](architecture.md)** — Package boundaries, request and
-  publication data flow, lock ordering, and actor/storage state machines.
+- **[Architecture Overview](architecture.md)** — Core glossary, package
+  boundaries, request and publication data flow, lock ordering, and core state
+  machines.
 - **[Implicit State Machines](reference/state-machines.md)** — Runtime, storage,
   and cluster lifecycles encoded in flags and records: calls, idempotency,
   write-behind, streams, alarms, eviction queues, manifests, sessions, leases,
   routing, and peer pools.
+- **[Configuration & Environment Variables](reference/configuration.md)** —
+  Canonical reference for every operator and runtime env var grouped by
+  `internal/config` subsystem.
 - **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
   Self-contained technical reference covering Litestream/`superfly/ltx`,
   `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
@@ -48,7 +52,7 @@ reflects the current implementation or an active proposal.
   local, S3/R2 latency, blackout, and 2C/4G stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
 
-## Active RFCs
+## Eviction Design & Policy Evaluation (Implemented)
 
 - **[Pressure-Aware Smart Idle-Actor Eviction](rfcs/adaptive-eviction.md)** —
   Two-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`),

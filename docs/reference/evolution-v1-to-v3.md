@@ -34,7 +34,7 @@
    - [Suite 4 — 2-Pod (`2 CPU / 4 GiB`), 1,000 RPS Stress Progression & `pprof`](#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)
    - [Suite 5 — Functional, Integration & Zero-Downtime Rolling Verification](#57-suite-5--functional-integration--zero-downtime-rolling-verification)
    - [Reproducing These Benchmarks](#58-reproducing-these-benchmarks)
-6. [Known Limitations & Engineering Roadmap](#6-known-limitations--engineering-roadmap)
+6. [Post-v3 Follow-Ups (Completed)](#6-post-v3-follow-ups-completed)
 
 ---
 
@@ -158,26 +158,30 @@ flowchart TB
 4. **Verified restore & folded compaction images (`internal/ltxlog/restore.go`, `durable/compact.go`):** On restore, `ltx.NewDecoder` validates LZ4 v3 block lengths (preventing corrupted headers from triggering huge allocations) and verifies every `PostApplyChecksum`. During live execution, `durable/compact.go` folds every *published* batch into a private unlinked image (`s.image`), so background compaction streams full snapshots via `Tracker.Snapshot()` without touching the live speculative SQLite file.
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph Turn["1. Serialized SQLite Turn"]
-        T1["BEGIN IMMEDIATE\nHandler + _do_requests INSERT"] --> T2["tx.Commit()\nappends 4 KiB frames to -wal"]
-        T2 --> T3["Pure-Go wal.go\nreads -shm + new -wal frames"]
+        direction LR
+        T1["BEGIN IMMEDIATE<br/>Handler + _do_requests INSERT"] --> T2["tx.Commit()<br/>appends 4 KiB frames to -wal"]
+        T2 --> T3["Pure-Go wal.go<br/>reads -shm + new -wal frames"]
     end
 
     subgraph LTX["2. superfly/ltx Pipeline"]
-        L1["Tracker.Encode()\nLZ4 LTX v3 + rolling XOR"] --> L2["ltx.NewCompactor()\nmerge N turns -> 1 delta"]
-        L2 --> L3["Folded s.image\n(verified batches only)"]
+        direction LR
+        L1["Tracker.Encode()<br/>LZ4 LTX v3 + rolling XOR"] --> L2["ltx.NewCompactor()<br/>merge N turns -> 1 delta"]
+        L2 --> L3["Folded s.image<br/>verified batches only"]
     end
 
     subgraph Store["3. CAS-Fenced Storage"]
-        S1["Inline in leader.json\n(small batches, 1 PUT)"]
-        S2["External .ltx / .seg seal\n(large or rolled batches)"]
-        S3["Tracker.Snapshot()\n(background compaction)"]
+        direction LR
+        S1["Inline in leader.json<br/>small batches, 1 PUT"]
+        S2["External .ltx / .seg seal<br/>large or rolled batches"]
+        S3["Tracker.Snapshot()<br/>background compaction"]
     end
 
     subgraph Recovery["4. Restore & doctl Export"]
-        R1["Read leader.json\n+ covering snap/.seg/.ltx"] --> R2["ltx.NewDecoder()\nverify checksums + LZ4 bounds"]
-        R2 --> R3["Atomic os.Link()\nverified db.sqlite"]
+        direction LR
+        R1["Read leader.json<br/>+ covering snap/.seg/.ltx"] --> R2["ltx.NewDecoder()<br/>verify checksums + LZ4 bounds"]
+        R2 --> R3["Atomic os.Link()<br/>verified db.sqlite"]
     end
 
     T3 --> L1
@@ -600,15 +604,19 @@ All suites are driven by [`scripts/run-validation.sh`](../../scripts/run-validat
 
 ---
 
-## 6. Known Limitations & Engineering Roadmap
+## 6. Post-v3 Follow-Ups (Completed)
 
-1. **Eliminate hot-path allocations (`pprof` top 2 wins):**
-   - Cache/replace repeated `regexp` compilation (**~33%–41% of `alloc_space`**).
-   - Pool/reuse `github.com/superfly/ltx.NewEncoder` buffers (**16.2% of `alloc_space`** during writes).
-2. **Pressure-aware adaptive idle-actor eviction ([adaptive-eviction-proposal.md](../rfcs/adaptive-eviction.md)):**
-   - Decouple closing SQLite DBs (**Warm Dormant**: `0` FDs, `0` PUTs) from releasing durable ownership (**Cold Evicted**: `1` PUT).
-   - Composite resource-pressure controller `P ∈ [0,1]` across memory, disk, FDs, actor count, and dirty write-behind count with hysteresis.
-   - Scan-resistant cost-aware GDSF victim scoring with a 2-bit admission hint to stop Zipf tails from evicting warm actors.
-   - Two-stage dynamic restore reservation replacing the static `2 GiB` worst-case claim.
-3. **Code-review hardening & correctness follow-ups:** Resolve the review findings surfaced on PR #28 (including avoiding `429` shedding on post-stress rolling transitions and verifying dirty write-behind close-path edge cases).
-4. **Repository ergonomics (Issue #29):** Centralize configuration, tighten package boundaries, and add a fast `-short` inner test loop for contributors and coding agents.
+The bottlenecks surfaced by the v3 `pprof` profiles and stress runs above have
+since been implemented on `main`:
+
+1. **Hot-path allocation reductions:** Eliminated repeated `regexp` compilation
+   and pooled LTX encoder buffers (`internal/ltxlog/encoder.go`).
+2. **Pluggable dimension-routed eviction (`internal/eviction/`):** Implemented
+   two-tier `Hot → WarmDormant → Evicted` lifecycle, dimension-routed pressure
+   controller, Stage-1/Stage-2 restore reservations, write-behind early-flush,
+   and 8 pluggable policies (`adaptive` aliases `cost_wtinylfu`). See
+   [eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md).
+3. **Code-review hardening & repository ergonomics:** Centralized runtime
+   configuration into scoped subsystem structs (`internal/config/runtime.go`),
+   split `cmd/godo`, deduplicated `s3api`, added the `<15s` `--suite fast` loop,
+   and added the high-concurrency multi-replica `failover` harness.

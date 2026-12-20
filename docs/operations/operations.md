@@ -99,7 +99,8 @@ one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
 cost before enabling alarms at high cardinality. Long walks, outages, clock
 error, saturation and lease takeover can delay delivery. Monitor actual
 bucket traffic rather than treating the proposal's example prices as quotes.
-For the six tuning settings and their limits see [R2 mode](../guides/storage.md#r2-mode).
+For all operator, storage, eviction, and alarm tuning variables and their valid
+ranges, see [reference/configuration.md](../reference/configuration.md).
 
 ## Observe and recover
 
@@ -225,16 +226,14 @@ log write or ledger copy fails the run. The disposable
 cluster, kubeconfig, credentials and export files are removed. A passing
 pilot or day doesn't establish a seven-day retention plateau.
 
-### Phase 4 acceptance
+### Production scale acceptance
 
-[architecture overview](../architecture.md)
-also requires a 24-hour bounded-resource test **at target scale**. §14
-leaves peak writes, read/write ratio and concurrent stream count open;
-§10's 100,000 actors at 1,000 RPS is a cost scenario. `test-kind.sh multi`
-checks PITR via `doctl export --at-txid` and failure recovery. `soak`
-checks chat integrity across both restart types and measures resources
-for the single-room profile. `fleet` measures a declared local workload.
-Agree on production actor cardinality and sizes, streams, traffic mix,
-pod count and limits, then provision a representative environment, adapt
-the load generator, sustain that profile for 24 hours and retain
-throughput, failure and RSS/FD/disk evidence. That test is still outstanding.
+The local `kind` suites prove correctness and bounded resource usage under
+declared test profiles: `test-kind.sh multi` checks PITR via
+`doctl export --at-txid` and failure recovery; `soak` checks chat integrity
+across proxy and owner restarts; `fleet` measures a multi-actor workload with
+rotating cohorts. Before declaring production readiness at target scale
+(e.g., 100,000+ actors at sustained high RPS), agree on production actor
+cardinality, DB sizes, stream counts, traffic mix, and pod limits, then sustain
+that profile for 24 hours and retain throughput, failure, and RSS/FD/disk
+evidence.

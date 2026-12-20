@@ -34,9 +34,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
   S3Mock suite for both legacy and PITR storage formats: probes, conditional
   writes, recovery, alarms, streams, export and deletion.
-* `./scripts/test-rollback.sh` also needs the merged #7 commit in local Git
-  history. It builds that version to seed a bucket and reopen it after a
-  canary.
+* `./scripts/test-rollback.sh` also needs the legacy pre-PITR baseline commit
+  in local Git history. It builds that version to seed a bucket and reopen it
+  after a canary.
 
 ## Reproduce the failure test without cloud credentials
 
@@ -67,53 +67,41 @@ the disposable cluster, image tags, keys and ledger on exit.
 ## Distributed verification
 
 Run `./scripts/test-kind.sh multi`, `./scripts/test-kind.sh mixed`,
-`./scripts/test-kind.sh rolling` and `./scripts/test-kind.sh failover` with the single-suite prerequisites plus
-Go and the Git history for merged PR #14. All run in disposable
-three-worker kind clusters with signed Miniflare on the control plane.
-`rolling` builds #14 (`ffa7edc`) from `git archive` and this checkout
-separately. It rolls the Deployment forward and back at counter schema 1.
-Every outgoing boot owns a test counter. A fixed-rate host client sends
-increments and strong reads through one NodePort Service until the replaced
-boots have released their actors and exited. A single transport, status
-or deadline failure, a traffic gap or any SQLite receipt mismatch fails
-the run. There are no client retries. This tests one compatible pair,
-not arbitrary upgrades, persistent client connections or schema downgrades.
+`./scripts/test-kind.sh rolling` and `./scripts/test-kind.sh failover` with the
+single-suite prerequisites plus Go (and local Git history containing baseline
+v1 commit `ffa7edc` for `rolling`). All run in disposable three-worker `kind`
+clusters with signed Miniflare on the control plane:
 
-The mixed driver creates a separate canary Deployment from the rendered
-stable template with a disjoint selector. They share the Service and bucket
-but use different migration sets in the same image. This failure suite
-allows retries and checks that migrated state requires a capable owner.
-The fixture holds two conditional creates until both requests reach storage,
-observes successful PUTs for fault targeting, and rejects signed GETs and
-PUTs separately on a test actor's manifest. The PUT test requires successful
-GETs during interruption and verifies recovery with the same mutation key.
-Only the host's successful client responses populate the expected ledger.
-The driver checks every key, contiguous results, and the counter before
-and after replay. `multi` verifies public DNS, balanced unary calls and
-four live room broadcasts across all three pod IPs on one gRPC ClientConn.
-It checks five peer sockets per proxy and drives gRPC and WebSocket streams through
-targeted owner and proxy failures and drain, checking payloads and sequences
-from an independent host ledger. It checks release, epoch, successor and
-unchanged head for ten counters before sending traffic after drain.
-It also kills a second boot after its takeover CAS, with the signed
-snapshot GET held after one byte. A third boot must claim the next epoch,
-restore the unchanged head, replay every original result and match the
-exported SQLite receipts byte for byte before retrying the interrupted key.
-It requires a published replacement snapshot
-before killing the owner and compares historical and current `doctl` exports
-against the ledger after failover.
+- **`rolling`:** Builds the baseline v1 commit (`ffa7edc`) via `git archive`
+  and the current checkout separately, rolling the Deployment forward and back
+  at counter schema 1. A fixed-rate host client sends increments and strong
+  reads through one NodePort Service with **no client retries** until replaced
+  boots release and exit; any transport error, traffic gap, or SQLite receipt
+  mismatch fails the run.
+- **`mixed`:** Runs a separate canary Deployment sharing the Service and bucket
+  with a different migration set (`COUNTER_SCHEMA`). Holds two conditional
+  creates until both reach storage, rejects signed GETs and PUTs separately on
+  a test actor's manifest, and verifies that migrated state routes only to a
+  capable owner with exact replay and zero lost writes.
+- **`multi`:** Verifies public DNS, balanced unary calls, and four live room
+  broadcasts across all three pod IPs on one gRPC `ClientConn`. Checks five
+  peer sockets per proxy, drives gRPC and WebSocket streams through owner/proxy
+  kills and drain, verifies release/epoch/successor across ten counters, kills
+  a second boot mid-snapshot-GET after takeover CAS so a third boot must claim
+  and restore byte-for-byte, and checks historical and current `doctl` exports
+  against the host ledger.
+- **`failover`:** Drives concurrent load-balanced and non-owner proxy clients
+  against one hot counter actor across three sequential owner faults: clean pod
+  deletion (`kubectl delete pod`), full rolling restart (`kubectl rollout
+  restart`), and hard container crash (`SIGKILL`). Tune concurrency with
+  `FAILOVER_LB_WRITERS` (default `12`), `FAILOVER_LB_READERS` (`12`),
+  `FAILOVER_PROXY_WRITERS` (`4`), `FAILOVER_PROXY_READERS` (`4`),
+  `FAILOVER_INTERVAL_MS` (`50`), and save the structured JSON report with
+  `FAILOVER_RESULTS=/path/to/results.json`. Records raw first-attempt status
+  codes, tail latencies, and Prometheus counters, asserting exact-once writes,
+  idempotent replays, and per-reader monotonicity across all ownership epochs.
 
-`failover` drives concurrent load-balanced and non-owner proxy clients against
-one hot counter actor across three sequential owner faults: clean pod deletion
-(`kubectl delete pod`), full rolling restart (`kubectl rollout restart`), and
-hard container crash (`SIGKILL`). Tune concurrency with `FAILOVER_LB_WRITERS`
-(default `12`), `FAILOVER_LB_READERS` (`12`), `FAILOVER_PROXY_WRITERS` (`4`),
-`FAILOVER_PROXY_READERS` (`4`), `FAILOVER_INTERVAL_MS` (`50`), and save the
-structured JSON report with `FAILOVER_RESULTS=/path/to/results.json`. It records
-raw first-attempt status codes, tail latencies, peer-forward/store Prometheus
-counters, and asserts exact-once writes, idempotent replays, and per-reader
-monotonicity across all ownership epochs. See the
-[architecture overview](../architecture.md) and
+See the [architecture overview](../architecture.md) and
 [v1–v3 reference](../reference/evolution-v1-to-v3.md) for details.
 
 ## Distributed simulation

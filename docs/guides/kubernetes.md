@@ -8,8 +8,9 @@ For rollout order, alarms, telemetry and incident response, see
 
 Build `docker build -t godo:single .` and load the image on the node (or
 substitute the published image in [deploy/single.yaml](../../deploy/single.yaml)).
-Create a `godo-r2` Secret in the same namespace containing the four R2 settings
-from [R2 mode](storage.md#r2-mode), then `kubectl apply -f deploy/single.yaml`. The
+Create a `godo-r2` Secret in the same namespace containing the bucket settings
+from [object storage and recovery](storage.md) (R2, Amazon S3, or Azure Blob —
+see [configuration](../reference/configuration.md)), then `kubectl apply -f deploy/single.yaml`. The
 container runs `-pod` as a non-root user, exposes plaintext HTTP and gRPC via a
 ClusterIP, and checks `:7000/ready` after the signed probe and lease
 registration. Restrict access to trusted clients. SIGTERM makes the pod unready
@@ -72,7 +73,7 @@ Spread replicas across workers with enough capacity for a rolling surge.
 
 * Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned; cold
   placement uses rendezvous hashing among compatible peers. Routes cache
-  for five seconds. Peer RPCs use TLS 1.3 mutual authentication and one
+  for 30 seconds (up to 16,384 entries). Peer RPCs use TLS 1.3 mutual authentication and one
   pooled control connection per boot ID plus four lazy stream connections
   sharded by `FNV-1a(namespace + NUL + actor ID) % 4`. Up to 64 stream
   peer pools can coexist, including detached pools with active streams.
