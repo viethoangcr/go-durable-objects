@@ -34,6 +34,37 @@ func (r *entryRing) remove(e *Entry) {
 	e.ringIdx = -1
 }
 
+const (
+	sampleBackfillFactor = 2
+	sampleProbeFactor    = 4
+	minCostSampleK       = 16
+
+	ghostMinCapacity = 16
+
+	sieveScanFactor = 2
+	sieveScanSlack  = 2
+
+	cmsRows                 = 4
+	cmsCounterMax           = 15
+	cmsSlotsPerActor        = 4
+	cmsMinWidth             = 256
+	cmsMinResetSamples      = 1000
+	cmsResetSamplesPerActor = 10
+	cmsHalvingShift         = 1
+
+	bytesPerMiB = 1 << 20
+
+	restoreBaseCostMS   = 10.0
+	restorePerGETCostMS = 5.0
+	minActualDiskMB     = 0.25
+
+	// SplitMix64 mixing constants for Count-Min Sketch row indexing.
+	cmsHashMixA   = 0x9e3779b97f4a7c15
+	cmsHashMixB   = 0xbf58476d1ce4e5b9
+	cmsHashShiftA = 30
+	cmsHashShiftB = 27
+)
+
 // sampleMin picks the lowest-scoring eligible entry in O(k) time.
 func (r *entryRing) sampleMin(
 	rng *rand.Rand,
@@ -46,7 +77,7 @@ func (r *entryRing) sampleMin(
 		return nil
 	}
 	if k <= 0 {
-		k = 8
+		k = defaultSampleK
 	}
 	var best *Entry
 	bestScore := math.Inf(1)
@@ -61,14 +92,14 @@ func (r *entryRing) sampleMin(
 		}
 		return true
 	}
-	if n <= 2*k {
+	if n <= sampleBackfillFactor*k {
 		for _, e := range r.items {
 			consider(e)
 		}
 		return best
 	}
 	found := 0
-	probes := min(n, 4*k)
+	probes := min(n, sampleProbeFactor*k)
 	for range probes {
 		if consider(r.items[rng.IntN(n)]) {
 			found++
@@ -135,7 +166,7 @@ func (q *sieveQueue) evict(
 	if o == nil {
 		o = q.ll.Back()
 	}
-	steps := 2*q.ll.Len() + 2
+	steps := sieveScanFactor*q.ll.Len() + sieveScanSlack
 	for range steps {
 		if o == nil {
 			o = q.ll.Back()
@@ -168,7 +199,7 @@ type ghostFIFO struct {
 }
 
 func newGhostFIFO(cap int) *ghostFIFO {
-	return &ghostFIFO{cap: max(16, cap), ll: list.New(), items: make(map[uint64]*list.Element)}
+	return &ghostFIFO{cap: max(ghostMinCapacity, cap), ll: list.New(), items: make(map[uint64]*list.Element)}
 }
 
 func (g *ghostFIFO) has(id uint64) bool {
@@ -200,46 +231,46 @@ func (g *ghostFIFO) remove(id uint64) {
 // halving (Einziger et al. / Caffeine TinyLFU).
 type countMinSketch struct {
 	width   uint32
-	table   [4][]uint8
+	table   [cmsRows][]uint8
 	samples int
 	resetAt int
 }
 
 func newCountMinSketch(capacity int) *countMinSketch {
 	w := uint32(1)
-	for int(w) < max(64, capacity)*4 {
+	for int(w) < max(1, capacity)*cmsSlotsPerActor {
 		w <<= 1
 	}
-	if w < 256 {
-		w = 256
+	if w < cmsMinWidth {
+		w = cmsMinWidth
 	}
-	c := &countMinSketch{width: w, resetAt: max(1000, capacity*10)}
-	for i := range 4 {
+	c := &countMinSketch{width: w, resetAt: max(cmsMinResetSamples, capacity*cmsResetSamplesPerActor)}
+	for i := range cmsRows {
 		c.table[i] = make([]uint8, w)
 	}
 	return c
 }
 
 func (c *countMinSketch) idx(row int, key uint64) uint32 {
-	x := key*0x9e3779b97f4a7c15 ^ uint64(row+1)*0xbf58476d1ce4e5b9
-	x ^= x >> 30
-	x *= 0xbf58476d1ce4e5b9
-	x ^= x >> 27
+	x := key*cmsHashMixA ^ uint64(row+1)*cmsHashMixB
+	x ^= x >> cmsHashShiftA
+	x *= cmsHashMixB
+	x ^= x >> cmsHashShiftB
 	return uint32(x) & (c.width - 1)
 }
 
 func (c *countMinSketch) inc(key uint64) {
-	for r := range 4 {
+	for r := range cmsRows {
 		i := c.idx(r, key)
-		if c.table[r][i] < 15 {
+		if c.table[r][i] < cmsCounterMax {
 			c.table[r][i]++
 		}
 	}
 	c.samples++
 	if c.samples >= c.resetAt {
-		for r := range 4 {
+		for r := range cmsRows {
 			for i := range c.table[r] {
-				c.table[r][i] >>= 1
+				c.table[r][i] >>= cmsHalvingShift
 			}
 		}
 		c.samples = 0
@@ -247,8 +278,8 @@ func (c *countMinSketch) inc(key uint64) {
 }
 
 func (c *countMinSketch) est(key uint64) uint8 {
-	m := uint8(15)
-	for r := range 4 {
+	m := uint8(cmsCounterMax)
+	for r := range cmsRows {
 		if v := c.table[r][c.idx(r, key)]; v < m {
 			m = v
 		}
@@ -283,9 +314,9 @@ func canEvictT2(e *Entry, now time.Time, minIdle time.Duration, eligible func(*E
 }
 
 func restoreCostScore(e *Entry) float64 {
-	return max(10.0, e.RestoreMS) + float64(e.RestoreGETs)*5.0
+	return max(restoreBaseCostMS, e.RestoreMS) + float64(e.RestoreGETs)*restorePerGETCostMS
 }
 
 func actualDiskMB(e *Entry) float64 {
-	return max(0.25, float64(e.ActualDiskBytes)/(1<<20))
+	return max(minActualDiskMB, float64(e.ActualDiskBytes)/bytesPerMiB)
 }

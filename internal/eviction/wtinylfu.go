@@ -10,11 +10,28 @@ const (
 	queueWindow    uint8 = 0
 	queueProbation uint8 = 1
 	queueProtected uint8 = 2
+
+	wTinyDefaultMaxActors = 256
+	wTinyWindowPct        = 10
+	wTinyProtectedPct     = 80
+	wTinyMinWindowCap     = 4
+	wTinyMinProtectedCap  = 16
+	wTinyBaseFrequency    = 1.0
+	wTinyOpenWeight       = 2.0
+	wTinyCostRNGSeedA     = 444
+	wTinyCostRNGSeedB     = 555
 )
 
 // wTinyLFUPolicy implements SIEVE on Tier 1 + W-TinyLFU (Einziger et al. /
 // Caffeine) on Tier 2: 4-bit Count-Min Sketch + Window LRU (10%) + SLRU
 // (Probation 20% / Protected 80%).
+//
+// ELI5: New actors enter a tiny foyer (Window LRU) that feeds a main lounge
+// split into probation and protected VIP areas. A small pocket tally sheet
+// (Count-Min Sketch) remembers rough visit counts even after actors leave and
+// halves old counts periodically. When full, the bouncer compares the oldest
+// foyer guest with the oldest probation guest and evicts the one with the lower
+// tally; probation guests with hits graduate to protected.
 type wTinyLFUPolicy struct {
 	sieveTier1
 	cms       *countMinSketch
@@ -28,10 +45,10 @@ type wTinyLFUPolicy struct {
 
 func newWTinyLFU(maxActors int) *wTinyLFUPolicy {
 	if maxActors <= 0 {
-		maxActors = 256
+		maxActors = wTinyDefaultMaxActors
 	}
-	winCap := max(4, maxActors/10)
-	protCap := max(16, (maxActors-winCap)*8/10)
+	winCap := max(wTinyMinWindowCap, maxActors*wTinyWindowPct/100)
+	protCap := max(wTinyMinProtectedCap, (maxActors-winCap)*wTinyProtectedPct/100)
 	return &wTinyLFUPolicy{
 		sieveTier1: newSieveTier1(),
 		cms:        newCountMinSketch(maxActors),
@@ -141,6 +158,11 @@ func (p *wTinyLFUPolicy) PickVictimT2(now time.Time, minIdle time.Duration, _ bo
 
 // costWTinyLFUPolicy extends wTinyLFUPolicy with CMS-weighted cost-per-MiB
 // density selection whenever actual disk bytes are the binding resource.
+//
+// ELI5: Behave like W-TinyLFU while disk space is comfortable. When real
+// on-disk bytes get tight, sample a few actors and evict the one with the
+// lowest (sketch popularity * restore cost) per actual MiB, so huge low-value
+// DBs never crowd out many hot small or expensive-to-restore actors.
 type costWTinyLFUPolicy struct {
 	*wTinyLFUPolicy
 	ring    entryRing
@@ -151,8 +173,8 @@ type costWTinyLFUPolicy struct {
 func newCostWTinyLFU(maxActors, sampleK int) Policy {
 	return &costWTinyLFUPolicy{
 		wTinyLFUPolicy: newWTinyLFU(maxActors),
-		sampleK:        max(16, sampleK),
-		rng:            rand.New(rand.NewPCG(444, 555)),
+		sampleK:        max(minCostSampleK, sampleK),
+		rng:            rand.New(rand.NewPCG(wTinyCostRNGSeedA, wTinyCostRNGSeedB)),
 	}
 }
 
@@ -174,10 +196,10 @@ func (p *costWTinyLFUPolicy) PickVictimT2(now time.Time, minIdle time.Duration, 
 			p.rng, p.sampleK,
 			func(e *Entry) bool { return canEvictT2(e, now, minIdle, eligible) },
 			func(e *Entry) float64 {
-				freq := 1.0 + float64(p.cms.est(e.ID))
+				freq := wTinyBaseFrequency + float64(p.cms.est(e.ID))
 				dens := (freq * restoreCostScore(e)) / actualDiskMB(e)
 				if e.Open {
-					dens *= 2.0
+					dens *= wTinyOpenWeight
 				}
 				return dens
 			},

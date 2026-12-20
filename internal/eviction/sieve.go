@@ -37,7 +37,13 @@ func (s *sieveTier1) pickT1(now time.Time, minIdle time.Duration, eligible func(
 	)
 }
 
-// sievePolicy implements SIEVE (Zhang et al., NSDI '24) on both Tier 1 and Tier 2.
+// sievePolicy implements SIEVE (Zhang et al., NSDI '24) on both Tier 1 and
+// Tier 2.
+//
+// ELI5: Line all actors up once in arrival order. Every use sticks a
+// "visited" Post-it on the actor. The eviction hand sweeps from the oldest end:
+// when it finds a note it peels it off (second chance) and keeps walking; the
+// first actor with no note gets evicted.
 type sievePolicy struct {
 	sieveTier1
 	t2 *sieveQueue

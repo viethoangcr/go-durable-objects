@@ -25,8 +25,54 @@ const (
 )
 
 const (
-	ewmaAlpha      = 0.3
-	hysteresisNeed = 3
+	percentScale = 100.0
+
+	ewmaAlpha       = 0.3
+	hysteresisNeed  = 3
+	memSaturatedPct = 92.0
+
+	actualDiskBoundPct   = 65.0
+	actorPressureLowPct  = 60
+	actorPressureHighPct = 90
+	dirtyPressureLowPct  = 50
+	dirtyPressureHighPct = 90
+
+	earlyFlushOpenPct  = 80.0
+	earlyFlushDirtyPct = 75.0
+	earlyFlushMemPct   = 85.0
+
+	criticalMemPct = 88.0
+	scarceMemPct   = 75.0
+	scarceDiskPct  = 80.0
+	highFDPct      = 82.0
+	highDiskPct    = 82.0
+	warnFDPct      = 65.0
+	warnMemPct     = 60.0
+	warnDiskPct    = 65.0
+	warnMinIdle    = 30 * time.Second
+
+	abundantHotIdle  = 10 * time.Minute
+	abundantEvictAge = 60 * time.Minute
+
+	bandElevatedMin  = 0.50
+	bandScarceMin    = 0.75
+	bandCriticalMin  = 0.90
+	bandElevatedExit = 0.42
+	bandScarceExit   = 0.67
+	bandCriticalExit = 0.82
+
+	earlyFlushBudgetMin     = 4
+	earlyFlushBudgetDivisor = 4
+	criticalEvictBudgetMin  = 8
+	criticalEvictBudgetDiv  = 4
+	scarceDemoteBudgetMin   = 6
+	scarceDemoteBudgetDiv   = 4
+	scarceEvictBudgetMin    = 4
+	scarceEvictBudgetDiv    = 12
+	highDemoteBudgetMin     = 6
+	highDemoteBudgetDiv     = 5
+	warnDemoteBudgetMin     = 4
+	warnDemoteBudgetDiv     = 10
 )
 
 // OSSample holds OS-level readings gathered outside Manager.mu.
@@ -130,7 +176,7 @@ func (c *Controller) IsMemSaturated(s OSSample) bool {
 	if !c.lastOS.HasMem || c.lastOS.MemLimitBytes <= 0 {
 		return false
 	}
-	return 100.0*float64(c.lastOS.MemUsedBytes)/float64(c.lastOS.MemLimitBytes) >= 92.0
+	return percentScale*float64(c.lastOS.MemUsedBytes)/float64(c.lastOS.MemLimitBytes) >= memSaturatedPct
 }
 
 // IsActualDiskBound reports whether actual on-disk bytes (>= 65% of DiskHigh)
@@ -139,7 +185,7 @@ func (c *Controller) IsActualDiskBound(actualDiskBytes int64) bool {
 	if c.cap.DiskHighBytes <= 0 {
 		return false
 	}
-	return float64(actualDiskBytes) >= 0.65*float64(c.cap.DiskHighBytes)
+	return percentScale*float64(actualDiskBytes)/float64(c.cap.DiskHighBytes) >= actualDiskBoundPct
 }
 
 // Evaluate computes per-dimension pressures, updates EWMA + hysteresis band,
@@ -157,25 +203,25 @@ func (c *Controller) Evaluate(snap Snapshot, osSample OSSample, idleDBClose, idl
 
 	var memPct, pMem float64
 	if c.lastOS.HasMem && c.lastOS.MemLimitBytes > 0 {
-		memPct = 100.0 * float64(c.lastOS.MemUsedBytes) / float64(c.lastOS.MemLimitBytes)
+		memPct = percentScale * float64(c.lastOS.MemUsedBytes) / float64(c.lastOS.MemLimitBytes)
 		pMem = normPct(memPct, c.cfg.MemLowPct, c.cfg.MemHighPct)
 	}
 
 	var resDiskPct, actDiskPct, pDisk, pActDisk float64
 	if c.cap.DiskHighBytes > 0 {
-		resDiskPct = 100.0 * float64(snap.ReservedDiskBytes) / float64(c.cap.DiskHighBytes)
-		actDiskPct = 100.0 * float64(snap.ActualDiskBytes) / float64(c.cap.DiskHighBytes)
+		resDiskPct = percentScale * float64(snap.ReservedDiskBytes) / float64(c.cap.DiskHighBytes)
+		actDiskPct = percentScale * float64(snap.ActualDiskBytes) / float64(c.cap.DiskHighBytes)
 		pDisk = normPct(resDiskPct, c.cfg.DiskLowPct, c.cfg.DiskHighPct)
 		pActDisk = normPct(actDiskPct, c.cfg.DiskLowPct, c.cfg.DiskHighPct)
 	}
 
 	var fdPct, openPct, pFD float64
 	if c.lastOS.HasFD && c.lastOS.FDLimit > 0 {
-		fdPct = 100.0 * float64(c.lastOS.FDOpen) / float64(c.lastOS.FDLimit)
+		fdPct = percentScale * float64(c.lastOS.FDOpen) / float64(c.lastOS.FDLimit)
 		pFD = normPct(fdPct, c.cfg.FDLowPct, c.cfg.FDHighPct)
 	}
 	if c.cap.MaxOpenDBs > 0 {
-		openPct = 100.0 * float64(snap.OpenDBs) / float64(c.cap.MaxOpenDBs)
+		openPct = percentScale * float64(snap.OpenDBs) / float64(c.cap.MaxOpenDBs)
 		if pOpen := normPct(openPct, c.cfg.FDLowPct, c.cfg.FDHighPct); pOpen > pFD {
 			pFD = pOpen
 		}
@@ -184,14 +230,14 @@ func (c *Controller) Evaluate(snap Snapshot, osSample OSSample, idleDBClose, idl
 
 	var pActors float64
 	if c.cap.MaxActors > 0 {
-		actorPct := 100.0 * float64(snap.Actors) / float64(c.cap.MaxActors)
-		pActors = normPct(actorPct, 60, 90)
+		actorPct := percentScale * float64(snap.Actors) / float64(c.cap.MaxActors)
+		pActors = normPct(actorPct, actorPressureLowPct, actorPressureHighPct)
 	}
 
 	var dirtyPct, pDirty float64
 	if c.cap.MaxDirtyActors > 0 {
-		dirtyPct = 100.0 * float64(snap.DirtyActors) / float64(c.cap.MaxDirtyActors)
-		pDirty = normPct(dirtyPct, 50, 90)
+		dirtyPct = percentScale * float64(snap.DirtyActors) / float64(c.cap.MaxDirtyActors)
+		pDirty = normPct(dirtyPct, dirtyPressureLowPct, dirtyPressureHighPct)
 	}
 
 	rawP := max(pMem, pDisk, pFD, pActors, pDirty)
@@ -231,27 +277,27 @@ func (c *Controller) Evaluate(snap Snapshot, osSample OSSample, idleDBClose, idl
 			Composite:  c.ewmaP,
 			Band:       c.band,
 		},
-		DiskBoundT2: actDiskPct >= 65.0,
+		DiskBoundT2: actDiskPct >= actualDiskBoundPct,
 	}
 
 	// Early-flush hint for dirty write-behind actors when open DB handles or dirty
 	// quota approach saturation, preventing dirty actors from starving MaxOpenDBs.
-	if snap.DirtyActors > 0 && (openPct >= 80.0 || dirtyPct >= 75.0 || memPct >= 85.0) {
-		plan.EarlyFlushBudget = max(4, snap.DirtyActors/4)
+	if snap.DirtyActors > 0 && (openPct >= earlyFlushOpenPct || dirtyPct >= earlyFlushDirtyPct || memPct >= earlyFlushMemPct) {
+		plan.EarlyFlushBudget = max(earlyFlushBudgetMin, snap.DirtyActors/earlyFlushBudgetDivisor)
 	}
 
-	// 1. Critical container RAM (>= 88%): demote all idle Hot DBs, evict Tier-2 aggressively.
-	if memPct >= 88.0 {
+	// 1. Critical container RAM: demote all idle Hot DBs, evict Tier-2 aggressively.
+	if memPct >= criticalMemPct {
 		plan.DemoteAllIdleT1 = true
-		plan.EvictT2Budget = max(8, snap.Actors/4)
+		plan.EvictT2Budget = max(criticalEvictBudgetMin, snap.Actors/criticalEvictBudgetDiv)
 		return plan
 	}
 
-	// 2. Scarce RAM (>= 75%) or Actual Disk (>= 80%): batch Tier-1 + Tier-2.
-	if memPct >= 75.0 || actDiskPct >= 80.0 {
-		plan.DemoteT1Budget = max(6, snap.OpenDBs/4)
-		plan.EvictT2Budget = max(4, snap.Actors/12)
-		if memPct < 75.0 {
+	// 2. Scarce RAM or Actual Disk: batch Tier-1 + Tier-2.
+	if memPct >= scarceMemPct || actDiskPct >= scarceDiskPct {
+		plan.DemoteT1Budget = max(scarceDemoteBudgetMin, snap.OpenDBs/scarceDemoteBudgetDiv)
+		plan.EvictT2Budget = max(scarceEvictBudgetMin, snap.Actors/scarceEvictBudgetDiv)
+		if memPct < scarceMemPct {
 			plan.DiskBoundT2 = true
 		}
 		return plan
@@ -259,17 +305,17 @@ func (c *Controller) Evaluate(snap Snapshot, osSample OSSample, idleDBClose, idl
 
 	// 3. FD / OpenDB / Reserved-Disk pressure: Tier 1 ONLY (0 S3 PUTs!).
 	// Never cold-evict actors just because SQLite DB handles or growth reserves are high.
-	if maxFDPct >= 82.0 || resDiskPct >= 82.0 {
-		plan.DemoteT1Budget = max(6, snap.OpenDBs/5)
-	} else if maxFDPct >= 65.0 || memPct >= 60.0 || resDiskPct >= 65.0 {
-		plan.DemoteT1Budget = max(4, snap.OpenDBs/10)
-		plan.DemoteT1MinIdle = 30 * time.Second
+	if maxFDPct >= highFDPct || resDiskPct >= highDiskPct {
+		plan.DemoteT1Budget = max(highDemoteBudgetMin, snap.OpenDBs/highDemoteBudgetDiv)
+	} else if maxFDPct >= warnFDPct || memPct >= warnMemPct || resDiskPct >= warnDiskPct {
+		plan.DemoteT1Budget = max(warnDemoteBudgetMin, snap.OpenDBs/warnDemoteBudgetDiv)
+		plan.DemoteT1MinIdle = warnMinIdle
 	}
 
-	// 4. Gentle abundance sweep (10m Hot -> WarmDormant, 60m WarmDormant -> Evicted).
+	// 4. Gentle abundance sweep.
 	plan.AbundantSweep = true
-	plan.AbundantHotIdle = max(10*time.Minute, idleDBClose)
-	plan.AbundantEvictAge = max(60*time.Minute, idleEvict)
+	plan.AbundantHotIdle = max(abundantHotIdle, idleDBClose)
+	plan.AbundantEvictAge = max(abundantEvictAge, idleEvict)
 	return plan
 }
 
@@ -292,11 +338,11 @@ func normPct(pct float64, low, high int) float64 {
 
 func bandForPressure(p float64) Band {
 	switch {
-	case p >= 0.90:
+	case p >= bandCriticalMin:
 		return BandCritical
-	case p >= 0.75:
+	case p >= bandScarceMin:
 		return BandScarce
-	case p >= 0.50:
+	case p >= bandElevatedMin:
 		return BandElevated
 	default:
 		return BandAbundant
@@ -306,11 +352,11 @@ func bandForPressure(p float64) Band {
 func exitThreshold(b Band) float64 {
 	switch b {
 	case BandCritical:
-		return 0.82
+		return bandCriticalExit
 	case BandScarce:
-		return 0.67
+		return bandScarceExit
 	case BandElevated:
-		return 0.42
+		return bandElevatedExit
 	default:
 		return 0
 	}

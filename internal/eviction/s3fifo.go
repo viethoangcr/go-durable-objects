@@ -6,9 +6,29 @@ import (
 	"time"
 )
 
+const (
+	s3DefaultMaxActors   = 256
+	s3MinProbationCap    = 4
+	s3ProbationPct       = 10
+	s3MaxFrequency       = 3
+	s3BaseFrequency      = 1.0
+	s3MainRoomWeight     = 1.5
+	s3OpenWeight         = 2.0
+	s3ScanSlack          = 1
+	s3MainEvictScanScale = 4
+	s3MainEvictScanSlack = 4
+	s3CostRNGSeedA       = 222
+	s3CostRNGSeedB       = 333
+)
+
 // s3fifoPolicy implements SIEVE on Tier 1 + S3-FIFO (Yang et al., SOSP '23) on
 // Tier 2: Small probationary FIFO S (10%), Main protected FIFO M (90%), Ghost
 // key-only FIFO G (from S evictions only), and 2-bit saturating frequency.
+//
+// ELI5: New actors wait in a small probation room (S). Reused actors graduate
+// to the main room (M, where each gets up to 3 second chances). Untouched
+// newcomers leave and record only their name in a ghost guestbook (G); if that
+// actor returns while still in G, it skips probation and enters M directly.
 type s3fifoPolicy struct {
 	sieveTier1
 	sQ     *list.List
@@ -21,7 +41,7 @@ type s3fifoPolicy struct {
 
 func newS3FIFO(maxActors int) *s3fifoPolicy {
 	if maxActors <= 0 {
-		maxActors = 256
+		maxActors = s3DefaultMaxActors
 	}
 	return &s3fifoPolicy{
 		sieveTier1: newSieveTier1(),
@@ -30,7 +50,7 @@ func newS3FIFO(maxActors int) *s3fifoPolicy {
 		sNodes:     make(map[uint64]*list.Element),
 		mNodes:     make(map[uint64]*list.Element),
 		ghost:      newGhostFIFO(maxActors),
-		sCap:       max(4, maxActors/10),
+		sCap:       max(s3MinProbationCap, maxActors*s3ProbationPct/100),
 	}
 }
 
@@ -51,7 +71,7 @@ func (p *s3fifoPolicy) OnAdmit(e *Entry, _ time.Time) {
 
 func (p *s3fifoPolicy) OnHit(e *Entry, wasWarmReopen bool, _ time.Time) {
 	p.hitT1(e, wasWarmReopen)
-	if e.freqS3 < 3 {
+	if e.freqS3 < s3MaxFrequency {
 		e.freqS3++
 	}
 }
@@ -77,7 +97,7 @@ func (p *s3fifoPolicy) PickVictimT1(now time.Time, minIdle time.Duration, eligib
 }
 
 func (p *s3fifoPolicy) evictFromS(now time.Time, minIdle time.Duration, eligible func(*Entry) bool) *Entry {
-	limit := p.sQ.Len() + 1
+	limit := p.sQ.Len() + s3ScanSlack
 	for range limit {
 		back := p.sQ.Back()
 		if back == nil {
@@ -102,7 +122,7 @@ func (p *s3fifoPolicy) evictFromS(now time.Time, minIdle time.Duration, eligible
 }
 
 func (p *s3fifoPolicy) evictFromM(now time.Time, minIdle time.Duration, eligible func(*Entry) bool) *Entry {
-	limit := 4*p.mQ.Len() + 4
+	limit := s3MainEvictScanScale*p.mQ.Len() + s3MainEvictScanSlack
 	for range limit {
 		back := p.mQ.Back()
 		if back == nil {
@@ -137,6 +157,11 @@ func (p *s3fifoPolicy) PickVictimT2(now time.Time, minIdle time.Duration, _ bool
 
 // costS3FIFOPolicy extends s3fifoPolicy with sampled cost-per-MiB density
 // selection whenever actual disk bytes are the binding resource.
+//
+// ELI5: Behave like S3-FIFO while disk space is comfortable. When real on-disk
+// bytes get tight, weigh a few sampled actors and evict the one with the least
+// (popularity * restore cost) per actual MiB, so bulky cheap-to-restore actors
+// leave before small or expensive-to-restore ones.
 type costS3FIFOPolicy struct {
 	*s3fifoPolicy
 	ring    entryRing
@@ -147,8 +172,8 @@ type costS3FIFOPolicy struct {
 func newCostS3FIFO(maxActors, sampleK int) Policy {
 	return &costS3FIFOPolicy{
 		s3fifoPolicy: newS3FIFO(maxActors),
-		sampleK:      max(16, sampleK),
-		rng:          rand.New(rand.NewPCG(222, 333)),
+		sampleK:      max(minCostSampleK, sampleK),
+		rng:          rand.New(rand.NewPCG(s3CostRNGSeedA, s3CostRNGSeedB)),
 	}
 }
 
@@ -170,13 +195,13 @@ func (p *costS3FIFOPolicy) PickVictimT2(now time.Time, minIdle time.Duration, di
 			p.rng, p.sampleK,
 			func(e *Entry) bool { return canEvictT2(e, now, minIdle, eligible) },
 			func(e *Entry) float64 {
-				freq := 1.0 + float64(e.freqS3)
+				freq := s3BaseFrequency + float64(e.freqS3)
 				if e.inMainS3 {
-					freq += 1.5
+					freq += s3MainRoomWeight
 				}
 				dens := (freq * restoreCostScore(e)) / actualDiskMB(e)
 				if e.Open {
-					dens *= 2.0
+					dens *= s3OpenWeight
 				}
 				return dens
 			},

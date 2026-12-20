@@ -7,12 +7,36 @@
 //
 // Tier 2 (WarmDormant -> Evicted) releases actor lease ownership and removes
 // the local working copy (1 PublishAndRelease PUT; cold restore on return).
+//
+// Every non-static policy routes those tiers differently:
+//   - sieve: one FIFO queue with a moving hand and a visited bit (second chance).
+//   - s3fifo: small probation FIFO S + main FIFO M + key-only ghost FIFO G.
+//   - wtinylfu: small LRU window + probation/protected SLRU + Count-Min Sketch.
+//   - hyperbolic: O(k) sampling by (hits * restore cost) / (age * disk MiB).
+//   - gdsf: O(k) sampling by fading hit rate * restore cost / actual disk MiB.
+//   - cost_s3fifo, cost_wtinylfu: their base policy, plus cost-density sampling
+//     when actual on-disk bytes are the binding constraint.
+//
+// static (nil Policy) keeps legacy fixed timers and oldest-first eviction.
 package eviction
 
 import (
 	"fmt"
 	"slices"
 	"time"
+)
+
+const (
+	// MaxHitHint saturates the per-actor recent-hit hint at 0..3.
+	MaxHitHint = 3
+
+	defaultMemLowPct   = 55
+	defaultMemHighPct  = 85
+	defaultFDLowPct    = 50
+	defaultFDHighPct   = 85
+	defaultDiskLowPct  = 60
+	defaultDiskHighPct = 85
+	defaultSampleK     = 8
 )
 
 // Config tunes pressure watermarks and sampled eviction policies.
@@ -28,19 +52,33 @@ type Config struct {
 	Now       func() time.Time
 }
 
+// DefaultConfig returns a Config populated with RFC defaults.
+func DefaultConfig() Config {
+	return Config{
+		MemLowPct:   defaultMemLowPct,
+		MemHighPct:  defaultMemHighPct,
+		FDLowPct:    defaultFDLowPct,
+		FDHighPct:   defaultFDHighPct,
+		DiskLowPct:  defaultDiskLowPct,
+		DiskHighPct: defaultDiskHighPct,
+		SampleK:     defaultSampleK,
+	}
+}
+
 // Defaults fills zero-valued configuration fields with RFC defaults.
 func (c *Config) Defaults() {
+	d := DefaultConfig()
 	if c.MemLowPct == 0 && c.MemHighPct == 0 {
-		c.MemLowPct, c.MemHighPct = 55, 85
+		c.MemLowPct, c.MemHighPct = d.MemLowPct, d.MemHighPct
 	}
 	if c.FDLowPct == 0 && c.FDHighPct == 0 {
-		c.FDLowPct, c.FDHighPct = 50, 85
+		c.FDLowPct, c.FDHighPct = d.FDLowPct, d.FDHighPct
 	}
 	if c.DiskLowPct == 0 && c.DiskHighPct == 0 {
-		c.DiskLowPct, c.DiskHighPct = 60, 85
+		c.DiskLowPct, c.DiskHighPct = d.DiskLowPct, d.DiskHighPct
 	}
 	if c.SampleK == 0 {
-		c.SampleK = 8
+		c.SampleK = d.SampleK
 	}
 }
 
@@ -67,7 +105,7 @@ type Entry struct {
 	RestoreMS       float64 // observed cold-restore latency in milliseconds
 	RestoreGETs     int     // optional estimate of GETs required for cold restore
 	Hits            uint64
-	HitHint         uint8 // saturating 0..3
+	HitHint         uint8 // saturating 0..MaxHitHint
 
 	// Algorithm-private state (owned by the active Policy under Manager.mu).
 	ringIdx   int

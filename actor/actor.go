@@ -219,16 +219,17 @@ func (o *Options) defaults() {
 	if o.EvictionPolicy == "" {
 		o.EvictionPolicy = eviction.PolicyStatic
 	}
+	d := eviction.DefaultConfig()
 	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {
-		o.Eviction.MemLowPct, o.Eviction.MemHighPct = 55, 85
+		o.Eviction.MemLowPct, o.Eviction.MemHighPct = d.MemLowPct, d.MemHighPct
 	}
 	if o.Eviction.FDLowPct == 0 && o.Eviction.FDHighPct == 0 {
-		o.Eviction.FDLowPct, o.Eviction.FDHighPct = 50, 85
+		o.Eviction.FDLowPct, o.Eviction.FDHighPct = d.FDLowPct, d.FDHighPct
 	}
 	if o.Eviction.DiskLowPct == 0 && o.Eviction.DiskHighPct == 0 {
-		o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = 60, 85
+		o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = d.DiskLowPct, d.DiskHighPct
 	}
 	if o.Eviction.SampleK == 0 {
-		o.Eviction.SampleK = 8
+		o.Eviction.SampleK = d.SampleK
 	}
 }

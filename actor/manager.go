@@ -436,7 +436,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	a.last = now
 	a.evictEntry.LastAccess = now
 	a.evictEntry.Hits = a.hits
-	if a.evictEntry.HitHint < 3 {
+	if a.evictEntry.HitHint < eviction.MaxHitHint {
 		a.evictEntry.HitHint++
 	}
 	if !coldAdmit && m.evictPolicy != nil {

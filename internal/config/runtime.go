@@ -259,6 +259,7 @@ func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 }
 
 func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
+	d := eviction.DefaultConfig()
 	e := EvictionRuntime{Policy: getenv("EVICTION_POLICY")}
 	if e.Policy == "" {
 		e.Policy = eviction.PolicyStatic
@@ -266,16 +267,16 @@ func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
 		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
 	}
 	var err error
-	if e.Mem, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", 55, "EVICTION_MEM_HIGH_PCT", 85); err != nil {
+	if e.Mem, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", d.MemLowPct, "EVICTION_MEM_HIGH_PCT", d.MemHighPct); err != nil {
 		return EvictionRuntime{}, err
 	}
-	if e.FD, err = parsePctBand(getenv, "EVICTION_FD_LOW_PCT", 50, "EVICTION_FD_HIGH_PCT", 85); err != nil {
+	if e.FD, err = parsePctBand(getenv, "EVICTION_FD_LOW_PCT", d.FDLowPct, "EVICTION_FD_HIGH_PCT", d.FDHighPct); err != nil {
 		return EvictionRuntime{}, err
 	}
-	if e.Disk, err = parsePctBand(getenv, "EVICTION_DISK_LOW_PCT", 60, "EVICTION_DISK_HIGH_PCT", 85); err != nil {
+	if e.Disk, err = parsePctBand(getenv, "EVICTION_DISK_LOW_PCT", d.DiskLowPct, "EVICTION_DISK_HIGH_PCT", d.DiskHighPct); err != nil {
 		return EvictionRuntime{}, err
 	}
-	if e.SampleK, err = parseIntRange(getenv, "EVICTION_SAMPLE_K", 8, 1, 128); err != nil {
+	if e.SampleK, err = parseIntRange(getenv, "EVICTION_SAMPLE_K", d.SampleK, 1, 128); err != nil {
 		return EvictionRuntime{}, err
 	}
 	if e.MaxConcurrentRestores, err = parseIntRange(getenv, "EVICTION_MAX_CONCURRENT_RESTORES", 0, 1, 1024); err != nil {
