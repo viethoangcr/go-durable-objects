@@ -2,9 +2,10 @@
 
 `godo` is a Go runtime and server for durable objects (actors). Each actor owns
 an isolated SQLite database with ordered, idempotent mutations, resumable event
-streams and optional alarms. Persistent state and history are stored in
-Cloudflare R2. The same runtime is exposed over HTTP, gRPC and WebSocket and
-ships with runnable browser and agent examples.
+streams and optional alarms. Persistent state and history are stored in object
+storage (Cloudflare R2, Amazon S3, or Azure Blob). The same runtime is exposed
+over HTTP, gRPC and WebSocket and ships with runnable browser and agent
+examples.
 
 ## Motivation
 
@@ -132,7 +133,7 @@ retry bounds and repair behavior.
 ## Embedding
 
 Build an `actor.Registry` from a namespace, ordered SQL migrations and named
-handlers. See [`counter()`](cmd/godo/main.go) for a working registry and
+handlers. See [`counter()`](cmd/godo/examples.go) for a working registry and
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory testing alternative.
@@ -162,10 +163,10 @@ Additional suites are described in [testing](docs/guides/testing.md):
 | Path | Contents |
 | --- | --- |
 | [`cmd/godo`](cmd/godo/main.go) | Server, examples and Kubernetes entrypoint |
-| [`cmd/doctl`](cmd/doctl/main.go) | Offline R2 export tool |
+| [`cmd/doctl`](cmd/doctl/main.go) | Offline read-only object-storage export CLI |
 | [`examples/agents/cmd/acp`](examples/agents/cmd/acp/main.go) | ACP bridge example |
 | [`actor`](actor) | Actor runtime, registry, turns, streams and alarms |
-| [`durable`](durable) | R2 publisher, recovery, compaction and retention |
+| [`durable`](durable) | Object-storage publisher (R2/S3/Azure), recovery, compaction and retention |
 | [`examples`](examples) | Runnable Beacon, Folio, ACP and upstream examples |
 | [`proto`](proto) | HTTP/gRPC protocol contract |
 | [`deploy`](deploy) | Kubernetes manifests |
@@ -176,6 +177,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
 See the [documentation index](docs/README.md) for the complete map:
 
 * [Architecture overview](docs/architecture.md)
+* [Implicit state machines](docs/reference/state-machines.md)
+* [Configuration & environment variables](docs/reference/configuration.md)
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
 * [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
 * [Resumable streams](docs/guides/streams.md)
@@ -183,4 +186,5 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)
 * [Testing and verification](docs/guides/testing.md)
-* [Active RFC: Adaptive idle-actor eviction](docs/rfcs/adaptive-eviction.md)
+* [Idle-actor eviction policies & selection guide](docs/rfcs/eviction-policies-comparison.md)
+* [Engineering playbooks](docs/playbooks/review-checklist.md)

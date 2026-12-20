@@ -24,6 +24,9 @@ Use this checklist before opening or merging any non-trivial change to `actor/`,
 ## 3. Write-Behind, Admission & Concurrency
 - [ ] Are dirty write-behind actors excluded from `idle()` and does a declined
   `case <-a.closeDB:` reset `a.closing = false`?
+- [ ] Do eviction changes preserve `EVICTION_POLICY=static` legacy timers,
+  pinned/dirty exclusions, zero-PUT Tier-1 demotion, lease/fencing invariants,
+  and the 8-scenario simulation matrix (`0` unexpected 429s)?
 - [ ] On `errCaptureBudget`, are queued provisional `pending.files` flushed
   rather than dropped, and are retained LTX bytes charged against `a.bytes` /
   `m.bytes` until publication finishes?

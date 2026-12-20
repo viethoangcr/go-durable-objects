@@ -94,7 +94,7 @@ Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
 `Pong` together to customize auto-response types. `Manager.GetStreams(key,
 tag)` snapshots owner-local tags and attachments. Treat all supplied tags
 and bytes as untrusted routing data, never authorization. See
-[`chatroom()`](../../cmd/godo/main.go) for `Turn.EmitBroadcast(ctx, tag, kind,
+[`chatroom()`](../../cmd/godo/examples.go) for `Turn.EmitBroadcast(ctx, tag, kind,
 payload)`. Check its error and return it from the mutation. The event, its
 sequence, application SQL and idempotency record share one transaction.
 The reserved `_do_events` table is created lazily and retained for the

@@ -1,34 +1,78 @@
 # Embedding godo
 
-See [`counter()`](../../cmd/godo/main.go) for an `actor.Registry`. A namespace
-provides ordered SQL migrations and named handlers. Keep the registry
-immutable. Empty generations start at schema zero. Until the first mutation
-commits, reads preview the migrations in a transaction that rolls back;
-keep initialization deterministic. Use `turn.SQL` only during the handler,
-for CPU and local SQLite work. The runtime owns transactions and the `_do_`
-tables. A handler error rolls back its turn; a panic or `turn.Abort()` also
-evicts the incarnation. Use `turn.AfterCommit` for best-effort I/O outside the
-turn loop. The runtime snapshots the result before callbacks and reports
-callback failures separately to `Options.OnEffectError`. A replay returns the
-original result without repeating callbacks. Persist an outbox in the
-transaction if delivery must survive cancellation or crashes.
+See [`counter()`](../../cmd/godo/examples.go) for a complete `actor.Registry`.
+A namespace provides ordered SQL migrations, named handlers, and optional
+stream, alarm, write-behind, and idempotency settings. Keep the registry
+immutable after starting the manager.
+
+## Turns, migrations, and side effects
+
+Empty generations start at schema zero. Until the first new mutation commits,
+reads preview the migrations in a transaction that rolls back; keep
+initialization deterministic.
+
+- Use `turn.SQL` only inside the handler for CPU and local SQLite work. Never
+  perform external I/O inside a turn.
+- The runtime owns transactions and the reserved `_do_*` tables. A handler
+  error rolls back its turn; a panic or `turn.Abort()` also evicts the
+  incarnation.
+- Use `turn.AfterCommit` for best-effort I/O on the caller goroutine after the
+  output gate. The runtime snapshots the result before callbacks and reports
+  callback failures separately to `Options.OnEffectError`. A replay returns the
+  original result without repeating callbacks. Persist an outbox in the
+  transaction when delivery must survive cancellation or crashes.
 
 ## Idempotency and errors
 
-Mutations require a key unique within the actor. A successful key, request
-fingerprint (including method, payload and metadata) and response are retained
-in the same SQLite transaction **for the actor generation's lifetime**. This
-uses database space; there is no time-based pruning yet. Reusing a key for a
-different request returns HTTP 409 / gRPC `AlreadyExists`. Retry an unknown
-outcome with the identical request and key. Admission overload is HTTP 429 /
-`ResourceExhausted`; avoid immediate retries.
+Mutations require a key unique within the actor. A successful key, canonical
+request fingerprint (method, payload, and metadata), and response are committed
+in `_do_requests` inside the same SQLite transaction.
+
+- **Retention & pruning:** By default (`Definition.IdempotencyWindow == 0`),
+  keys are retained for the entire actor generation. Setting
+  `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
+  new-key mutation advances a cutoff watermark (`now - window`) in
+  `_do_request_watermark` and deletes up to 16 expired rows from `_do_requests`
+  and `_do_request_meta`.
+- **Error mapping:** Reusing a key for a different request returns HTTP 409 /
+  gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
+  (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
+  Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
+  (`actor.ErrOverloaded`); back off with jitter.
+
+## Optional namespace & runtime features
+
+- **Streams (`Definition.Streams`):** Opt into WebSocket/gRPC resumable event
+  timelines via `Turn.EmitBroadcast`. See [resumable streams](streams.md).
+- **Alarms (`Definition.Alarm`):** Opt into one durable at-least-once alarm per
+  actor via `Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`. See
+  [operations](../operations/operations.md#one-alarm-per-durable-actor).
+- **Opt-in write-behind (`Definition.WriteBehindWindow`):** When `> 0`, safe
+  mutations (no schema/alarm change, stream events, `AfterCommit`, or
+  `Method.RequireDurable`) reply provisionally with `provisional=true` in 0
+  object-store RTTs and flush durably on deadline, byte cap, pressure, or
+  `DrainErr`.
+- **Read & cold-start tuning (`actor.Options`):**
+  - `OpenFresh`: defer `_do_requests` creation to the first mutation so cold
+    reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
+  - `LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
+    read-only groups validate against the local monotonic lease (`0` GETs)
+    except for `RequireDurable` or alarm reads.
+  - `EvictionPolicy`: `"static"` (default) or any dimension-routed policy
+    (`"adaptive"` / `"cost_wtinylfu"`, `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
+    `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
+    [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
 
 ## Publisher and manager
 
-`actor.NewManager` needs an explicit `actor.Publisher`. Its session must fence
-strong reads, atomically publish a batch against the expected head, and restore
-only committed history on activation. Use `durable.Open` as in
-[`cmd/godo`](../../cmd/godo/main.go), watch `Publisher.Done()` and close the
-manager before the publisher. `actor.NewVolatile` provides an in-memory
-alternative for local testing. See the
-[architecture overview](../architecture.md) for package boundaries and invariants.
+`actor.NewManager` requires an explicit `actor.Publisher`. Its session fences
+strong reads, atomically publishes a batch against the expected head, and
+restores only committed history on activation. Use `durable.Open` as in
+[`cmd/godo/main.go`](../../cmd/godo/main.go), watch `Publisher.Done()`, and
+close the manager before the publisher. `actor.NewVolatile` provides an
+in-memory alternative for local testing.
+
+See the [architecture overview](../architecture.md),
+[implicit state machines](../reference/state-machines.md), and
+[configuration reference](../reference/configuration.md) for package
+boundaries, lifecycles, and runtime tuning.

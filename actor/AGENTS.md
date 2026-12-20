@@ -12,7 +12,7 @@ disk cache, resumable streams, and alarms.
 - `gate.go` — Turn loop, group-commit batching, output gate, `LeaseBoundedReads`, checkpointing, `PublishAndRelease` handoff.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
-- `eviction.go` — Adapter over `internal/eviction` (`Controller` + pluggable `Policy` implementations: `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
+- `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
 - `stream.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 

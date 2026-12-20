@@ -6,7 +6,8 @@ persistence (Cloudflare R2, Amazon S3, Azure Blob).
 
 ## Layout
 
-- `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission (see `actor/AGENTS.md`).
+- `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission, and pluggable idle-actor eviction (see `actor/AGENTS.md`).
+- `internal/eviction/` — pluggable two-tier eviction policies (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`/`adaptive`), dimension-routed pressure controller, and 8-scenario simulation suite.
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.

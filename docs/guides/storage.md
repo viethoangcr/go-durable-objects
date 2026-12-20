@@ -39,9 +39,14 @@ update and tombstone semantics before opening listeners.
   peers can recover ownership.
 * `GROUP_COMMIT_WINDOW_MS` defaults to 0 (0–20). Only the conditional PUT of
   `leader.json` commits a batch. Reads validate the generation, owner, epoch,
-  schema and head against this record. Each delta costs two additional
-  create-only PUTs: raw LTX and a SHA-256-bound link to its predecessor. The
-  first batch is a snapshot. Recovery follows these links, never LIST order.
+  schema and head against this record (or validate via local lease when
+  `LEASE_BOUNDED_READS=1`). In legacy v1 (`JOURNAL_ENABLED=0`), each delta
+  costs two additional create-only PUTs: raw `.ltx` and a SHA-256-bound `.json`
+  parent link. In v2 (`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`), small deltas
+  (`<= 12 KiB` compressed) inline directly in the 64 KiB binary-framed
+  `leader.json` trailer (`1` PUT total) and roll over into single-object
+  `"GSEG"` `.seg` seals when the open journal fills. The first batch is a
+  snapshot. Recovery follows hash-bound references, never LIST order.
   [R2 limits concurrent writes per key](https://developers.cloudflare.com/r2/platform/limits/);
   explicit 429s get two bounded retries with backoff and jitter. Timeouts
   require [conditional reconciliation](https://developers.cloudflare.com/r2/api/s3/conditional-operations/).
@@ -52,11 +57,34 @@ update and tombstone semantics before opening listeners.
   with that same token. The next activation creates a fresh generation.
   Idempotency and recovery points do not cross deletion.
 
+## Object-storage key layout
+
+Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
+
+```text
+<prefix>/v1/
+├── meta/
+│   ├── probes/<boot-id>/<nonce>               # startup conditional-write capability probe
+│   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
+│   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
+│   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
+│   │                                          # sharded wake-hint index
+│   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (v1 JSON or v2 binary-framed)
+└── data/
+    └── do/<ns-hash>/<b64-id>/<generation>/
+        ├── snapshot/<desc-epoch>/<desc-txid>-<op>.ltx  (+ .idx link, optional .ack)
+        ├── log/<desc-epoch>/<asc-txid>-<op>.ltx        (+ v1 .json link, optional .ack)
+        └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # v2 single-object sealed journal segment
+```
+
+`DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
+and `.draining` notices — never `leader.json` or live `.json` heartbeats.
+
 ## Offline export and retention
 
-**Roll out readers first.** Leave `PITR_ENABLED` unset or `0` while any #7
-binary can serve the prefix. This preserves legacy encoding and its 65,536
-batch limit. Once all readers support the format, set `PITR_ENABLED=1`
+**Roll out readers first.** Leave `PITR_ENABLED` unset or `0` while any
+pre-PITR legacy binary can serve the prefix. This preserves legacy encoding and
+its 65,536 batch limit. Once all readers support the format, set `PITR_ENABLED=1`
 (`durable.Config.EnablePITR` for embedders). Set it on fresh clusters too.
 Existing legacy histories upgrade atomically with the next committed write,
 including any required replacement snapshot. Reads, maintenance and exact
@@ -146,29 +174,43 @@ first restore. The command allows 6h for cold activation
 A caller may time out while the shared restore continues; retry with backoff.
 Shutdown allows 30s for pending activations to drain.
 
-## Working-copy cache
+## Working-copy cache & eviction
 
-* `IDLE_DB_CLOSE_DELAY_S` defaults to 15 (5–300). The turn loop closes a quiet
-  handle at its published position; a lazy reopen checks the local checksum.
-  `MAX_OPEN_DBS_PER_POD` defaults to 2,500 (500–10,000); the current resident
-  and disk budgets can bind sooner. Handle pressure requests an LRU close
+`godo` separates closing an idle SQLite handle (**Tier 1:** `Hot → WarmDormant`,
+`0` PUTs, `~2–5 ms` local reopen) from releasing durable ownership (**Tier 2:**
+`WarmDormant → Evicted`, `1` `PublishAndRelease` PUT). See
+[reference/configuration.md](../reference/configuration.md) for all tuning flags
+and [rfcs/eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md)
+for policy selection.
+
+* **Static mode (`EVICTION_POLICY=static`, default):** `IDLE_DB_CLOSE_DELAY_S`
+  defaults to 15 (5–300); idle eviction runs at `2×` that delay, oldest-first.
+  A cold open reserves up to `2 GiB` (`1 GiB` DB doubled for the folded image)
+  plus bootstrap overhead.
+* **Adaptive / pluggable policies (`EVICTION_POLICY=adaptive|cost_wtinylfu|cost_s3fifo|s3fifo|wtinylfu|sieve|gdsf|hyperbolic`):**
+  A dimension-routed pressure controller routes FD, `MaxOpenDBs`, and transient
+  growth-reserve pressure exclusively to Tier-1 demotion (`0` PUTs) and
+  write-behind early-flush, reserving Tier-2 cold eviction for actual memory or
+  on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` default or
+  `lastKnownSize`, capped by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
+  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, `2..32 MiB`).
+* `MAX_OPEN_DBS_PER_POD` defaults to 2,500 (500–10,000); the current resident
+  and disk budgets can bind sooner. Handle pressure requests a Tier-1 close
   without dropping the session. A missing or corrupt idle copy fails the
-  request; retry to activate from the manifest.
-* Twice the handle delay, resident pressure or disk pressure triggers eviction.
-  Only idle actors qualify; streams, queued calls, turns, publication and callbacks pin
-  them. Admission stops under the same lock as victim selection. Retry 429/503
-  with backoff and the original key during reclamation. Each actor retains
-  its slot until release and local cleanup; eviction never deletes bucket data.
+  current request; a later request activates fresh from the manifest.
+* Only idle actors qualify for eviction; streams, queued calls, turns,
+  publication, dirty write-behind buffers, and active alarms pin them.
+  Admission stops under the same lock as victim selection. Retry 429/503 with
+  backoff and the original key during reclamation. Each actor retains its slot
+  until release and local cleanup; eviction never deletes bucket data.
 * On a **dedicated 10 GiB disk**, reserve up to 7 GiB, targeting 5 GiB after
-  pressure. A durable cold open first reserves 2 GiB plus bootstrap overhead
-  for restore and the private image. On open and after WAL truncation, reserve the
-  DB plus up to 32 MiB growth, a full rewrite in the WAL, and 32 MiB for the
-  prior WAL prefix, frame headers, SHM and bootstrap. `max_page_count` enforces
-  the granted DB ceiling. Dirty pages stay in memory until commit; keep turns
-  small. Charge an additional half of this working set for the folded image
-  (one descriptor per resident actor). Idle close charges two checkpointed
-  file sizes. Snapshot staging reserves at most 2 GiB separately across
-  the publisher. These conservative reservations can
-  reject concurrent restores long before actual disk usage reaches 7 GiB.
-  Embedders can set `Options.DiskHigh`, `DiskLow`, `MaxOpenDBs`, `IdleDBClose`
-  and `IdleEvict`; reserve at least 3 GiB + 48 MiB for a maximum-size durable actor.
+  pressure. On open and after WAL truncation, reserve the DB plus up to
+  `ACTOR_GROWTH_RESERVE_MIB` (default 32 MiB) growth, a full rewrite in the
+  WAL, and overhead for the prior WAL prefix, frame headers, SHM and bootstrap.
+  `max_page_count` enforces the granted DB ceiling. Dirty pages stay in memory
+  until commit; keep turns small. Charge an additional half of this working set
+  for the folded image (one descriptor per resident actor). Idle close charges
+  two checkpointed file sizes. Snapshot staging reserves at most 2 GiB
+  separately across the publisher. Embedders can set `Options.DiskHigh`,
+  `DiskLow`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`, and `EvictionPolicy`;
+  reserve at least 3 GiB + 48 MiB for a maximum-size durable actor.
