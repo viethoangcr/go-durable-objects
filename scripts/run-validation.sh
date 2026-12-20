@@ -142,6 +142,7 @@ run_stage() {
       node --test scripts/r2/netem.test.mjs
       python3 -I -B scripts/kind/test_soak.py
       python3 -I -B scripts/kind/test_rolling.py
+      python3 -I -B scripts/kind/test_failover.py
       ;;
     lint-fast)
       CGO_ENABLED=1 ./scripts/verify.sh lint
@@ -153,6 +154,7 @@ run_stage() {
       node --test scripts/r2/netem.test.mjs
       python3 -I -B scripts/kind/test_soak.py
       python3 -I -B scripts/kind/test_rolling.py
+      python3 -I -B scripts/kind/test_failover.py
       ;;
     unit)
       CGO_ENABLED=1 ./scripts/verify.sh test
