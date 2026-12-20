@@ -17,7 +17,7 @@
 //   - cost_s3fifo, cost_wtinylfu: their base policy, plus cost-density sampling
 //     when actual on-disk bytes are the binding constraint.
 //
-// static (nil Policy) keeps legacy fixed timers and oldest-first eviction.
+// static keeps legacy fixed timers and oldest-first eviction.
 package eviction
 
 import (
@@ -216,12 +216,12 @@ func PolicyNames() []string {
 	}
 }
 
-// NewPolicy constructs a pluggable Policy by name. Returns nil for "static".
+// NewPolicy constructs a pluggable Policy by name.
 func NewPolicy(name string, cap Capacity, cfg Config) (Policy, error) {
 	cfg.Defaults()
 	switch name {
 	case "", PolicyStatic:
-		return nil, nil
+		return newStatic(), nil
 	case PolicySIEVE:
 		return newSIEVE(), nil
 	case PolicyS3FIFO:

@@ -88,9 +88,6 @@ func (m *Manager) pickVictimFilterLocked(
 	now time.Time,
 	extra func(*instance) bool,
 ) *instance {
-	if m.evictPolicy == nil {
-		return nil
-	}
 	var e *eviction.Entry
 	if openOnly {
 		e = m.evictPolicy.PickVictimT1(now, minAge, func(e *eviction.Entry) bool {

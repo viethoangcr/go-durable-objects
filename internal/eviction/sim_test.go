@@ -51,7 +51,8 @@ func (r simResult) coldPct() float64 {
 func (r simResult) shedPct() float64 { return 100 * float64(r.Shed429) / float64(max(1, r.TotalReqs)) }
 
 // runProductionSim executes sc using the exact production eviction.Policy and
-// eviction.Controller (or static LRU when policyName == PolicyStatic).
+// eviction.Controller (static uses the Policy's oldest-first selection plus fixed
+// timer sweeps).
 func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult {
 	t.Helper()
 	capSpec := Capacity{
@@ -68,8 +69,9 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 		t.Errorf("NewPolicy(%s): %v", policyName, err)
 		return simResult{Policy: policyName, Scenario: sc.ID}
 	}
+	static := policyName == PolicyStatic
 	var ctrl *Controller
-	if pol != nil {
+	if !static {
 		ctrl = NewController(capSpec, cfg)
 	}
 
@@ -152,9 +154,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 		a.reservedDisk = a.entry.ActualDiskBytes
 		reservedDisk -= (oldRes - a.reservedDisk)
 		res.DemotionsT1++
-		if pol != nil {
-			pol.OnDemoteT1(&a.entry, now)
-		}
+		pol.OnDemoteT1(&a.entry, now)
 		return true
 	}
 	evictT2 := func(a *simActor, now time.Time) bool {
@@ -180,40 +180,16 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 		}
 		res.EvictionsT2++
 		res.StorePUTs++ // PublishAndRelease
-		if pol != nil {
-			pol.OnEvictT2(&a.entry, now)
-		}
+		pol.OnEvictT2(&a.entry, now)
 		return true
 	}
-	pickStatic := func(openOnly bool) *simActor {
-		var oldest *simActor
-		for _, a := range actorList {
-			if openOnly {
-				if !a.entry.CanDemoteT1() {
-					continue
-				}
-			} else if !a.entry.CanEvictT2() {
-				continue
-			}
-			if oldest == nil || a.entry.LastAccess.Before(oldest.entry.LastAccess) {
-				oldest = a
-			}
-		}
-		return oldest
-	}
 	pickT1 := func(now time.Time, minIdle time.Duration) *simActor {
-		if pol == nil {
-			return pickStatic(true)
-		}
 		if e := pol.PickVictimT1(now, minIdle, nil); e != nil {
 			return e.Payload.(*simActor)
 		}
 		return nil
 	}
 	pickT2 := func(now time.Time, minIdle time.Duration, diskPressure bool) *simActor {
-		if pol == nil {
-			return pickStatic(false)
-		}
 		if e := pol.PickVictimT2(now, minIdle, diskPressure, nil); e != nil {
 			return e.Payload.(*simActor)
 		}
@@ -225,7 +201,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			if v == nil {
 				// Early-flush dirty actor under non-static policies so dirty write-behind
 				// actors do not starve MaxOpenDBs!
-				if pol != nil && earlyFlushOldest(1) > 0 {
+				if !static && earlyFlushOldest(1) > 0 {
 					v = pickT1(now, 0)
 				}
 				if v == nil {
@@ -241,7 +217,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			diskBound := ctrl != nil && ctrl.IsActualDiskBound(actualDisk)
 			v := pickT2(now, 0, diskBound)
 			if v == nil {
-				if pol != nil && earlyFlushOldest(1) > 0 {
+				if !static && earlyFlushOldest(1) > 0 {
 					v = pickT2(now, 0, diskBound)
 				}
 				if v == nil {
@@ -254,7 +230,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 	}
 	ensureDisk := func(need int64, now time.Time) bool {
 		for reservedDisk+need > capSpec.DiskHighBytes {
-			if pol != nil {
+			if !static {
 				// Dimension-routed: demote Hot -> WarmDormant first (0 PUTs!) to release GrowthReserveBytes.
 				if v1 := pickT1(now, 0); v1 != nil && v1.reservedDisk > v1.entry.ActualDiskBytes {
 					demoteT1(v1, now)
@@ -282,7 +258,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			}
 			now := toTime(nextTickSec)
 			flushExpired(now)
-			if pol == nil {
+			if static {
 				for _, a := range append([]*simActor(nil), actorList...) {
 					idle := now.Sub(a.entry.LastAccess)
 					if idle >= idleEvict && a.entry.CanEvictT2() {
@@ -390,9 +366,7 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			res.StorePUTs++
 			res.StoreGETs += int64(prof.RestoreGETs)
 			latMS = prof.ColdRestoreMS
-			if pol != nil {
-				pol.OnAdmit(&a.entry, now)
-			}
+			pol.OnAdmit(&a.entry, now)
 		} else if !a.entry.Open {
 			if !ensureOpen(now) || !ensureDisk(growthReserve, now) {
 				res.Shed429++
@@ -404,14 +378,10 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			reservedDisk += growthReserve
 			res.WarmReopens++
 			latMS = 3.0
-			if pol != nil {
-				pol.OnHit(&a.entry, true, now)
-			}
+			pol.OnHit(&a.entry, true, now)
 		} else {
 			res.HotHits++
-			if pol != nil {
-				pol.OnHit(&a.entry, false, now)
-			}
+			pol.OnHit(&a.entry, false, now)
 		}
 
 		if ev.IsWrite {

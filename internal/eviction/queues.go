@@ -65,6 +65,20 @@ const (
 	cmsHashShiftB = 27
 )
 
+// oldest picks the eligible entry with the earliest LastAccess.
+func (r *entryRing) oldest(canPick func(*Entry) bool) *Entry {
+	var oldest *Entry
+	for _, e := range r.items {
+		if !canPick(e) {
+			continue
+		}
+		if oldest == nil || e.LastAccess.Before(oldest.LastAccess) {
+			oldest = e
+		}
+	}
+	return oldest
+}
+
 // sampleMin picks the lowest-scoring eligible entry in O(k) time.
 func (r *entryRing) sampleMin(
 	rng *rand.Rand,

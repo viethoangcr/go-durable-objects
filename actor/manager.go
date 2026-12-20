@@ -124,29 +124,29 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		}
 	}
 	loading, cancel := context.WithCancel(context.Background())
+	cap := eviction.Capacity{
+		MaxActors:      opts.MaxActors,
+		MaxOpenDBs:     opts.MaxOpenDBs,
+		MaxDirtyActors: opts.MaxDirtyActors,
+		DiskHighBytes:  opts.DiskHigh,
+		DiskLowBytes:   opts.DiskLow,
+	}
+	pol, err := eviction.NewPolicy(opts.EvictionPolicy, cap, evictCfg)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
 		lastKnownSize: make(map[Key]int64),
 		evictSeed:     maphash.MakeSeed(),
+		evictPolicy:   pol,
 		warming:       make(chan struct{}, 2),
 		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
 	if opts.EvictionPolicy != eviction.PolicyStatic {
-		cap := eviction.Capacity{
-			MaxActors:      opts.MaxActors,
-			MaxOpenDBs:     opts.MaxOpenDBs,
-			MaxDirtyActors: opts.MaxDirtyActors,
-			DiskHighBytes:  opts.DiskHigh,
-			DiskLowBytes:   opts.DiskLow,
-		}
-		pol, err := eviction.NewPolicy(opts.EvictionPolicy, cap, evictCfg)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
 		m.evictCtrl = eviction.NewController(cap, evictCfg)
-		m.evictPolicy = pol
 	}
 	maxRestores := opts.MaxConcurrentRestores
-	if maxRestores == 0 && m.evictPolicy != nil {
+	if maxRestores == 0 && m.evictCtrl != nil {
 		maxRestores = max(16, opts.MaxOpenDBs/4)
 	}
 	if maxRestores > 0 {
@@ -396,9 +396,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		}
 		a.admitted = true
 		m.actors[key] = a
-		if m.evictPolicy != nil {
-			m.evictPolicy.OnAdmit(&a.evictEntry, now)
-		}
+		m.evictPolicy.OnAdmit(&a.evictEntry, now)
 		coldAdmit = true
 		telemetry.ActorReopens.WithLabelValues("from_cold").Inc()
 		m.wg.Add(1)
@@ -439,7 +437,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	if a.evictEntry.HitHint < eviction.MaxHitHint {
 		a.evictEntry.HitHint++
 	}
-	if !coldAdmit && m.evictPolicy != nil {
+	if !coldAdmit {
 		m.evictPolicy.OnHit(&a.evictEntry, wasWarmReopen, now)
 	}
 	m.wg.Add(1)
@@ -528,7 +526,7 @@ func (a *instance) finish(failure error) {
 	m.mu.Lock()
 	now := m.evictionNow()
 	delete(m.actors, a.key)
-	if m.evictPolicy != nil && a.admitted {
+	if a.admitted {
 		m.evictPolicy.OnEvictT2(&a.evictEntry, now)
 		a.admitted = false
 	}

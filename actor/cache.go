@@ -23,27 +23,11 @@ func (a *instance) evictable() bool {
 	return a.idle() && a.hub.empty()
 }
 
-func (m *Manager) oldest(openOnly bool) *instance {
-	var oldest *instance
-	for _, a := range m.actors {
-		if !a.idle() || openOnly && !a.open || !openOnly && !a.hub.empty() {
-			continue
-		}
-		if oldest == nil || a.last.Before(oldest.last) {
-			oldest = a
-		}
-	}
-	return oldest
-}
-
 func (m *Manager) selectVictimLocked(openOnly, diskPressure bool) *instance {
-	if m.evictPolicy != nil {
-		if !openOnly && !diskPressure && m.evictCtrl != nil {
-			diskPressure = m.evictCtrl.IsActualDiskBound(m.actualDisk)
-		}
-		return m.pickVictimLocked(openOnly, 0, diskPressure, m.evictionNow())
+	if !openOnly && !diskPressure && m.evictCtrl != nil {
+		diskPressure = m.evictCtrl.IsActualDiskBound(m.actualDisk)
 	}
-	return m.oldest(openOnly)
+	return m.pickVictimLocked(openOnly, 0, diskPressure, m.evictionNow())
 }
 
 // One rejected admission needs one slot. While a prior victim is still
@@ -62,7 +46,7 @@ func (m *Manager) reclaimSlot(handle bool) {
 		}
 		return
 	}
-	if handle && m.evictPolicy != nil {
+	if handle && m.evictCtrl != nil {
 		m.triggerEarlyFlushLocked(1)
 	}
 }
@@ -78,7 +62,7 @@ func (a *instance) claimSlot() bool {
 	size := a.disk
 	if size == 0 {
 		reserve := m.opts.RestoreReserveBytes
-		if m.evictPolicy != nil {
+		if m.evictCtrl != nil {
 			if reserve <= 0 {
 				reserve = adaptiveRestoreDefault
 			}
@@ -119,14 +103,14 @@ func (a *instance) resize(n int64) bool {
 		for _, v := range m.actors {
 			if v.closed {
 				projected -= v.disk
-			} else if m.evictPolicy != nil && v.closing && v.open && v.disk > v.actualDisk {
+			} else if m.evictCtrl != nil && v.closing && v.open && v.disk > v.actualDisk {
 				projected -= v.disk - v.actualDisk
 			}
 		}
 		target := min(m.opts.DiskLow, m.opts.DiskHigh-(n-a.disk))
 		// In non-static policies, first shed transient GrowthReserveBytes via
 		// Tier-1 Hot -> WarmDormant demotions (0 S3 PUTs) before cold-evicting.
-		if m.evictPolicy != nil {
+		if m.evictCtrl != nil {
 			now := m.evictionNow()
 			for projected > target {
 				v := m.pickVictimFilterLocked(true, 0, false, now, func(cand *instance) bool {
@@ -193,7 +177,7 @@ func (a *instance) closedDB(path string) error {
 	actual := a.withImage(fi.Size())
 	a.setActualDiskLocked(actual)
 	a.m.recordKnownSizeLocked(a.key, fi.Size())
-	if a.m.evictPolicy != nil && a.admitted {
+	if a.admitted {
 		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
 	}
 	telemetry.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
