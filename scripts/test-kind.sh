@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-}
 case "$mode" in
-  single|multi|mixed|rolling|chat|editor|agents) limit=720 ;;
+  single|multi|mixed|rolling|chat|editor|agents|failover) limit=720 ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
     if [[ ! $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] || (( SOAK_SECONDS < 60 || SOAK_SECONDS > 86400 )); then
@@ -28,7 +28,7 @@ case "$mode" in
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
       { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
     ;;
-  *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|soak|fleet" >&2; exit 2 ;;
+  *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|failover|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 [[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
@@ -185,5 +185,5 @@ EOF
 k apply -k "$tmp"
 k rollout status deployment/godo --timeout=90s
 export KIND_MODE=$mode
-if [[ $mode == fleet || $mode == chat || $mode == editor || $mode == agents || $mode == rolling ]]; then base=$mode; fi
+if [[ $mode == fleet || $mode == chat || $mode == editor || $mode == agents || $mode == rolling || $mode == failover ]]; then base=$mode; fi
 timeout "$limit" python3 -I -B -u "scripts/kind/$base.py" "$address" "$node" "$tmp/acks.tsv"
