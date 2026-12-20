@@ -40,6 +40,13 @@ func (a *instance) releaseWarmSlot() {
 	}
 }
 
+func (a *instance) releaseColdSlot() {
+	if a.coldSlot {
+		a.coldSlot = false
+		<-a.m.coldRestores
+	}
+}
+
 func (a *instance) run() {
 	failure := ErrUnavailable
 	defer func() { a.finish(failure) }()
@@ -52,6 +59,7 @@ func (a *instance) run() {
 			// Leave the leaked bytes charged until process restart.
 			a.m.mu.Lock()
 			a.disk = 0
+			a.actualDisk = 0
 			a.m.mu.Unlock()
 		}
 	}()
@@ -69,7 +77,7 @@ func (a *instance) run() {
 		}
 		return
 	}
-	restoreMS := float64(time.Since(acquireStart).Milliseconds())
+	restoreMS := float64(time.Since(acquireStart)) / float64(time.Millisecond)
 	var restoredBytes int64
 	if fi, serr := os.Stat(path); serr == nil {
 		restoredBytes = fi.Size()
@@ -79,8 +87,9 @@ func (a *instance) run() {
 		epoch = owned.Epoch()
 	}
 	a.m.mu.Lock()
-	a.restoreMS = restoreMS
+	a.evictEntry.RestoreMS = restoreMS
 	if restoredBytes > 0 {
+		a.setActualDiskLocked(a.withImage(restoredBytes))
 		a.m.recordKnownSizeLocked(a.key, restoredBytes)
 	}
 	if epoch != 0 {
@@ -115,6 +124,7 @@ func (a *instance) run() {
 		}
 		return
 	}
+	a.releaseColdSlot()
 
 	// Only the runtime table belongs in the empty baseline. User migrations
 	// commit with the first mutation, even for a brand-new generation.

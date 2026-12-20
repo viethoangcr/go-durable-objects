@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 )
@@ -149,11 +150,17 @@ type Options struct {
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
 	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
-	// static mode, or 16 MiB Stage-1 default in adaptive mode).
+	// static mode, or 16 MiB Stage-1 default in non-static eviction modes).
 	RestoreReserveBytes int64
-	// EvictionPolicy selects "static" (default) or "adaptive" pressure-aware eviction.
+	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
+	// non-static eviction modes (0 defaults to max(16, MaxOpenDBs/4) for
+	// non-static policies and unlimited in static mode).
+	MaxConcurrentRestores int
+	// EvictionPolicy selects the idle-actor eviction algorithm: "static" (default),
+	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
+	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
 	EvictionPolicy string
-	// Eviction tunes the adaptive eviction controller when EvictionPolicy == "adaptive".
+	// Eviction tunes pressure watermarks and sampling for non-static eviction policies.
 	Eviction EvictionConfig
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
@@ -210,7 +217,7 @@ func (o *Options) defaults() {
 		o.ActivationTimeout = 15 * time.Minute
 	}
 	if o.EvictionPolicy == "" {
-		o.EvictionPolicy = "static"
+		o.EvictionPolicy = eviction.PolicyStatic
 	}
 	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {
 		o.Eviction.MemLowPct, o.Eviction.MemHighPct = 55, 85

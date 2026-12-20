@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
@@ -35,9 +36,12 @@ func (m *Manager) oldest(openOnly bool) *instance {
 	return oldest
 }
 
-func (m *Manager) selectVictimLocked(openOnly bool) *instance {
-	if m.eviction != nil {
-		return m.pickVictimLocked(openOnly, 0, m.eviction.now())
+func (m *Manager) selectVictimLocked(openOnly, diskPressure bool) *instance {
+	if m.evictPolicy != nil {
+		if !openOnly && !diskPressure && m.evictCtrl != nil {
+			diskPressure = m.evictCtrl.IsActualDiskBound(m.actualDisk)
+		}
+		return m.pickVictimLocked(openOnly, 0, diskPressure, m.evictionNow())
 	}
 	return m.oldest(openOnly)
 }
@@ -50,12 +54,16 @@ func (m *Manager) reclaimSlot(handle bool) {
 			return
 		}
 	}
-	if victim := m.selectVictimLocked(handle); victim != nil {
+	if victim := m.selectVictimLocked(handle, false); victim != nil {
 		if handle {
 			victim.requestClose()
 		} else {
 			m.evictIdleLocked(victim)
 		}
+		return
+	}
+	if handle && m.evictPolicy != nil {
+		m.triggerEarlyFlushLocked(1)
 	}
 }
 
@@ -70,7 +78,7 @@ func (a *instance) claimSlot() bool {
 	size := a.disk
 	if size == 0 {
 		reserve := m.opts.RestoreReserveBytes
-		if m.eviction != nil {
+		if m.evictPolicy != nil {
 			if reserve <= 0 {
 				reserve = adaptiveRestoreDefault
 			}
@@ -89,6 +97,7 @@ func (a *instance) claimSlot() bool {
 		return false
 	}
 	a.open = true
+	a.evictEntry.Open = true
 	m.open++
 	return true
 }
@@ -105,15 +114,33 @@ func (a *instance) withImage(size int64) int64 {
 func (a *instance) resize(n int64) bool {
 	m := a.m
 	if n-a.disk > m.opts.DiskHigh-m.disk {
-		// Credit draining actors only for victim selection, never admission.
+		// Credit draining/closing actors only for victim selection, never admission.
 		projected := m.disk
 		for _, v := range m.actors {
 			if v.closed {
 				projected -= v.disk
+			} else if m.evictPolicy != nil && v.closing && v.open && v.disk > v.actualDisk {
+				projected -= v.disk - v.actualDisk
 			}
 		}
-		for projected > min(m.opts.DiskLow, m.opts.DiskHigh-(n-a.disk)) {
-			v := m.selectVictimLocked(false)
+		target := min(m.opts.DiskLow, m.opts.DiskHigh-(n-a.disk))
+		// In non-static policies, first shed transient GrowthReserveBytes via
+		// Tier-1 Hot -> WarmDormant demotions (0 S3 PUTs) before cold-evicting.
+		if m.evictPolicy != nil {
+			now := m.evictionNow()
+			for projected > target {
+				v := m.pickVictimFilterLocked(true, 0, false, now, func(cand *instance) bool {
+					return cand != a && cand.disk > cand.actualDisk
+				})
+				if v == nil {
+					break
+				}
+				v.requestClose()
+				projected -= v.disk - v.actualDisk
+			}
+		}
+		for projected > target {
+			v := m.selectVictimLocked(false, true)
 			if v == nil {
 				break
 			}
@@ -142,6 +169,16 @@ func (a *instance) requestClose() {
 	a.closeDB <- struct{}{}
 }
 
+func (a *instance) requestEarlyFlush() {
+	if a.flushWB == nil {
+		return
+	}
+	select {
+	case a.flushWB <- struct{}{}:
+	default:
+	}
+}
+
 func (a *instance) closedDB(path string) error {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -149,11 +186,18 @@ func (a *instance) closedDB(path string) error {
 	}
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
+	now := a.m.evictionNow()
 	a.m.open--
 	a.open, a.closing = false, false
+	a.evictEntry.Open = false
+	actual := a.withImage(fi.Size())
+	a.setActualDiskLocked(actual)
 	a.m.recordKnownSizeLocked(a.key, fi.Size())
+	if a.m.evictPolicy != nil && a.admitted {
+		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
+	}
 	telemetry.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
-	if !a.resize(a.withImage(fi.Size())) {
+	if !a.resize(actual) {
 		return ErrUnavailable
 	}
 	return nil
@@ -171,10 +215,10 @@ func (m *Manager) sweep() {
 		case <-m.stop:
 			return
 		case now := <-ticker.C:
-			var sample pressureSample
-			if m.eviction != nil {
-				sample = m.eviction.sampleOS()
-				now = m.eviction.now()
+			var sample eviction.OSSample
+			if m.evictCtrl != nil {
+				sample = m.evictCtrl.SampleOS()
+				now = m.evictCtrl.Now()
 			}
 			m.mu.Lock()
 			var maxDirtyAge float64
@@ -185,7 +229,7 @@ func (m *Manager) sweep() {
 					}
 				}
 			}
-			if m.eviction != nil {
+			if m.evictCtrl != nil {
 				m.sweepAdaptiveLocked(now, sample)
 			} else {
 				for _, a := range m.actors {

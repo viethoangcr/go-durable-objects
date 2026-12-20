@@ -5,6 +5,8 @@ import (
 	"os"
 	"strconv"
 	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 )
 
 // StoreOptions holds provider-specific endpoint and credential settings shared
@@ -62,28 +64,29 @@ func loadStore(bucket Bucket, getenv func(string) string) StoreOptions {
 
 // Runtime holds validated durable-server feature flags and pod capacity knobs.
 type Runtime struct {
-	OpenFresh                bool
-	LeaseBoundedReads        bool
-	AlarmsEnabled            bool
-	PITREnabled              bool
-	JournalEnabled           bool
-	JournalInline            bool
-	PprofEnabled             bool
-	AlarmShards              int
-	AlarmRepairInterval      time.Duration
-	MaxDirtyActorsPerPod     int
-	MaxActorsPerPod          int
-	ActorGrowthReserveBytes  int64
-	ActorRestoreReserveBytes int64
-	WriteBehindWindows       string
-	EvictionPolicy           string
-	EvictionMemLowPct        int
-	EvictionMemHighPct       int
-	EvictionFDLowPct         int
-	EvictionFDHighPct        int
-	EvictionDiskLowPct       int
-	EvictionDiskHighPct      int
-	EvictionSampleK          int
+	OpenFresh                     bool
+	LeaseBoundedReads             bool
+	AlarmsEnabled                 bool
+	PITREnabled                   bool
+	JournalEnabled                bool
+	JournalInline                 bool
+	PprofEnabled                  bool
+	AlarmShards                   int
+	AlarmRepairInterval           time.Duration
+	MaxDirtyActorsPerPod          int
+	MaxActorsPerPod               int
+	ActorGrowthReserveBytes       int64
+	ActorRestoreReserveBytes      int64
+	WriteBehindWindows            string
+	EvictionPolicy                string
+	EvictionMemLowPct             int
+	EvictionMemHighPct            int
+	EvictionFDLowPct              int
+	EvictionFDHighPct             int
+	EvictionDiskLowPct            int
+	EvictionDiskHighPct           int
+	EvictionSampleK               int
+	EvictionMaxConcurrentRestores int
 }
 
 // ParseBoolEnv parses a strict "0" / "1" boolean environment variable.
@@ -126,6 +129,7 @@ var DurableOnlyEnvVars = []string{
 	"EVICTION_DISK_LOW_PCT",
 	"EVICTION_DISK_HIGH_PCT",
 	"EVICTION_SAMPLE_K",
+	"EVICTION_MAX_CONCURRENT_RESTORES",
 }
 
 // RejectDurableEnvInLocal rejects any durable-only environment variable when
@@ -220,9 +224,9 @@ func loadRuntime(getenv func(string) string) (Runtime, error) {
 	r.WriteBehindWindows = getenv("WRITE_BEHIND_WINDOWS")
 	r.EvictionPolicy = getenv("EVICTION_POLICY")
 	if r.EvictionPolicy == "" {
-		r.EvictionPolicy = "static"
-	} else if r.EvictionPolicy != "static" && r.EvictionPolicy != "adaptive" {
-		return Runtime{}, fmt.Errorf("EVICTION_POLICY must be static or adaptive")
+		r.EvictionPolicy = eviction.PolicyStatic
+	} else if !eviction.ValidPolicy(r.EvictionPolicy) {
+		return Runtime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
 	}
 	if r.EvictionMemLowPct, r.EvictionMemHighPct, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", 55, "EVICTION_MEM_HIGH_PCT", 85); err != nil {
 		return Runtime{}, err
@@ -240,6 +244,13 @@ func loadRuntime(getenv func(string) string) (Runtime, error) {
 			return Runtime{}, fmt.Errorf("EVICTION_SAMPLE_K must be 1..128")
 		}
 		r.EvictionSampleK = n
+	}
+	if raw := getenv("EVICTION_MAX_CONCURRENT_RESTORES"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1024 {
+			return Runtime{}, fmt.Errorf("EVICTION_MAX_CONCURRENT_RESTORES must be 1..1024")
+		}
+		r.EvictionMaxConcurrentRestores = n
 	}
 	return r, nil
 }
