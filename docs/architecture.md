@@ -79,4 +79,7 @@ stateDiagram-v2
     Committed --> [*]
 ```
 
+Additional runtime, storage, and cluster lifecycles encoded in flags and
+records are collected in [reference/state-machines.md](reference/state-machines.md).
+
 For full `v1 → v2 → v3` design rationale, Litestream/`superfly/ltx` deep dive, Cloudflare `workerd` (`12d79f4`) comparison, and measured benchmarks, see [reference/evolution-v1-to-v3.md](reference/evolution-v1-to-v3.md).
