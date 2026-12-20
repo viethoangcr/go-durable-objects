@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 
 	"github.com/superfly/ltx"
@@ -106,6 +107,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	var pending, flight *batch
 	var held chan *call
 	var flush <-chan time.Time
+	var earlyFlush bool
 	wb := newWBState(a)
 	defer wb.clearDirty()
 	maint, _ := session.(interface {
@@ -166,6 +168,11 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			admit = nil
 		}
 		select {
+		case <-a.flushWB:
+			if a.dirty.Load() && (pending != nil || flight != nil) {
+				earlyFlush = true
+				flush = nil
+			}
 		case <-a.closeDB:
 			if a.dirty.Load() || pending != nil || flight != nil {
 				a.m.mu.Lock()
@@ -201,6 +208,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if err != nil {
 					return ErrUnavailable
 				}
+				telemetry.ActorReopens.WithLabelValues("from_warm").Inc()
 				if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
 					if errors.Is(err, ErrOverloaded) {
 						return ErrOverloaded
@@ -329,6 +337,12 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if failure != ErrOverloaded && flight.next.Pos == db.Pos() && db.NeedsCheckpoint() {
 				err = db.Checkpoint(ctx, flight.next.Pos)
 				if err == nil {
+					if fi, serr := os.Stat(path); serr == nil {
+						a.m.mu.Lock()
+						a.setActualDiskLocked(a.withImage(fi.Size()))
+						a.m.recordKnownSizeLocked(a.key, fi.Size())
+						a.m.mu.Unlock()
+					}
 					err = db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk)
 				}
 			}
@@ -339,6 +353,13 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				return ErrUnavailable
 			}
 			flush = wb.onFlightDone(pending, flush)
+			if earlyFlush {
+				if pending != nil {
+					flush = nil
+				} else {
+					earlyFlush = false
+				}
+			}
 			flight = nil
 		}
 	}

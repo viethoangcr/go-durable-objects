@@ -65,6 +65,11 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
   responses are intentional; do not weaken them for convenience.
 - Keep local volatile mode (`-local`, `actor.NewVolatile`) separate from
   durable R2 behavior. Durable-only features must reject local mode clearly.
+- Keep `internal/config.Runtime` grouped into well-scoped subsystem structs
+  (`ActorRuntime`, `EvictionRuntime`, `StorageRuntime`, `AlarmRuntime`,
+  `DiagnosticsRuntime`, etc.) with dedicated per-subsystem loader helpers; do
+  **not** add flat fields directly onto `Runtime` or grow a monolithic config
+  struct.
 - Never log credentials or secret environment values. Client ports are
   plaintext and unauthenticated; deploy behind trusted infrastructure.
 - Update docs and cross-links when moving files or changing public behavior.

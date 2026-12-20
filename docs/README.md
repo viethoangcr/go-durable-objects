@@ -47,8 +47,12 @@ reflects the current implementation or an active proposal.
 ## Active RFCs
 
 - **[Pressure-Aware Smart Idle-Actor Eviction](rfcs/adaptive-eviction.md)** —
-  Proposed multi-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`)
-  with composite resource-pressure control and scan-resistant GDSF scoring.
+  Two-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`),
+  dimension-routed pressure controller, and Stage-1/Stage-2 restore reservation.
+- **[Idle-Actor Eviction Policies: Comparative Evaluation & Selection Guide](rfcs/eviction-policies-comparison.md)** —
+  ELI5 guide, pros/cons, 8-scenario production benchmark matrix, and decision
+  guide across `static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`,
+  `cost_s3fifo`, and `cost_wtinylfu` (`adaptive`).
 
 ## Subsystem Agent Guides
 

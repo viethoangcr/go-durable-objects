@@ -56,6 +56,22 @@ var (
 	WriteBehindAge = promauto.NewGauge(prometheus.GaugeOpts{
 		Name: "godo_write_behind_oldest_unpublished_seconds", Help: "Age of the oldest unpublished write-behind commit.",
 	})
+	// PressureScore reports normalized [0,1] per-dimension and composite resource pressure.
+	PressureScore = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "godo_pressure_score", Help: "Normalized [0,1] resource pressure score by dimension.",
+	}, []string{"dimension"})
+	// EvictionBand reports the active adaptive eviction band (0=abundant, 1=elevated, 2=scarce, 3=critical).
+	EvictionBand = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "godo_eviction_band", Help: "Active adaptive eviction band (0=abundant, 1=elevated, 2=scarce, 3=critical).",
+	})
+	// ActorDemotions counts actor tier demotions (hot_to_warm, warm_to_evicted).
+	ActorDemotions = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "godo_actor_demotions_total", Help: "Actor tier demotions by transition.",
+	}, []string{"tier"})
+	// ActorReopens counts actor activations and local DB reopens (from_warm, from_cold).
+	ActorReopens = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "godo_actor_reopens_total", Help: "Actor reopens and cold activations by source tier.",
+	}, []string{"tier"})
 	Alarms   = promauto.NewCounterVec(prometheus.CounterOpts{Name: "godo_alarm_events_total", Help: "Alarm recovery, forwarding and retry events."}, []string{"event"})
 	AlarmLag = promauto.NewHistogram(prometheus.HistogramOpts{Name: "godo_alarm_lag_seconds", Help: "Time from due timestamp to handler start.", Buckets: []float64{1, 2, 5, 10, 30, 60, 300, 900}})
 	Streams  = promauto.NewGauge(prometheus.GaugeOpts{Name: "godo_streams", Help: "Admitted client and proxy streams."})

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 )
@@ -148,8 +149,19 @@ type Options struct {
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
-	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default).
+	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
+	// static mode, or 16 MiB Stage-1 default in non-static eviction modes).
 	RestoreReserveBytes int64
+	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
+	// non-static eviction modes (0 defaults to max(16, MaxOpenDBs/4) for
+	// non-static policies and unlimited in static mode).
+	MaxConcurrentRestores int
+	// EvictionPolicy selects the idle-actor eviction algorithm: "static" (default),
+	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
+	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
+	EvictionPolicy string
+	// Eviction tunes pressure watermarks and sampling for non-static eviction policies.
+	Eviction EvictionConfig
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -203,5 +215,21 @@ func (o *Options) defaults() {
 	}
 	if o.ActivationTimeout == 0 {
 		o.ActivationTimeout = 15 * time.Minute
+	}
+	if o.EvictionPolicy == "" {
+		o.EvictionPolicy = eviction.PolicyStatic
+	}
+	d := eviction.DefaultConfig()
+	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {
+		o.Eviction.MemLowPct, o.Eviction.MemHighPct = d.MemLowPct, d.MemHighPct
+	}
+	if o.Eviction.FDLowPct == 0 && o.Eviction.FDHighPct == 0 {
+		o.Eviction.FDLowPct, o.Eviction.FDHighPct = d.FDLowPct, d.FDHighPct
+	}
+	if o.Eviction.DiskLowPct == 0 && o.Eviction.DiskHighPct == 0 {
+		o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = d.DiskLowPct, d.DiskHighPct
+	}
+	if o.Eviction.SampleK == 0 {
+		o.Eviction.SampleK = d.SampleK
 	}
 }

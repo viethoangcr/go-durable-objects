@@ -9,10 +9,13 @@ if (( ${#packages[@]} == 0 )); then
 fi
 
 profile=$(mktemp)
-trap 'rm -f "$profile"' EXIT
+filtered=$(mktemp)
+trap 'rm -f "$profile" "$filtered"' EXIT
 
 go test -race -count=1 -covermode=atomic -coverprofile="$profile" "${packages[@]}"
-total=$(go tool cover -func="$profile" | awk '/^total:/ {gsub("%", "", $NF); print $NF}')
+# Coverage reports exclude standalone scripts and generated protobuf files.
+awk 'NR == 1 || ($1 !~ /\/scripts\// && $1 !~ /\/proto\//)' "$profile" > "$filtered"
+total=$(go tool cover -func="$filtered" | awk '/^total:/ {gsub("%", "", $NF); print $NF}')
 awk -v total="$total" -v min="$min" 'BEGIN {
   if (total + 0 < min + 0) {
     printf "coverage %.1f%% is below the %.1f%% baseline\n", total, min > "/dev/stderr"

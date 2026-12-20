@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"hash/maphash"
 	"maps"
 	"os"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/protobuf/proto"
@@ -18,20 +20,26 @@ import (
 
 // Manager schedules actor turns, streams and alarms over a Publisher.
 type Manager struct {
-	registry    Registry
-	pub         Publisher
-	opts        Options
-	loading     context.Context
-	stopLoading context.CancelFunc
-	fenced      <-chan struct{}
-	warming     chan struct{}
+	registry     Registry
+	pub          Publisher
+	opts         Options
+	loading      context.Context
+	stopLoading  context.CancelFunc
+	fenced       <-chan struct{}
+	warming      chan struct{}
+	coldRestores chan struct{}
+	evictSeed    maphash.Seed
 
 	mu              sync.Mutex
 	actors          map[Key]*instance
+	lastKnownSize   map[Key]int64
+	evictCtrl       *eviction.Controller
+	evictPolicy     eviction.Policy
 	streams         map[*streamSlot]struct{}
 	drainingStreams bool
 	bytes           int
 	disk            int64
+	actualDisk      int64
 	open            int
 	stop            chan struct{}
 	closed          bool
@@ -54,13 +62,18 @@ type instance struct {
 	closed      bool
 	last        time.Time
 	disk        int64
+	actualDisk  int64
 	open        bool
 	closing     bool
 	closeDB     chan struct{}
+	flushWB     chan struct{}
 	epoch, hits uint64
+	evictEntry  eviction.Entry
+	admitted    bool
 	hub         streamHub
 	coldHint    string
 	warmSlot    bool // owned by run until activation succeeds or cleanup finishes
+	coldSlot    bool // owned by run until Stage-2 growth reserve or cleanup finishes
 	generation  store.ID
 	alarmWork   *alarmWork // protected by Manager.mu
 	releasing   atomic.Bool
@@ -95,11 +108,14 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 			return nil, errors.New("invalid auto-response frame types")
 		}
 	}
+	evictCfg := opts.Eviction.toInternal()
 	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
 		opts.MaxActors < 1 || opts.MaxRequests < 1 || opts.MaxStreams < 1 || opts.MaxBytes < 1 || opts.MaxTotalBytes < 1 ||
 		opts.MaxOpenDBs < 1 || opts.IdleDBClose <= 0 || opts.IdleEvict <= opts.IdleDBClose ||
 		opts.DiskHigh < maxWorkingSet || opts.DiskLow < 1 || opts.DiskLow >= opts.DiskHigh ||
-		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 {
+		opts.MaxWait <= 0 || opts.MaxPendingAge <= opts.GroupWindow || opts.ActivationTimeout <= 0 ||
+		opts.MaxConcurrentRestores < 0 ||
+		!eviction.ValidPolicy(opts.EvictionPolicy) || !evictCfg.Valid() {
 		return nil, errors.New("invalid actor configuration")
 	}
 	if opts.Dir != "" {
@@ -108,9 +124,34 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		}
 	}
 	loading, cancel := context.WithCancel(context.Background())
+	cap := eviction.Capacity{
+		MaxActors:      opts.MaxActors,
+		MaxOpenDBs:     opts.MaxOpenDBs,
+		MaxDirtyActors: opts.MaxDirtyActors,
+		DiskHighBytes:  opts.DiskHigh,
+		DiskLowBytes:   opts.DiskLow,
+	}
+	pol, err := eviction.NewPolicy(opts.EvictionPolicy, cap, evictCfg)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
-		warming: make(chan struct{}, 2),
-		loading: loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
+		lastKnownSize: make(map[Key]int64),
+		evictSeed:     maphash.MakeSeed(),
+		evictPolicy:   pol,
+		warming:       make(chan struct{}, 2),
+		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
+	if opts.EvictionPolicy != eviction.PolicyStatic {
+		m.evictCtrl = eviction.NewController(cap, evictCfg)
+	}
+	maxRestores := opts.MaxConcurrentRestores
+	if maxRestores == 0 && m.evictCtrl != nil {
+		maxRestores = max(16, opts.MaxOpenDBs/4)
+	}
+	if maxRestores > 0 {
+		m.coldRestores = make(chan struct{}, maxRestores)
+	}
 	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
 		m.fenced = p.Done()
 	}
@@ -241,7 +282,9 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 	defer func() {
 		m.mu.Lock()
 		c.actor.callers--
-		c.actor.last = time.Now()
+		now := m.evictionNow()
+		c.actor.last = now
+		c.actor.evictEntry.LastAccess = now
 		m.mu.Unlock()
 		m.wg.Done()
 	}()
@@ -310,19 +353,52 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	if size > m.opts.MaxTotalBytes-m.bytes || size > m.opts.MaxBytes {
 		return ErrOverloaded
 	}
+	now := m.evictionNow()
+	coldAdmit := false
+	wasWarmReopen := false
 	if a == nil {
+		if m.evictCtrl != nil && m.evictCtrl.IsMemSaturated(eviction.OSSample{}) {
+			m.reclaimSlot(false)
+			return ErrOverloaded
+		}
 		if len(m.actors) >= m.opts.MaxActors {
 			m.reclaimSlot(false)
 			return ErrOverloaded
 		}
+		coldSlot := false
+		if m.coldRestores != nil {
+			select {
+			case m.coldRestores <- struct{}{}:
+				coldSlot = true
+			default:
+				return ErrOverloaded
+			}
+		}
 		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}), coldHint: c.method.alarmHint,
-			closeDB: make(chan struct{}, 1), inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
+			closeDB: make(chan struct{}, 1), flushWB: make(chan struct{}, 1),
+			inbox: make(chan *call, m.opts.MaxRequests), calls: make(map[*call]int)}
 		if !a.claimSlot() {
+			if coldSlot {
+				<-m.coldRestores
+			}
 			return ErrOverloaded
 		}
 		// A shared restore can outlive the initiating caller's deadline.
 		a.warmSlot, c.warm = c.warm, false
+		a.coldSlot = coldSlot
+		a.last = now
+		a.evictEntry = eviction.Entry{
+			ID:         m.actorEvictID(key),
+			Payload:    a,
+			Open:       true,
+			AdmitTime:  now,
+			LastAccess: now,
+		}
+		a.admitted = true
 		m.actors[key] = a
+		m.evictPolicy.OnAdmit(&a.evictEntry, now)
+		coldAdmit = true
+		telemetry.ActorReopens.WithLabelValues("from_cold").Inc()
 		m.wg.Add(1)
 		go a.run()
 	} else if c.warm {
@@ -333,13 +409,19 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	if a.closed {
 		return ErrUnavailable
 	}
-	if a.closing || (!a.open && !a.claimSlot()) {
+	if a.closing {
 		return ErrOverloaded
 	}
 	// Publication frees a mailbox slot. Effects still pin eviction but may
 	// themselves call this actor, including with a single mailbox slot.
 	if len(a.calls) >= m.opts.MaxRequests || size > m.opts.MaxBytes-a.bytes {
 		return ErrOverloaded
+	}
+	if !a.open {
+		if !a.claimSlot() {
+			return ErrOverloaded
+		}
+		wasWarmReopen = true
 	}
 	c.req = proto.CloneOf(req)
 	c.actor = a
@@ -349,6 +431,15 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	}
 	a.callers++
 	a.hits++
+	a.last = now
+	a.evictEntry.LastAccess = now
+	a.evictEntry.Hits = a.hits
+	if a.evictEntry.HitHint < eviction.MaxHitHint {
+		a.evictEntry.HitHint++
+	}
+	if !coldAdmit {
+		m.evictPolicy.OnHit(&a.evictEntry, wasWarmReopen, now)
+	}
 	m.wg.Add(1)
 	a.calls[c] = size
 	a.bytes += size
@@ -386,7 +477,9 @@ func (a *instance) reply(c *call, r result) {
 	a.m.mu.Lock()
 	a.releaseLocked(c, 0)
 	delete(a.calls, c)
-	a.last = time.Now()
+	now := a.m.evictionNow()
+	a.last = now
+	a.evictEntry.LastAccess = now
 	a.m.mu.Unlock()
 	c.result <- r
 }
@@ -402,7 +495,9 @@ func (a *instance) replyProvisional(c *call, r result, retain int) {
 		a.m.bytes += retain
 		telemetry.Pending.Add(float64(retain))
 	}
-	a.last = time.Now()
+	now := a.m.evictionNow()
+	a.last = now
+	a.evictEntry.LastAccess = now
 	a.m.mu.Unlock()
 	c.result <- r
 }
@@ -429,15 +524,23 @@ func (m *Manager) isClosed() bool {
 func (a *instance) finish(failure error) {
 	m := a.m
 	m.mu.Lock()
+	now := m.evictionNow()
 	delete(m.actors, a.key)
+	if a.admitted {
+		m.evictPolicy.OnEvictT2(&a.evictEntry, now)
+		a.admitted = false
+	}
 	if a.open {
 		m.open--
 	}
 	m.disk -= a.disk
+	m.actualDisk -= a.actualDisk
+	a.actualDisk = 0
 	m.bytes -= a.bytes
 	telemetry.Pending.Sub(float64(a.bytes))
 	m.mu.Unlock()
 	a.releaseWarmSlot()
+	a.releaseColdSlot()
 	for c := range a.calls {
 		c.result <- result{err: failure}
 	}

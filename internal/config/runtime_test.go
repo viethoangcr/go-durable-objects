@@ -49,28 +49,56 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if rt.AlarmShards != 16 || rt.AlarmRepairInterval != time.Minute || rt.JournalEnabled || rt.JournalInline {
+	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Minute || rt.Storage.JournalEnabled || rt.Storage.JournalInline ||
+		rt.Eviction.Policy != "static" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
+		rt.Eviction.FD != (PctBand{Low: 50, High: 85}) || rt.Eviction.Disk != (PctBand{Low: 60, High: 85}) ||
+		rt.Eviction.SampleK != 8 || rt.Eviction.MaxConcurrentRestores != 0 {
 		t.Fatalf("unexpected defaults: %+v", rt)
 	}
 
 	env := map[string]string{
-		"JOURNAL_ENABLED":           "1",
-		"OPEN_FRESH":                "1",
-		"LEASE_BOUNDED_READS":       "1",
-		"ALARM_SHARDS":              "1",
-		"ALARM_REPAIR_INTERVAL_S":   "3600",
-		"MAX_DIRTY_ACTORS_PER_POD":  "128",
-		"MAX_ACTORS_PER_POD":        "4096",
-		"ACTOR_GROWTH_RESERVE_MIB":  "2",
-		"ACTOR_RESTORE_RESERVE_MIB": "16",
+		"JOURNAL_ENABLED":                  "1",
+		"OPEN_FRESH":                       "1",
+		"LEASE_BOUNDED_READS":              "1",
+		"ALARM_SHARDS":                     "1",
+		"ALARM_REPAIR_INTERVAL_S":          "3600",
+		"MAX_DIRTY_ACTORS_PER_POD":         "128",
+		"MAX_ACTORS_PER_POD":               "4096",
+		"ACTOR_GROWTH_RESERVE_MIB":         "2",
+		"ACTOR_RESTORE_RESERVE_MIB":        "16",
+		"EVICTION_POLICY":                  "adaptive",
+		"EVICTION_MEM_LOW_PCT":             "50",
+		"EVICTION_MEM_HIGH_PCT":            "80",
+		"EVICTION_FD_LOW_PCT":              "45",
+		"EVICTION_FD_HIGH_PCT":             "75",
+		"EVICTION_DISK_LOW_PCT":            "55",
+		"EVICTION_DISK_HIGH_PCT":           "82",
+		"EVICTION_SAMPLE_K":                "12",
+		"EVICTION_MAX_CONCURRENT_RESTORES": "24",
 	}
 	rt, err = loadRuntime(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatalf("overrides: %v", err)
 	}
-	if !rt.JournalInline || rt.AlarmShards != 1 || rt.AlarmRepairInterval != time.Hour ||
-		rt.MaxActorsPerPod != 4096 || rt.ActorGrowthReserveBytes != 2<<20 || rt.ActorRestoreReserveBytes != 16<<20 {
+	if !rt.Storage.JournalInline || rt.Alarms.Shards != 1 || rt.Alarms.RepairInterval != time.Hour ||
+		rt.Actor.MaxDirtyActorsPerPod != 128 || rt.Actor.MaxActorsPerPod != 4096 ||
+		rt.Actor.GrowthReserveBytes != 2<<20 || rt.Actor.RestoreReserveBytes != 16<<20 ||
+		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
+		rt.Eviction.FD != (PctBand{Low: 45, High: 75}) || rt.Eviction.Disk != (PctBand{Low: 55, High: 82}) ||
+		rt.Eviction.SampleK != 12 || rt.Eviction.MaxConcurrentRestores != 24 {
 		t.Fatalf("unexpected overrides: %+v", rt)
+	}
+
+	for _, pol := range []string{"static", "adaptive", "sieve", "s3fifo", "wtinylfu", "hyperbolic", "gdsf", "cost_s3fifo", "cost_wtinylfu"} {
+		got, err := loadRuntime(func(k string) string {
+			if k == "EVICTION_POLICY" {
+				return pol
+			}
+			return ""
+		})
+		if err != nil || got.Eviction.Policy != pol {
+			t.Errorf("policy %q failed: got=%q err=%v", pol, got.Eviction.Policy, err)
+		}
 	}
 
 	for _, tc := range []struct{ k, v string }{
@@ -88,6 +116,15 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"MAX_ACTORS_PER_POD", "100"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},
 		{"ACTOR_RESTORE_RESERVE_MIB", "2"},
+		{"EVICTION_POLICY", "lru"},
+		{"EVICTION_MEM_LOW_PCT", "90"},
+		{"EVICTION_MEM_HIGH_PCT", "50"},
+		{"EVICTION_FD_LOW_PCT", "0"},
+		{"EVICTION_DISK_HIGH_PCT", "100"},
+		{"EVICTION_SAMPLE_K", "0"},
+		{"EVICTION_SAMPLE_K", "200"},
+		{"EVICTION_MAX_CONCURRENT_RESTORES", "0"},
+		{"EVICTION_MAX_CONCURRENT_RESTORES", "2000"},
 	} {
 		if _, err := loadRuntime(func(k string) string {
 			if k == tc.k {

@@ -238,10 +238,10 @@ func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durabl
 		LeaseTTL:            cfg.LeaseTTL,
 		Peer:                peer,
 		CompactionRatio:     cfg.CompactionRatio,
-		EnablePITR:          rt.PITREnabled,
-		EnableJournal:       rt.JournalEnabled,
-		EnableInline:        rt.JournalInline,
-		AlarmShards:         rt.AlarmShards,
-		AlarmRepairInterval: rt.AlarmRepairInterval,
+		EnablePITR:          rt.Storage.PITREnabled,
+		EnableJournal:       rt.Storage.JournalEnabled,
+		EnableInline:        rt.Storage.JournalInline,
+		AlarmShards:         rt.Alarms.Shards,
+		AlarmRepairInterval: rt.Alarms.RepairInterval,
 	}
 }

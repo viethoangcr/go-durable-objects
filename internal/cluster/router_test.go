@@ -434,3 +434,82 @@ func TestPlacement(t *testing.T) {
 		t.Fatal("placement did not respect capacity", keys)
 	}
 }
+
+func TestResolveInvalidatesDepartedPeerRoute(t *testing.T) {
+	d := &staleDirectory{testDirectory: testDirectory{
+		old:     durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1", MaxSchema: 1},
+		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+	}}
+	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"get": {ReadOnly: true}}}}
+	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	key := actor.Key{Namespace: "counter", ID: "room"}
+	r.mu.Lock()
+	r.routes[key] = route{peer: d.old, epoch: 3, at: time.Now()}
+	delete(r.peers, d.old.Node) // peer departed after pod deletion
+	r.mu.Unlock()
+
+	// Departed peer must NOT be returned from r.routes cache.
+	got, err := r.resolve(t.Context(), key, false, nil)
+	if err != nil {
+		t.Fatalf("resolve after peer departure: %v", err)
+	}
+	if got.peer.Node == d.old.Node {
+		t.Fatalf("resolve returned departed peer %v from stale cache", got.peer.Node)
+	}
+}
+
+func TestProxyStreamHandshakeTimeout(t *testing.T) {
+	// Accept TCP connections but never complete TLS/HTTP2 handshake to simulate
+	// a blackholed/hung remote peer during ForwardStream subscription.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+
+	d := &staleDirectory{testDirectory: testDirectory{
+		old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+	}}
+	reg := actor.Registry{"chatroom": {Methods: map[string]actor.Method{"get": {ReadOnly: true}}}}
+	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	r.streamHandshakeTimeout = 150 * time.Millisecond
+
+	start := time.Now()
+	_, err = r.proxy(t.Context(), &actor.Frame{Namespace: "chatroom", ActorId: "room", Type: "subscribe"}, route{peer: d.old, epoch: 1})
+	elapsed := time.Since(start)
+	if !errors.Is(err, actor.ErrUnavailable) {
+		t.Fatalf("hung proxy handshake err = %v, want ErrUnavailable", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("hung proxy handshake took %v, expected fast timeout (~150ms)", elapsed)
+	}
+}

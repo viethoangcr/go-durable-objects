@@ -16,7 +16,8 @@ accepts `lint` or `test` to run one stage for parallel jobs. Pull requests run
 lint, test, integration and `kind-single`; pushes to `main`, manual runs and
 PRs labeled `full-ci` run the full kind matrix. Run
 `./scripts/coverage.sh` directly to create a race coverage report and enforce
-the baseline (override with `COVERAGE_MIN=...`). Fuzz targets cover bucket
+the baseline (override with `COVERAGE_MIN=...`). The coverage percentage
+excludes `scripts/` and generated `proto/` files. Fuzz targets cover bucket
 configuration, actor key parsing, cursor gaps and stream frame JSON:
 
 ```sh

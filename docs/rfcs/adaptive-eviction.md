@@ -1,8 +1,11 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
-> **Status:** Active Proposal · 2026-12-19  
+> **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
 > **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)  
-> **Related:** [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
+> **Related:** [eviction-policies-comparison.md](eviction-policies-comparison.md) · [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
+
+> [!NOTE]
+> **Evolution & Policy Evaluation:** Following systematic 8-scenario simulation testing ([eviction-policies-comparison.md](eviction-policies-comparison.md)), the production implementation in `internal/eviction` refines this design with **dimension-routed reclamation** (routing FD/OpenDB/growth-reserve pressure exclusively to Tier 1 `Hot → WarmDormant` at 0 PUTs, shedding cold admission only on instantaneous container RAM `>= 92%`), separate `actualDisk` tracking, write-behind **early-flush**, bounded `MaxConcurrentRestores`, and 8 pluggable policies (`adaptive` aliases `cost_wtinylfu`, the overall winner across all 8 scenarios).
 
 ## 1. Motivation & Profiling Evidence
 
@@ -111,12 +114,13 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 
 ## 6. Configuration, Telemetry & Validation Plan
 
-### Proposed Env Vars (All Optional, Backward-Compatible)
-- `EVICTION_POLICY=static|adaptive` (default `static` initially; flip to `adaptive` after rollout validation)
+### Implemented Env Vars (All Optional, Backward-Compatible)
+- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `static`; `adaptive` aliases `cost_wtinylfu`)
 - `EVICTION_MEM_LOW_PCT=55` / `EVICTION_MEM_HIGH_PCT=85`
 - `EVICTION_FD_LOW_PCT=50` / `EVICTION_FD_HIGH_PCT=85`
 - `EVICTION_DISK_LOW_PCT=60` / `EVICTION_DISK_HIGH_PCT=85`
 - `EVICTION_SAMPLE_K=8`
+- `EVICTION_MAX_CONCURRENT_RESTORES=0` (auto `max(16, MaxOpenDBs/4)` in non-static modes)
 
 ### New Prometheus Metrics
 - `godo_pressure_score{dimension="mem|disk|fd|actors|dirty|composite"}` (gauge `0..1`)
