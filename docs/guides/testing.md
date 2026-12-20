@@ -65,8 +65,8 @@ the disposable cluster, image tags, keys and ledger on exit.
 
 ## Distributed verification
 
-Run `./scripts/test-kind.sh multi`, `./scripts/test-kind.sh mixed` and
-`./scripts/test-kind.sh rolling` with the single-suite prerequisites plus
+Run `./scripts/test-kind.sh multi`, `./scripts/test-kind.sh mixed`,
+`./scripts/test-kind.sh rolling` and `./scripts/test-kind.sh failover` with the single-suite prerequisites plus
 Go and the Git history for merged PR #14. All run in disposable
 three-worker kind clusters with signed Miniflare on the control plane.
 `rolling` builds #14 (`ffa7edc`) from `git archive` and this checkout
@@ -100,8 +100,20 @@ restore the unchanged head, replay every original result and match the
 exported SQLite receipts byte for byte before retrying the interrupted key.
 It requires a published replacement snapshot
 before killing the owner and compares historical and current `doctl` exports
-against the ledger after failover. See the [architecture overview](../architecture.md)
-and [v1–v3 reference](../reference/evolution-v1-to-v3.md) for details.
+against the ledger after failover.
+
+`failover` drives concurrent load-balanced and non-owner proxy clients against
+one hot counter actor across three sequential owner faults: clean pod deletion
+(`kubectl delete pod`), full rolling restart (`kubectl rollout restart`), and
+hard container crash (`SIGKILL`). Tune concurrency with `FAILOVER_LB_WRITERS`
+(default `12`), `FAILOVER_LB_READERS` (`12`), `FAILOVER_PROXY_WRITERS` (`4`),
+`FAILOVER_PROXY_READERS` (`4`), `FAILOVER_INTERVAL_MS` (`50`), and save the
+structured JSON report with `FAILOVER_RESULTS=/path/to/results.json`. It records
+raw first-attempt status codes, tail latencies, peer-forward/store Prometheus
+counters, and asserts exact-once writes, idempotent replays, and per-reader
+monotonicity across all ownership epochs. See the
+[architecture overview](../architecture.md) and
+[v1–v3 reference](../reference/evolution-v1-to-v3.md) for details.
 
 ## Distributed simulation
 
