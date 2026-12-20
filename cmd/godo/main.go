@@ -44,22 +44,22 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 		IdleDBClose:           cfg.IdleDBCloseDelay,
 		MaxOpenDBs:            cfg.MaxOpenDBsPerPod,
 		ActivationTimeout:     6 * time.Hour,
-		OpenFresh:             rt.OpenFresh,
-		LeaseBoundedReads:     rt.LeaseBoundedReads,
-		MaxDirtyActors:        rt.MaxDirtyActorsPerPod,
-		MaxActors:             rt.MaxActorsPerPod,
-		GrowthReserveBytes:    rt.ActorGrowthReserveBytes,
-		RestoreReserveBytes:   rt.ActorRestoreReserveBytes,
-		MaxConcurrentRestores: rt.EvictionMaxConcurrentRestores,
-		EvictionPolicy:        rt.EvictionPolicy,
+		OpenFresh:             rt.Actor.OpenFresh,
+		LeaseBoundedReads:     rt.Actor.LeaseBoundedReads,
+		MaxDirtyActors:        rt.Actor.MaxDirtyActorsPerPod,
+		MaxActors:             rt.Actor.MaxActorsPerPod,
+		GrowthReserveBytes:    rt.Actor.GrowthReserveBytes,
+		RestoreReserveBytes:   rt.Actor.RestoreReserveBytes,
+		MaxConcurrentRestores: rt.Eviction.MaxConcurrentRestores,
+		EvictionPolicy:        rt.Eviction.Policy,
 		Eviction: actor.EvictionConfig{
-			MemLowPct:   rt.EvictionMemLowPct,
-			MemHighPct:  rt.EvictionMemHighPct,
-			FDLowPct:    rt.EvictionFDLowPct,
-			FDHighPct:   rt.EvictionFDHighPct,
-			DiskLowPct:  rt.EvictionDiskLowPct,
-			DiskHighPct: rt.EvictionDiskHighPct,
-			SampleK:     rt.EvictionSampleK,
+			MemLowPct:   rt.Eviction.Mem.Low,
+			MemHighPct:  rt.Eviction.Mem.High,
+			FDLowPct:    rt.Eviction.FD.Low,
+			FDHighPct:   rt.Eviction.FD.High,
+			DiskLowPct:  rt.Eviction.Disk.Low,
+			DiskHighPct: rt.Eviction.Disk.High,
+			SampleK:     rt.Eviction.SampleK,
 		},
 	}
 }
@@ -90,10 +90,10 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	opts := actorOptions(cfg, rt)
 	registry := counter()
-	if rt.AlarmsEnabled {
+	if rt.Alarms.Enabled {
 		enableAlarms(registry)
 	}
-	if err := applyWriteBehind(registry, rt.WriteBehindWindows); err != nil {
+	if err := applyWriteBehind(registry, rt.Actor.WriteBehindWindows); err != nil {
 		return err
 	}
 	var peer durable.Peer
@@ -134,9 +134,9 @@ func serve(ctx context.Context, local, pod bool) error {
 	cancel()
 	defer pub.Close()
 	if creds == nil {
-		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL, rt.PprofEnabled)
+		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
 	}
 	return superviseLease(ctx, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL, func() error {
-		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL, rt.PprofEnabled)
+		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
 	})
 }

@@ -62,31 +62,62 @@ func loadStore(bucket Bucket, getenv func(string) string) StoreOptions {
 	return opts
 }
 
-// Runtime holds validated durable-server feature flags and pod capacity knobs.
+// Runtime groups validated durable-server settings by subsystem so each area
+// can evolve independently without bloating a single flat struct.
 type Runtime struct {
-	OpenFresh                     bool
-	LeaseBoundedReads             bool
-	AlarmsEnabled                 bool
-	PITREnabled                   bool
-	JournalEnabled                bool
-	JournalInline                 bool
-	PprofEnabled                  bool
-	AlarmShards                   int
-	AlarmRepairInterval           time.Duration
-	MaxDirtyActorsPerPod          int
-	MaxActorsPerPod               int
-	ActorGrowthReserveBytes       int64
-	ActorRestoreReserveBytes      int64
-	WriteBehindWindows            string
-	EvictionPolicy                string
-	EvictionMemLowPct             int
-	EvictionMemHighPct            int
-	EvictionFDLowPct              int
-	EvictionFDHighPct             int
-	EvictionDiskLowPct            int
-	EvictionDiskHighPct           int
-	EvictionSampleK               int
-	EvictionMaxConcurrentRestores int
+	Actor       ActorRuntime
+	Eviction    EvictionRuntime
+	Storage     StorageRuntime
+	Alarms      AlarmRuntime
+	Diagnostics DiagnosticsRuntime
+}
+
+// ActorRuntime holds per-pod actor admission, read/write behavior, and disk
+// reservation tuning.
+type ActorRuntime struct {
+	OpenFresh            bool
+	LeaseBoundedReads    bool
+	MaxActorsPerPod      int
+	MaxDirtyActorsPerPod int
+	GrowthReserveBytes   int64
+	RestoreReserveBytes  int64
+	WriteBehindWindows   string
+}
+
+// PctBand holds a validated [Low, High] percentage watermark pair.
+type PctBand struct {
+	Low  int
+	High int
+}
+
+// EvictionRuntime holds idle-actor eviction policy selection, pressure
+// watermarks, and restore concurrency bounds.
+type EvictionRuntime struct {
+	Policy                string
+	Mem                   PctBand
+	FD                    PctBand
+	Disk                  PctBand
+	SampleK               int
+	MaxConcurrentRestores int
+}
+
+// StorageRuntime holds durable object-storage format and retention flags.
+type StorageRuntime struct {
+	PITREnabled    bool
+	JournalEnabled bool
+	JournalInline  bool
+}
+
+// AlarmRuntime holds alarm execution, sharding, and repair settings.
+type AlarmRuntime struct {
+	Enabled        bool
+	Shards         int
+	RepairInterval time.Duration
+}
+
+// DiagnosticsRuntime holds runtime profiling and observability toggles.
+type DiagnosticsRuntime struct {
+	PprofEnabled bool
 }
 
 // ParseBoolEnv parses a strict "0" / "1" boolean environment variable.
@@ -105,6 +136,21 @@ func parseBool(name, raw string, defaultVal bool) (bool, error) {
 	default:
 		return false, fmt.Errorf("%s must be 0 or 1", name)
 	}
+}
+
+func parseIntRange(getenv func(string) string, name string, defaultVal, minVal, maxVal int) (int, error) {
+	raw := getenv(name)
+	if raw == "" {
+		return defaultVal, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < minVal || (maxVal > 0 && n > maxVal) {
+		if maxVal > 0 {
+			return 0, fmt.Errorf("%s must be %d..%d", name, minVal, maxVal)
+		}
+		return 0, fmt.Errorf("%s must be >= %d", name, minVal)
+	}
+	return n, nil
 }
 
 // DurableOnlyEnvVars lists environment variables that must be rejected in
@@ -148,131 +194,147 @@ func rejectDurableEnv(getenv func(string) string) error {
 }
 
 // LoadRuntime parses and validates all durable server feature flags and tuning
-// environment variables.
+// environment variables grouped by subsystem.
 func LoadRuntime() (Runtime, error) {
 	return loadRuntime(os.Getenv)
 }
 
 func loadRuntime(getenv func(string) string) (Runtime, error) {
-	var r Runtime
-	var err error
-	if r.OpenFresh, err = parseBool("OPEN_FRESH", getenv("OPEN_FRESH"), false); err != nil {
+	actorCfg, err := loadActorRuntime(getenv)
+	if err != nil {
 		return Runtime{}, err
 	}
-	if r.LeaseBoundedReads, err = parseBool("LEASE_BOUNDED_READS", getenv("LEASE_BOUNDED_READS"), false); err != nil {
+	evictCfg, err := loadEvictionRuntime(getenv)
+	if err != nil {
 		return Runtime{}, err
 	}
-	if r.AlarmsEnabled, err = parseBool("ALARMS_ENABLED", getenv("ALARMS_ENABLED"), false); err != nil {
+	storageCfg, err := loadStorageRuntime(getenv)
+	if err != nil {
 		return Runtime{}, err
 	}
-	if r.PITREnabled, err = parseBool("PITR_ENABLED", getenv("PITR_ENABLED"), false); err != nil {
+	alarmCfg, err := loadAlarmRuntime(getenv)
+	if err != nil {
 		return Runtime{}, err
 	}
-	if r.JournalEnabled, err = parseBool("JOURNAL_ENABLED", getenv("JOURNAL_ENABLED"), false); err != nil {
+	diagCfg, err := loadDiagnosticsRuntime(getenv)
+	if err != nil {
 		return Runtime{}, err
 	}
-	if r.JournalInline, err = parseBool("JOURNAL_INLINE", getenv("JOURNAL_INLINE"), r.JournalEnabled); err != nil {
-		return Runtime{}, err
-	}
-	if r.PprofEnabled, err = parseBool("PPROF_ENABLED", getenv("PPROF_ENABLED"), false); err != nil {
-		return Runtime{}, err
-	}
-	if raw := getenv("MAX_DIRTY_ACTORS_PER_POD"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			return Runtime{}, fmt.Errorf("MAX_DIRTY_ACTORS_PER_POD must be a positive integer")
-		}
-		r.MaxDirtyActorsPerPod = n
-	}
-	if raw := getenv("MAX_ACTORS_PER_POD"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 256 || n > 100000 {
-			return Runtime{}, fmt.Errorf("MAX_ACTORS_PER_POD must be 256..100000")
-		}
-		r.MaxActorsPerPod = n
-	}
-	if raw := getenv("ACTOR_GROWTH_RESERVE_MIB"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 2 || n > 32 {
-			return Runtime{}, fmt.Errorf("ACTOR_GROWTH_RESERVE_MIB must be 2..32")
-		}
-		r.ActorGrowthReserveBytes = int64(n) << 20
-	}
-	if raw := getenv("ACTOR_RESTORE_RESERVE_MIB"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 4 || n > 1024 {
-			return Runtime{}, fmt.Errorf("ACTOR_RESTORE_RESERVE_MIB must be 4..1024")
-		}
-		r.ActorRestoreReserveBytes = int64(n) << 20
-	}
-	r.AlarmShards = 16
-	if raw := getenv("ALARM_SHARDS"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 16 {
-			return Runtime{}, fmt.Errorf("ALARM_SHARDS must be an integer in [1, 16]")
-		}
-		r.AlarmShards = n
-	}
-	r.AlarmRepairInterval = time.Minute
-	if raw := getenv("ALARM_REPAIR_INTERVAL_S"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			return Runtime{}, fmt.Errorf("ALARM_REPAIR_INTERVAL_S must be a positive integer")
-		}
-		r.AlarmRepairInterval = time.Duration(n) * time.Second
-	}
-	r.WriteBehindWindows = getenv("WRITE_BEHIND_WINDOWS")
-	r.EvictionPolicy = getenv("EVICTION_POLICY")
-	if r.EvictionPolicy == "" {
-		r.EvictionPolicy = eviction.PolicyStatic
-	} else if !eviction.ValidPolicy(r.EvictionPolicy) {
-		return Runtime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
-	}
-	if r.EvictionMemLowPct, r.EvictionMemHighPct, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", 55, "EVICTION_MEM_HIGH_PCT", 85); err != nil {
-		return Runtime{}, err
-	}
-	if r.EvictionFDLowPct, r.EvictionFDHighPct, err = parsePctBand(getenv, "EVICTION_FD_LOW_PCT", 50, "EVICTION_FD_HIGH_PCT", 85); err != nil {
-		return Runtime{}, err
-	}
-	if r.EvictionDiskLowPct, r.EvictionDiskHighPct, err = parsePctBand(getenv, "EVICTION_DISK_LOW_PCT", 60, "EVICTION_DISK_HIGH_PCT", 85); err != nil {
-		return Runtime{}, err
-	}
-	r.EvictionSampleK = 8
-	if raw := getenv("EVICTION_SAMPLE_K"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 128 {
-			return Runtime{}, fmt.Errorf("EVICTION_SAMPLE_K must be 1..128")
-		}
-		r.EvictionSampleK = n
-	}
-	if raw := getenv("EVICTION_MAX_CONCURRENT_RESTORES"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 1024 {
-			return Runtime{}, fmt.Errorf("EVICTION_MAX_CONCURRENT_RESTORES must be 1..1024")
-		}
-		r.EvictionMaxConcurrentRestores = n
-	}
-	return r, nil
+	return Runtime{
+		Actor:       actorCfg,
+		Eviction:    evictCfg,
+		Storage:     storageCfg,
+		Alarms:      alarmCfg,
+		Diagnostics: diagCfg,
+	}, nil
 }
 
-func parsePctBand(getenv func(string) string, lowKey string, defaultLow int, highKey string, defaultHigh int) (int, int, error) {
-	low, high := defaultLow, defaultHigh
-	if raw := getenv(lowKey); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 98 {
-			return 0, 0, fmt.Errorf("%s must be 1..98", lowKey)
-		}
-		low = n
+func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
+	var a ActorRuntime
+	var err error
+	if a.OpenFresh, err = parseBool("OPEN_FRESH", getenv("OPEN_FRESH"), false); err != nil {
+		return ActorRuntime{}, err
 	}
-	if raw := getenv(highKey); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 2 || n > 99 {
-			return 0, 0, fmt.Errorf("%s must be 2..99", highKey)
-		}
-		high = n
+	if a.LeaseBoundedReads, err = parseBool("LEASE_BOUNDED_READS", getenv("LEASE_BOUNDED_READS"), false); err != nil {
+		return ActorRuntime{}, err
+	}
+	if a.MaxDirtyActorsPerPod, err = parseIntRange(getenv, "MAX_DIRTY_ACTORS_PER_POD", 0, 1, 0); err != nil {
+		return ActorRuntime{}, err
+	}
+	if a.MaxActorsPerPod, err = parseIntRange(getenv, "MAX_ACTORS_PER_POD", 0, 256, 100000); err != nil {
+		return ActorRuntime{}, err
+	}
+	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 0, 2, 32)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.GrowthReserveBytes = int64(growthMiB) << 20
+	restoreMiB, err := parseIntRange(getenv, "ACTOR_RESTORE_RESERVE_MIB", 0, 4, 1024)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.RestoreReserveBytes = int64(restoreMiB) << 20
+	a.WriteBehindWindows = getenv("WRITE_BEHIND_WINDOWS")
+	return a, nil
+}
+
+func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
+	e := EvictionRuntime{Policy: getenv("EVICTION_POLICY")}
+	if e.Policy == "" {
+		e.Policy = eviction.PolicyStatic
+	} else if !eviction.ValidPolicy(e.Policy) {
+		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
+	}
+	var err error
+	if e.Mem, err = parsePctBand(getenv, "EVICTION_MEM_LOW_PCT", 55, "EVICTION_MEM_HIGH_PCT", 85); err != nil {
+		return EvictionRuntime{}, err
+	}
+	if e.FD, err = parsePctBand(getenv, "EVICTION_FD_LOW_PCT", 50, "EVICTION_FD_HIGH_PCT", 85); err != nil {
+		return EvictionRuntime{}, err
+	}
+	if e.Disk, err = parsePctBand(getenv, "EVICTION_DISK_LOW_PCT", 60, "EVICTION_DISK_HIGH_PCT", 85); err != nil {
+		return EvictionRuntime{}, err
+	}
+	if e.SampleK, err = parseIntRange(getenv, "EVICTION_SAMPLE_K", 8, 1, 128); err != nil {
+		return EvictionRuntime{}, err
+	}
+	if e.MaxConcurrentRestores, err = parseIntRange(getenv, "EVICTION_MAX_CONCURRENT_RESTORES", 0, 1, 1024); err != nil {
+		return EvictionRuntime{}, err
+	}
+	return e, nil
+}
+
+func loadStorageRuntime(getenv func(string) string) (StorageRuntime, error) {
+	var s StorageRuntime
+	var err error
+	if s.PITREnabled, err = parseBool("PITR_ENABLED", getenv("PITR_ENABLED"), false); err != nil {
+		return StorageRuntime{}, err
+	}
+	if s.JournalEnabled, err = parseBool("JOURNAL_ENABLED", getenv("JOURNAL_ENABLED"), false); err != nil {
+		return StorageRuntime{}, err
+	}
+	if s.JournalInline, err = parseBool("JOURNAL_INLINE", getenv("JOURNAL_INLINE"), s.JournalEnabled); err != nil {
+		return StorageRuntime{}, err
+	}
+	return s, nil
+}
+
+func loadAlarmRuntime(getenv func(string) string) (AlarmRuntime, error) {
+	var a AlarmRuntime
+	var err error
+	if a.Enabled, err = parseBool("ALARMS_ENABLED", getenv("ALARMS_ENABLED"), false); err != nil {
+		return AlarmRuntime{}, err
+	}
+	if a.Shards, err = parseIntRange(getenv, "ALARM_SHARDS", 16, 1, 16); err != nil {
+		return AlarmRuntime{}, err
+	}
+	repairSec, err := parseIntRange(getenv, "ALARM_REPAIR_INTERVAL_S", 60, 1, 0)
+	if err != nil {
+		return AlarmRuntime{}, err
+	}
+	a.RepairInterval = time.Duration(repairSec) * time.Second
+	return a, nil
+}
+
+func loadDiagnosticsRuntime(getenv func(string) string) (DiagnosticsRuntime, error) {
+	pprofEnabled, err := parseBool("PPROF_ENABLED", getenv("PPROF_ENABLED"), false)
+	if err != nil {
+		return DiagnosticsRuntime{}, err
+	}
+	return DiagnosticsRuntime{PprofEnabled: pprofEnabled}, nil
+}
+
+func parsePctBand(getenv func(string) string, lowKey string, defaultLow int, highKey string, defaultHigh int) (PctBand, error) {
+	low, err := parseIntRange(getenv, lowKey, defaultLow, 1, 98)
+	if err != nil {
+		return PctBand{}, err
+	}
+	high, err := parseIntRange(getenv, highKey, defaultHigh, 2, 99)
+	if err != nil {
+		return PctBand{}, err
 	}
 	if low >= high {
-		return 0, 0, fmt.Errorf("%s (%d) must be less than %s (%d)", lowKey, low, highKey, high)
+		return PctBand{}, fmt.Errorf("%s (%d) must be less than %s (%d)", lowKey, low, highKey, high)
 	}
-	return low, high, nil
+	return PctBand{Low: low, High: high}, nil
 }

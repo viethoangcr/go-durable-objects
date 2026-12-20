@@ -49,10 +49,10 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if rt.AlarmShards != 16 || rt.AlarmRepairInterval != time.Minute || rt.JournalEnabled || rt.JournalInline ||
-		rt.EvictionPolicy != "static" || rt.EvictionMemLowPct != 55 || rt.EvictionMemHighPct != 85 ||
-		rt.EvictionFDLowPct != 50 || rt.EvictionFDHighPct != 85 || rt.EvictionDiskLowPct != 60 ||
-		rt.EvictionDiskHighPct != 85 || rt.EvictionSampleK != 8 {
+	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Minute || rt.Storage.JournalEnabled || rt.Storage.JournalInline ||
+		rt.Eviction.Policy != "static" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
+		rt.Eviction.FD != (PctBand{Low: 50, High: 85}) || rt.Eviction.Disk != (PctBand{Low: 60, High: 85}) ||
+		rt.Eviction.SampleK != 8 || rt.Eviction.MaxConcurrentRestores != 0 {
 		t.Fatalf("unexpected defaults: %+v", rt)
 	}
 
@@ -80,11 +80,12 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("overrides: %v", err)
 	}
-	if !rt.JournalInline || rt.AlarmShards != 1 || rt.AlarmRepairInterval != time.Hour ||
-		rt.MaxActorsPerPod != 4096 || rt.ActorGrowthReserveBytes != 2<<20 || rt.ActorRestoreReserveBytes != 16<<20 ||
-		rt.EvictionPolicy != "adaptive" || rt.EvictionMemLowPct != 50 || rt.EvictionMemHighPct != 80 ||
-		rt.EvictionFDLowPct != 45 || rt.EvictionFDHighPct != 75 || rt.EvictionDiskLowPct != 55 ||
-		rt.EvictionDiskHighPct != 82 || rt.EvictionSampleK != 12 || rt.EvictionMaxConcurrentRestores != 24 {
+	if !rt.Storage.JournalInline || rt.Alarms.Shards != 1 || rt.Alarms.RepairInterval != time.Hour ||
+		rt.Actor.MaxDirtyActorsPerPod != 128 || rt.Actor.MaxActorsPerPod != 4096 ||
+		rt.Actor.GrowthReserveBytes != 2<<20 || rt.Actor.RestoreReserveBytes != 16<<20 ||
+		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
+		rt.Eviction.FD != (PctBand{Low: 45, High: 75}) || rt.Eviction.Disk != (PctBand{Low: 55, High: 82}) ||
+		rt.Eviction.SampleK != 12 || rt.Eviction.MaxConcurrentRestores != 24 {
 		t.Fatalf("unexpected overrides: %+v", rt)
 	}
 
@@ -95,8 +96,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 			}
 			return ""
 		})
-		if err != nil || got.EvictionPolicy != pol {
-			t.Errorf("policy %q failed: got=%q err=%v", pol, got.EvictionPolicy, err)
+		if err != nil || got.Eviction.Policy != pol {
+			t.Errorf("policy %q failed: got=%q err=%v", pol, got.Eviction.Policy, err)
 		}
 	}
 
