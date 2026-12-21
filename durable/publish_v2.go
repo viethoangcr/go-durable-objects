@@ -49,12 +49,14 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	// Check if appending entry would overflow the 64 KiB manifest or 32-entry cap.
 	var sealed *segRef
 	if len(m.Journal) > 0 {
-		trial := cloneManifest(m)
+		trial := m
 		trial.Latest = r
 		if r.Batch == 1 {
 			trial.Snapshot = r
 		}
-		trial.Journal = append(trial.Journal, entry)
+		trial.Journal = make([]journalEntry, len(m.Journal)+1)
+		copy(trial.Journal, m.Journal)
+		trial.Journal[len(m.Journal)] = entry
 		sz, err := manifestEncodedSize(trial)
 		if err != nil || sz > maxManifestBytes || len(trial.Journal) > maxJournalEntries {
 			// Anti-thrash spill rule: if fewer than minSealEntries are open and

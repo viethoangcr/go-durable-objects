@@ -122,7 +122,7 @@ func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
 	if mode != "wal" {
 		return nil, fmt.Errorf("unexpected SQLite journal mode: %s", mode)
 	}
-	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-128"); err != nil {
+	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-128; PRAGMA mmap_size=4194304"); err != nil {
 		return nil, err
 	}
 	var pageSize, maxPages int
@@ -264,8 +264,10 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	if err := tx.Commit(); err != nil {
 		return ltx.Pos{}, errors.Join(ErrBroken, err)
 	}
-	if err := d.capture(dst); err != nil {
-		return ltx.Pos{}, errors.Join(ErrBroken, err)
+	if !d.readOnly {
+		if err := d.capture(dst); err != nil {
+			return ltx.Pos{}, errors.Join(ErrBroken, err)
+		}
 	}
 	d.broken = false
 	return d.Pos(), nil
@@ -281,7 +283,14 @@ func (d *DB) capture(dst io.Writer) error {
 			return err
 		}
 	}
-	pages, commit, err := d.tail.capture(d.wal, d.shm)
+	bp := walBufPool.Get().(*[]byte)
+	pages, commit, buf, err := d.tail.captureWithBuf(d.wal, d.shm, *bp)
+	defer func() {
+		if cap(buf) > 0 && cap(buf) <= 256<<10 {
+			*bp = buf[:0]
+			walBufPool.Put(bp)
+		}
+	}()
 	if err != nil || commit == 0 {
 		return err
 	}

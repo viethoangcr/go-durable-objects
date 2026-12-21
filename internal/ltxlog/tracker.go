@@ -60,16 +60,15 @@ func (t *Tracker) Pos() ltx.Pos { return t.pos }
 // Snapshot streams the folded LTX cache in page order, checking the image
 // against the published tracker rather than reading speculative SQLite state.
 func (t *Tracker) Snapshot(ctx context.Context, w io.Writer, image *os.File, at time.Time) error {
-	enc, err := ltx.NewEncoder(w)
-	if err != nil {
-		return err
-	}
-	defer enc.Cleanup()
-	if err := enc.EncodeHeader(ltx.Header{Version: ltx.Version, PageSize: PageSize,
+	enc := acquireEncoder(w)
+	defer releaseEncoder(enc)
+	if err := enc.encodeHeader(ltx.Header{Version: ltx.Version, PageSize: PageSize,
 		Commit: uint32(len(t.pages)), MinTXID: 1, MaxTXID: t.pos.TXID, Timestamp: at.UnixMilli()}); err != nil {
 		return err
 	}
-	page := make([]byte, PageSize)
+	pagePtr := pageBufPool.Get().(*[PageSize]byte)
+	defer pageBufPool.Put(pagePtr)
+	page := pagePtr[:]
 	for i, sum := range t.pages {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -81,12 +80,12 @@ func (t *Tracker) Snapshot(ctx context.Context, w io.Writer, image *os.File, at 
 		if ltx.ChecksumPage(pgno, page) != sum {
 			return ltx.ErrChecksumMismatch
 		}
-		if err := enc.EncodePage(ltx.PageHeader{Pgno: pgno}, page); err != nil {
+		if err := enc.encodePage(pgno, page); err != nil {
 			return err
 		}
 	}
-	enc.SetPostApplyChecksum(t.pos.PostApplyChecksum)
-	return enc.Close()
+	_, err := enc.close(t.pos.PostApplyChecksum)
+	return err
 }
 
 // replace incorporates one page in ascending order. Growth must supply every

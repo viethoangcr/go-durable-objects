@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/superfly/ltx"
@@ -84,14 +85,7 @@ func cloneManifest(m manifest) manifest {
 		m.PrevSeg = &cp
 	}
 	if m.Journal != nil {
-		cp := make([]journalEntry, len(m.Journal))
-		for i, e := range m.Journal {
-			if e.rawData != nil {
-				e.rawData = bytes.Clone(e.rawData)
-			}
-			cp[i] = e
-		}
-		m.Journal = cp
+		m.Journal = slices.Clone(m.Journal)
 	}
 	return m
 }
@@ -144,35 +138,44 @@ func encodeManifest(m manifest) ([]byte, error) {
 		m.Journal = nil
 		m.PrevSeg = nil
 	}
-	var trailer bytes.Buffer
-	cp := cloneManifest(m)
-	for i := range cp.Journal {
-		e := &cp.Journal[i]
-		if !e.Inline {
-			e.Offset, e.Length, e.Compressed = 0, 0, false
-			continue
+	cp := m
+	trailerLen := 0
+	if len(m.Journal) > 0 {
+		cp.Journal = slices.Clone(m.Journal)
+		for i := range cp.Journal {
+			e := &cp.Journal[i]
+			if !e.Inline {
+				e.Offset, e.Length, e.Compressed = 0, 0, false
+				continue
+			}
+			if len(e.rawData) == 0 {
+				return nil, errors.New("inline journal entry missing payload bytes")
+			}
+			e.Offset = uint32(trailerLen)
+			e.Length = uint32(len(e.rawData))
+			trailerLen += 4 + len(e.rawData)
 		}
-		if len(e.rawData) == 0 {
-			return nil, errors.New("inline journal entry missing payload bytes")
-		}
-		e.Offset = uint32(trailer.Len())
-		e.Length = uint32(len(e.rawData))
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], e.Length)
-		trailer.Write(hdr[:])
-		trailer.Write(e.rawData)
 	}
 	header, err := json.Marshal(cp)
 	if err != nil {
 		return nil, err
 	}
-	if trailer.Len() == 0 {
+	if trailerLen == 0 {
 		return header, nil
 	}
-	out := make([]byte, 0, len(header)+1+trailer.Len())
+	out := make([]byte, 0, len(header)+1+trailerLen)
 	out = append(out, header...)
 	out = append(out, '\n')
-	out = append(out, trailer.Bytes()...)
+	var hdr [4]byte
+	for i := range cp.Journal {
+		e := &cp.Journal[i]
+		if !e.Inline {
+			continue
+		}
+		binary.BigEndian.PutUint32(hdr[:], e.Length)
+		out = append(out, hdr[:]...)
+		out = append(out, e.rawData...)
+	}
 	return out, nil
 }
 
@@ -273,7 +276,7 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("cannot seal empty segment")
 	}
-	var payloads bytes.Buffer
+	payloadLen := 0
 	cp := make([]journalEntry, len(entries))
 	for i, e := range entries {
 		if e.Inline || e.Packed {
@@ -282,9 +285,9 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 			}
 			e.Inline = false
 			e.Packed = true
-			e.Offset = uint32(payloads.Len())
+			e.Offset = uint32(payloadLen)
 			e.Length = uint32(len(e.rawData))
-			payloads.Write(e.rawData)
+			payloadLen += len(e.rawData)
 			e.rawData = nil
 		} else {
 			e.Offset, e.Length, e.Compressed = 0, 0, false
@@ -300,7 +303,7 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	total := 4 + 4 + len(header) + payloads.Len()
+	total := 4 + 4 + len(header) + payloadLen
 	if total > maxSegmentBytes {
 		return nil, errors.New("sealed segment exceeds size limit")
 	}
@@ -310,7 +313,11 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	binary.BigEndian.PutUint32(hlen[:], uint32(len(header)))
 	out = append(out, hlen[:]...)
 	out = append(out, header...)
-	out = append(out, payloads.Bytes()...)
+	for i := range entries {
+		if entries[i].Inline || entries[i].Packed {
+			out = append(out, entries[i].rawData...)
+		}
+	}
 	return out, nil
 }
 
@@ -409,10 +416,43 @@ func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, erro
 	return sr, nil
 }
 
-// buildManifestSize estimates the exact encoded byte size of m.
+// buildManifestSize estimates the exact encoded byte size of m without
+// allocating or copying the binary trailer.
 func manifestEncodedSize(m manifest) (int, error) {
-	b, err := encodeManifest(m)
-	return len(b), err
+	if m.Format != manifestFormatV2 {
+		b, err := json.Marshal(m)
+		return len(b), err
+	}
+	if m.Deleted {
+		m.Journal = nil
+		m.PrevSeg = nil
+	}
+	cp := m
+	trailerLen := 0
+	if len(m.Journal) > 0 {
+		cp.Journal = slices.Clone(m.Journal)
+		for i := range cp.Journal {
+			e := &cp.Journal[i]
+			if !e.Inline {
+				e.Offset, e.Length, e.Compressed = 0, 0, false
+				continue
+			}
+			if len(e.rawData) == 0 {
+				return 0, errors.New("inline journal entry missing payload bytes")
+			}
+			e.Offset = uint32(trailerLen)
+			e.Length = uint32(len(e.rawData))
+			trailerLen += 4 + len(e.rawData)
+		}
+	}
+	header, err := json.Marshal(cp)
+	if err != nil {
+		return 0, err
+	}
+	if trailerLen == 0 {
+		return len(header), nil
+	}
+	return len(header) + 1 + trailerLen, nil
 }
 
 // v2EntryReader returns a streaming ReadCloser for a resolved journalEntry.

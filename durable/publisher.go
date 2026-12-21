@@ -37,7 +37,11 @@ type Config struct {
 	AlarmShards                  int  // 1..16 (default 16)
 	AlarmRepairInterval          time.Duration
 	IdleConfirmDelay             time.Duration
-	Peer                         Peer
+	// MaxConcurrentUploads bounds simultaneous object uploads per pod (0 defaults to 64, range 1..512).
+	MaxConcurrentUploads int
+	// MaxConcurrentRestores bounds simultaneous object restores per pod (0 defaults to 32, range 1..256).
+	MaxConcurrentRestores int
+	Peer                  Peer
 }
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
@@ -88,6 +92,18 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if cfg.IdleConfirmDelay == 0 && cfg.EnableJournal {
 		cfg.IdleConfirmDelay = 2 * time.Second
 	}
+	if cfg.MaxConcurrentUploads == 0 {
+		cfg.MaxConcurrentUploads = 64
+	}
+	if cfg.MaxConcurrentUploads < 1 || cfg.MaxConcurrentUploads > 512 {
+		return nil, errors.New("max concurrent uploads must be in [1, 512]")
+	}
+	if cfg.MaxConcurrentRestores == 0 {
+		cfg.MaxConcurrentRestores = 32
+	}
+	if cfg.MaxConcurrentRestores < 1 || cfg.MaxConcurrentRestores > 256 {
+		return nil, errors.New("max concurrent restores must be in [1, 256]")
+	}
 	fopts := factory.Options{
 		Scheme:             cfg.Scheme,
 		Endpoint:           cfg.Endpoint,
@@ -120,6 +136,8 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	p.alarmShards = cfg.AlarmShards
 	p.alarmRepairInterval = cfg.AlarmRepairInterval
 	p.idleConfirmDelay = cfg.IdleConfirmDelay
+	p.uploads = make(chan struct{}, cfg.MaxConcurrentUploads)
+	p.restores = make(chan struct{}, cfg.MaxConcurrentRestores)
 	p.minCompactBytes = cfg.CompactionMinBytes
 	if p.minCompactBytes == 0 {
 		if cfg.EnableJournal {
@@ -154,8 +172,8 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 		data:                data,
 		prefix:              prefix,
 		lease:               lease{store: control, ttl: ttl, self: peer},
-		restores:            make(chan struct{}, 4),
-		uploads:             make(chan struct{}, 16),
+		restores:            make(chan struct{}, 32),
+		uploads:             make(chan struct{}, 64),
 		releases:            make(chan struct{}, 256),
 		alarmShards:         16,
 		alarmRepairInterval: time.Minute,
@@ -301,7 +319,9 @@ func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, max
 	}
 	// Strong reads need the verified head and ownership guard only.
 	// Repair time receipts before advancing the head or snapshot instead.
-	if err == nil {
+	// Fresh empty actors just won claim()'s manifest CAS with no restore;
+	// skip the redundant post-claim Validate GET.
+	if err == nil && !head.Pos.IsZero() {
 		err = s.Validate(ctx, head)
 	}
 	if err != nil {

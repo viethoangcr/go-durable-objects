@@ -1,12 +1,15 @@
 package durable
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
@@ -150,5 +153,101 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	replay, err := m2.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "inc", IdempotencyKey: "k-10"})
 	if err != nil || string(replay.Payload) != "10" {
 		t.Fatalf("idempotency replay after .seg restore: %q %v", replay.GetPayload(), err)
+	}
+}
+
+func TestManifestEncodedSizeMatchesEncodeManifest(t *testing.T) {
+	makeRef := func(epoch, batch uint64, prev reference, raw []byte) reference {
+		r := reference{
+			Operation: store.NewID(),
+			Epoch:     epoch,
+			Batch:     batch,
+			Head:      actor.Head{Pos: ltx.Pos{TXID: ltx.TXID(batch), PostApplyChecksum: ltx.ChecksumFlag | ltx.Checksum(batch)}, Schema: 1},
+			DataHash:  digest(raw),
+			Started:   int64(1700000000000000000 + batch),
+			Size:      int64(len(raw)),
+		}
+		if batch > 1 {
+			prevJSON, err := json.Marshal(prev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.ParentHash = digest(prevJSON)
+		}
+		return r
+	}
+
+	raw1 := bytes.Repeat([]byte("snapshot-payload-"), 20)
+	raw2 := bytes.Repeat([]byte("inline-delta-two-"), 30)
+	raw3 := bytes.Repeat([]byte("inline-delta-three-"), 40)
+	r1 := makeRef(1, 1, reference{}, raw1)
+	r2 := makeRef(1, 2, r1, raw2)
+	r3 := makeRef(1, 3, r2, raw3)
+	enc2, comp2 := compressIfSmaller(raw2)
+	enc3, comp3 := compressIfSmaller(raw3)
+
+	base := manifest{
+		Format:     manifestFormatV2,
+		Transition: store.NewID(),
+		Generation: store.NewID(),
+		Owner:      store.NewID(),
+		Epoch:      1,
+		Snapshot:   r1,
+		Latest:     r1,
+	}
+	extOnly := base
+	extOnly.Latest = r2
+	extOnly.Journal = []journalEntry{{Ref: r2, Inline: false}}
+
+	singleInline := base
+	singleInline.Latest = r2
+	singleInline.Journal = []journalEntry{{Ref: r2, Inline: true, Compressed: comp2, rawData: enc2}}
+
+	multiInline := base
+	multiInline.Latest = r3
+	multiInline.Journal = []journalEntry{
+		{Ref: r2, Inline: true, Compressed: comp2, rawData: enc2},
+		{Ref: r3, Inline: true, Compressed: comp3, rawData: enc3},
+	}
+
+	deleted := multiInline
+	deleted.Deleted = true
+	deleted.Owner = store.ID{}
+
+	cases := []struct {
+		name string
+		m    manifest
+	}{
+		{"empty_journal", base},
+		{"external_only", extOnly},
+		{"single_inline", singleInline},
+		{"multi_inline", multiInline},
+		{"deleted", deleted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := encodeManifest(tc.m)
+			if err != nil {
+				t.Fatalf("encodeManifest: %v", err)
+			}
+			sz, err := manifestEncodedSize(tc.m)
+			if err != nil {
+				t.Fatalf("manifestEncodedSize: %v", err)
+			}
+			if sz != len(encoded) {
+				t.Fatalf("size mismatch: got %d, want %d", sz, len(encoded))
+			}
+			decoded, err := decodeManifest(encoded)
+			if err != nil {
+				t.Fatalf("decodeManifest: %v", err)
+			}
+			reencoded, err := encodeManifest(decoded)
+			if err != nil {
+				t.Fatalf("re-encodeManifest: %v", err)
+			}
+			if !bytes.Equal(encoded, reencoded) {
+				t.Fatalf("round-trip byte mismatch")
+			}
+		})
 	}
 }

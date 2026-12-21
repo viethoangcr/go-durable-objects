@@ -9,9 +9,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/pierrec/lz4/v4"
 	"github.com/superfly/ltx"
+)
+
+var (
+	bufioReaderPool = sync.Pool{
+		New: func() any { return bufio.NewReaderSize(nil, 4096) },
+	}
+	pageBufPool = sync.Pool{
+		New: func() any { return new([PageSize]byte) },
+	}
 )
 
 // Restore calls next for the manifest's snapshot then each contiguous delta
@@ -59,7 +69,12 @@ func (t *Tracker) Restore(ctx context.Context, path string, head ltx.Pos, next f
 }
 
 func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.TXID) error {
-	br := bufio.NewReader(r)
+	br := bufioReaderPool.Get().(*bufio.Reader)
+	br.Reset(r)
+	defer func() {
+		br.Reset(nil)
+		bufioReaderPool.Put(br)
+	}()
 	dec := ltx.NewDecoder(br)
 	dec.SetRetainPageIndex(false)
 	if err := dec.DecodeHeader(); err != nil {
@@ -73,7 +88,9 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		return ltx.NewPosMismatchError(t.pos)
 	}
 
-	page := make([]byte, PageSize)
+	pagePtr := pageBufPool.Get().(*[PageSize]byte)
+	defer pageBufPool.Put(pagePtr)
+	page := pagePtr[:]
 	var prev uint32
 	for {
 		if err := ctx.Err(); err != nil {
