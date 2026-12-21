@@ -137,7 +137,7 @@ func TestS3DurableIntegration(t *testing.T) {
 			call("counter", "demo", "set_alarm", "wake", `{"at_ms":1}`, "")
 			call("counter", "demo", "get_alarm", "", "", "1")
 
-			client, err := r2.New(endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
+			client, err := r2.New(endpoint, storeCfg.Bucket, storeCfg.Prefix, storeCfg.AccessKeyID, storeCfg.SecretAccessKey)
 			if err != nil {
 				t.Fatal(err)
 			}
