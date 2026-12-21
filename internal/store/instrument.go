@@ -190,6 +190,30 @@ func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io
 	return applied, err
 }
 
+// PutBlob forwards streaming sidecar blob uploads when supported.
+func (s *InstrumentedStore) PutBlob(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	type blobPutter interface {
+		PutBlob(context.Context, string, io.ReadSeeker, int64) (bool, error)
+	}
+	st, ok := s.inner.(blobPutter)
+	if !ok {
+		return false, errors.New("store lacks streaming blob support")
+	}
+	start := time.Now()
+	atomic.AddUint64(&s.puts, 1)
+	if size > 0 {
+		atomic.AddUint64(&s.bytesWritten, uint64(size))
+		telemetry.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
+	}
+	applied, err := st.PutBlob(ctx, key, body, size)
+	outcome := ""
+	if err == nil && !applied {
+		outcome = "conflict"
+	}
+	s.record(ctx, "put_blob", start, err, outcome)
+	return applied, err
+}
+
 // List records a LIST operation.
 func (s *InstrumentedStore) List(ctx context.Context, prefix string) ([]ObjectMeta, error) {
 	start := time.Now()

@@ -180,6 +180,31 @@ first restore. The command allows 6h for cold activation by default
 A caller may time out while the shared restore continues; retry with backoff.
 Shutdown allows 30s for pending activations to drain.
 
+## Large blob sidecars & streaming reads
+
+To associate payloads larger than the unary (`8 MiB`) or stream frame (`16 KiB`)
+caps without bloating SQLite WALs or LTX capture budgets, store immutable blobs
+under the dedicated sidecar prefix:
+
+```text
+blobs/<nsHash>/<b64ID>/<generation>/<sha256>
+```
+
+- **Two-phase upload outside turns (`actor.WriteBlobAndCommit`):** Stream the
+  blob into `durable.Publisher.PutBlobReader` (or `actor.NewVolatileBlobStore`
+  in local dev) **outside** any SQLite transaction, then commit only the small
+  `actor.BlobRef` metadata row inside an idempotent actor turn.
+  `Turn.Generation()` exposes the active durable generation ID.
+- **Fenced streaming reads (`actor.StreamBlob`):** Reads the committed `BlobRef`
+  through a normal fenced read-only turn, then streams bytes in `64 KiB` chunks
+  (`actor.DefaultBlobChunkSize`) with SHA-256 and size verification on `io.EOF`.
+- **PITR-safe collection (`durable.Publisher.CollectBlobs`):** Removes
+  unreferenced or retired-generation sidecars only after the 7-day PITR window
+  (plus clock error) when `PITR_ENABLED=1`, or after `orphanGrace` (default
+  `1h`) when PITR is disabled so in-flight uploads are never deleted prematurely.
+- **Security:** Never expose raw object-storage credentials to untrusted clients.
+  Proxy uploads/downloads or issue scoped presigned URLs behind trusted auth.
+
 ## Working-copy cache & eviction
 
 `godo` separates closing an idle SQLite handle (**Tier 1:** `Hot → WarmDormant`,

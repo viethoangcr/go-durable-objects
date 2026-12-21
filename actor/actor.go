@@ -82,6 +82,13 @@ type Turn struct {
 	reserveEvent func(int) bool
 	aborted      bool
 	alarm        *alarmState
+	generation   string
+}
+
+// Generation returns the hex-encoded durable actor generation ID, or empty in
+// volatile mode.
+func (t *Turn) Generation() string {
+	return t.generation
 }
 
 // Abort rolls back the current turn and evicts this incarnation.

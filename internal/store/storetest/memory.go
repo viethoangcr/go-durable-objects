@@ -76,6 +76,21 @@ func (m *Memory) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 	return ok, err
 }
 
+func (m *Memory) PutBlob(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	if _, ok := store.ParseBlobKey(key); !ok || size < 0 || size > store.MaxBlobBytes {
+		return false, errors.New("invalid blob")
+	}
+	if _, err := body.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	b, err := io.ReadAll(io.LimitReader(body, size))
+	if err != nil {
+		return false, err
+	}
+	_, ok, err := m.PutIfAbsent(ctx, key, b)
+	return ok, err
+}
+
 func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

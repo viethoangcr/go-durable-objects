@@ -33,6 +33,9 @@ type ClockSkewSource interface {
 const MaxBatchBytes = 16 << 20
 const MaxSnapshotBytes = 1152 << 20
 
+// MaxBlobBytes bounds individual immutable sidecar blobs stored under blobs/.
+const MaxBlobBytes = 512 << 20
+
 type ObjectMeta struct {
 	Key          string
 	Size         int64

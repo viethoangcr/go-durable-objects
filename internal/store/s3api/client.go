@@ -267,7 +267,7 @@ func limit(key string) int64 {
 
 func objectTimeout(key string) func(*s3.Options) {
 	return func(o *s3.Options) {
-		if strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx") {
+		if (strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")) || strings.HasPrefix(key, store.BlobRoot) {
 			client := o.HTTPClient.(*http.Client)
 			o.HTTPClient = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: 5 * time.Minute}
 		}
@@ -328,6 +328,16 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 	}
 	_, ok, err := c.sendPut(ctx, key, body, size, nil, aws.String("*"))
 	return ok, err
+}
+
+// PutBlob uploads a create-only content-addressed sidecar blob bounded by
+// store.MaxBlobBytes.
+func (c *Client) PutBlob(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	if _, ok := store.ParseBlobKey(key); !ok || size < 0 || size > store.MaxBlobBytes {
+		return false, errors.New("invalid blob")
+	}
+	_, applied, err := c.sendPut(ctx, key, body, size, nil, aws.String("*"))
+	return applied, err
 }
 
 func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent *string) (string, bool, error) {
@@ -417,11 +427,12 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	}
 }
 
-// DeleteImmutable deletes an exact immutable actor data, alarm hint, or drain-notice key.
+// DeleteImmutable deletes an exact immutable actor data, sidecar blob, alarm hint, or drain-notice key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	_, hint := store.ParseHint(key)
 	_, drain := store.ParseDrainNotice(key)
-	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
+	_, blob := store.ParseBlobKey(key)
+	if !hint && !drain && !blob && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not deletable immutable key")
 	}
 	_, err := Request(ctx, func() (*s3.DeleteObjectOutput, error) {

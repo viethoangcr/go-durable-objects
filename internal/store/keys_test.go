@@ -114,3 +114,33 @@ func TestHintShardedAndParseHint(t *testing.T) {
 		t.Fatal("expected invalid shard ff to fail ParseHint")
 	}
 }
+
+func TestBlobKeys(t *testing.T) {
+	k, err := NewActorKey("v1/", "docs", "doc/1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := NewID()
+	sumHex := strings.Repeat("ab", 32)
+	key := k.Blob(gen, sumHex)
+	if !strings.HasPrefix(key, k.BlobPrefix(gen)) || !strings.HasPrefix(key, k.ActorBlobPrefix()) {
+		t.Fatalf("blob key missing prefix: %s", key)
+	}
+	bk, ok := ParseBlobKey(key)
+	if !ok || bk.Actor != k || bk.Generation != gen {
+		t.Fatalf("ParseBlobKey failed: key=%s bk=%+v ok=%v", key, bk, ok)
+	}
+	for _, bad := range []string{
+		k.Leader(),
+		k.Blob(ID{}, sumHex),
+		k.Blob(gen, strings.ToUpper(sumHex)),
+		k.Blob(gen, "short"),
+		strings.Replace(key, "blobs/", "data/do/", 1),
+		key + "/extra",
+		k.Blob(gen, strings.Repeat("ab", 31)+"../"),
+	} {
+		if _, ok := ParseBlobKey(bad); ok {
+			t.Errorf("ParseBlobKey accepted invalid key %q", bad)
+		}
+	}
+}

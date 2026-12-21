@@ -119,3 +119,18 @@ func (f *FaultStore) PutSnapshot(ctx context.Context, key string, body io.ReadSe
 		return f.Memory.PutSnapshot(ctx, key, body, size)
 	}
 }
+
+func (f *FaultStore) PutBlob(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	switch f.verdict("put_blob", key) {
+	case FailBefore:
+		return false, f.faultErr()
+	case FailAfter:
+		_, _ = f.Memory.PutBlob(ctx, key, body, size)
+		return false, f.faultErr()
+	case Unknown:
+		_, _ = f.Memory.PutBlob(ctx, key, body, size)
+		return false, store.ErrOutcomeUnknown
+	default:
+		return f.Memory.PutBlob(ctx, key, body, size)
+	}
+}

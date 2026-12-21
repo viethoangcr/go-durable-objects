@@ -152,6 +152,63 @@ func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
 	return fmt.Sprintf("meta/alarms/%02x/%s/%s", s, asc(atMillis), k.path)
 }
 
+// BlobRoot is the object-storage prefix for immutable actor blob sidecars.
+const BlobRoot = "blobs/"
+
+// BlobKey identifies a canonical immutable sidecar blob under
+// blobs/<nsHash>/<b64ID>/<generation>/<sha256>.
+type BlobKey struct {
+	Actor      ActorKey
+	Generation ID
+	SHA256     [32]byte
+}
+
+// ActorBlobPrefix returns the LIST prefix covering all blob sidecars across
+// generations for this actor.
+func (k ActorKey) ActorBlobPrefix() string {
+	return BlobRoot + k.path + "/"
+}
+
+// BlobPrefix returns the LIST prefix covering all blob sidecars for one actor
+// generation.
+func (k ActorKey) BlobPrefix(generation ID) string {
+	return k.ActorBlobPrefix() + generation.String() + "/"
+}
+
+// Blob returns the canonical immutable object key for a content-addressed
+// sidecar blob identified by its lowercase 64-character SHA-256 hex digest.
+func (k ActorKey) Blob(generation ID, sha256Hex string) string {
+	return k.BlobPrefix(generation) + sha256Hex
+}
+
+// ParseBlobKey validates a canonical sidecar blob key and rejects non-canonical
+// encodings, uppercase hex digests, zero generations, or path traversal.
+func ParseBlobKey(key string) (BlobKey, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 5 || p[0] != "blobs" || len(p[4]) != 64 {
+		return BlobKey{}, false
+	}
+	actor, ok := parseActor(p[1], p[2])
+	if !ok {
+		return BlobKey{}, false
+	}
+	var gen ID
+	if gen.UnmarshalText([]byte(p[3])) != nil || gen == (ID{}) {
+		return BlobKey{}, false
+	}
+	sumBytes, err := hex.DecodeString(p[4])
+	if err != nil || len(sumBytes) != 32 {
+		return BlobKey{}, false
+	}
+	var sum [32]byte
+	copy(sum[:], sumBytes)
+	expected := actor.Blob(gen, hex.EncodeToString(sum[:]))
+	if key != expected {
+		return BlobKey{}, false
+	}
+	return BlobKey{Actor: actor, Generation: gen, SHA256: sum}, true
+}
+
 // DataPrefix isolates deletion and late uploads from a recreated actor (§15.2).
 func (k ActorKey) DataPrefix(generation ID) string {
 	return "data/do/" + k.path + "/" + generation.String() + "/"

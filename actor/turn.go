@@ -208,6 +208,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next = base
 	out := capture{actor: a, call: c}
 	var turn Turn
+	if a.generation != (store.ID{}) {
+		turn.generation = a.generation.String()
+	}
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}

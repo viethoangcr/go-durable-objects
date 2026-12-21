@@ -217,6 +217,19 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 	if err := c.DeleteImmutable(ctx, snapKey); err != nil {
 		t.Fatalf("DeleteImmutable data/do/ err = %v", err)
 	}
+
+	// PutBlob validation, happy path, and DeleteImmutable allowlist.
+	if _, err := c.PutBlob(ctx, "bad/blob", bytes.NewReader([]byte("x")), 1); err == nil {
+		t.Fatal("invalid blob key should fail")
+	}
+	ak, _ := store.NewActorKey("v1/", "docs", "doc-1")
+	blobKey := ak.Blob(store.NewID(), strings.Repeat("cd", 32))
+	if ok, err := c.PutBlob(ctx, blobKey, bytes.NewReader([]byte("blob")), 4); err != nil || !ok {
+		t.Fatalf("PutBlob = (%v, %v)", ok, err)
+	}
+	if err := c.DeleteImmutable(ctx, blobKey); err != nil {
+		t.Fatalf("DeleteImmutable blobs/ err = %v", err)
+	}
 }
 
 type throttledErr struct{}

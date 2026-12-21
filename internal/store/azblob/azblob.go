@@ -248,7 +248,7 @@ func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, e
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := c.do(ctx, req, 0, strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx"))
+	resp, err := c.do(ctx, req, 0, (strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")) || strings.HasPrefix(key, store.BlobRoot))
 	if err != nil {
 		return nil, "", err
 	}
@@ -313,6 +313,16 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 	return ok, err
 }
 
+// PutBlob uploads a create-only content-addressed sidecar blob bounded by
+// store.MaxBlobBytes.
+func (c *Client) PutBlob(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	if _, ok := store.ParseBlobKey(key); !ok || size < 0 || size > store.MaxBlobBytes {
+		return false, errors.New("invalid blob")
+	}
+	_, applied, err := c.sendPut(ctx, key, body, size, "", "*")
+	return applied, err
+}
+
 func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
 	if size > limit(key) {
 		return "", false, errors.New("oversized Azure blob")
@@ -339,7 +349,7 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	if absent != "" {
 		req.Header.Set("If-None-Match", absent)
 	}
-	long := strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")
+	long := (strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")) || strings.HasPrefix(key, store.BlobRoot)
 	resp, err := c.do(ctx, req, size, long)
 	if err != nil {
 		return "", false, errors.Join(store.ErrOutcomeUnknown, err)
@@ -451,11 +461,12 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	}
 }
 
-// DeleteImmutable deletes an exact immutable actor data, hint, or drain-notice key.
+// DeleteImmutable deletes an exact immutable actor data, sidecar blob, hint, or drain-notice key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	_, hint := store.ParseHint(key)
 	_, drain := store.ParseDrainNotice(key)
-	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
+	_, blob := store.ParseBlobKey(key)
+	if !hint && !drain && !blob && !strings.HasPrefix(key, "data/do/") {
 		return errors.New("not deletable immutable key")
 	}
 	req, err := http.NewRequest(http.MethodDelete, c.blobURL(key, nil), nil)
