@@ -80,6 +80,14 @@ type ActorRuntime struct {
 	MaxActorsPerPod      int
 	MaxDirtyActorsPerPod int
 	MaxRequestsPerActor  int
+	MaxStreamsPerPod     int
+	DiskHighBytes        int64
+	DiskLowBytes         int64
+	IdleEvictDelay       time.Duration
+	MaxTotalPendingBytes int
+	MaxWait              time.Duration
+	MaxPendingAge        time.Duration
+	ActivationTimeout    time.Duration
 	GrowthReserveBytes   int64
 	RestoreReserveBytes  int64
 	WriteBehindWindows   string
@@ -102,11 +110,16 @@ type EvictionRuntime struct {
 	MaxConcurrentRestores int
 }
 
-// StorageRuntime holds durable object-storage format and retention flags.
+// StorageRuntime holds durable object-storage format, compaction, and
+// retention flags.
 type StorageRuntime struct {
 	PITREnabled          bool
 	JournalEnabled       bool
 	JournalInline        bool
+	JournalIdleConfirm   time.Duration
+	CompactionMinBytes   int64
+	CompactionMinObjects int
+	CompactionShareCAS   bool
 	MaxConcurrentUploads int
 }
 
@@ -161,6 +174,10 @@ var DurableOnlyEnvVars = []string{
 	"WRITE_BEHIND_WINDOWS",
 	"JOURNAL_ENABLED",
 	"JOURNAL_INLINE",
+	"JOURNAL_IDLE_CONFIRM_MS",
+	"COMPACTION_MIN_KIB",
+	"COMPACTION_MIN_OBJECTS",
+	"COMPACTION_SHARE_CAS",
 	"MAX_CONCURRENT_UPLOADS",
 	"OPEN_FRESH",
 	"LEASE_BOUNDED_READS",
@@ -250,6 +267,51 @@ func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	if a.MaxRequestsPerActor, err = parseIntRange(getenv, "MAX_REQUESTS_PER_ACTOR", 512, 16, 4096); err != nil {
 		return ActorRuntime{}, err
 	}
+	if a.MaxStreamsPerPod, err = parseIntRange(getenv, "MAX_STREAMS_PER_POD", 1024, 16, 100000); err != nil {
+		return ActorRuntime{}, err
+	}
+	diskHighMiB, err := parseIntRange(getenv, "DISK_HIGH_MIB", 0, 2080, 1048576)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	diskLowMiB, err := parseIntRange(getenv, "DISK_LOW_MIB", 0, 1, 1048575)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	effectiveHighMiB := diskHighMiB
+	if effectiveHighMiB == 0 {
+		effectiveHighMiB = 7 << 10 // 7168 MiB (actor.Options default)
+	}
+	if diskLowMiB > 0 && diskLowMiB >= effectiveHighMiB {
+		return ActorRuntime{}, fmt.Errorf("DISK_LOW_MIB (%d) must be less than DISK_HIGH_MIB (%d)", diskLowMiB, effectiveHighMiB)
+	}
+	a.DiskHighBytes = int64(diskHighMiB) << 20
+	a.DiskLowBytes = int64(diskLowMiB) << 20
+	idleEvictSec, err := parseIntRange(getenv, "IDLE_EVICT_DELAY_S", 0, 10, 86400)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.IdleEvictDelay = time.Duration(idleEvictSec) * time.Second
+	maxTotalPendingMiB, err := parseIntRange(getenv, "MAX_TOTAL_PENDING_MIB", 128, 8, 4096)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.MaxTotalPendingBytes = maxTotalPendingMiB << 20
+	maxWaitMS, err := parseIntRange(getenv, "MAX_WAIT_MS", 5000, 100, 60000)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.MaxWait = time.Duration(maxWaitMS) * time.Millisecond
+	maxPendingAgeSec, err := parseIntRange(getenv, "MAX_PENDING_AGE_S", 30, 1, 300)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.MaxPendingAge = time.Duration(maxPendingAgeSec) * time.Second
+	activationTimeoutSec, err := parseIntRange(getenv, "ACTIVATION_TIMEOUT_S", 21600, 5, 21600)
+	if err != nil {
+		return ActorRuntime{}, err
+	}
+	a.ActivationTimeout = time.Duration(activationTimeoutSec) * time.Second
 	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 32, 2, 32)
 	if err != nil {
 		return ActorRuntime{}, err
@@ -303,10 +365,39 @@ func loadStorageRuntime(getenv func(string) string) (StorageRuntime, error) {
 	if s.JournalInline, err = parseBool("JOURNAL_INLINE", getenv("JOURNAL_INLINE"), s.JournalEnabled); err != nil {
 		return StorageRuntime{}, err
 	}
+	idleConfirmMS, err := parseIntRange(getenv, "JOURNAL_IDLE_CONFIRM_MS", 0, 100, 60000)
+	if err != nil {
+		return StorageRuntime{}, err
+	}
+	s.JournalIdleConfirm = time.Duration(idleConfirmMS) * time.Millisecond
+	compactMinKiB, err := parseIntRange(getenv, "COMPACTION_MIN_KIB", 0, 16, 1048576)
+	if err != nil {
+		return StorageRuntime{}, err
+	}
+	s.CompactionMinBytes = int64(compactMinKiB) << 10
+	if s.CompactionMinObjects, err = parseIntRange(getenv, "COMPACTION_MIN_OBJECTS", 0, 1, 10000); err != nil {
+		return StorageRuntime{}, err
+	}
+	if s.CompactionShareCAS, err = parseBool("COMPACTION_SHARE_CAS", getenv("COMPACTION_SHARE_CAS"), false); err != nil {
+		return StorageRuntime{}, err
+	}
 	if s.MaxConcurrentUploads, err = parseIntRange(getenv, "MAX_CONCURRENT_UPLOADS", 64, 1, 512); err != nil {
 		return StorageRuntime{}, err
 	}
 	return s, nil
+}
+
+// ValidateWith checks cross-field invariants between Runtime and Config.
+func (rt Runtime) ValidateWith(cfg Config) error {
+	if rt.Actor.IdleEvictDelay > 0 && rt.Actor.IdleEvictDelay <= cfg.IdleDBCloseDelay {
+		return fmt.Errorf("IDLE_EVICT_DELAY_S (%ds) must be greater than IDLE_DB_CLOSE_DELAY_S (%ds)",
+			int(rt.Actor.IdleEvictDelay/time.Second), int(cfg.IdleDBCloseDelay/time.Second))
+	}
+	if rt.Actor.MaxPendingAge <= cfg.GroupCommitWindow {
+		return fmt.Errorf("MAX_PENDING_AGE_S (%ds) must be greater than GROUP_COMMIT_WINDOW_MS (%dms)",
+			int(rt.Actor.MaxPendingAge/time.Second), int(cfg.GroupCommitWindow/time.Millisecond))
+	}
+	return nil
 }
 
 func loadAlarmRuntime(getenv func(string) string) (AlarmRuntime, error) {
