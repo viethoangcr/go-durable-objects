@@ -67,6 +67,7 @@ All eviction env vars are durable-only (rejected in `-local`).
 | `EVICTION_DISK_LOW_PCT` / `EVICTION_DISK_HIGH_PCT` | `60` / `85` | `1..98` / `2..99` (`low < high`) | Disk pressure normalization band. |
 | `EVICTION_SAMPLE_K` | `8` | `1..128` | Sample size for sampled policies (`gdsf`, `hyperbolic`, `cost_*`). |
 | `EVICTION_MAX_CONCURRENT_RESTORES` | `0` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores (`0` = `max(16, MaxOpenDBs/4)` in non-static, unlimited in `static`). |
+| `EVICTION_ABUNDANT_EVICT_AGE_S` | `0` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor in non-static policies when not under pressure. |
 
 ## 5. Storage Format & Compaction (`config.Runtime.Storage`)
 
@@ -100,6 +101,7 @@ All alarm settings are durable-only.
 | Env var | Default | Purpose |
 | --- | --- | --- |
 | `PPROF_ENABLED` | `0` | Expose `/debug/pprof/` on the health listener (`:7000` single, `:7001` multi). |
+| `STICKY_LOCAL_PLACEMENT` | `0` | Durable-only. Claim cold actors locally on the receiving pod when healthy, aligning placement with consistent-hash L7 proxies (`x-actor-key`). |
 | `POD_IP` | `""` | Enables multi-replica peer routing on `:7000` (mTLS) and moves health/metrics to `:7001`. |
 | `COUNTER_SCHEMA` | `1` | Example counter schema version (`1` or `2`) for rolling-upgrade testing. |
 | `OTEL_SERVICE_NAME` / `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | *(unset / off)* | Optional OTLP/HTTP trace export (`OTEL_TRACES_SAMPLER` / `OTEL_TRACES_SAMPLER_ARG` also supported). |

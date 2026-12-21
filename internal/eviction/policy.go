@@ -45,6 +45,7 @@ type Config struct {
 	FDLowPct, FDHighPct     int
 	DiskLowPct, DiskHighPct int
 	SampleK                 int
+	AbundantEvictAge        time.Duration
 
 	// Optional hooks for deterministic testing; nil uses OS samplers.
 	SampleMem func() (used, limit int64, ok bool)

@@ -73,6 +73,9 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	if got := step(10); got != eviction.BandAbundant {
 		t.Fatalf("10%% mem band = %v, want Abundant", got)
 	}
+	if m.Saturated() || m.PressureBand() != int(eviction.BandAbundant) {
+		t.Fatalf("expected unsaturated Abundant, got band=%d sat=%v", m.PressureBand(), m.Saturated())
+	}
 	// Jump to 90% (p_mem=1.0): EWMA climbs past 0.50 -> 0.75 -> 0.90.
 	var b eviction.Band
 	for range 12 {
@@ -80,6 +83,9 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	}
 	if b != eviction.BandCritical {
 		t.Fatalf("sustained 90%% mem band = %v, want Critical", b)
+	}
+	if !m.Saturated() || m.PressureBand() != int(eviction.BandCritical) {
+		t.Fatalf("expected saturated Critical, got band=%d sat=%v", m.PressureBand(), m.Saturated())
 	}
 
 	// Drop to 10%: hysteresis must prevent instant jump to Abundant;
@@ -98,6 +104,44 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	}
 	if b != eviction.BandAbundant {
 		t.Fatalf("sustained 10%% mem band = %v, want Abundant", b)
+	}
+}
+
+func TestAdaptiveWarmingCapacity(t *testing.T) {
+	pub := NewVolatile(64 << 20)
+	staticM, err := NewManager(adaptiveCounterRegistry(), pub, Options{
+		Eviction: EvictionConfig{Policy: "static"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staticM.Close()
+	if got := cap(staticM.warming); got != 2 {
+		t.Fatalf("static warming cap = %d, want 2", got)
+	}
+
+	adaptiveM, err := NewManager(adaptiveCounterRegistry(), pub, Options{
+		Cache:    CacheOptions{DiskHigh: 7 << 30, RestoreReserveBytes: 16 << 20},
+		Eviction: EvictionConfig{Policy: "adaptive", MaxConcurrentRestores: 12},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adaptiveM.Close()
+	if got := cap(adaptiveM.warming); got != 12 {
+		t.Fatalf("adaptive warming cap = %d, want 12 (clamped by MaxConcurrentRestores)", got)
+	}
+
+	cappedM, err := NewManager(adaptiveCounterRegistry(), pub, Options{
+		Cache:    CacheOptions{DiskHigh: 7 << 30, RestoreReserveBytes: 16 << 20},
+		Eviction: EvictionConfig{Policy: "adaptive"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cappedM.Close()
+	if got := cap(cappedM.warming); got != 32 {
+		t.Fatalf("adaptive warming cap = %d, want 32 (max cap)", got)
 	}
 }
 

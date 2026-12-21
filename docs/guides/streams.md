@@ -119,6 +119,11 @@ of encoded messages, plus one replay page and transport buffers. Full queues
 disconnect only the slow subscriber. Size the pod for all buffers and tune
 the admission cap before scaling.
 
+In multi-replica deployments, clients and multiplexing gateways can optionally
+send `x-actor-key: <namespace>/<actor_id>` behind a consistent-hash L7 proxy
+paired with `STICKY_LOCAL_PLACEMENT=1` to avoid extra proxy stream legs (see
+[Kubernetes deployment](kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+
 ## Deployment
 
 Use the existing single or multi manifests. Route HTTP/1.1 upgrades on 8080

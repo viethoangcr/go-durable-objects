@@ -168,9 +168,10 @@ func (r *Router) borrowPeer(p durable.Peer, shard int) (pb.InternalActorServiceC
 }
 
 const (
-	nodeHeader  = "x-expected-node-id"
-	epochHeader = "x-expected-epoch"
-	drainHeader = "x-node-draining"
+	nodeHeader      = "x-expected-node-id"
+	epochHeader     = "x-expected-epoch"
+	drainHeader     = "x-node-draining"
+	saturatedHeader = "x-node-saturated"
 )
 
 func outgoing(ctx context.Context, target route) context.Context {
@@ -196,6 +197,14 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 	}
 	values := md.Get(epochHeader)
 	if len(values) == 0 {
+		if r.cordoned.Load() {
+			grpc.SetTrailer(ctx, metadata.Pairs(drainHeader, "1"))
+			return 0, status.Error(codes.FailedPrecondition, "RequestNotDelivered")
+		}
+		if r.selfSaturated() {
+			grpc.SetTrailer(ctx, metadata.Pairs(saturatedHeader, "1"))
+			return 0, status.Error(codes.FailedPrecondition, "NodeSaturated")
+		}
 		return 0, nil
 	}
 	epoch, err := strconv.ParseUint(values[0], 10, 64)
@@ -289,7 +298,7 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	case codes.FailedPrecondition:
 		r.rejected(id, st.Message(), trailers)
 		switch st.Message() {
-		case "WrongNode", "ActorMoved", "RequestNotDelivered":
+		case "WrongNode", "ActorMoved", "RequestNotDelivered", "NodeSaturated":
 			return nil, actor.ErrMoved
 		}
 	}
@@ -306,6 +315,16 @@ func (r *Router) rejected(id store.ID, reason string, trailers metadata.MD) {
 	}
 	if reason == "WrongNode" || len(trailers.Get(drainHeader)) > 0 {
 		r.markDrainingLocked(id)
+	}
+	if reason == "NodeSaturated" || len(trailers.Get(saturatedHeader)) > 0 {
+		if r.saturated == nil {
+			r.saturated = make(map[store.ID]time.Time)
+		}
+		ttl := r.saturatedTTL
+		if ttl <= 0 {
+			ttl = defaultSaturatedTTL
+		}
+		r.saturated[id] = time.Now().Add(ttl)
 	}
 	r.mu.Unlock()
 	closeIdle(idle)

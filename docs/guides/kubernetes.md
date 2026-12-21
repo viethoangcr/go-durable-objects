@@ -97,13 +97,19 @@ Spread replicas across workers with enough capacity for a rolling surge.
 
 ### Graceful shutdown and handoff
 
-* SIGTERM fails readiness and allows 15 seconds for endpoint propagation.
-  Peer unary calls continue during the five-second stagger of stream
-  disconnects and public shutdown. The node then announces drain.
-  The manager drains peer calls already enqueued and releases actors
-  hottest first (up to 32 in parallel). RPCs still resolving ownership
-  can fail before enqueue. Each successor limits handoff restores to two,
-  leaving room for a foreground cold restore under the default disk budget.
+* SIGTERM immediately calls `Router.Cordon()` (`t = 0s`), setting the local
+  cordon gate and writing `meta/nodes/<bootID>.draining` so peers stop assigning
+  new cold placements or handoffs during the 15-second endpoint-removal wait
+  while warm owned actors (`epoch != 0`) and remote forwarding continue.
+  **Do not add `preStop: sleep 15`** on top of `godo` — it double-waits and cuts
+  into `terminationGracePeriodSeconds`.
+* Peer unary calls continue during the five-second stagger of stream
+  disconnects and public shutdown. The manager releases all resident actors
+  hottest first (up to 32 in parallel) before sending best-effort `Handoff` RPCs
+  on a separate worker pool so slow RPCs cannot head-of-line block releases.
+  RPCs still resolving ownership can fail before enqueue. Each successor sizes
+  its concurrent handoff warming limit adaptively from `DiskHigh` and restore
+  reserve in non-static eviction modes (up to `32`; `2` in `static` mode).
   After waiting, the successor checks admission and ownership before a
   normal claim. The handoff RPC stops waiting after five seconds. A shared
   restore retains its slot until activation succeeds or cleanup finishes,
@@ -111,3 +117,62 @@ Spread replicas across workers with enough capacity for a rolling surge.
   An unreleased actor still needs a full unchanged-heartbeat observation.
   `minReadySeconds: 25` spaces successive replacements to allow for
   endpoint withdrawal and ordinary handoffs; it cannot bound a slow restore.
+
+### Optional actor-sticky routing (REST & gRPC)
+
+Sticky routing is **not required for correctness** — `internal/cluster.Router`
+always resolves and forwards to the authoritative owner. It is an optional
+production optimization that eliminates `(N - 1) / N` extra mTLS hops and proxy
+stream slots on high-throughput or stream-heavy clusters.
+
+* **Why not `Service.spec.sessionAffinity: ClientIP`?** It pins by client IP
+  rather than actor key, which breaks load distribution for multiplexed gRPC
+  clients and stateless WebSocket gateways.
+* **Header convention (no protobuf change):**
+  * **REST / WebSocket (`:8080`):** consistent-hash on `/v1/actors/{namespace}/{id}/...`
+    or an advisory `x-actor-key: <namespace>/<actor_id>` header.
+  * **gRPC (`:9090`):** because `namespace` and `actor_id` live inside the
+    protobuf frames rather than HTTP/2 headers, clients should attach the
+    advisory metadata header `x-actor-key: <namespace>/<actor_id>` on `Invoke`
+    and `Stream` calls for L7 proxies (NGINX Ingress, Envoy `MAGLEV`/`RING_HASH`,
+    or Gateway API) to hash on.
+* **Owner alignment (`STICKY_LOCAL_PLACEMENT=1`):** By default, cold placement
+  hashes over random 128-bit boot IDs, so an external proxy hash will not match
+  `godo`'s internal choice. Setting `STICKY_LOCAL_PLACEMENT=1` enables opt-in
+  local-first cold placement: a healthy, non-cordoned, non-saturated pod claims
+  cold actors locally, while warm owners and failover forwarding remain
+  authoritative.
+* See [deploy/sticky-ingress.yaml](../../deploy/sticky-ingress.yaml) for
+  ready-to-adapt NGINX Ingress and Envoy/Gateway API examples.
+
+### Autoscaling (HPA v2 / KEDA) & pressure-aware spillover
+
+See [deploy/hpa.yaml](../../deploy/hpa.yaml) for a starter `HorizontalPodAutoscaler`
+(`autoscaling/v2`) and commented KEDA `ScaledObject` / `PodDisruptionBudget`
+templates:
+
+* **Scale down one pod at a time:** Set `scaleDown.stabilizationWindowSeconds: 600`
+  and `policies: [{type: Pods, value: 1, periodSeconds: 120}]` with
+  `selectPolicy: Min` (strictly longer than `terminationGracePeriodSeconds: 100`)
+  to prevent simultaneous multi-pod drains. Use `PDB maxUnavailable: 1` when
+  scaling above 3 replicas.
+* **Prefer `max(...)` pressure metrics over average CPU:** Existing live actors
+  stay pinned to their original pod on scale-up, diluting average CPU across
+  newly added proxy pods. KEDA / External Metrics can scale on
+  `max(godo_pressure_score{dimension="composite"}) >= 0.65` from `:7001/metrics`.
+  `godo_resident_actors` and `godo_local_turns_total` are also exported for
+  observability and skew dashboards.
+* **Do not fail `/ready` to shed load:** Failing `/ready` only removes the pod
+  from the Kubernetes `Service`, while `cluster.Router` still discovers it via
+  `meta/nodes/`. Instead, `godo` uses a closed-loop pressure ladder:
+  * `BandAbundant` (`< 0.50`) / `BandElevated` (`0.50–0.75`): normal placement
+    and gentle Tier-1 demotions.
+  * `BandScarce` / `BandCritical` (`>= 0.75`): rejects new cold placements and
+    handoffs (`epoch == 0`) with `FailedPrecondition` (`NodeSaturated`) and
+    trailer `x-node-saturated: 1`. Callers record a short saturation TTL (`10s`)
+    and spill over to the next healthy peer; warm owned actors (`epoch != 0`)
+    continue unaffected.
+* **Optional abundance eviction override:** Non-static eviction policies keep
+  idle actors resident for `60m` when abundant. Set `EVICTION_ABUNDANT_EVICT_AGE_S`
+  (e.g., `300–900`) only if you want faster idle shedding on cost-sensitive
+  scale-up clusters.

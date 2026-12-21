@@ -20,7 +20,10 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type route struct {
@@ -57,6 +60,9 @@ type Router struct {
 	registry               actor.Registry
 	creds                  credentials.TransportCredentials
 	draining               atomic.Bool
+	cordoned               atomic.Bool
+	announcedDrain         atomic.Bool
+	localFirst             atomic.Bool
 	mu                     sync.Mutex
 	peers                  map[store.ID]durable.Peer
 	routes                 map[actor.Key]route
@@ -65,6 +71,8 @@ type Router struct {
 	streams                map[store.ID]*streamPool
 	streamPeers            int // includes detached pools with active borrowers
 	wrong                  map[store.ID]bool
+	saturated              map[store.ID]time.Time
+	saturatedTTL           time.Duration
 	streamHandshakeTimeout time.Duration
 	cancel                 context.CancelFunc
 	done                   chan struct{}
@@ -80,7 +88,8 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
 		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
-		wrong: make(map[store.ID]bool), cancel: cancel, done: make(chan struct{}),
+		wrong: make(map[store.ID]bool), saturated: make(map[store.ID]time.Time),
+		saturatedTTL: defaultSaturatedTTL, cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
 	go r.discover(run, ttl/6)
@@ -168,6 +177,12 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 				delete(r.wrong, id)
 			}
 		}
+		now := time.Now()
+		for id, until := range r.saturated {
+			if _, ok := next[id]; !ok || !now.Before(until) {
+				delete(r.saturated, id)
+			}
+		}
 		idle := r.detachMissingLocked(next)
 		r.peers = next
 		r.mu.Unlock()
@@ -243,19 +258,56 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	peers := r.peers
-	if id != (store.ID{}) || len(failed) > 0 {
-		peers = maps.Clone(peers)
-		delete(peers, id)
-		for node := range failed {
-			delete(peers, node)
-		}
-	}
-	peer := preferred(key, peers, schema, store.ID{})
+	peer := r.pickColdPeerLocked(key, id, failed, schema, time.Now())
 	if peer.Address == "" {
 		return route{}, actor.ErrUnavailable
 	}
 	return route{peer: peer}, nil
+}
+
+const defaultSaturatedTTL = 10 * time.Second
+
+// SetLocalFirstColdPlacement enables opt-in local-first cold actor placement
+// when fronted by an actor-consistent L7 proxy. Warm owners and failover
+// forwarding remain authoritative.
+func (r *Router) SetLocalFirstColdPlacement(enabled bool) {
+	r.localFirst.Store(enabled)
+}
+
+func (r *Router) selfSaturated() bool {
+	return r.manager != nil && r.manager.Saturated()
+}
+
+func (r *Router) pickColdPeerLocked(key actor.Key, id store.ID, failed map[store.ID]bool, schema uint32, now time.Time) durable.Peer {
+	self := r.pub.Self()
+	selfHealthy := !r.draining.Load() && !r.cordoned.Load() && !r.selfSaturated()
+	if r.localFirst.Load() && selfHealthy && !failed[self.Node] && self.Node != id && self.MaxSchema >= schema {
+		if p, ok := r.peers[self.Node]; ok && !p.Draining && p.Address != "" {
+			return p
+		}
+	}
+	// Fast path: no exclusions and no known saturated peers.
+	if id == (store.ID{}) && len(failed) == 0 && len(r.saturated) == 0 && selfHealthy {
+		return preferred(key, r.peers, schema, store.ID{})
+	}
+	all := maps.Clone(r.peers)
+	delete(all, id)
+	for node := range failed {
+		delete(all, node)
+	}
+	healthy := maps.Clone(all)
+	if !selfHealthy {
+		delete(healthy, self.Node)
+	}
+	for node, until := range r.saturated {
+		if now.Before(until) {
+			delete(healthy, node)
+		}
+	}
+	if peer := preferred(key, healthy, schema, store.ID{}); peer.Address != "" {
+		return peer
+	}
+	return preferred(key, all, schema, store.ID{})
 }
 
 const maxRouteEntries = 65536
@@ -470,12 +522,27 @@ func (r *Router) localEpoch(ctx context.Context, key actor.Key, epoch uint64) (u
 	return epoch, nil
 }
 
+// Cordon marks this node as terminating immediately on SIGTERM so peers stop
+// assigning new cold placements or handoffs during the endpoint-propagation
+// window, while warm owned actors (epoch != 0) and forwarding continue.
+func (r *Router) Cordon(ctx context.Context) {
+	r.cordoned.Store(true)
+	if !r.announcedDrain.Swap(true) {
+		if err := r.pub.AnnounceDrain(ctx, false); err != nil {
+			log.Printf("announce drain: %v", err)
+		}
+	}
+}
+
 func (r *Router) BeginDrain(ctx context.Context) {
 	if r.draining.Swap(true) {
 		return
 	}
-	if err := r.pub.AnnounceDrain(ctx, false); err != nil {
-		log.Printf("announce drain: %v", err)
+	r.cordoned.Store(true)
+	if !r.announcedDrain.Swap(true) {
+		if err := r.pub.AnnounceDrain(ctx, false); err != nil {
+			log.Printf("announce drain: %v", err)
+		}
 	}
 }
 
@@ -490,8 +557,22 @@ func (r *Router) DrainErr(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return
 		}
+		now := time.Now()
 		r.mu.Lock()
-		target := preferred(key, r.peers, self.MaxSchema, self.Node)
+		candidates := r.peers
+		if len(r.saturated) > 0 {
+			filtered := maps.Clone(r.peers)
+			for id, until := range r.saturated {
+				if now.Before(until) {
+					delete(filtered, id)
+				}
+			}
+			candidates = filtered
+		}
+		target := preferred(key, candidates, self.MaxSchema, self.Node)
+		if target.Address == "" && len(r.saturated) > 0 {
+			target = preferred(key, r.peers, self.MaxSchema, self.Node)
+		}
 		r.mu.Unlock()
 		if target.Address == "" {
 			return
@@ -501,7 +582,11 @@ func (r *Router) DrainErr(ctx context.Context) error {
 			defer release()
 			call, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID})
+			var trailers metadata.MD
+			_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID}, grpc.Trailer(&trailers))
+			if st := status.Convert(err); st.Code() == codes.FailedPrecondition {
+				r.rejected(target.Node, st.Message(), trailers)
+			}
 		}
 		log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
 	})

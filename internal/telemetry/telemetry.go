@@ -72,6 +72,14 @@ var (
 	ActorReopens = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "godo_actor_reopens_total", Help: "Actor reopens and cold activations by source tier.",
 	}, []string{"tier"})
+	// ResidentActors reports the number of actors currently resident on this pod.
+	ResidentActors = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "godo_resident_actors", Help: "Currently resident actors managed by this pod.",
+	})
+	// LocalTurns counts actor handler turns executed locally on this pod.
+	LocalTurns = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "godo_local_turns_total", Help: "Total actor handler turns executed locally on this pod.",
+	})
 	Alarms   = promauto.NewCounterVec(prometheus.CounterOpts{Name: "godo_alarm_events_total", Help: "Alarm recovery, forwarding and retry events."}, []string{"event"})
 	AlarmLag = promauto.NewHistogram(prometheus.HistogramOpts{Name: "godo_alarm_lag_seconds", Help: "Time from due timestamp to handler start.", Buckets: []float64{1, 2, 5, 10, 30, 60, 300, 900}})
 	Streams  = promauto.NewGauge(prometheus.GaugeOpts{Name: "godo_streams", Help: "Admitted client and proxy streams."})

@@ -1,0 +1,79 @@
+# Optional actor-sticky L7 routing recipes for REST/WebSocket (:8080) and gRPC (:9090).
+# Sticky routing is strictly a best-effort locality optimization — internal/cluster.Router
+# remains authoritative for correctness, failover, and rolling upgrades.
+#
+# Pair with STICKY_LOCAL_PLACEMENT=1 on godo pods so cold actors claim locally on
+# the receiving healthy pod instead of hashing over random boot IDs.
+# See docs/guides/kubernetes.md for full details.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: godo-sticky-http
+  annotations:
+    # Consistent hash by x-actor-key header (or fall back to the request URI,
+    # which begins with /v1/actors/{namespace}/{id}/...).
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key$request_uri"
+    nginx.ingress.kubernetes.io/upstream-hash-by-subset: "true"
+    nginx.ingress.kubernetes.io/upstream-hash-by-subset-size: "3"
+    # Required for WebSocket upgrades on /v1/actors/{ns}/{id}/ws.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: godo.internal
+      http:
+        paths:
+          - path: /v1/actors/
+            pathType: Prefix
+            backend:
+              service:
+                name: godo
+                port: {number: 8080}
+---
+# Separate gRPC Ingress hashing on the advisory metadata header
+# x-actor-key: <namespace>/<actor_id> sent by clients on Invoke and Stream calls.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: godo-sticky-grpc
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "GRPC"
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: godo-grpc.internal
+      http:
+        paths:
+          - path: /actor.v1.ActorService/
+            pathType: Prefix
+            backend:
+              service:
+                name: godo
+                port: {number: 9090}
+---
+# Equivalent Envoy / Gateway API ring_hash / maglev snippet (cluster config):
+#
+# clusters:
+#   - name: godo_actors
+#     type: STRICT_DNS
+#     lb_policy: MAGLEV # or RING_HASH
+#     dns_lookup_family: V4_ONLY
+#     load_assignment:
+#       cluster_name: godo_actors
+#       endpoints:
+#         - lb_endpoints:
+#             - endpoint:
+#                 address:
+#                   socket_address: {address: godo-grpc.default.svc.cluster.local, port_value: 9090}
+#     # Hash on x-actor-key metadata header (for both REST/WS and gRPC):
+# routes:
+#   - match: {prefix: "/"}
+#     route:
+#       cluster: godo_actors
+#       hash_policy:
+#         - header:
+#             header_name: "x-actor-key"
