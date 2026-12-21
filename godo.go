@@ -26,6 +26,8 @@ var (
 	ErrAlreadyStarted = errors.New("godo app already started")
 	// ErrNotStarted is returned when invoking actors before Start succeeds.
 	ErrNotStarted = errors.New("godo app not started")
+	// ErrClosed is returned when starting or registering after shutdown begins.
+	ErrClosed = errors.New("godo app is shutting down or closed")
 	// ErrDuplicateNamespace is returned when registering a namespace more than once.
 	ErrDuplicateNamespace = errors.New("duplicate actor namespace")
 )
@@ -37,7 +39,8 @@ type App struct {
 	registry actor.Registry
 
 	mu           sync.Mutex
-	starting     bool
+	startCancel  context.CancelFunc
+	startDone    chan struct{}
 	started      bool
 	shuttingDown atomic.Bool
 	fenced       atomic.Bool
@@ -53,6 +56,7 @@ type App struct {
 	httpAddr    string
 	grpcAddr    string
 	healthAddr  string
+	servers     sync.WaitGroup
 
 	telShutdown func()
 	alarmCancel context.CancelFunc
@@ -61,7 +65,8 @@ type App struct {
 	watchDone   chan struct{}
 
 	errCh        chan error
-	shutdownOnce sync.Once
+	stopping     chan struct{}
+	shutdownDone chan struct{}
 	shutdownErr  error
 
 	// pubFactory overrides durable/volatile publisher construction in unit tests.
@@ -76,9 +81,11 @@ func New(cfg Config) (*App, error) {
 	cfg.applyDefaults()
 	cfg.WriteBehindWindows = maps.Clone(cfg.WriteBehindWindows)
 	return &App{
-		cfg:      cfg,
-		registry: make(actor.Registry),
-		errCh:    make(chan error, 8),
+		cfg:          cfg,
+		registry:     make(actor.Registry),
+		errCh:        make(chan error, 8),
+		stopping:     make(chan struct{}),
+		shutdownDone: make(chan struct{}),
 	}, nil
 }
 
@@ -88,7 +95,10 @@ func New(cfg Config) (*App, error) {
 func (a *App) Register(namespace string, def actor.Definition) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.starting || a.started {
+	if a.shuttingDown.Load() {
+		return ErrClosed
+	}
+	if a.startDone != nil || a.started {
 		return ErrAlreadyStarted
 	}
 	if err := validateDefinition(namespace, def, a.registry); err != nil {
@@ -103,7 +113,10 @@ func (a *App) Register(namespace string, def actor.Definition) error {
 func (a *App) RegisterAll(reg actor.Registry) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.starting || a.started {
+	if a.shuttingDown.Load() {
+		return ErrClosed
+	}
+	if a.startDone != nil || a.started {
 		return ErrAlreadyStarted
 	}
 	staged := maps.Clone(a.registry)
@@ -123,6 +136,9 @@ func validateDefinition(namespace string, def actor.Definition, existing actor.R
 	}
 	if _, dup := existing[namespace]; dup {
 		return fmt.Errorf("%w: %q", ErrDuplicateNamespace, namespace)
+	}
+	if def.WriteBehindWindow != 0 {
+		return fmt.Errorf("namespace %q: configure write-behind through Config.WriteBehindWindows", namespace)
 	}
 	if len(def.Methods) == 0 {
 		return fmt.Errorf("namespace %q must register at least one method", namespace)
@@ -150,35 +166,46 @@ func cloneDefinition(def actor.Definition) actor.Definition {
 // lease loss. Any startup failure cleans up partially created resources.
 func (a *App) Start(ctx context.Context) (retErr error) {
 	a.mu.Lock()
-	if a.starting || a.started {
+	if a.shuttingDown.Load() {
+		a.mu.Unlock()
+		return ErrClosed
+	}
+	if a.startDone != nil || a.started {
 		a.mu.Unlock()
 		return ErrAlreadyStarted
 	}
-	a.starting = true
-	a.shuttingDown.Store(false)
-	a.fenced.Store(false)
+	ctx, cancelStart := context.WithCancel(ctx)
+	a.startCancel = cancelStart
+	a.startDone = make(chan struct{})
 	reg := maps.Clone(a.registry)
 	a.mu.Unlock()
 
+	var closers []func()
+	defer func() {
+		cancelStart()
+		if retErr != nil {
+			for i := len(closers) - 1; i >= 0; i-- {
+				closers[i]()
+			}
+		}
+		a.mu.Lock()
+		close(a.startDone)
+		a.startDone = nil
+		a.startCancel = nil
+		a.mu.Unlock()
+	}()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for ns, window := range a.cfg.WriteBehindWindows {
 		def, ok := reg[ns]
 		if !ok {
-			a.resetStarting()
 			return fmt.Errorf("unknown namespace %q in write-behind windows", ns)
 		}
 		def.WriteBehindWindow = window
 		reg[ns] = def
 	}
-
-	var closers []func()
-	defer func() {
-		if retErr != nil {
-			for i := len(closers) - 1; i >= 0; i-- {
-				closers[i]()
-			}
-			a.resetStarting()
-		}
-	}()
 
 	if a.cfg.Server.CleanOwnedCacheDir && a.cfg.Actor.Dir != "" {
 		if err := os.RemoveAll(a.cfg.Actor.Dir); err != nil {
@@ -231,107 +258,90 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		handler = a.cfg.Server.HTTPWrap(handler)
 	}
 
-	var alarmCancel context.CancelFunc
-	var alarmDone chan struct{}
-	if dp != nil && a.cfg.Alarms.Enabled {
-		alarmCtx, cancel := context.WithCancel(context.Background())
-		alarmDone = make(chan struct{})
-		alarmCancel = cancel
-		go func() {
-			defer close(alarmDone)
-			dp.RunAlarms(alarmCtx, mgr, reg, nil)
-		}()
-		closers = append(closers, func() {
-			alarmCancel()
-			<-alarmDone
-		})
+	// Bind every socket before handing any listener to Serve. Failed startups
+	// leave pre-bound listeners open for the caller to reuse.
+	bind := func(listener net.Listener, addr string) (net.Listener, error) {
+		if listener != nil || addr == "" {
+			return listener, nil
+		}
+		var config net.ListenConfig
+		ln, err := config.Listen(ctx, "tcp", addr)
+		if err == nil {
+			closers = append(closers, func() { _ = ln.Close() })
+		}
+		return ln, err
+	}
+	grpcLn, err := bind(a.cfg.Server.GRPCListener, a.cfg.Server.GRPCAddr)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	httpLn, err := bind(a.cfg.Server.HTTPListener, a.cfg.Server.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen HTTP: %w", err)
+	}
+	healthLn, err := bind(a.cfg.Server.HealthListener, a.cfg.Server.HealthAddr)
+	if err != nil {
+		return fmt.Errorf("listen health: %w", err)
 	}
 
-	// Bind and start optional gRPC, HTTP, and health listeners.
-	var grpcSrv *grpc.Server
-	var grpcAddr string
-	if a.cfg.Server.GRPCListener != nil || a.cfg.Server.GRPCAddr != "" {
-		ln := a.cfg.Server.GRPCListener
-		if ln == nil {
-			ln, err = net.Listen("tcp", a.cfg.Server.GRPCAddr)
-			if err != nil {
-				return fmt.Errorf("listen gRPC: %w", err)
-			}
-		}
-		grpcSrv = api.GRPC()
-		grpcAddr = ln.Addr().String()
-		closers = append(closers, func() {
-			grpcSrv.Stop()
-			_ = ln.Close()
-		})
-		go func() {
-			if err := grpcSrv.Serve(ln); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.pub = pub
+	a.durablePub = dp
+	a.manager = mgr
+	a.api = api
+	a.httpHandler = handler
+	a.telShutdown = telShutdown
+	a.started = true
+
+	if grpcLn != nil {
+		a.grpcSrv = api.GRPC()
+		a.grpcAddr = grpcLn.Addr().String()
+		a.servers.Go(func() {
+			if err := a.grpcSrv.Serve(grpcLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				a.sendErr(fmt.Errorf("serve gRPC: %w", err))
 			}
-		}()
+		})
 	}
 
-	var httpSrv *http.Server
-	var httpAddr string
-	if a.cfg.Server.HTTPListener != nil || a.cfg.Server.HTTPAddr != "" {
-		ln := a.cfg.Server.HTTPListener
-		if ln == nil {
-			ln, err = net.Listen("tcp", a.cfg.Server.HTTPAddr)
-			if err != nil {
-				return fmt.Errorf("listen HTTP: %w", err)
-			}
-		}
-		httpSrv = &http.Server{
+	if httpLn != nil {
+		a.httpSrv = &http.Server{
 			Handler:      handler,
 			ReadTimeout:  a.cfg.Server.ReadTimeout,
 			WriteTimeout: a.cfg.Server.WriteTimeout,
 		}
-		httpAddr = ln.Addr().String()
-		closers = append(closers, func() {
-			_ = httpSrv.Close()
-			_ = ln.Close()
-		})
-		go func() {
-			if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.sendErr(fmt.Errorf("serve HTTP: %w", err))
-			}
-		}()
+		a.httpAddr = httpLn.Addr().String()
+		a.servers.Go(func() { a.serveHTTP(a.httpSrv, httpLn, "HTTP") })
 	}
 
-	var healthSrv *http.Server
-	var healthAddr string
-	if a.cfg.Server.HealthListener != nil || a.cfg.Server.HealthAddr != "" {
-		ln := a.cfg.Server.HealthListener
-		if ln == nil {
-			ln, err = net.Listen("tcp", a.cfg.Server.HealthAddr)
-			if err != nil {
-				return fmt.Errorf("listen health: %w", err)
-			}
-		}
-		healthSrv = &http.Server{
+	if healthLn != nil {
+		a.healthSrv = &http.Server{
 			Handler:           a.healthMux(),
 			ReadHeaderTimeout: 2 * time.Second,
 		}
-		healthAddr = ln.Addr().String()
-		closers = append(closers, func() {
-			_ = healthSrv.Close()
-			_ = ln.Close()
-		})
+		a.healthAddr = healthLn.Addr().String()
+		a.servers.Go(func() { a.serveHTTP(a.healthSrv, healthLn, "health") })
+	}
+
+	if dp != nil && a.cfg.Alarms.Enabled {
+		alarmCtx, cancel := context.WithCancel(context.Background())
+		a.alarmDone = make(chan struct{})
+		a.alarmCancel = cancel
 		go func() {
-			if err := healthSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.sendErr(fmt.Errorf("serve health: %w", err))
-			}
+			defer close(a.alarmDone)
+			dp.RunAlarms(alarmCtx, mgr, reg, nil)
 		}()
 	}
 
-	var watchCancel context.CancelFunc
-	var watchDone chan struct{}
 	if done := doneChannel(pub); done != nil {
 		watchCtx, cancel := context.WithCancel(context.Background())
-		watchDone = make(chan struct{})
-		watchCancel = cancel
+		a.watchDone = make(chan struct{})
+		a.watchCancel = cancel
 		go func() {
-			defer close(watchDone)
+			defer close(a.watchDone)
 			select {
 			case <-watchCtx.Done():
 			case <-done:
@@ -341,33 +351,13 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		}()
 	}
 
-	a.mu.Lock()
-	a.pub = pub
-	a.durablePub = dp
-	a.manager = mgr
-	a.api = api
-	a.httpHandler = handler
-	a.httpSrv = httpSrv
-	a.grpcSrv = grpcSrv
-	a.healthSrv = healthSrv
-	a.httpAddr = httpAddr
-	a.grpcAddr = grpcAddr
-	a.healthAddr = healthAddr
-	a.telShutdown = telShutdown
-	a.alarmCancel = alarmCancel
-	a.alarmDone = alarmDone
-	a.watchCancel = watchCancel
-	a.watchDone = watchDone
-	a.started = true
-	a.starting = false
-	a.mu.Unlock()
 	return nil
 }
 
-func (a *App) resetStarting() {
-	a.mu.Lock()
-	a.starting = false
-	a.mu.Unlock()
+func (a *App) serveHTTP(srv *http.Server, ln net.Listener, name string) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		a.sendErr(fmt.Errorf("serve %s: %w", name, err))
+	}
 }
 
 func (a *App) sendErr(err error) {
@@ -406,8 +396,8 @@ func doneChannel(pub actor.Publisher) <-chan struct{} {
 }
 
 // Run starts the App if not already started, blocks until ctx is canceled or a
-// fatal error (such as lease loss or listener failure) occurs, and then drains
-// gracefully via Shutdown.
+// fatal error (such as lease loss or listener failure) occurs, or Shutdown
+// begins. It waits for cleanup up to ServerOptions.ShutdownTimeout.
 func (a *App) Run(ctx context.Context) error {
 	a.mu.Lock()
 	already := a.started
@@ -421,14 +411,18 @@ func (a *App) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case fatal = <-a.errCh:
+	case <-a.stopping:
 	}
 	drainCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Server.ShutdownTimeout)
 	defer cancel()
 	shutdownErr := a.Shutdown(drainCtx)
-	if fatal != nil {
-		return fatal
+	if fatal == nil {
+		select {
+		case fatal = <-a.errCh:
+		default:
+		}
 	}
-	return shutdownErr
+	return errors.Join(fatal, shutdownErr)
 }
 
 // Invoke dispatches a direct in-process actor call without going through HTTP
@@ -492,26 +486,83 @@ func (a *App) HealthAddr() string {
 	return a.healthAddr
 }
 
-// Shutdown stops admission, drains streams and pending writes before closing the
-// publisher, and releases all managed resources. Repeated calls return the
-// original shutdown result.
+// Shutdown cancels active startup or stops the running App. The first call
+// starts cleanup and supplies the deadline for graceful listener shutdown.
+// If a caller's context expires, Shutdown returns its error while the App
+// continues draining admitted turns before closing storage. Call again to
+// wait for the final result. Shutdown before any Start attempt is a no-op.
 func (a *App) Shutdown(ctx context.Context) error {
 	a.mu.Lock()
-	started := a.started
-	a.mu.Unlock()
-	if !started {
+	if !a.shuttingDown.Load() && !a.started && a.startDone == nil {
+		a.mu.Unlock()
 		return nil
 	}
-	a.shutdownOnce.Do(func() {
+	if !a.shuttingDown.Load() {
 		a.shuttingDown.Store(true)
-		if a.watchCancel != nil {
-			a.watchCancel()
-			<-a.watchDone
+		if a.startCancel != nil {
+			a.startCancel()
 		}
-		if a.manager != nil {
-			a.manager.DrainStreams(ctx, a.cfg.Server.StreamDrainWindow)
-		}
-		if a.grpcSrv != nil {
+		close(a.stopping)
+		go a.shutdown(ctx, a.startDone)
+	}
+	a.mu.Unlock()
+	select {
+	case <-a.shutdownDone:
+		return a.shutdownErr
+	default:
+	}
+	select {
+	case <-a.shutdownDone:
+		return a.shutdownErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
+	defer close(a.shutdownDone)
+	if startDone != nil {
+		<-startDone
+	}
+	if !a.started {
+		a.shutdownErr = ctx.Err()
+		return
+	}
+	if a.watchCancel != nil {
+		a.watchCancel()
+		<-a.watchDone
+	}
+	if a.alarmCancel != nil {
+		a.alarmCancel()
+	}
+	a.manager.DrainStreams(ctx, a.cfg.Server.StreamDrainWindow)
+	serverErr := a.shutdownServers(ctx)
+	if a.alarmDone != nil {
+		<-a.alarmDone
+	}
+	// This goroutine owns cleanup even if a waiter times out. Closing the
+	// publisher before DrainErr returns can interrupt admitted publications.
+	drainErr := a.manager.DrainErr(nil)
+	if drainErr != nil {
+		drainErr = fmt.Errorf("drain failed: %w", drainErr)
+	}
+	if a.durablePub != nil {
+		a.durablePub.Close()
+	}
+	if a.telShutdown != nil {
+		a.telShutdown()
+	}
+	if err := ctx.Err(); err != nil && !errors.Is(serverErr, err) {
+		serverErr = errors.Join(serverErr, err)
+	}
+	a.shutdownErr = errors.Join(serverErr, drainErr)
+}
+
+func (a *App) shutdownServers(ctx context.Context) error {
+	var wg sync.WaitGroup
+	var grpcErr, httpErr, healthErr error
+	if a.grpcSrv != nil {
+		wg.Go(func() {
 			stopped := make(chan struct{})
 			go func() {
 				a.grpcSrv.GracefulStop()
@@ -521,29 +572,24 @@ func (a *App) Shutdown(ctx context.Context) error {
 			case <-stopped:
 			case <-ctx.Done():
 				a.grpcSrv.Stop()
+				grpcErr = ctx.Err()
 			}
-		}
-		if a.httpSrv != nil {
-			_ = a.httpSrv.Shutdown(ctx)
-		}
-		if a.healthSrv != nil {
-			_ = a.healthSrv.Shutdown(ctx)
-		}
-		if a.manager != nil {
-			if err := a.manager.DrainErr(nil); err != nil {
-				a.shutdownErr = fmt.Errorf("drain failed: %w", err)
-			}
-		}
-		if a.alarmCancel != nil {
-			a.alarmCancel()
-			<-a.alarmDone
-		}
-		if a.durablePub != nil {
-			a.durablePub.Close()
-		}
-		if a.telShutdown != nil {
-			a.telShutdown()
-		}
-	})
-	return a.shutdownErr
+		})
+	}
+	if a.httpSrv != nil {
+		wg.Go(func() { httpErr = shutdownHTTP(ctx, a.httpSrv) })
+	}
+	if a.healthSrv != nil {
+		wg.Go(func() { healthErr = shutdownHTTP(ctx, a.healthSrv) })
+	}
+	wg.Wait()
+	a.servers.Wait()
+	return errors.Join(grpcErr, httpErr, healthErr)
+}
+
+func shutdownHTTP(ctx context.Context, srv *http.Server) error {
+	if err := srv.Shutdown(ctx); err != nil {
+		return errors.Join(err, srv.Close())
+	}
+	return nil
 }

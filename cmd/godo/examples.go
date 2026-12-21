@@ -4,12 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/examples/editor"
 )
+
+func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
+	cfg.Diagnostics.Telemetry = true
+	cfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
+	app, err := godo.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	reg := counter()
+	if cfg.Alarms.Enabled {
+		enableAlarms(reg)
+	}
+	if cfg.Volatile || cfg.Alarms.Enabled {
+		reg[agents.Namespace] = agents.Definition(app.Invoke, !cfg.Volatile)
+	}
+	if err := app.RegisterAll(reg); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
 
 func applyWriteBehind(registry actor.Registry, raw string) error {
 	if raw == "" {

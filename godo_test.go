@@ -57,6 +57,11 @@ func TestAppRegistrationValidation(t *testing.T) {
 	if err := app.Register("nilfn", actor.Definition{Methods: map[string]actor.Method{"get": {}}}); err == nil {
 		t.Fatal("expected error for nil method handle")
 	}
+	provisional := testCounterDef()
+	provisional.WriteBehindWindow = time.Second
+	if err := app.Register("provisional", provisional); err == nil {
+		t.Fatal("definition-level write-behind bypassed App configuration")
+	}
 	if err := app.Register("orders", testCounterDef()); err != nil {
 		t.Fatalf("register orders: %v", err)
 	}
@@ -111,6 +116,22 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	badVol.WriteBehindWindows = map[string]time.Duration{"orders": time.Second}
 	if err := badVol.Validate(); err == nil {
 		t.Fatal("expected volatile mode to reject WriteBehindWindows")
+	}
+	for name, set := range map[string]func(*Config){
+		"credentials":      func(c *Config) { c.Storage.Store.SessionToken = "test-token" },
+		"lease":            func(c *Config) { c.Storage.LeaseTTL = time.Second },
+		"compaction":       func(c *Config) { c.Storage.Compaction.ShareCAS = true },
+		"alarm shards":     func(c *Config) { c.Alarms.Shards = 2 },
+		"actor durability": func(c *Config) { c.Actor.Durability.MaxDirtyActors = -1 },
+		"bucket prefix":    func(c *Config) { c.Actor.BucketPrefix = "prefix/" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := LocalConfig()
+			set(&cfg)
+			if _, err := New(cfg); err == nil {
+				t.Fatal("volatile application accepted durable configuration")
+			}
+		})
 	}
 	// Durable mode requires bucket.
 	if err := (Config{}).Validate(); err == nil {
@@ -287,8 +308,13 @@ func TestAppPartialStartupCleanup(t *testing.T) {
 	defer occupied.Close()
 
 	cfg := LocalConfig()
-	cfg.Server.GRPCAddr = "127.0.0.1:0"
-	cfg.Server.HTTPAddr = occupied.Addr().String() // force bind failure after gRPC started
+	grpcLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grpcLn.Close()
+	cfg.Server.GRPCListener = grpcLn
+	cfg.Server.HTTPAddr = occupied.Addr().String()
 	app, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +327,221 @@ func TestAppPartialStartupCleanup(t *testing.T) {
 	}
 	if app.Ready() || app.GRPCAddr() != "" || app.HTTPHandler() != nil {
 		t.Fatal("expected partial startup failure to clean up state")
+	}
+	if err := occupied.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context()); err != nil {
+		t.Fatalf("retry after the bind failure: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Shutdown(context.Background()) })
+	if err := grpcLn.(*net.TCPListener).SetDeadline(time.Time{}); err != nil {
+		t.Fatalf("failed startup closed the supplied listener: %v", err)
+	}
+}
+
+func TestAppShutdownCancelsStartup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	app, err := New(Config{Volatile: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	app.pubFactory = func(ctx context.Context) (actor.Publisher, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	startErr := make(chan error, 1)
+	go func() { startErr <- app.Start(ctx) }()
+	<-entered
+	if err := app.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-startErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Start = %v, want canceled", err)
+	}
+	if app.Ready() || !errors.Is(app.Start(ctx), ErrClosed) {
+		t.Fatal("app could start serving after shutdown")
+	}
+}
+
+func TestAppShutdownUnblocksRunAndClosesHTTP(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	app, err := New(Config{
+		Volatile: true,
+		Server: ServerOptions{
+			HTTPAddr: "127.0.0.1:0",
+			HTTPWrap: func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					close(entered)
+					<-release
+				})
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runErr := make(chan error, 1)
+	go func() { runErr <- app.Run(ctx) }()
+	requestErr := make(chan error, 1)
+	go func() {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+app.HTTPAddr()+"/", nil)
+		res, err := http.DefaultClient.Do(req)
+		if res != nil {
+			res.Body.Close()
+		}
+		requestErr <- err
+	}()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("HTTP request never entered handler")
+	}
+	deadline, stop := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer stop()
+	if err := app.Shutdown(deadline); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown = %v, want deadline exceeded", err)
+	}
+	if err := app.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("final Shutdown = %v, want deadline exceeded", err)
+	}
+	select {
+	case err := <-requestErr:
+		if err == nil || ctx.Err() != nil {
+			t.Fatalf("HTTP connection was not closed promptly: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("HTTP connection remained open")
+	}
+	select {
+	case err := <-runErr:
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			t.Fatalf("Run did not exit with the shutdown result: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Run did not stop after Shutdown")
+	}
+}
+
+type drainPublisher struct {
+	actor.Publisher
+	flushErr error
+	dirty    chan struct{}
+	flushing chan struct{}
+	release  chan struct{}
+	closed   chan struct{}
+}
+
+func (p *drainPublisher) Acquire(ctx context.Context, key actor.Key, path string, schema uint32) (actor.Session, actor.Head, error) {
+	session, head, err := p.Publisher.Acquire(ctx, key, path, schema)
+	if err != nil {
+		return nil, head, err
+	}
+	return &drainSession{Session: session, pub: p}, head, nil
+}
+
+type drainSession struct {
+	actor.Session
+	pub *drainPublisher
+}
+
+func (s *drainSession) Publish(ctx context.Context, base, next actor.Head, data []byte) error {
+	select {
+	case <-s.pub.dirty:
+		close(s.pub.flushing)
+		select {
+		case <-s.pub.release:
+			return s.pub.flushErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	default:
+		return s.Session.Publish(ctx, base, next, data)
+	}
+}
+
+func (s *drainSession) Close(ctx context.Context) error {
+	defer close(s.pub.closed)
+	return s.Session.Close(ctx)
+}
+
+func TestAppShutdownWaitCanExpireBeforeWriteBehindDrain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pub := &drainPublisher{
+		Publisher: actor.NewVolatile(32 << 20),
+		flushErr:  errors.New("test flush failed"),
+		dirty:     make(chan struct{}),
+		flushing:  make(chan struct{}),
+		release:   make(chan struct{}),
+		closed:    make(chan struct{}),
+	}
+	defer func() {
+		select {
+		case <-pub.release:
+		default:
+			close(pub.release)
+		}
+	}()
+	app, err := New(Config{
+		Storage:            durable.Config{Store: durable.StoreConfig{Bucket: "test"}},
+		WriteBehindWindows: map[string]time.Duration{"orders": time.Hour},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.pubFactory = func(context.Context) (actor.Publisher, error) { return pub, nil }
+	if err := app.Register("orders", testCounterDef()); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(id string) (*actor.Response, error) {
+		return app.Invoke(ctx, &actor.Request{Namespace: "orders", ActorId: "one", Method: "inc", IdempotencyKey: id})
+	}
+	if _, err := invoke("first"); err != nil {
+		t.Fatal(err)
+	}
+	close(pub.dirty)
+	if res, err := invoke("second"); err != nil || res.GetMetadata()["provisional"] != "true" {
+		t.Fatalf("expected explicitly enabled provisional reply: %v, %v", res, err)
+	}
+	wait, stop := context.WithCancel(ctx)
+	defer stop()
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- app.Shutdown(wait) }()
+	select {
+	case <-pub.flushing:
+	case <-ctx.Done():
+		t.Fatal("shutdown did not flush pending writes")
+	}
+	stop()
+	if err := <-shutdownErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Shutdown = %v", err)
+	}
+	select {
+	case <-pub.closed:
+		t.Fatal("session was closed before its publication finished")
+	default:
+	}
+	close(pub.release)
+	if err := app.Shutdown(ctx); !errors.Is(err, pub.flushErr) {
+		t.Fatalf("final Shutdown did not surface drain failure: %v", err)
+	}
+	select {
+	case <-pub.closed:
+	default:
+		t.Fatal("shutdown completed without closing the session")
 	}
 }
 

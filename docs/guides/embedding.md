@@ -87,12 +87,18 @@ return app.Run(ctx)
   `ConfigFromEnv` loads and validates environment variables and defaults
   listeners to loopback (`127.0.0.1:8080`, `127.0.0.1:9090`). Pre-bound
   `ServerOptions.HTTPListener` / `GRPCListener` / `HealthListener` take
-  precedence over `*Addr`.
+  precedence over `*Addr`. The app takes ownership on successful startup;
+  a failed `Start` leaves supplied listeners open for reuse.
 - **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
   unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
 - **Redaction & opt-in write-behind:** `Config.String()` redacts all storage
   credentials. Provisional write-behind acknowledgments stay off unless
-  `WriteBehindWindows` is explicitly configured.
+  `WriteBehindWindows` is explicitly configured on a durable app.
+- **Shutdown deadlines:** `Shutdown` cancels startup or stops the running app,
+  forcing managed connections closed if graceful shutdown runs out of time.
+  If a caller times out, cleanup continues and the app keeps its publisher open
+  until admitted turns drain. Call `Shutdown` again with a fresh context to wait
+  for the final result before reusing the cache directory or storage resources.
 
 ## Publisher and manager
 

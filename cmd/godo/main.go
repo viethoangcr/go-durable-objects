@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,7 +15,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
@@ -99,15 +97,8 @@ func serve(ctx context.Context, local, pod bool) error {
 		if err != nil {
 			return err
 		}
-		appCfg.Diagnostics.Telemetry = true
-		appCfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
-		app, err := godo.New(appCfg)
+		app, err := newStandaloneApp(appCfg)
 		if err != nil {
-			return err
-		}
-		reg := counter()
-		reg[agents.Namespace] = agents.Definition(app.Invoke, false)
-		if err := app.RegisterAll(reg); err != nil {
 			return err
 		}
 		log.Print("VOLATILE development server: all state lost on exit")
@@ -118,8 +109,6 @@ func serve(ctx context.Context, local, pod bool) error {
 		if err != nil {
 			return err
 		}
-		appCfg.Diagnostics.Telemetry = true
-		appCfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
 		if pod {
 			appCfg.Actor.Dir = "/data/godo-cache"
 			appCfg.Server.CleanOwnedCacheDir = true
@@ -127,16 +116,8 @@ func serve(ctx context.Context, local, pod bool) error {
 			appCfg.Server.GRPCAddr = ":9090"
 			appCfg.Server.HealthAddr = ":7000"
 		}
-		app, err := godo.New(appCfg)
+		app, err := newStandaloneApp(appCfg)
 		if err != nil {
-			return err
-		}
-		reg := counter()
-		if appCfg.Alarms.Enabled {
-			enableAlarms(reg)
-			reg[agents.Namespace] = agents.Definition(app.Invoke, true)
-		}
-		if err := app.RegisterAll(reg); err != nil {
 			return err
 		}
 		return app.Run(ctx)

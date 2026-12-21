@@ -48,6 +48,7 @@ type ServerOptions struct {
 
 	// HTTPListener, GRPCListener, and HealthListener allow callers to supply
 	// pre-bound listeners. When non-nil, each takes precedence over its *Addr.
+	// Ownership transfers to the App only after successful startup.
 	HTTPListener   net.Listener
 	GRPCListener   net.Listener
 	HealthListener net.Listener
@@ -60,7 +61,7 @@ type ServerOptions struct {
 	ReadTimeout time.Duration
 	// WriteTimeout bounds HTTP response writes (default 35s).
 	WriteTimeout time.Duration
-	// ShutdownTimeout bounds graceful listener and actor drain in Run (default 35s).
+	// ShutdownTimeout bounds how long Run waits for Shutdown (default 35s).
 	ShutdownTimeout time.Duration
 	// StreamDrainWindow staggers active stream disconnects during shutdown (default 5s).
 	StreamDrainWindow time.Duration
@@ -267,15 +268,13 @@ func parseWriteBehindJSON(raw string) (map[string]time.Duration, error) {
 func (c Config) Validate() error {
 	if c.Volatile {
 		switch {
-		case c.Storage.Store.Bucket != "", c.Storage.Store.Scheme != "", c.Storage.Store.Endpoint != "":
-			return errors.New("volatile mode cannot configure object storage")
-		case c.Storage.Format.EnablePITR, c.Storage.Format.EnableJournal, c.Storage.Format.EnableInline:
-			return errors.New("volatile mode cannot enable durable storage format flags")
-		case c.Alarms.Enabled:
-			return errors.New("volatile mode cannot enable durable alarms")
+		case c.Storage != (durable.Config{}):
+			return errors.New("volatile mode cannot configure durable storage")
+		case c.Alarms != (AlarmOptions{}):
+			return errors.New("volatile mode cannot configure durable alarms")
 		case len(c.WriteBehindWindows) > 0:
 			return errors.New("volatile mode cannot enable write-behind windows")
-		case c.Actor.Durability.OpenFresh, c.Actor.Durability.LeaseBoundedReads, c.Actor.Durability.MaxDirtyActors > 0:
+		case c.Actor.Durability != (actor.DurabilityOptions{}), c.Actor.BucketPrefix != "":
 			return errors.New("volatile mode cannot enable durable actor options")
 		}
 		if c.VolatileBudget < 0 {
