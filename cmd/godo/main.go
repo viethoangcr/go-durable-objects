@@ -25,9 +25,14 @@ func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
 	pod := flag.Bool("pod", false, "serve on all interfaces; own /data/godo-cache on a private emptyDir")
 	showVersion := flag.Bool("version", false, "print version and exit")
+	helpConfig := flag.Bool("help-config", false, "print all configuration environment variables with meaning and tuning guidance, then exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
+		return
+	}
+	if *helpConfig {
+		fmt.Print(config.FormatCatalog())
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -42,12 +47,19 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 		MaxActors:           rt.Actor.MaxActorsPerPod,
 		MaxOpenDBs:          cfg.MaxOpenDBsPerPod,
 		IdleDBClose:         cfg.IdleDBCloseDelay,
+		IdleEvict:           rt.Actor.IdleEvictDelay,
+		DiskHigh:            rt.Actor.DiskHighBytes,
+		DiskLow:             rt.Actor.DiskLowBytes,
 		GrowthReserveBytes:  rt.Actor.GrowthReserveBytes,
 		RestoreReserveBytes: rt.Actor.RestoreReserveBytes,
 	}
 	admission := actor.AdmissionOptions{
 		MaxRequests:       rt.Actor.MaxRequestsPerActor,
-		ActivationTimeout: 6 * time.Hour,
+		MaxStreams:        rt.Actor.MaxStreamsPerPod,
+		MaxTotalBytes:     rt.Actor.MaxTotalPendingBytes,
+		MaxWait:           rt.Actor.MaxWait,
+		MaxPendingAge:     rt.Actor.MaxPendingAge,
+		ActivationTimeout: rt.Actor.ActivationTimeout,
 	}
 	durability := actor.DurabilityOptions{
 		OpenFresh:         rt.Actor.OpenFresh,
@@ -97,6 +109,9 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	rt, err := config.LoadRuntime()
 	if err != nil {
+		return err
+	}
+	if err := rt.ValidateWith(cfg); err != nil {
 		return err
 	}
 	opts := actorOptions(cfg, rt)

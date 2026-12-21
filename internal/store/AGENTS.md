@@ -27,5 +27,5 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 ## Recipe: Adding a New Cloud Storage Adapter
 
 1. Add a new package under `internal/store/<provider>/` implementing `Store`, `Open`, `PutSnapshot`, `Walk` (honoring `ErrStopWalk`), `DeleteImmutable`, `ContentionPause`, and passive HTTP `Date` `ClockSkew`.
-2. Register the scheme in `internal/config/config.go` (`parseBucket`), `internal/config/runtime.go` (`loadStore`), and `internal/store/factory/factory.go`.
+2. Register the scheme in `internal/config/config.go` (`parseBucket`), `internal/config/store.go` (`loadStore` and `storeSettingDocs`), and `internal/store/factory/factory.go`.
 3. Add unit tests covering conditional conflicts, ambiguous errors, pagination/`ErrStopWalk`, `DeleteImmutable` allowlist, and `factory.Open`.

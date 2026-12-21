@@ -241,9 +241,10 @@ func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durabl
 		VirtualHostedStyle: sc.VirtualHostedStyle,
 	}
 	format := durable.FormatConfig{
-		EnablePITR:    rt.Storage.PITREnabled,
-		EnableJournal: rt.Storage.JournalEnabled,
-		EnableInline:  rt.Storage.JournalInline,
+		EnablePITR:       rt.Storage.PITREnabled,
+		EnableJournal:    rt.Storage.JournalEnabled,
+		EnableInline:     rt.Storage.JournalInline,
+		IdleConfirmDelay: rt.Storage.JournalIdleConfirm,
 	}
 	alarms := durable.AlarmConfig{
 		Shards:         rt.Alarms.Shards,
@@ -253,11 +254,17 @@ func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durabl
 		MaxUploads:  rt.Storage.MaxConcurrentUploads,
 		MaxRestores: maxRestores,
 	}
+	compaction := durable.CompactionConfig{
+		Ratio:      cfg.CompactionRatio,
+		MinBytes:   rt.Storage.CompactionMinBytes,
+		MinObjects: rt.Storage.CompactionMinObjects,
+		ShareCAS:   rt.Storage.CompactionShareCAS,
+	}
 	return durable.Config{
 		Store:      store,
 		Peer:       peer,
 		LeaseTTL:   cfg.LeaseTTL,
-		Compaction: durable.CompactionConfig{Ratio: cfg.CompactionRatio},
+		Compaction: compaction,
 		Format:     format,
 		Alarms:     alarms,
 		Limits:     limits,

@@ -192,11 +192,18 @@ and `LEASE_TTL_S=20`. Measured throughput numbers are from our **3-pod × `1 CPU
 | **F** | **Extreme DB size skew** (small + 30–50 MiB) | `gdsf` | `1` | `10` | off | `256–512` | `64–128` | sized to RAM/disk | Best on `S3` (`75.24%` W+H, `$3.45/M` R2) |
 | **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off (`PITR_ENABLED=1`) | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window |
 | **H** | **Webhook / one-shot flood (75%+ unique)** | `adaptive` or `cost_s3fifo` | `1` | `10` | off (`OPEN_FRESH=1`) | `256` | `64–128` | `4096` / `1000` | Protects hot core (`23.7%` W+H vs `11.2%` `hyperbolic`) |
+| **I** | **Real-time chat / high-stream gateway** | `adaptive` | `1` | `10` | off (`ACTOR_GROWTH_RESERVE_MIB=2`) | `512` | `64–128` | `16384` / `2500` (`MAX_STREAMS=32768`, `DISK_HIGH_MIB=32768`, `MAX_TOTAL_PENDING_MIB=256`) | Multiplexes room fan-out via stateless WS gateways; size pod RAM (`4 GiB+`), `emptyDir`, and `nofile` accordingly |
 
 > **Preset B (Mixed SaaS 70/30)** uses the server defaults for the settings in
 > the table. The measured runs used `ACTOR_GROWTH_RESERVE_MIB=2`,
 > `ALARM_SHARDS=1` and `MAX_CONCURRENT_UPLOADS=128`. Check these settings
 > against your write sizes, alarm volume and storage capacity before adopting them.
+>
+> **Preset I (Real-time chat / high-stream gateway):** `MAX_STREAMS_PER_POD`
+> defaults to `1024` on `godo` (`256` in library `actor.Options`). For high-fan-out
+> chatrooms, pair a stateless WebSocket gateway tier with sticky routing and raise
+> `MAX_STREAMS_PER_POD`, `DISK_HIGH_MIB`, and `MAX_TOTAL_PENDING_MIB` together
+> (see `godo -help-config` for exact formulas).
 
 ---
 

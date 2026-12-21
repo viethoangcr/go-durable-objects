@@ -50,9 +50,15 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("defaults: %v", err)
 	}
 	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Hour ||
-		!rt.Storage.JournalEnabled || !rt.Storage.JournalInline || rt.Storage.MaxConcurrentUploads != 64 ||
+		!rt.Storage.JournalEnabled || !rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
+		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 || rt.Storage.CompactionShareCAS ||
+		rt.Storage.MaxConcurrentUploads != 64 ||
 		!rt.Actor.OpenFresh || !rt.Actor.LeaseBoundedReads ||
 		rt.Actor.MaxActorsPerPod != 4096 || rt.Actor.MaxRequestsPerActor != 512 ||
+		rt.Actor.MaxStreamsPerPod != 1024 ||
+		rt.Actor.DiskHighBytes != 0 || rt.Actor.DiskLowBytes != 0 || rt.Actor.IdleEvictDelay != 0 ||
+		rt.Actor.MaxTotalPendingBytes != 128<<20 || rt.Actor.MaxWait != 5*time.Second ||
+		rt.Actor.MaxPendingAge != 30*time.Second || rt.Actor.ActivationTimeout != 6*time.Hour ||
 		rt.Actor.GrowthReserveBytes != 32<<20 || rt.Actor.RestoreReserveBytes != 0 ||
 		rt.Actor.WriteBehindWindows != "" ||
 		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
@@ -87,6 +93,10 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 
 	env := map[string]string{
 		"JOURNAL_ENABLED":                  "1",
+		"JOURNAL_IDLE_CONFIRM_MS":          "1500",
+		"COMPACTION_MIN_KIB":               "2048",
+		"COMPACTION_MIN_OBJECTS":           "64",
+		"COMPACTION_SHARE_CAS":             "1",
 		"OPEN_FRESH":                       "1",
 		"LEASE_BOUNDED_READS":              "1",
 		"ALARM_SHARDS":                     "4",
@@ -94,6 +104,14 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"MAX_DIRTY_ACTORS_PER_POD":         "128",
 		"MAX_ACTORS_PER_POD":               "8192",
 		"MAX_REQUESTS_PER_ACTOR":           "256",
+		"MAX_STREAMS_PER_POD":              "16384",
+		"DISK_HIGH_MIB":                    "32768",
+		"DISK_LOW_MIB":                     "24576",
+		"IDLE_EVICT_DELAY_S":               "60",
+		"MAX_TOTAL_PENDING_MIB":            "256",
+		"MAX_WAIT_MS":                      "2000",
+		"MAX_PENDING_AGE_S":                "20",
+		"ACTIVATION_TIMEOUT_S":             "3600",
 		"MAX_CONCURRENT_UPLOADS":           "48",
 		"ACTOR_GROWTH_RESERVE_MIB":         "4",
 		"ACTOR_RESTORE_RESERVE_MIB":        "16",
@@ -111,10 +129,16 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("overrides: %v", err)
 	}
-	if !rt.Storage.JournalInline || rt.Storage.MaxConcurrentUploads != 48 ||
+	if !rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 1500*time.Millisecond ||
+		rt.Storage.CompactionMinBytes != 2048<<10 || rt.Storage.CompactionMinObjects != 64 || !rt.Storage.CompactionShareCAS ||
+		rt.Storage.MaxConcurrentUploads != 48 ||
 		rt.Alarms.Shards != 4 || rt.Alarms.RepairInterval != 2*time.Minute ||
 		rt.Actor.MaxDirtyActorsPerPod != 128 || rt.Actor.MaxActorsPerPod != 8192 ||
-		rt.Actor.MaxRequestsPerActor != 256 ||
+		rt.Actor.MaxRequestsPerActor != 256 || rt.Actor.MaxStreamsPerPod != 16384 ||
+		rt.Actor.DiskHighBytes != 32768<<20 || rt.Actor.DiskLowBytes != 24576<<20 ||
+		rt.Actor.IdleEvictDelay != 60*time.Second || rt.Actor.MaxTotalPendingBytes != 256<<20 ||
+		rt.Actor.MaxWait != 2*time.Second || rt.Actor.MaxPendingAge != 20*time.Second ||
+		rt.Actor.ActivationTimeout != time.Hour ||
 		rt.Actor.GrowthReserveBytes != 4<<20 || rt.Actor.RestoreReserveBytes != 16<<20 ||
 		rt.Eviction.Policy != "cost_s3fifo" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
 		rt.Eviction.FD != (PctBand{Low: 45, High: 75}) || rt.Eviction.Disk != (PctBand{Low: 55, High: 82}) ||
@@ -149,6 +173,28 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"MAX_ACTORS_PER_POD", "100"},
 		{"MAX_REQUESTS_PER_ACTOR", "8"},
 		{"MAX_REQUESTS_PER_ACTOR", "5000"},
+		{"MAX_STREAMS_PER_POD", "8"},
+		{"MAX_STREAMS_PER_POD", "200000"},
+		{"DISK_HIGH_MIB", "2079"},
+		{"DISK_HIGH_MIB", "2000000"},
+		{"DISK_LOW_MIB", "7168"},
+		{"IDLE_EVICT_DELAY_S", "5"},
+		{"IDLE_EVICT_DELAY_S", "100000"},
+		{"MAX_TOTAL_PENDING_MIB", "4"},
+		{"MAX_TOTAL_PENDING_MIB", "8192"},
+		{"MAX_WAIT_MS", "50"},
+		{"MAX_WAIT_MS", "70000"},
+		{"MAX_PENDING_AGE_S", "0"},
+		{"MAX_PENDING_AGE_S", "301"},
+		{"ACTIVATION_TIMEOUT_S", "4"},
+		{"ACTIVATION_TIMEOUT_S", "21601"},
+		{"JOURNAL_IDLE_CONFIRM_MS", "50"},
+		{"JOURNAL_IDLE_CONFIRM_MS", "70000"},
+		{"COMPACTION_MIN_KIB", "8"},
+		{"COMPACTION_MIN_KIB", "2000000"},
+		{"COMPACTION_MIN_OBJECTS", "0"},
+		{"COMPACTION_MIN_OBJECTS", "20000"},
+		{"COMPACTION_SHARE_CAS", "true"},
 		{"MAX_CONCURRENT_UPLOADS", "0"},
 		{"MAX_CONCURRENT_UPLOADS", "1000"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},
@@ -171,6 +217,27 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		}); err == nil {
 			t.Errorf("expected error for %s=%q", tc.k, tc.v)
 		}
+	}
+
+	if _, err := loadRuntime(func(k string) string {
+		return map[string]string{"DISK_HIGH_MIB": "4096", "DISK_LOW_MIB": "4096"}[k]
+	}); err == nil {
+		t.Error("expected error when DISK_LOW_MIB == DISK_HIGH_MIB")
+	}
+
+	baseCfg := Config{IdleDBCloseDelay: 15 * time.Second, GroupCommitWindow: 10 * time.Millisecond}
+	badIdle := rt
+	badIdle.Actor.IdleEvictDelay = 15 * time.Second
+	if err := badIdle.ValidateWith(baseCfg); err == nil {
+		t.Error("expected ValidateWith error when IDLE_EVICT_DELAY_S <= IDLE_DB_CLOSE_DELAY_S")
+	}
+	badAge := rt
+	badAge.Actor.MaxPendingAge = 10 * time.Millisecond
+	if err := badAge.ValidateWith(baseCfg); err == nil {
+		t.Error("expected ValidateWith error when MAX_PENDING_AGE_S <= GROUP_COMMIT_WINDOW_MS")
+	}
+	if err := rt.ValidateWith(baseCfg); err != nil {
+		t.Errorf("expected valid runtime to pass ValidateWith: %v", err)
 	}
 }
 
