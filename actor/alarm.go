@@ -207,7 +207,7 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 		m.mu.Unlock()
 		return nil
 	}
-	if m.closed || len(m.alarms) >= m.opts.MaxActors {
+	if m.closed || len(m.alarms) >= m.opts.Cache.MaxActors {
 		m.mu.Unlock()
 		return ErrOverloaded
 	}

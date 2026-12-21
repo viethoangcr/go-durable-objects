@@ -84,7 +84,7 @@ func (w testWire) Recv() (*Frame, error) {
 
 func TestFenceInterruptsHalfClosedStreamAndPendingHandshake(t *testing.T) {
 	pub := &fencedPublisher{NewVolatile(1 << 20), make(chan struct{})}
-	m := manager(t, streamFixture(), pub, Options{MaxStreams: 2})
+	m := manager(t, streamFixture(), pub, Options{Admission: AdmissionOptions{MaxStreams: 2}})
 	w := testWire{make(chan *Frame, 1), make(chan *Frame, 1)}
 	w.in <- &Frame{Namespace: "test", ActorId: "one", Type: "subscribe"}
 	close(w.in)
@@ -264,9 +264,9 @@ func TestHibernationAndTagIsolation(t *testing.T) {
 		reads.Add(1)
 		return nil
 	}}
-	m := manager(t, streamFixture(), pub, Options{IdleDBClose: 10 * time.Millisecond, IdleEvict: 30 * time.Millisecond})
+	m := manager(t, streamFixture(), pub, Options{Cache: CacheOptions{IdleDBClose: 10 * time.Millisecond, IdleEvict: 30 * time.Millisecond}})
 	a, b := subscribe(t, m, 0, "blue"), subscribe(t, m, 0, "green")
-	until(t, m, func() bool { return m.open == 0 && time.Since(a.actor.last) > m.opts.IdleEvict })
+	until(t, m, func() bool { return m.open == 0 && time.Since(a.actor.last) > m.opts.Cache.IdleEvict })
 	if m.Evict(a.key) {
 		t.Fatal("evicted connected room")
 	}

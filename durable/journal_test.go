@@ -57,8 +57,8 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 		},
 	}}
 	m, err := actor.NewManager(reg, p, actor.Options{
-		Dir:       t.TempDir(),
-		OpenFresh: true,
+		Dir:        t.TempDir(),
+		Durability: actor.DurabilityOptions{OpenFresh: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	}
 
 	// Reacquire through a fresh manager and verify state + idempotency replay.
-	m2, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), OpenFresh: true})
+	m2, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), Durability: actor.DurabilityOptions{OpenFresh: true}})
 	if err != nil {
 		t.Fatal(err)
 	}

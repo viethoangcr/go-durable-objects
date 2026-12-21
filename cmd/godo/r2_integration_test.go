@@ -78,9 +78,17 @@ func TestS3DurableIntegration(t *testing.T) {
 	}{{"legacy", false}, {"pitr", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
+			storeCfg := durable.StoreConfig{
+				Endpoint:        endpoint,
+				Bucket:          s3MockBucket,
+				Prefix:          tc.name + "/v1/",
+				AccessKeyID:     s3MockAccessID,
+				SecretAccessKey: s3MockSecret,
+			}
 			cfg := durable.Config{
-				Endpoint: endpoint, Bucket: s3MockBucket, Prefix: tc.name + "/v1/", LeaseTTL: 20 * time.Second,
-				AccessKeyID: s3MockAccessID, SecretAccessKey: s3MockSecret, EnablePITR: tc.pitr,
+				Store:    storeCfg,
+				LeaseTTL: 20 * time.Second,
+				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
 			}
 			reg := counter()
 			enableAlarms(reg)
@@ -93,7 +101,7 @@ func TestS3DurableIntegration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Prefix, Dir: t.TempDir()})
+				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Store.Prefix, Dir: t.TempDir()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -129,7 +137,7 @@ func TestS3DurableIntegration(t *testing.T) {
 			call("counter", "demo", "set_alarm", "wake", `{"at_ms":1}`, "")
 			call("counter", "demo", "get_alarm", "", "", "1")
 
-			client, err := r2.New(endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
+			client, err := r2.New(endpoint, storeCfg.Bucket, storeCfg.Prefix, storeCfg.AccessKeyID, storeCfg.SecretAccessKey)
 			if err != nil {
 				t.Fatal(err)
 			}

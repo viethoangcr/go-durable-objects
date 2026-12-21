@@ -191,9 +191,11 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 				p.minCompactObjects = 16
 				p.clockError = 0
 				m, err := actor.NewManager(dstRegistry(), p, actor.Options{
-					Dir:               t.TempDir(),
-					OpenFresh:         true,
-					LeaseBoundedReads: true,
+					Dir: t.TempDir(),
+					Durability: actor.DurabilityOptions{
+						OpenFresh:         true,
+						LeaseBoundedReads: true,
+					},
 				})
 				if err != nil {
 					p.Close()

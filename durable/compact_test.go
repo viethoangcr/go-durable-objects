@@ -277,7 +277,7 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 		return read(ctx, tx, req)
 	}
 	reg[testKey.Namespace].Methods["get"] = get
-	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, MaxPendingAge: 200 * time.Millisecond})
+	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, Admission: actor.AdmissionOptions{MaxPendingAge: 200 * time.Millisecond}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
-	opts := actor.Options{MaxPendingAge: 200 * time.Millisecond}
+	opts := actor.Options{Admission: actor.AdmissionOptions{MaxPendingAge: 200 * time.Millisecond}}
 	first := manager(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
@@ -644,8 +644,18 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected local Miniflare")
 	}
 	ctx := t.Context()
-	cfg := Config{Endpoint: endpoint, Bucket: "proof-bucket", Prefix: "pitr/v1/", LeaseTTL: 20 * time.Second, EnablePITR: true,
-		AccessKeyID: strings.Repeat("L", 32), SecretAccessKey: "local-only-proof-secret"}
+	storeCfg := StoreConfig{
+		Endpoint:        endpoint,
+		Bucket:          "proof-bucket",
+		Prefix:          "pitr/v1/",
+		AccessKeyID:     strings.Repeat("L", 32),
+		SecretAccessKey: "local-only-proof-secret",
+	}
+	cfg := Config{
+		Store:    storeCfg,
+		LeaseTTL: 20 * time.Second,
+		Format:   FormatConfig{EnablePITR: true},
+	}
 	p, err := Open(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

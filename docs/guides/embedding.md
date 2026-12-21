@@ -53,12 +53,12 @@ in `_do_requests` inside the same SQLite transaction.
   object-store RTTs and flush durably on deadline, byte cap, pressure, or
   `DrainErr`.
 - **Read & cold-start tuning (`actor.Options`):**
-  - `OpenFresh`: defer `_do_requests` creation to the first mutation so cold
+  - `Durability.OpenFresh`: defer `_do_requests` creation to the first mutation so cold
     reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
-  - `LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
+  - `Durability.LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
     read-only groups validate against the local monotonic lease (`0` GETs)
     except for `RequireDurable` or alarm reads.
-  - `EvictionPolicy`: `"static"` (default) or any dimension-routed policy
+  - `Eviction.Policy`: `"static"` (default) or any dimension-routed policy
     (`"adaptive"` / `"cost_wtinylfu"`, `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).

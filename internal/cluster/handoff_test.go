@@ -41,7 +41,8 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		}}
 		reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"get": get}}}
 		m, err := actor.NewManager(reg, pub, actor.Options{
-			Dir: t.TempDir(), MaxWait: 15 * time.Second, ActivationTimeout: 6 * time.Hour,
+			Dir:       t.TempDir(),
+			Admission: actor.AdmissionOptions{MaxWait: 15 * time.Second, ActivationTimeout: 6 * time.Hour},
 		})
 		if err != nil {
 			t.Fatal(err)

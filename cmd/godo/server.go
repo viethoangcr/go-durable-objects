@@ -227,27 +227,39 @@ func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durabl
 	if rt.Eviction.MaxConcurrentRestores > 0 {
 		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
 	}
+	store := durable.StoreConfig{
+		Scheme:             sc.Scheme,
+		Endpoint:           sc.Endpoint,
+		Region:             sc.Region,
+		Bucket:             sc.Bucket,
+		Prefix:             sc.Prefix,
+		Account:            sc.Account,
+		AccessKeyID:        sc.AccessKeyID,
+		SecretAccessKey:    sc.SecretAccessKey,
+		SessionToken:       sc.SessionToken,
+		BearerToken:        sc.BearerToken,
+		VirtualHostedStyle: sc.VirtualHostedStyle,
+	}
+	format := durable.FormatConfig{
+		EnablePITR:    rt.Storage.PITREnabled,
+		EnableJournal: rt.Storage.JournalEnabled,
+		EnableInline:  rt.Storage.JournalInline,
+	}
+	alarms := durable.AlarmConfig{
+		Shards:         rt.Alarms.Shards,
+		RepairInterval: rt.Alarms.RepairInterval,
+	}
+	limits := durable.ConcurrencyConfig{
+		MaxUploads:  rt.Storage.MaxConcurrentUploads,
+		MaxRestores: maxRestores,
+	}
 	return durable.Config{
-		Scheme:                sc.Scheme,
-		Endpoint:              sc.Endpoint,
-		Region:                sc.Region,
-		Bucket:                sc.Bucket,
-		Prefix:                sc.Prefix,
-		Account:               sc.Account,
-		AccessKeyID:           sc.AccessKeyID,
-		SecretAccessKey:       sc.SecretAccessKey,
-		SessionToken:          sc.SessionToken,
-		BearerToken:           sc.BearerToken,
-		VirtualHostedStyle:    sc.VirtualHostedStyle,
-		LeaseTTL:              cfg.LeaseTTL,
-		Peer:                  peer,
-		CompactionRatio:       cfg.CompactionRatio,
-		EnablePITR:            rt.Storage.PITREnabled,
-		EnableJournal:         rt.Storage.JournalEnabled,
-		EnableInline:          rt.Storage.JournalInline,
-		MaxConcurrentUploads:  rt.Storage.MaxConcurrentUploads,
-		MaxConcurrentRestores: maxRestores,
-		AlarmShards:           rt.Alarms.Shards,
-		AlarmRepairInterval:   rt.Alarms.RepairInterval,
+		Store:      store,
+		Peer:       peer,
+		LeaseTTL:   cfg.LeaseTTL,
+		Compaction: durable.CompactionConfig{Ratio: cfg.CompactionRatio},
+		Format:     format,
+		Alarms:     alarms,
+		Limits:     limits,
 	}
 }

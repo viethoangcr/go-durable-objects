@@ -630,16 +630,19 @@ func (c *hpaCluster) addPod(ctx context.Context, name string) *hpaPod {
 		},
 	}
 
+	cache := actor.CacheOptions{
+		IdleDBClose: c.cfg.idleDBClose,
+		IdleEvict:   c.cfg.idleEvict,
+		DiskHigh:    c.cfg.diskHigh,
+		DiskLow:     c.cfg.diskLow,
+		MaxOpenDBs:  c.cfg.maxOpenDBs,
+		MaxActors:   c.cfg.maxActors,
+	}
 	opts := actor.Options{
-		Dir:            c.t.TempDir(),
-		GroupWindow:    2 * time.Millisecond,
-		IdleDBClose:    c.cfg.idleDBClose,
-		IdleEvict:      c.cfg.idleEvict,
-		EvictionPolicy: c.cfg.evictionPolicy,
-		DiskHigh:       c.cfg.diskHigh,
-		DiskLow:        c.cfg.diskLow,
-		MaxOpenDBs:     c.cfg.maxOpenDBs,
-		MaxActors:      c.cfg.maxActors,
+		Dir:         c.t.TempDir(),
+		GroupWindow: 2 * time.Millisecond,
+		Cache:       cache,
+		Eviction:    actor.EvictionConfig{Policy: c.cfg.evictionPolicy},
 	}
 	mgr, err := actor.NewManager(reg, pub, opts)
 	if err != nil {

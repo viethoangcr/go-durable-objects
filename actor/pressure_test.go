@@ -43,7 +43,7 @@ func TestBudgetPressurePreservesEarlierWrites(t *testing.T) {
 				// Fits by itself, but not alongside the blocked publication.
 				return &Response{Payload: make([]byte, limit-128)}, nil
 			}}
-			m := manager(t, defs, p, Options{MaxBytes: limit})
+			m := manager(t, defs, p, Options{Admission: AdmissionOptions{MaxBytes: limit}})
 			first := invokeAsync(t.Context(), m, request("add", "first"))
 			await(t, started)
 			excess := invokeAsync(t.Context(), m, request("large", "second"))
@@ -70,7 +70,7 @@ func TestActivationRespectsGlobalBudget(t *testing.T) {
 		published.Store(true)
 		return nil
 	}
-	m := manager(t, fixture(), p, Options{MaxTotalBytes: 128})
+	m := manager(t, fixture(), p, Options{Admission: AdmissionOptions{MaxTotalBytes: 128}})
 	if _, err := m.Invoke(t.Context(), request("get", "")); !errors.Is(err, ErrOverloaded) || published.Load() {
 		t.Fatalf("oversized initial publication: err=%v published=%t", err, published.Load())
 	}
@@ -123,7 +123,7 @@ func TestSustainedSpeculationDrainsForCheckpoint(t *testing.T) {
 		err := turn.SQL.QueryRowContext(ctx, "SELECT count(*) FROM counter WHERE length(n)=2097152").Scan(&n)
 		return &Response{Payload: []byte(strconv.Itoa(n))}, err
 	}}
-	m := manager(t, defs, p, Options{MaxWait: time.Minute})
+	m := manager(t, defs, p, Options{Admission: AdmissionOptions{MaxWait: time.Minute}})
 	calls := make([]<-chan result, count)
 	for i := range calls {
 		calls[i] = invokeAsync(ctx, m, request("insert", strconv.Itoa(i)))
@@ -137,5 +137,5 @@ func TestSustainedSpeculationDrainsForCheckpoint(t *testing.T) {
 	if resets < 2 {
 		t.Fatalf("expected multiple checkpoints, observed %d", resets)
 	}
-	expect(t, manager(t, defs, p, Options{MaxWait: time.Minute}), "count", "", strconv.Itoa(count))
+	expect(t, manager(t, defs, p, Options{Admission: AdmissionOptions{MaxWait: time.Minute}}), "count", "", strconv.Itoa(count))
 }

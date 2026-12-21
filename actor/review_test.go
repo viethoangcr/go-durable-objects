@@ -60,7 +60,7 @@ func testLeaseBoundedReads(t *testing.T) {
 		},
 	}
 	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
-		Dir: t.TempDir(), LeaseBoundedReads: true, GroupWindow: 20 * time.Millisecond,
+		Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, Durability: DurabilityOptions{LeaseBoundedReads: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestWriteBehindCleanReadFastAndCloseDBNotWedged(t *testing.T) {
 		},
 	}
 	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
-		Dir: t.TempDir(), MaxOpenDBs: 1, MaxPendingAge: 500 * time.Millisecond,
+		Dir: t.TempDir(), Cache: CacheOptions{MaxOpenDBs: 1}, Admission: AdmissionOptions{MaxPendingAge: 500 * time.Millisecond},
 	})
 	if err != nil {
 		t.Fatal(err)

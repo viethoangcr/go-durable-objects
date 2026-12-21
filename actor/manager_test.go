@@ -460,7 +460,7 @@ func TestInputGateAndQueueLimits(t *testing.T) {
 			return ctx.Err()
 		}
 	}
-	m := manager(t, fixture(), p, Options{MaxRequests: 1, MaxWait: 100 * time.Millisecond, MaxActors: 1})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxActors: 1}, Admission: AdmissionOptions{MaxRequests: 1, MaxWait: 100 * time.Millisecond}})
 	ctx := t.Context()
 	queued := invokeAsync(ctx, m, request("add", "one"))
 	await(t, started)
@@ -482,7 +482,7 @@ func TestInputGateAndQueueLimits(t *testing.T) {
 	m.Close()
 	// The timed-out call must not mutate the actor when activation completes.
 	expect(t, manager(t, fixture(), p, Options{}), "get", "", "0")
-	for _, opts := range []Options{{MaxBytes: 32}, {MaxTotalBytes: 32}} {
+	for _, opts := range []Options{{Admission: AdmissionOptions{MaxBytes: 32}}, {Admission: AdmissionOptions{MaxTotalBytes: 32}}} {
 		limited := manager(t, fixture(), p, opts)
 		req := request("add", "key")
 		req.Payload = make([]byte, 100)
@@ -534,7 +534,7 @@ func TestPendingAgeBreaksGate(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	m := manager(t, fixture(), p, Options{MaxPendingAge: 50 * time.Millisecond})
+	m := manager(t, fixture(), p, Options{Admission: AdmissionOptions{MaxPendingAge: 50 * time.Millisecond}})
 	c := invokeAsync(t.Context(), m, request("add", "one"))
 	if r := await(t, c); !errors.Is(r.err, ErrUnavailable) {
 		t.Fatalf("expired publication: %+v", r)
@@ -587,7 +587,7 @@ func TestEffectsRunOutsideTurnAndPinActor(t *testing.T) {
 	}}
 	effectErrors := make(chan error, 1)
 	m = manager(t, defs, NewVolatile(16<<20), Options{
-		MaxRequests:   1,
+		Admission:     AdmissionOptions{MaxRequests: 1},
 		OnEffectError: func(_ Key, err error) { effectErrors <- err },
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -657,7 +657,7 @@ func TestBurstCoalescesAndRestores(t *testing.T) {
 }
 
 func BenchmarkBurst(b *testing.B) {
-	m := manager(b, fixture(), NewVolatile(256<<20), Options{GroupWindow: 2 * time.Millisecond, MaxRequests: 512})
+	m := manager(b, fixture(), NewVolatile(256<<20), Options{GroupWindow: 2 * time.Millisecond, Admission: AdmissionOptions{MaxRequests: 512}})
 	expect(b, m, "get", "", "0")
 	var id atomic.Int64
 	b.ReportAllocs()

@@ -347,10 +347,10 @@ func TestAlarmRollbackReclaimsBroadcastBudget(t *testing.T) {
 	for _, mode := range []string{"error", "abort", "deadline", "default"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				opts := actor.Options{Dir: t.TempDir(), MaxBytes: 64 << 10, MaxTotalBytes: 64 << 10}
+				opts := actor.Options{Dir: t.TempDir(), Admission: actor.AdmissionOptions{MaxBytes: 64 << 10, MaxTotalBytes: 64 << 10}}
 				frames := 4
 				if mode == "default" {
-					opts.MaxBytes, opts.MaxTotalBytes = 0, 0
+					opts.Admission.MaxBytes, opts.Admission.MaxTotalBytes = 0, 0
 					frames = 512
 				}
 				attempts := 0

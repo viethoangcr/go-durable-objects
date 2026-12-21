@@ -28,7 +28,7 @@ func TestUnaryTransports(t *testing.T) {
 		turn.AfterCommit(func(context.Context) error { return actor.ErrOverloaded })
 		return increment(ctx, turn, req)
 	}}
-	m, err := actor.NewManager(registry, actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), MaxBytes: 64 << 10})
+	m, err := actor.NewManager(registry, actor.NewVolatile(8<<20), actor.Options{Dir: t.TempDir(), Admission: actor.AdmissionOptions{MaxBytes: 64 << 10}})
 	if err != nil {
 		t.Fatal(err)
 	}

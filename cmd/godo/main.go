@@ -38,30 +38,40 @@ func main() {
 }
 
 func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
-	return actor.Options{
-		BucketPrefix:          cfg.Bucket.Prefix,
-		GroupWindow:           cfg.GroupCommitWindow,
-		IdleDBClose:           cfg.IdleDBCloseDelay,
-		MaxOpenDBs:            cfg.MaxOpenDBsPerPod,
-		ActivationTimeout:     6 * time.Hour,
-		OpenFresh:             rt.Actor.OpenFresh,
-		LeaseBoundedReads:     rt.Actor.LeaseBoundedReads,
-		MaxDirtyActors:        rt.Actor.MaxDirtyActorsPerPod,
-		MaxActors:             rt.Actor.MaxActorsPerPod,
-		MaxRequests:           rt.Actor.MaxRequestsPerActor,
-		GrowthReserveBytes:    rt.Actor.GrowthReserveBytes,
-		RestoreReserveBytes:   rt.Actor.RestoreReserveBytes,
+	cache := actor.CacheOptions{
+		MaxActors:           rt.Actor.MaxActorsPerPod,
+		MaxOpenDBs:          cfg.MaxOpenDBsPerPod,
+		IdleDBClose:         cfg.IdleDBCloseDelay,
+		GrowthReserveBytes:  rt.Actor.GrowthReserveBytes,
+		RestoreReserveBytes: rt.Actor.RestoreReserveBytes,
+	}
+	admission := actor.AdmissionOptions{
+		MaxRequests:       rt.Actor.MaxRequestsPerActor,
+		ActivationTimeout: 6 * time.Hour,
+	}
+	durability := actor.DurabilityOptions{
+		OpenFresh:         rt.Actor.OpenFresh,
+		LeaseBoundedReads: rt.Actor.LeaseBoundedReads,
+		MaxDirtyActors:    rt.Actor.MaxDirtyActorsPerPod,
+	}
+	eviction := actor.EvictionConfig{
+		Policy:                rt.Eviction.Policy,
 		MaxConcurrentRestores: rt.Eviction.MaxConcurrentRestores,
-		EvictionPolicy:        rt.Eviction.Policy,
-		Eviction: actor.EvictionConfig{
-			MemLowPct:   rt.Eviction.Mem.Low,
-			MemHighPct:  rt.Eviction.Mem.High,
-			FDLowPct:    rt.Eviction.FD.Low,
-			FDHighPct:   rt.Eviction.FD.High,
-			DiskLowPct:  rt.Eviction.Disk.Low,
-			DiskHighPct: rt.Eviction.Disk.High,
-			SampleK:     rt.Eviction.SampleK,
-		},
+		MemLowPct:             rt.Eviction.Mem.Low,
+		MemHighPct:            rt.Eviction.Mem.High,
+		FDLowPct:              rt.Eviction.FD.Low,
+		FDHighPct:             rt.Eviction.FD.High,
+		DiskLowPct:            rt.Eviction.Disk.Low,
+		DiskHighPct:           rt.Eviction.Disk.High,
+		SampleK:               rt.Eviction.SampleK,
+	}
+	return actor.Options{
+		BucketPrefix: cfg.Bucket.Prefix,
+		GroupWindow:  cfg.GroupCommitWindow,
+		Cache:        cache,
+		Admission:    admission,
+		Durability:   durability,
+		Eviction:     eviction,
 	}
 }
 

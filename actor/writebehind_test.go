@@ -61,8 +61,8 @@ func TestWriteBehindProvisionalAndAtomicDrain(t *testing.T) {
 		},
 	}}
 	m, err := NewManager(reg, wbPub{sess: sess}, Options{
-		Dir:       t.TempDir(),
-		OpenFresh: true,
+		Dir:        t.TempDir(),
+		Durability: DurabilityOptions{OpenFresh: true},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -16,8 +16,8 @@ func TestServerStorageConcurrency(t *testing.T) {
 	for limit, want := range map[int]int{0: 32, 8: 8, 512: 256} {
 		rt.Eviction.MaxConcurrentRestores = limit
 		cfg := storeConfig(config.Config{}, rt, durable.Peer{})
-		if cfg.MaxConcurrentUploads != 64 || cfg.MaxConcurrentRestores != want {
-			t.Fatalf("restore limit %d: got %d uploads, %d restores", limit, cfg.MaxConcurrentUploads, cfg.MaxConcurrentRestores)
+		if cfg.Limits.MaxUploads != 64 || cfg.Limits.MaxRestores != want {
+			t.Fatalf("restore limit %d: got %d uploads, %d restores", limit, cfg.Limits.MaxUploads, cfg.Limits.MaxRestores)
 		}
 	}
 }

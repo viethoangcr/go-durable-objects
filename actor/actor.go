@@ -121,47 +121,55 @@ type Session interface {
 	Close(ctx context.Context) error
 }
 
-// Options configures actor admission, caching and disk budgets.
-type Options struct {
-	Dir          string
-	BucketPrefix string
-	GroupWindow  time.Duration
-	MaxActors    int
-	MaxOpenDBs   int
-	IdleDBClose  time.Duration
-	IdleEvict    time.Duration
+// CacheOptions configures actor residency, idle DB closing, and disk budgets.
+type CacheOptions struct {
+	MaxActors   int
+	MaxOpenDBs  int
+	IdleDBClose time.Duration
+	IdleEvict   time.Duration
 	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
 	DiskHigh, DiskLow int64
-	MaxRequests       int
-	MaxStreams        int
-	MaxBytes          int
-	MaxTotalBytes     int
-	MaxWait           time.Duration
-	MaxPendingAge     time.Duration
-	// ActivationTimeout bounds cold restore independently of mailbox wait.
-	ActivationTimeout time.Duration
-	// OpenFresh skips eager _do_requests baseline upload on empty actors.
-	OpenFresh bool
-	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
-	LeaseBoundedReads bool
-	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
-	MaxDirtyActors int
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
 	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
 	// static mode, or 16 MiB Stage-1 default in non-static eviction modes).
 	RestoreReserveBytes int64
-	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
-	// non-static eviction modes (0 defaults to max(16, MaxOpenDBs/4) for
-	// non-static policies and unlimited in static mode).
-	MaxConcurrentRestores int
-	// EvictionPolicy selects the idle-actor eviction algorithm: "static" (default),
-	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
-	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
-	EvictionPolicy string
-	// Eviction tunes pressure watermarks and sampling for non-static eviction policies.
-	Eviction EvictionConfig
+}
+
+// AdmissionOptions bounds per-actor and per-pod mailboxes, streams, payload
+// bytes, and queueing timeouts.
+type AdmissionOptions struct {
+	MaxRequests   int
+	MaxStreams    int
+	MaxBytes      int
+	MaxTotalBytes int
+	MaxWait       time.Duration
+	MaxPendingAge time.Duration
+	// ActivationTimeout bounds cold restore independently of mailbox wait.
+	ActivationTimeout time.Duration
+}
+
+// DurabilityOptions configures read/write durability shortcuts and write-behind
+// concurrency bounds.
+type DurabilityOptions struct {
+	// OpenFresh skips eager _do_requests baseline upload on empty actors.
+	OpenFresh bool
+	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
+	LeaseBoundedReads bool
+	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
+	MaxDirtyActors int
+}
+
+// Options configures actor admission, caching, durability, and eviction.
+type Options struct {
+	Dir          string
+	BucketPrefix string
+	GroupWindow  time.Duration
+	Cache        CacheOptions
+	Admission    AdmissionOptions
+	Durability   DurabilityOptions
+	Eviction     EvictionConfig
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -170,54 +178,54 @@ func (o *Options) defaults() {
 	if o.BucketPrefix == "" {
 		o.BucketPrefix = "v1/"
 	}
-	if o.MaxActors == 0 {
-		o.MaxActors = 256
+	if o.Cache.MaxActors == 0 {
+		o.Cache.MaxActors = 256
 	}
-	if o.MaxOpenDBs == 0 {
-		o.MaxOpenDBs = o.MaxActors
+	if o.Cache.MaxOpenDBs == 0 {
+		o.Cache.MaxOpenDBs = o.Cache.MaxActors
 	}
-	if o.IdleDBClose == 0 {
-		o.IdleDBClose = 15 * time.Second
+	if o.Cache.IdleDBClose == 0 {
+		o.Cache.IdleDBClose = 15 * time.Second
 	}
-	if o.IdleEvict == 0 {
-		o.IdleEvict = 2 * o.IdleDBClose
+	if o.Cache.IdleEvict == 0 {
+		o.Cache.IdleEvict = 2 * o.Cache.IdleDBClose
 	}
-	if o.DiskHigh == 0 {
-		o.DiskHigh = 7 << 30
+	if o.Cache.DiskHigh == 0 {
+		o.Cache.DiskHigh = 7 << 30
 	}
-	if o.DiskLow == 0 {
-		o.DiskLow = o.DiskHigh / 7 * 5
+	if o.Cache.DiskLow == 0 {
+		o.Cache.DiskLow = o.Cache.DiskHigh / 7 * 5
 	}
-	if o.GrowthReserveBytes == 0 {
-		o.GrowthReserveBytes = 32 << 20
-	} else if o.GrowthReserveBytes < 2<<20 {
-		o.GrowthReserveBytes = 2 << 20
-	} else if o.GrowthReserveBytes > 32<<20 {
-		o.GrowthReserveBytes = 32 << 20
+	if o.Cache.GrowthReserveBytes == 0 {
+		o.Cache.GrowthReserveBytes = 32 << 20
+	} else if o.Cache.GrowthReserveBytes < 2<<20 {
+		o.Cache.GrowthReserveBytes = 2 << 20
+	} else if o.Cache.GrowthReserveBytes > 32<<20 {
+		o.Cache.GrowthReserveBytes = 32 << 20
 	}
-	if o.MaxRequests == 0 {
-		o.MaxRequests = 128
+	if o.Admission.MaxRequests == 0 {
+		o.Admission.MaxRequests = 128
 	}
-	if o.MaxStreams == 0 {
-		o.MaxStreams = 256
+	if o.Admission.MaxStreams == 0 {
+		o.Admission.MaxStreams = 256
 	}
-	if o.MaxBytes == 0 {
-		o.MaxBytes = DefaultMaxBytes
+	if o.Admission.MaxBytes == 0 {
+		o.Admission.MaxBytes = DefaultMaxBytes
 	}
-	if o.MaxTotalBytes == 0 {
-		o.MaxTotalBytes = 128 << 20
+	if o.Admission.MaxTotalBytes == 0 {
+		o.Admission.MaxTotalBytes = 128 << 20
 	}
-	if o.MaxWait == 0 {
-		o.MaxWait = 5 * time.Second
+	if o.Admission.MaxWait == 0 {
+		o.Admission.MaxWait = 5 * time.Second
 	}
-	if o.MaxPendingAge == 0 {
-		o.MaxPendingAge = 30 * time.Second
+	if o.Admission.MaxPendingAge == 0 {
+		o.Admission.MaxPendingAge = 30 * time.Second
 	}
-	if o.ActivationTimeout == 0 {
-		o.ActivationTimeout = 15 * time.Minute
+	if o.Admission.ActivationTimeout == 0 {
+		o.Admission.ActivationTimeout = 15 * time.Minute
 	}
-	if o.EvictionPolicy == "" {
-		o.EvictionPolicy = eviction.PolicyStatic
+	if o.Eviction.Policy == "" {
+		o.Eviction.Policy = eviction.PolicyStatic
 	}
 	d := eviction.DefaultConfig()
 	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {

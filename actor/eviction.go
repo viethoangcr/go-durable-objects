@@ -10,9 +10,18 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-// EvictionConfig tunes pressure watermarks and sampled victim selection when
-// Options.EvictionPolicy is any non-static policy.
+// EvictionConfig selects the idle-actor eviction algorithm and tunes pressure
+// watermarks, sampling, and cold-restore concurrency.
 type EvictionConfig struct {
+	// Policy selects the idle-actor eviction algorithm: "static" (default),
+	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
+	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
+	Policy string
+	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
+	// non-static eviction modes (0 defaults to max(16, MaxOpenDBs/4) for
+	// non-static policies and unlimited in static mode).
+	MaxConcurrentRestores int
+
 	MemLowPct, MemHighPct   int
 	FDLowPct, FDHighPct     int
 	DiskLowPct, DiskHighPct int
@@ -130,7 +139,7 @@ func (m *Manager) triggerEarlyFlushLocked(budget int) int {
 }
 
 func (m *Manager) sweepAdaptiveLocked(now time.Time, sample eviction.OSSample) eviction.SweepPlan {
-	plan := m.evictCtrl.Evaluate(m.evictionSnapshotLocked(now), sample, m.opts.IdleDBClose, m.opts.IdleEvict)
+	plan := m.evictCtrl.Evaluate(m.evictionSnapshotLocked(now), sample, m.opts.Cache.IdleDBClose, m.opts.Cache.IdleEvict)
 	r := plan.Report
 	telemetry.PressureScore.WithLabelValues("mem").Set(r.Mem)
 	telemetry.PressureScore.WithLabelValues("disk").Set(r.Disk)
@@ -193,7 +202,7 @@ func (m *Manager) recordKnownSizeLocked(key Key, size int64) {
 	if size <= 0 || m.lastKnownSize == nil {
 		return
 	}
-	maxEntries := max(4096, 4*m.opts.MaxActors)
+	maxEntries := max(4096, 4*m.opts.Cache.MaxActors)
 	if _, exists := m.lastKnownSize[key]; !exists && len(m.lastKnownSize) >= maxEntries {
 		for k := range m.lastKnownSize {
 			delete(m.lastKnownSize, k)

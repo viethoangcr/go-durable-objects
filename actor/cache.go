@@ -53,7 +53,7 @@ func (m *Manager) reclaimSlot(handle bool) {
 
 func (a *instance) claimSlot() bool {
 	m := a.m
-	if m.open >= m.opts.MaxOpenDBs {
+	if m.open >= m.opts.Cache.MaxOpenDBs {
 		m.reclaimSlot(true)
 		return false
 	}
@@ -61,7 +61,7 @@ func (a *instance) claimSlot() bool {
 	// assume a small final head means the intermediate database was small.
 	size := a.disk
 	if size == 0 {
-		reserve := m.opts.RestoreReserveBytes
+		reserve := m.opts.Cache.RestoreReserveBytes
 		if m.evictCtrl != nil {
 			if reserve <= 0 {
 				reserve = adaptiveRestoreDefault
@@ -97,7 +97,7 @@ func (a *instance) withImage(size int64) int64 {
 
 func (a *instance) resize(n int64) bool {
 	m := a.m
-	if n-a.disk > m.opts.DiskHigh-m.disk {
+	if n-a.disk > m.opts.Cache.DiskHigh-m.disk {
 		// Credit draining/closing actors only for victim selection, never admission.
 		projected := m.disk
 		for _, v := range m.actors {
@@ -107,7 +107,7 @@ func (a *instance) resize(n int64) bool {
 				projected -= v.disk - v.actualDisk
 			}
 		}
-		target := min(m.opts.DiskLow, m.opts.DiskHigh-(n-a.disk))
+		target := min(m.opts.Cache.DiskLow, m.opts.Cache.DiskHigh-(n-a.disk))
 		// In non-static policies, first shed transient GrowthReserveBytes via
 		// Tier-1 Hot -> WarmDormant demotions (0 S3 PUTs) before cold-evicting.
 		if m.evictCtrl != nil {
@@ -188,7 +188,7 @@ func (a *instance) closedDB(path string) error {
 }
 
 func (m *Manager) sweep() {
-	ticker := time.NewTicker(min(time.Second, m.opts.IdleDBClose))
+	ticker := time.NewTicker(min(time.Second, m.opts.Cache.IdleDBClose))
 	defer ticker.Stop()
 	fenced := m.fenced
 	for {
@@ -221,9 +221,9 @@ func (m *Manager) sweep() {
 						continue
 					}
 					age := now.Sub(a.last)
-					if age >= m.opts.IdleEvict && a.hub.empty() {
+					if age >= m.opts.Cache.IdleEvict && a.hub.empty() {
 						m.evictIdleLocked(a)
-					} else if a.open && age >= m.opts.IdleDBClose && !a.dirty.Load() {
+					} else if a.open && age >= m.opts.Cache.IdleDBClose && !a.dirty.Load() {
 						a.requestClose()
 					}
 				}

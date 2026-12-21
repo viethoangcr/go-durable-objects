@@ -85,7 +85,7 @@ and `.draining` notices — never `leader.json` or live `.json` heartbeats.
 **Roll out readers first.** Leave `PITR_ENABLED` unset or `0` while any
 pre-PITR legacy binary can serve the prefix. This preserves legacy encoding and
 its 65,536 batch limit. Once all readers support the format, set `PITR_ENABLED=1`
-(`durable.Config.EnablePITR` for embedders). Set it on fresh clusters too.
+(`durable.Config.Format.EnablePITR` for embedders). Set it on fresh clusters too.
 Existing legacy histories upgrade atomically with the next committed write,
 including any required replacement snapshot. Reads, maintenance and exact
 retries alone do not upgrade them. New actors created with PITR enabled use
@@ -173,7 +173,7 @@ Activation reads one snapshot and one link and LTX per trailing delta.
 Historical export skips older segments via one index per crossed snapshot.
 Legacy uncompacted chains of up to 65,536 batches may still take hours on
 first restore. The command allows 6h for cold activation
-(`actor.Options.ActivationTimeout` defaults to 15 minutes when embedding).
+(`actor.Options.Admission.ActivationTimeout` defaults to 15 minutes when embedding).
 A caller may time out while the shared restore continues; retry with backoff.
 Shutdown allows 30s for pending activations to drain.
 
@@ -218,6 +218,7 @@ for policy selection.
   until commit; keep turns small. Charge an additional half of this working set
   for the folded image (one descriptor per resident actor). Idle close charges
   two checkpointed file sizes. Snapshot staging reserves at most 2 GiB
-  separately across the publisher. Embedders can set `Options.DiskHigh`,
-  `DiskLow`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`, and `EvictionPolicy`;
+  separately across the publisher. Embedders can set `Options.Cache`
+  (`DiskHigh`, `DiskLow`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`) and
+  `Options.Eviction.Policy`;
   reserve at least 3 GiB + 48 MiB for a maximum-size durable actor.
