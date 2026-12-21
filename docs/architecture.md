@@ -24,7 +24,7 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | --- | --- | --- |
 | `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms. | `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
 | `durable/` | Object-storage publisher: node leases, peer discovery, v1/v2 publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish_v1.go`, `publish_v2.go`, `restore_v1.go`, `restore_v2.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `lease.go`, `scanner.go` |
-| `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `16,384` cap), singleflight owner lookup, mTLS peer forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
+| `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), pressure-aware cold placement, singleflight owner lookup, mTLS peer forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
 | `internal/config/` | Centralized env var parsing, strict `0`/`1` booleans, `-local` rejection, and shared R2/S3/Azure credential loading. | `config.go`, `runtime.go` |
 | `internal/eviction/` | Dimension-routed pressure controller (EWMA + hysteresis) and 8 pluggable Tier-1/Tier-2 eviction policies (`static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `s3fifo`, `wtinylfu`, `sieve`, `gdsf`, `hyperbolic`). | `pressure.go`, `policy.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go`, `gdsf.go`, `queues.go` |
 | `internal/sqlite/` | CGO SQLite wrapper (`WAL`, `wal_autocheckpoint=0`, `MaxOpenConns=1`) + pure-Go `-shm`/`-wal` frame tail capture. | `db.go`, `wal.go` |
@@ -58,7 +58,7 @@ Preserve strict lock hierarchy to prevent deadlocks under `-race`:
 3. **`durable.Publisher` shared state:**
    - `p.active` (`sync.Map`) prevents concurrent local activations of the same actor; `session.Close` must always `Delete` its entry even after `PublishAndRelease` (`s.released = true`).
    - `p.gcOwner` and `p.alarmNamespaces` are `atomic.Pointer` fields read concurrently by background maintenance and alarm goroutines.
-4. **`cluster.Router.mu` (`r.mu`)** guards `peers`, `routes`, `ownerCalls`, and `conns` maps only — never held across RPCs or `pub.Owner` calls (`ownerShared` runs under a detached bounded context).
+4. **`cluster.Router.mu` (`r.mu`)** guards peer membership, saturation backoff, routes, owner lookups, and connection pools. It is never held across RPCs or `pub.Owner` calls (`ownerShared` runs under a detached bounded context).
 
 ## 5. Core State Machines
 

@@ -66,6 +66,7 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ├── meta/
 │   ├── probes/<boot-id>/<nonce>               # startup conditional-write capability probe
 │   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
+│   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
@@ -78,7 +79,8 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```
 
 `DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
-and `.draining` notices — never `leader.json` or live `.json` heartbeats.
+and valid `.cordoned` or `.draining` notices — never `leader.json` or live `.json`
+heartbeats.
 
 ## Offline export and retention
 

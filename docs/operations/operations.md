@@ -123,6 +123,10 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   container restarts, disk usage and R2 throttling. Back off with jitter,
   reuse request keys and resume streams from the last contiguous sequence.
   Watch for hot actors before adding replicas. Never delete an active cache.
+- To check for load skew across replicas, compare `godo_resident_actors`
+  and the rate of `godo_local_turns_total` alongside `godo_eviction_band`.
+  `Scarce` or `Critical` pressure sheds cold placements and handoffs without
+  changing readiness or moving live owners. See [autoscaling and spillover](../guides/kubernetes.md#autoscaling-hpa-v2--keda--pressure-aware-spillover).
 - If readiness or lease renewals fail, check network, credentials, UTC
   offset, certificate trust and CPU throttling. Restore access and allow
   normal takeover. Never edit `leader.json`, delete heartbeats or bypass

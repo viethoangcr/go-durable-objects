@@ -227,6 +227,7 @@ func ConfigFromEnv() (Config, error) {
 				DiskLowPct:            rt.Eviction.Disk.Low,
 				DiskHighPct:           rt.Eviction.Disk.High,
 				SampleK:               rt.Eviction.SampleK,
+				AbundantEvictAge:      rt.Eviction.AbundantEvictAge,
 			},
 		},
 		Alarms: AlarmOptions{

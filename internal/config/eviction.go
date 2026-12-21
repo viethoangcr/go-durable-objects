@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 )
@@ -21,6 +22,7 @@ type EvictionRuntime struct {
 	Disk                  PctBand
 	SampleK               int
 	MaxConcurrentRestores int
+	AbundantEvictAge      time.Duration
 }
 
 var (
@@ -71,12 +73,17 @@ var (
 		meaning: "Caps concurrent Stage-1 cold restores (0 = max(16, MaxOpenDBs/4) non-static; godo caps durable.Config at 256).",
 		tuning:  "Set 16-32 explicitly when large DBs restore simultaneously to prevent disk/RSS spikes.",
 	}
+	evictAbundantEvictAgeSec = intSpec{
+		name: "EVICTION_ABUNDANT_EVICT_AGE_S", def: 0, min: 30, max: 86400, durableOnly: true, defText: "0 (auto: 3600s)",
+		meaning: "Overrides the 60m default idle eviction age floor in non-static policies when not under pressure.",
+		tuning:  "Lower (e.g. 300-900s) to shed idle actors sooner on scale-up/cost-sensitive clusters; keep 0 to avoid cold restores.",
+	}
 )
 
 func evictionSettingDocs() []SettingDoc {
 	return docsFor("Eviction",
 		evictPolicy, evictMemLow, evictMemHigh, evictFDLow, evictFDHigh,
-		evictDiskLow, evictDiskHigh, evictSampleK, evictMaxRestores,
+		evictDiskLow, evictDiskHigh, evictSampleK, evictMaxRestores, evictAbundantEvictAgeSec,
 	)
 }
 
@@ -103,6 +110,11 @@ func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
 	if e.MaxConcurrentRestores, err = evictMaxRestores.parse(getenv); err != nil {
 		return EvictionRuntime{}, err
 	}
+	abundantSec, err := evictAbundantEvictAgeSec.parse(getenv)
+	if err != nil {
+		return EvictionRuntime{}, err
+	}
+	e.AbundantEvictAge = time.Duration(abundantSec) * time.Second
 	return e, nil
 }
 

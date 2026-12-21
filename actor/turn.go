@@ -13,6 +13,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -216,6 +217,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	}
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
+		telemetry.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
 		if errors.Is(err, ErrMoved) {
 			return ErrUnavailable // admission errors must never originate in user code

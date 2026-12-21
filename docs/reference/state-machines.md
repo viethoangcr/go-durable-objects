@@ -53,10 +53,14 @@ stateDiagram-v2
     Starting --> FailedStart: probe or seq 1 error
     Starting --> Active: seq 1 applied
     Active --> Active: renew every TTL/6
+    Active --> Cordoned: SIGTERM / Router.Cordon
+    Cordoned --> Cordoned: renew (Draining=false)
     Active --> Draining: BeginDrain / AnnounceDrain(false)
+    Cordoned --> Draining: BeginDrain / AnnounceDrain(false)
     Draining --> Draining: renew (Draining=true)
     Draining --> Stopped: AnnounceDrain(true)
     Active --> Fenced: expired, guard lost, or Close
+    Cordoned --> Fenced: expired, guard lost, or Close
     Draining --> Fenced: expired, error, or Close
     Stopped --> Done: keeper exits
     Fenced --> Done: keeper exits
@@ -71,10 +75,18 @@ stateDiagram-v2
   `os.Exit(1)` on expiry or a scheduler pause `≥ 3×TTL`.
 - **Clustered failure guard:** A failed renewal with remaining time
   `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly.
-- **Drain:** `BeginDrain` writes an immutable `.draining` notice (swept by
-  `Discover` after `10×TTL`) and sets `Draining=true`. If `AnnounceDrain(true)`
-  sees pending actor release retries, it returns an error and leaves the node
-  in `Draining` until retries finish or the lease expires.
+- **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.
+  The `.cordoned` notice is advisory and does not change the heartbeat or
+  block routing to a pinned owner epoch. After endpoint removal and public
+  shutdown, `BeginDrain` writes `.draining` and sets `Draining=true` in the
+  heartbeat. It still announces full drain if the cordon write failed.
+  `Discover` sweeps both immutable notices after `10×TTL`.
+- **Drain:** The manager releases resident actors before sending best-effort
+  handoffs. A definite pre-dispatch rejection from a draining, cordoned, or
+  saturated successor allows a retry against another eligible peer within the
+  same five-second budget. If `AnnounceDrain(true)` sees pending actor release
+  retries, it returns an error and leaves the node in `Draining` until retries
+  finish or the lease expires.
 - **Termination:** `FailedStart` returns an error from `Open` without closing
   `Done`. Both `Stopped` and `Fenced` close `Done`, which drains streams and
   rejects new calls and publications.
@@ -106,17 +118,19 @@ stateDiagram-v2
 
 ### 1.3 Router call attempt & retry
 
-`Router.Invoke` runs up to 5 attempts (`0..4`) within a 30-second budget.
-`Router.Stream` reuses the same loop for the read-only subscription handshake
-only.
+`Router.Invoke` allows up to five ordinary attempts within a 30-second
+budget. `Router.Stream` uses the same placement rules for the read-only
+subscription handshake only. Both have a separate, peer-count-bounded budget
+for immediate cold-placement spillover.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Resolve
     Resolve --> Dispatch: local or peer route
-    Resolve --> Failed: not ready or lookup error
+    Resolve --> Failed: terminal lookup error, not ready, or all eligible peers saturated
 
     Dispatch --> Succeeded: response OK
+    Dispatch --> Spillover: definite cold placement rejection from cordon, drain, or saturation
     Dispatch --> Rejected: ErrMoved or definite error
     Dispatch --> Ambiguous: local or transport ErrUnavailable
 
@@ -124,6 +138,8 @@ stateDiagram-v2
     Ambiguous --> RetryWait: Retryable & attempt < 4
     Rejected --> Failed: terminal, overloaded, or max
     Ambiguous --> Failed: non-retryable or max
+    Spillover --> Resolve: try an eligible peer without backoff
+    Spillover --> Failed: budget exhausted or context canceled
     RetryWait --> Resolve: backoff (refresh=true)
     RetryWait --> Failed: context canceled
 
@@ -142,9 +158,13 @@ stateDiagram-v2
   is `250ms × 2^attempt` plus jitter. `ResourceExhausted` without the
   `overloaded` trailer returns a transport-limit error immediately without
   retry or route deletion.
-- **Cold candidate exclusion:** If a cold placement (`epoch == 0`) fails, the
-  target peer is added to the call's `failed` set and observed so a draining
-  peer is marked draining.
+- **Cold placement:** Rendezvous hashing selects a compatible eligible peer by
+  default. `STICKY_LOCAL_PLACEMENT=1` prefers the receiving pod if eligible.
+  A definite cold rejection (`epoch == 0`) caused by cordon, drain, or
+  saturation skips ordinary backoff. For remote rejections, trailers update
+  peer eligibility. Other retryable cold failures exclude the failed candidate for
+  that request; unary routing also refreshes the remote heartbeat. A live
+  manifest owner still takes precedence.
 
 ### 1.4 Peer membership, route cache & connection pool
 
@@ -157,10 +177,14 @@ placement only; manifest CAS and local epoch checks remain authoritative.
 stateDiagram-v2
     [*] --> Absent
     Absent --> Discovered: Discover lists valid peer
+    Discovered --> Cordoned: .cordoned notice or x-node-cordoned trailer
     Discovered --> Draining: .draining, Observe, or trailer
+    Cordoned --> Draining: .draining, Observe, or trailer
     Discovered --> Wrong: WrongNode rejection
+    Cordoned --> Wrong: WrongNode rejection
     Draining --> Wrong: WrongNode rejection
     Discovered --> Gone: omitted by Discover
+    Cordoned --> Gone: omitted by Discover
     Draining --> Gone: omitted by Discover
     Wrong --> Gone: omitted by Discover
     Gone --> [*]
@@ -170,7 +194,11 @@ stateDiagram-v2
   invalid IDs, or empty addresses (a `readBeat` error on a new peer aborts the
   scan). Schema/binary compatibility is checked during `preferred` placement,
   not discovery.
-- `Draining` is sticky while listed. `WrongNode` sets both `wrong` and
+- `Cordoned` and `Draining` are sticky while listed. Cordon blocks only cold
+  placement and handoffs; pinned routes can still use the peer. The
+  `x-node-saturated: 1` trailer sets a separate 10-second placement backoff,
+  cleared on expiry or discovery omission. It does not change membership or
+  invalidate pinned routes. `WrongNode` sets both `wrong` and
   `Draining` and retires the peer's connections; `wrong` clears only when
   `Discover` omits the peer.
 
@@ -180,13 +208,13 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> Uncached
     Uncached --> Cached: owner lookup or local pin
-    Cached --> Cached: hit (age < 30s, healthy)
-    Cached --> RefreshNeeded: stale, refresh, or unhealthy
+    Cached --> Cached: hit (age < 30s, still routable)
+    Cached --> RefreshNeeded: stale, refresh, or no longer routable
     RefreshNeeded --> Cached: live owner found
     RefreshNeeded --> Placement: owner empty or expired
     Placement --> Cached: local epoch pinned
     Placement --> Uncached: cold fail or remote epoch 0
-    Cached --> Uncached: retry invalidation or 16k clear
+    Cached --> Uncached: retry invalidation or cache eviction
     RefreshNeeded --> Uncached: lookup or attempt failed
 ```
 
@@ -194,7 +222,8 @@ stateDiagram-v2
   peer is self or present and not draining.
 - `ownerShared` singleflights `Publisher.Owner` with a detached 10s context.
   `Observe` is called on a remote owner only when `refresh`, missing from
-  `peers`, `wrong`, or `Draining`. The map clears wholesale at 16,384 entries.
+  `peers`, `wrong`, or `Draining`. At 65,536 entries, the cache removes
+  expired routes, or evicts a quarter of the entries if still full.
 
 #### Peer connection pool
 
@@ -510,9 +539,10 @@ stateDiagram-v2
     Elevated --> Abundant: < 0.42 (3×)
 ```
 
-- **Telemetry vs. sweep routing:** The smoothed band is telemetry/hysteresis
-  state; `SweepPlan` itself is computed from raw percentage thresholds on the
-  same snapshot. FD / open-DB / reserved-disk pressure routes **only** to Tier-1
+- **Placement vs. sweep routing:** The smoothed band is exported as telemetry
+  and tells the cluster router to shed cold placements and handoffs at `Scarce`
+  or `Critical`. `SweepPlan` itself uses raw percentage thresholds from the same
+  snapshot. FD / open-DB / reserved-disk pressure routes **only** to Tier-1
   demotion and write-behind early-flush, never to Tier-2 cold eviction.
   Instantaneous memory `≥ 92%` sheds cold admission immediately.
 

@@ -1,0 +1,84 @@
+# Optional production HorizontalPodAutoscaler (autoscaling/v2) for deploy/multi.yaml.
+# Apply only in clusters with metrics-server installed. See docs/guides/kubernetes.md.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: godo
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: godo
+  minReplicas: 3
+  maxReplicas: 12
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+    scaleDown:
+      stabilizationWindowSeconds: 600
+      selectPolicy: Min
+      policies:
+        # Strictly 1 pod per 2 minutes (> terminationGracePeriodSeconds: 100s)
+        # so multi-pod cross-draining handoffs cannot overlap.
+        - type: Pods
+          value: 1
+          periodSeconds: 120
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+# Recommended PodDisruptionBudget for autoscaled deployments (replicas > 3).
+# Prefer maxUnavailable: 1 over a fixed minAvailable so voluntary drains stay
+# safe at any replica count without blocking cluster upgrades.
+#
+# apiVersion: policy/v1
+# kind: PodDisruptionBudget
+# metadata:
+#   name: godo
+# spec:
+#   maxUnavailable: 1
+#   selector:
+#     matchLabels: {app: godo}
+---
+# Optional KEDA ScaledObject scaling on max composite pressure rather than
+# average CPU (catches FD/disk/actor saturation before CPU saturates and avoids
+# dilution from newly scaled idle proxy pods):
+# Apply it instead of the standalone HPA above; KEDA creates its own HPA.
+#
+# apiVersion: keda.sh/v1alpha1
+# kind: ScaledObject
+# metadata:
+#   name: godo-pressure
+# spec:
+#   scaleTargetRef:
+#     name: godo
+#   minReplicaCount: 3
+#   maxReplicaCount: 12
+#   pollingInterval: 15
+#   advanced:
+#     horizontalPodAutoscalerConfig:
+#       behavior:
+#         scaleUp:
+#           stabilizationWindowSeconds: 60
+#           policies:
+#             - {type: Pods, value: 2, periodSeconds: 60}
+#         scaleDown:
+#           stabilizationWindowSeconds: 600
+#           selectPolicy: Min
+#           policies:
+#             - {type: Pods, value: 1, periodSeconds: 120}
+#   triggers:
+#     - type: prometheus
+#       metadata:
+#         serverAddress: http://prometheus.monitoring.svc:9090
+#         metricName: godo_max_pressure_score
+#         query: max(godo_pressure_score{dimension="composite"})
+#         threshold: "0.65"

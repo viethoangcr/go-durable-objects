@@ -40,6 +40,17 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 	if err != nil || known[id].Address == "" || known[id].Draining {
 		t.Fatal(known, err)
 	}
+	if err := b.AnnounceCordon(ctx); err != nil {
+		t.Fatal(err)
+	}
+	known, err = a.Discover(ctx, known)
+	if err != nil || !known[id].Cordoned || known[id].Draining {
+		t.Fatalf("cordon must only exclude cold placements: %v, %v", known, err)
+	}
+	beat, err := readBeat(ctx, mem, id)
+	if err != nil || beat.Draining || beat.Stopped {
+		t.Fatalf("cordon must leave the live heartbeat intact: %+v, %v", beat, err)
+	}
 	for _, stop := range []bool{false, true} {
 		if err := b.AnnounceDrain(ctx, stop); err != nil {
 			t.Fatal(err)

@@ -63,7 +63,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		rt.Actor.WriteBehindWindows != "" ||
 		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
 		rt.Eviction.FD != (PctBand{Low: 50, High: 85}) || rt.Eviction.Disk != (PctBand{Low: 60, High: 85}) ||
-		rt.Eviction.SampleK != 8 || rt.Eviction.MaxConcurrentRestores != 0 {
+		rt.Eviction.SampleK != 8 || rt.Eviction.MaxConcurrentRestores != 0 || rt.Eviction.AbundantEvictAge != 0 ||
+		rt.Cluster.StickyLocalPlacement {
 		t.Fatalf("unexpected defaults: %+v", rt)
 	}
 
@@ -124,6 +125,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"EVICTION_DISK_HIGH_PCT":           "82",
 		"EVICTION_SAMPLE_K":                "12",
 		"EVICTION_MAX_CONCURRENT_RESTORES": "24",
+		"EVICTION_ABUNDANT_EVICT_AGE_S":    "300",
+		"STICKY_LOCAL_PLACEMENT":           "1",
 	}
 	rt, err = loadRuntime(func(k string) string { return env[k] })
 	if err != nil {
@@ -142,7 +145,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		rt.Actor.GrowthReserveBytes != 4<<20 || rt.Actor.RestoreReserveBytes != 16<<20 ||
 		rt.Eviction.Policy != "cost_s3fifo" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
 		rt.Eviction.FD != (PctBand{Low: 45, High: 75}) || rt.Eviction.Disk != (PctBand{Low: 55, High: 82}) ||
-		rt.Eviction.SampleK != 12 || rt.Eviction.MaxConcurrentRestores != 24 {
+		rt.Eviction.SampleK != 12 || rt.Eviction.MaxConcurrentRestores != 24 ||
+		rt.Eviction.AbundantEvictAge != 5*time.Minute || !rt.Cluster.StickyLocalPlacement {
 		t.Fatalf("unexpected overrides: %+v", rt)
 	}
 
@@ -208,6 +212,9 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"EVICTION_SAMPLE_K", "200"},
 		{"EVICTION_MAX_CONCURRENT_RESTORES", "0"},
 		{"EVICTION_MAX_CONCURRENT_RESTORES", "2000"},
+		{"EVICTION_ABUNDANT_EVICT_AGE_S", "10"},
+		{"EVICTION_ABUNDANT_EVICT_AGE_S", "100000"},
+		{"STICKY_LOCAL_PLACEMENT", "true"},
 	} {
 		if _, err := loadRuntime(func(k string) string {
 			if k == tc.k {

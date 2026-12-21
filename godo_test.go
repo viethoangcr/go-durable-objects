@@ -172,12 +172,14 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	// ConfigFromEnv loads valid durable env vars cleanly.
 	t.Setenv("BUCKET_URL", "s3://orders-bucket/prod")
 	t.Setenv("MAX_STREAMS_PER_POD", "2048")
+	t.Setenv("EVICTION_ABUNDANT_EVICT_AGE_S", "300")
 	t.Setenv("WRITE_BEHIND_WINDOWS", `{"orders":"500ms"}`)
 	loaded, err := ConfigFromEnv()
 	if err != nil {
 		t.Fatalf("ConfigFromEnv: %v", err)
 	}
 	if loaded.Storage.Store.Bucket != "orders-bucket" || loaded.Actor.Admission.MaxStreams != 2048 ||
+		loaded.Actor.Eviction.AbundantEvictAge != 5*time.Minute ||
 		loaded.WriteBehindWindows["orders"] != 500*time.Millisecond {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}

@@ -315,7 +315,11 @@ func (c *Controller) Evaluate(snap Snapshot, osSample OSSample, idleDBClose, idl
 	// 4. Gentle abundance sweep.
 	plan.AbundantSweep = true
 	plan.AbundantHotIdle = max(abundantHotIdle, idleDBClose)
-	plan.AbundantEvictAge = max(abundantEvictAge, idleEvict)
+	if c.cfg.AbundantEvictAge > 0 {
+		plan.AbundantEvictAge = c.cfg.AbundantEvictAge
+	} else {
+		plan.AbundantEvictAge = max(abundantEvictAge, idleEvict)
+	}
 	return plan
 }
 
