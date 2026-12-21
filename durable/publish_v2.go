@@ -14,6 +14,10 @@ import (
 
 func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxlog.Tracker, base, next actor.Head, data []byte, release bool) error {
 	pctx := telemetry.WithPurpose(ctx, "publish")
+	// Warm value-bound ref hashes on our exclusively owned copy so validation is O(N) once.
+	if err := m.warmRefHashes(); err != nil {
+		return err
+	}
 	// Stamp the previous head's in-memory observed_ns into the open journal (0 extra PUTs).
 	if len(m.Journal) > 0 && s.confirmed != 0 {
 		last := &m.Journal[len(m.Journal)-1]
@@ -33,11 +37,19 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 		Size:      int64(len(data)),
 	}
 	if r.Batch != 1 {
-		prevJSON, err := json.Marshal(m.Latest)
-		if err != nil {
-			return err
+		if len(m.Journal) > 0 && m.Journal[len(m.Journal)-1].Ref == m.Latest {
+			ph, err := m.Journal[len(m.Journal)-1].canonicalRefHash()
+			if err != nil {
+				return err
+			}
+			r.ParentHash = ph
+		} else {
+			prevJSON, err := json.Marshal(m.Latest)
+			if err != nil {
+				return err
+			}
+			r.ParentHash = digest(prevJSON)
 		}
-		r.ParentHash = digest(prevJSON)
 	}
 	// Decide whether to inline or spill externally.
 	encoded, compressed := compressIfSmaller(data)
@@ -47,18 +59,49 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 		entry.rawData = encoded
 	}
 	// Check if appending entry would overflow the 64 KiB manifest or 32-entry cap.
+	// When it fits without sealing, spilling, releasing, or installing a snapshot,
+	// reuse the exact encoded buffer for the CAS PUT to avoid marshaling twice.
+	alarmTransition := m.Transition
 	var sealed *segRef
-	if len(m.Journal) > 0 {
-		trial := m
-		trial.Latest = r
-		if r.Batch == 1 {
-			trial.Snapshot = r
+	var preBufPtr *[]byte
+	var preEncoded []byte
+	var preTransition store.ID
+	defer func() {
+		if preBufPtr != nil {
+			releaseManifestBuf(preBufPtr, preEncoded)
 		}
-		trial.Journal = make([]journalEntry, len(m.Journal)+1)
-		copy(trial.Journal, m.Journal)
-		trial.Journal[len(m.Journal)] = entry
-		sz, err := manifestEncodedSize(trial)
-		if err != nil || sz > maxManifestBytes || len(trial.Journal) > maxJournalEntries {
+	}()
+	if len(m.Journal) > 0 {
+		overflow := len(m.Journal)+1 > maxJournalEntries
+		if !overflow {
+			var trialEntries [maxJournalEntries]journalEntry
+			nextID := store.NewID()
+			trial := m
+			trial.Transition = nextID
+			trial.Latest = r
+			if r.Batch == 1 {
+				trial.Snapshot = r
+			}
+			trial.Journal = trialEntries[:len(m.Journal)+1]
+			copy(trial.Journal, m.Journal)
+			trial.Journal[len(m.Journal)] = entry
+			bp := acquireManifestBuf()
+			trialBytes, err := encodeManifestInto(trial, *bp)
+			if err != nil {
+				releaseManifestBuf(bp, *bp)
+				overflow = true
+			} else if len(trialBytes) > maxManifestBytes {
+				releaseManifestBuf(bp, trialBytes)
+				overflow = true
+			} else if !release && s.prepared == nil && r.Batch > 1 {
+				preBufPtr = bp
+				preEncoded = trialBytes
+				preTransition = nextID
+			} else {
+				releaseManifestBuf(bp, trialBytes)
+			}
+		}
+		if overflow {
 			// Anti-thrash spill rule: if fewer than minSealEntries are open and
 			// the new entry is inline, spill the new entry externally instead of sealing.
 			if inline && len(m.Journal) < minSealEntries {
@@ -92,7 +135,7 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	}
 	if err := s.stageParallel(pctx, []stageItem{
 		{key: extKey, data: extData},
-		{key: hintKey, data: []byte(m.Transition.String()), purpose: "alarm"},
+		{key: hintKey, data: []byte(alarmTransition.String()), purpose: "alarm"},
 	}); err != nil {
 		return err
 	}
@@ -107,7 +150,24 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	if release {
 		m.Owner = store.ID{}
 	}
-	v, err := s.p.transition(pctx, s.key, &m, s.version)
+	var v string
+	var err error
+	if preEncoded != nil && !release && !installedSnap && sealed == nil {
+		m.Transition = preTransition
+		v, err = s.p.transitionEncoded(pctx, s.key, &m, preEncoded, s.version)
+		if err != nil {
+			// Never return preEncoded to pool on error/cancellation.
+			preBufPtr = nil
+			preEncoded = nil
+		}
+	} else {
+		if preBufPtr != nil {
+			releaseManifestBuf(preBufPtr, preEncoded)
+			preBufPtr = nil
+			preEncoded = nil
+		}
+		v, err = s.p.transition(pctx, s.key, &m, s.version)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrOutcomeUnknown) {
 			att := cloneManifest(m)

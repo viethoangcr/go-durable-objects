@@ -230,10 +230,26 @@ func putJSON(ctx context.Context, st store.Store, key string, value any, version
 }
 
 func putManifest(ctx context.Context, st store.Store, key string, m manifest, version string) (string, error) {
-	body, err := encodeManifest(m)
+	bp := acquireManifestBuf()
+	body, err := encodeManifestInto(m, *bp)
 	if err != nil {
+		releaseManifestBuf(bp, *bp)
 		return "", err
 	}
+	v, ok, err := store.PutIfSettled(ctx, st, key, body, version)
+	if err != nil {
+		// Never return body to the pool on error or context cancellation:
+		// net/http's writeLoop may still be reading bytes.NewReader(body).
+		return "", err
+	}
+	releaseManifestBuf(bp, body)
+	if !ok {
+		return "", ErrFenced
+	}
+	return v, nil
+}
+
+func putRawManifest(ctx context.Context, st store.Store, key string, body []byte, version string) (string, error) {
 	v, ok, err := store.PutIfSettled(ctx, st, key, body, version)
 	if err != nil {
 		return "", err
@@ -279,6 +295,16 @@ func (p *Publisher) transition(ctx context.Context, key store.ActorKey, m *manif
 		return "", errors.New("invalid manifest transition")
 	}
 	return putManifest(ctx, p.data, key.Leader(), *m, v)
+}
+
+func (p *Publisher) transitionEncoded(ctx context.Context, key store.ActorKey, m *manifest, body []byte, v string) (string, error) {
+	if !p.lease.live() {
+		return "", ErrFenced
+	}
+	if !m.valid() {
+		return "", errors.New("invalid manifest transition")
+	}
+	return putRawManifest(ctx, p.data, key.Leader(), body, v)
 }
 
 // Acquire claims an actor and restores its committed database to path.
