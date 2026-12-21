@@ -15,13 +15,21 @@ func fromEnv(env map[string]string) (Config, error) {
 
 func TestSettings(t *testing.T) {
 	got, err := fromEnv(map[string]string{"BUCKET_URL": "r2://actors-prod/cluster"})
-	want := Config{Bucket{"r2", "actors-prod", "cluster/v1/"}, 20 * time.Second, 0, 15 * time.Second, 2500, 1}
+	want := Config{Bucket{"r2", "actors-prod", "cluster/v1/"}, 20 * time.Second, 10 * time.Millisecond, 15 * time.Second, 1000, 1}
 	if err != nil || got != want {
 		t.Fatalf("defaults: %+v, %v", got, err)
 	}
 	got, err = fromEnv(map[string]string{"BUCKET_URL": "s3://actors"})
 	if err != nil || got.Bucket != (Bucket{"s3", "actors", "v1/"}) {
 		t.Fatalf("S3-compatible root: %+v, %v", got.Bucket, err)
+	}
+	got, err = fromEnv(map[string]string{
+		"BUCKET_URL": "az://actors/a/b/", "LEASE_TTL_S": "15", "GROUP_COMMIT_WINDOW_MS": "0",
+		"IDLE_DB_CLOSE_DELAY_S": "300", "MAX_OPEN_DBS_PER_POD": "2500", "COMPACTION_RATIO": "2.5",
+	})
+	want = Config{Bucket{"az", "actors", "a/b/v1/"}, 15 * time.Second, 0, 300 * time.Second, 2500, 2.5}
+	if err != nil || got != want {
+		t.Fatalf("legacy overrides: %+v, %v", got, err)
 	}
 	got, err = fromEnv(map[string]string{
 		"BUCKET_URL": "az://actors/a/b/", "LEASE_TTL_S": "15", "GROUP_COMMIT_WINDOW_MS": "20",

@@ -39,7 +39,7 @@ This section defines every term and mechanism referenced in this report so the d
 - **`LEASE_BOUNDED_READS=1`:** Allows clean read-only turns to validate locally against the pod's active lease deadline (`ValidateLocal`) instead of issuing an object-storage `GET leader.json` on every read. Read-your-writes linearizability is preserved by waiting if a write is pending or publishing on that same actor.
 - **`WRITE_BEHIND_WINDOWS` (provisional replies):** Opt-in per-namespace window (e.g. `{"counter":"2s"}`) returning `200 OK` with `X-Actor-Provisional: true` immediately after the local SQLite commit while flushing batched deltas to S3 asynchronously within the deadline.
 - **`MAX_CONCURRENT_UPLOADS` / `MAX_CONCURRENT_RESTORES`:** Per-pod semaphores bounding simultaneous object-storage PUTs (`default 64`, `1..512`) and restores (`default 32`, `1..256`).
-- **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (`default 128`, `16..4096`). Requests beyond this cap fail fast with HTTP `429`.
+- **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (server default `512`, range `16..4096`; library zero value `128`). Requests beyond this cap fail fast with HTTP `429`.
 - **Two-phase `DrainErr`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
 - **Eviction policies (`EVICTION_POLICY`):**
   - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore).

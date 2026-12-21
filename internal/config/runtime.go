@@ -235,22 +235,22 @@ func loadRuntime(getenv func(string) string) (Runtime, error) {
 func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	var a ActorRuntime
 	var err error
-	if a.OpenFresh, err = parseBool("OPEN_FRESH", getenv("OPEN_FRESH"), false); err != nil {
+	if a.OpenFresh, err = parseBool("OPEN_FRESH", getenv("OPEN_FRESH"), true); err != nil {
 		return ActorRuntime{}, err
 	}
-	if a.LeaseBoundedReads, err = parseBool("LEASE_BOUNDED_READS", getenv("LEASE_BOUNDED_READS"), false); err != nil {
+	if a.LeaseBoundedReads, err = parseBool("LEASE_BOUNDED_READS", getenv("LEASE_BOUNDED_READS"), true); err != nil {
 		return ActorRuntime{}, err
 	}
 	if a.MaxDirtyActorsPerPod, err = parseIntRange(getenv, "MAX_DIRTY_ACTORS_PER_POD", 0, 1, 0); err != nil {
 		return ActorRuntime{}, err
 	}
-	if a.MaxActorsPerPod, err = parseIntRange(getenv, "MAX_ACTORS_PER_POD", 0, 256, 100000); err != nil {
+	if a.MaxActorsPerPod, err = parseIntRange(getenv, "MAX_ACTORS_PER_POD", 4096, 256, 100000); err != nil {
 		return ActorRuntime{}, err
 	}
-	if a.MaxRequestsPerActor, err = parseIntRange(getenv, "MAX_REQUESTS_PER_ACTOR", 0, 16, 4096); err != nil {
+	if a.MaxRequestsPerActor, err = parseIntRange(getenv, "MAX_REQUESTS_PER_ACTOR", 512, 16, 4096); err != nil {
 		return ActorRuntime{}, err
 	}
-	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 0, 2, 32)
+	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 2, 2, 32)
 	if err != nil {
 		return ActorRuntime{}, err
 	}
@@ -268,7 +268,7 @@ func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
 	d := eviction.DefaultConfig()
 	e := EvictionRuntime{Policy: getenv("EVICTION_POLICY")}
 	if e.Policy == "" {
-		e.Policy = eviction.PolicyStatic
+		e.Policy = eviction.PolicyAdaptive
 	} else if !eviction.ValidPolicy(e.Policy) {
 		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
 	}
@@ -297,7 +297,7 @@ func loadStorageRuntime(getenv func(string) string) (StorageRuntime, error) {
 	if s.PITREnabled, err = parseBool("PITR_ENABLED", getenv("PITR_ENABLED"), false); err != nil {
 		return StorageRuntime{}, err
 	}
-	if s.JournalEnabled, err = parseBool("JOURNAL_ENABLED", getenv("JOURNAL_ENABLED"), false); err != nil {
+	if s.JournalEnabled, err = parseBool("JOURNAL_ENABLED", getenv("JOURNAL_ENABLED"), true); err != nil {
 		return StorageRuntime{}, err
 	}
 	if s.JournalInline, err = parseBool("JOURNAL_INLINE", getenv("JOURNAL_INLINE"), s.JournalEnabled); err != nil {
@@ -315,10 +315,10 @@ func loadAlarmRuntime(getenv func(string) string) (AlarmRuntime, error) {
 	if a.Enabled, err = parseBool("ALARMS_ENABLED", getenv("ALARMS_ENABLED"), false); err != nil {
 		return AlarmRuntime{}, err
 	}
-	if a.Shards, err = parseIntRange(getenv, "ALARM_SHARDS", 16, 1, 16); err != nil {
+	if a.Shards, err = parseIntRange(getenv, "ALARM_SHARDS", 1, 1, 16); err != nil {
 		return AlarmRuntime{}, err
 	}
-	repairSec, err := parseIntRange(getenv, "ALARM_REPAIR_INTERVAL_S", 60, 1, 0)
+	repairSec, err := parseIntRange(getenv, "ALARM_REPAIR_INTERVAL_S", 3600, 1, 0)
 	if err != nil {
 		return AlarmRuntime{}, err
 	}
