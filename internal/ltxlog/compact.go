@@ -30,7 +30,9 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 	page := pagePtr[:]
 
 	merged := make(map[uint32][]byte)
-	// Reuse one contiguous backing slice for dirty page copies within a compact call.
+	// Bound decompressed scratch across all chunks, including pages removed
+	// by a shrink. No output is written until the entire merge is ready.
+	remaining := (256 << 10) / PageSize
 	var backing []byte
 	var firstHdr, lastHdr ltx.Header
 	var curPos ltx.Pos
@@ -86,7 +88,11 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 				copy(dst, page)
 			} else {
 				if len(backing)+PageSize > cap(backing) {
-					allocPages := max(4, len(files))
+					if remaining == 0 {
+						return compactStreaming(ctx, w, files)
+					}
+					allocPages := min(remaining, max(4, len(files)))
+					remaining -= allocPages
 					backing = make([]byte, 0, allocPages*PageSize)
 				}
 				start := len(backing)
@@ -137,4 +143,16 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 	}
 	_, err := enc.close(curPos.PostApplyChecksum)
 	return err
+}
+
+func compactStreaming(ctx context.Context, w io.Writer, files [][]byte) error {
+	readers := make([]io.Reader, len(files))
+	for i, data := range files {
+		readers[i] = bytes.NewReader(data)
+	}
+	compactor, err := ltx.NewCompactor(w, readers)
+	if err != nil {
+		return err
+	}
+	return compactor.Compact(ctx)
 }

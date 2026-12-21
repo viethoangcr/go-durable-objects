@@ -49,11 +49,11 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if rt.Alarms.Shards != 1 || rt.Alarms.RepairInterval != time.Hour ||
+	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Hour ||
 		!rt.Storage.JournalEnabled || !rt.Storage.JournalInline || rt.Storage.MaxConcurrentUploads != 64 ||
 		!rt.Actor.OpenFresh || !rt.Actor.LeaseBoundedReads ||
 		rt.Actor.MaxActorsPerPod != 4096 || rt.Actor.MaxRequestsPerActor != 512 ||
-		rt.Actor.GrowthReserveBytes != 2<<20 || rt.Actor.RestoreReserveBytes != 0 ||
+		rt.Actor.GrowthReserveBytes != 32<<20 || rt.Actor.RestoreReserveBytes != 0 ||
 		rt.Actor.WriteBehindWindows != "" ||
 		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
 		rt.Eviction.FD != (PctBand{Low: 50, High: 85}) || rt.Eviction.Disk != (PctBand{Low: 60, High: 85}) ||

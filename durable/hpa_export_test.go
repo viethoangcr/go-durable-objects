@@ -34,6 +34,9 @@ func StartTestPeer(ctx context.Context, data, control store.Store, prefix string
 	if err != nil {
 		return nil, err
 	}
+	// Simulate the server's concurrency limits independently of library defaults.
+	p.uploads = make(chan struct{}, 64)
+	p.restores = make(chan struct{}, 32)
 	p.legacyWrites = !enableJournal
 	p.enableJournal = enableJournal
 	p.enableInline = enableJournal

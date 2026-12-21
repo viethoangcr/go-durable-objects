@@ -300,8 +300,7 @@ func encodeManifest(m manifest) ([]byte, error) {
 }
 
 // encodeManifestInto serializes m using dst as the backing buffer when non-nil.
-// Callers passing a pooled buffer must never return it to the pool after an
-// error or context cancellation when passed to network I/O.
+// Pooled buffers are for local scratch only. Use encodeManifest for network I/O.
 func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 	if m.Format != manifestFormatV2 {
 		buf := bytes.NewBuffer(dst[:0])

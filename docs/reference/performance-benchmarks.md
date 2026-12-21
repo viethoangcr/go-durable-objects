@@ -8,6 +8,12 @@
 
 ## 1. Executive Summary
 
+The live results below describe the named commits. After Round 3, manifest
+PUTs switched to owned buffers, and compaction gained a streaming fallback
+above 256 KiB of decoded page storage. The server defaults to 32 MiB of growth
+headroom and 16 alarm shards. The benchmark settings were 2 MiB and one shard.
+The pooled encoder benchmark measures local scratch use only.
+
 | Headline Metric (3 × `1 CPU / 2 GiB`, `gos3mock`, `s3_same_region`) | Baseline (`main @ 206a97c`) | Round 2 (`71e9e1d`) | **Round 3 / Current (`d68db27`)** | Total Gain (`main → R3`) |
 | --- | --- | --- | --- | --- |
 | **Warm read latency `p50`** (`T1`, `T5`, `T6` steady state) | `10.72–11.09ms` | `0.42–0.62ms` | **`0.41–0.65ms`** | **~17×–26× faster** |
@@ -38,7 +44,7 @@ This section defines every term and mechanism referenced in this report so the d
 - **`GROUP_COMMIT_WINDOW_MS` (`GroupWindow`):** Batching window (e.g., `10ms` or `15ms`) allowing concurrent turns for the same actor to be compacted into one LTX delta and committed in one manifest CAS PUT.
 - **`LEASE_BOUNDED_READS=1`:** Allows clean read-only turns to validate locally against the pod's active lease deadline (`ValidateLocal`) instead of issuing an object-storage `GET leader.json` on every read. Read-your-writes linearizability is preserved by waiting if a write is pending or publishing on that same actor.
 - **`WRITE_BEHIND_WINDOWS` (provisional replies):** Opt-in per-namespace window (e.g. `{"counter":"2s"}`) returning `200 OK` with `X-Actor-Provisional: true` immediately after the local SQLite commit while flushing batched deltas to S3 asynchronously within the deadline.
-- **`MAX_CONCURRENT_UPLOADS` / `MAX_CONCURRENT_RESTORES`:** Per-pod semaphores bounding simultaneous object-storage PUTs (`default 64`, `1..512`) and restores (`default 32`, `1..256`).
+- **Storage concurrency:** `MAX_CONCURRENT_UPLOADS` limits server publications (default `64`); each can stage multiple PUTs. The server publisher permits `32` restores by default. An explicit `EVICTION_MAX_CONCURRENT_RESTORES` also sets the publisher limit, capped at `256`. Go library defaults are `16` publications and `4` restores.
 - **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (server default `512`, range `16..4096`; library zero value `128`). Requests beyond this cap fail fast with HTTP `429`.
 - **Two-phase `DrainErr`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
 - **Eviction policies (`EVICTION_POLICY`):**
@@ -111,7 +117,7 @@ Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `
 | **`S3`** | Scale-up `2 → 5` pods with bursty idle eviction (`static` reclaims across all 5 pods vs `adaptive` keeps hot actors warm with `0` restore GETs). |
 | **`S4`** | Staggered scale-down `5 → 3` under load (`4a` light pod first, `4b` heavy pod). |
 | **`S5`** | Simultaneous scale-down `6 → 3` (`5a` `static` vs `adaptive`) and `5b` `DrainErr` head-of-line blocking under slow/failing handoffs. |
-| **`S6`** | Abrupt `SIGKILL` of 1 of 4 pods under load (verifies `15.3s` lease-expiry recovery, `15/15` epoch bumps, zero survivor errors). |
+| **`S6`** | Abrupt `SIGKILL` of 1 of 4 pods under load. Verifies retained ownership at crash, lease expiry, takeover of every affected actor, exact counters and zero survivor errors. |
 
 ---
 
@@ -246,7 +252,7 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 | `S3` (`2 → 5`, bursty idle) | `static`: `40` restore GETs, `p99=416ms`; `adaptive`: **`0` restore GETs, `p99=41ms` (10× faster)**. |
 | `S4` (`5 → 3`, staggered) | `880/880` ok, `0` errors, `p99=41ms` (`4a` light pod first). |
 | `S5b` (`DrainErr` HoL blocking) | Actor `#33` release gap **`1,300ms → 25ms` (52×)**, handoffs OK **`8/48 → 16/48`**, 5s timeouts **`12 → 4`**, hot `p99` **`4.80s → 1.30s`**, cool `p99` **`4.88s → 1.63s`**. |
-| `S6` (`SIGKILL` 1 of 4 pods) | Survivors `650/650` ok (`p99=41ms`); victim actors recover after `15.3s` lease expiry with `15/15` epoch bumps. |
+| `S6` (`SIGKILL` 1 of 4 pods) | With the corrected crash simulation, first recovery took `30.83–30.86s` across three runs with a `15s` TTL. Non-retryable calls can forward until discovery drops the dead peer, then contenders need a full TTL of unchanged heartbeats. Every affected actor advanced epoch; survivors had zero errors. The earlier `15.3s` result included graceful releases. |
 
 ---
 

@@ -63,14 +63,8 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	// reuse the exact encoded buffer for the CAS PUT to avoid marshaling twice.
 	alarmTransition := m.Transition
 	var sealed *segRef
-	var preBufPtr *[]byte
 	var preEncoded []byte
 	var preTransition store.ID
-	defer func() {
-		if preBufPtr != nil {
-			releaseManifestBuf(preBufPtr, preEncoded)
-		}
-	}()
 	if len(m.Journal) > 0 {
 		overflow := len(m.Journal)+1 > maxJournalEntries
 		if !overflow {
@@ -85,20 +79,15 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 			trial.Journal = trialEntries[:len(m.Journal)+1]
 			copy(trial.Journal, m.Journal)
 			trial.Journal[len(m.Journal)] = entry
-			bp := acquireManifestBuf()
-			trialBytes, err := encodeManifestInto(trial, *bp)
-			if err != nil {
-				releaseManifestBuf(bp, *bp)
-				overflow = true
-			} else if len(trialBytes) > maxManifestBytes {
-				releaseManifestBuf(bp, trialBytes)
-				overflow = true
-			} else if !release && s.prepared == nil && r.Batch > 1 {
-				preBufPtr = bp
-				preEncoded = trialBytes
-				preTransition = nextID
+			if !release && s.prepared == nil && r.Batch > 1 {
+				body, err := encodeManifest(trial)
+				overflow = err != nil || len(body) > maxManifestBytes
+				if !overflow {
+					preEncoded, preTransition = body, nextID
+				}
 			} else {
-				releaseManifestBuf(bp, trialBytes)
+				size, err := manifestEncodedSize(trial)
+				overflow = err != nil || size > maxManifestBytes
 			}
 		}
 		if overflow {
@@ -152,20 +141,10 @@ func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxl
 	}
 	var v string
 	var err error
-	if preEncoded != nil && !release && !installedSnap && sealed == nil {
+	if preEncoded != nil {
 		m.Transition = preTransition
 		v, err = s.p.transitionEncoded(pctx, s.key, &m, preEncoded, s.version)
-		if err != nil {
-			// Never return preEncoded to pool on error/cancellation.
-			preBufPtr = nil
-			preEncoded = nil
-		}
 	} else {
-		if preBufPtr != nil {
-			releaseManifestBuf(preBufPtr, preEncoded)
-			preBufPtr = nil
-			preEncoded = nil
-		}
 		v, err = s.p.transition(pctx, s.key, &m, s.version)
 	}
 	if err != nil {

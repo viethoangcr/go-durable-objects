@@ -612,6 +612,37 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 	}
 }
 
+type lostManifestResponse struct {
+	*storetest.Memory
+	held []byte
+}
+
+func (s *lostManifestResponse) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	v, ok, err := s.Memory.PutIfAbsent(ctx, key, body)
+	if ok {
+		s.held = body
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return v, ok, err
+}
+
+func TestSettledManifestRetainsOriginalBytes(t *testing.T) {
+	st := &lostManifestResponse{Memory: storetest.New(time.Now)}
+	m := makeBenchManifestV2(3)
+	v, err := putManifest(t.Context(), st, "leader.json", m, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := bytes.Clone(st.held)
+	m.Transition = store.NewID()
+	if _, err := putManifest(t.Context(), st, "leader.json", m, v); err != nil {
+		t.Fatal(err)
+	}
+	if len(first) == 0 || !bytes.Equal(first, st.held) {
+		t.Fatal("a subsequent PUT changed the body retained by a settled write")
+	}
+}
+
 type asyncRetainStore struct {
 	*storetest.Memory
 	failEvery int64

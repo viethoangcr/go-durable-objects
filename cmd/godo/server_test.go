@@ -6,7 +6,21 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/config"
 )
+
+func TestServerStorageConcurrency(t *testing.T) {
+	rt := config.Runtime{Storage: config.StorageRuntime{MaxConcurrentUploads: 64}}
+	for limit, want := range map[int]int{0: 32, 8: 8, 512: 256} {
+		rt.Eviction.MaxConcurrentRestores = limit
+		cfg := storeConfig(config.Config{}, rt, durable.Peer{})
+		if cfg.MaxConcurrentUploads != 64 || cfg.MaxConcurrentRestores != want {
+			t.Fatalf("restore limit %d: got %d uploads, %d restores", limit, cfg.MaxConcurrentUploads, cfg.MaxConcurrentRestores)
+		}
+	}
+}
 
 func TestApplyWriteBehind(t *testing.T) {
 	reg := counter()

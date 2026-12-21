@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -40,6 +41,10 @@ func (p localCheckPub) Acquire(context.Context, Key, string, uint32) (Session, H
 }
 
 func TestLeaseBoundedReadsRespectsRequireDurableAndValidateLocal(t *testing.T) {
+	synctest.Test(t, testLeaseBoundedReads)
+}
+
+func testLeaseBoundedReads(t *testing.T) {
 	sess := &localCheckSession{}
 	reg := Registry{
 		"kv": {
@@ -71,7 +76,7 @@ func TestLeaseBoundedReadsRespectsRequireDurableAndValidateLocal(t *testing.T) {
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err != nil {
 		t.Fatalf("warm lease-bounded get: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed >= 15*time.Millisecond {
+	if elapsed := time.Since(start); elapsed != 0 {
 		t.Fatalf("warm lease-bounded read waited for GroupWindow: %v", elapsed)
 	}
 	if sess.localCalls.Load() != 2 || sess.valCalls.Load() != 0 {

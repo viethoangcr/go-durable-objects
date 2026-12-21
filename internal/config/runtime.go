@@ -250,7 +250,7 @@ func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	if a.MaxRequestsPerActor, err = parseIntRange(getenv, "MAX_REQUESTS_PER_ACTOR", 512, 16, 4096); err != nil {
 		return ActorRuntime{}, err
 	}
-	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 2, 2, 32)
+	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 32, 2, 32)
 	if err != nil {
 		return ActorRuntime{}, err
 	}
@@ -315,7 +315,7 @@ func loadAlarmRuntime(getenv func(string) string) (AlarmRuntime, error) {
 	if a.Enabled, err = parseBool("ALARMS_ENABLED", getenv("ALARMS_ENABLED"), false); err != nil {
 		return AlarmRuntime{}, err
 	}
-	if a.Shards, err = parseIntRange(getenv, "ALARM_SHARDS", 1, 1, 16); err != nil {
+	if a.Shards, err = parseIntRange(getenv, "ALARM_SHARDS", 16, 1, 16); err != nil {
 		return AlarmRuntime{}, err
 	}
 	repairSec, err := parseIntRange(getenv, "ALARM_REPAIR_INTERVAL_S", 3600, 1, 0)

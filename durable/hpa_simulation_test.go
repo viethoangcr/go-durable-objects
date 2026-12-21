@@ -779,8 +779,9 @@ func (c *hpaCluster) sigkillPod(pod *hpaPod) {
 	pod.ready.Store(false)
 	pod.markDeadAndWait()
 	pod.router.Close()
-	pod.mgr.Close()
+	// Fence the publisher before local cleanup so no actor can release its claim.
 	pod.pub.Close()
+	pod.mgr.Close()
 }
 
 func (c *hpaCluster) closeAll() {
@@ -1584,8 +1585,8 @@ func TestHPASimulation(t *testing.T) {
 				if len(rels) != 48 {
 					t.Fatalf("expected 48 actor release events, got %d", len(rels))
 				}
-				if rel33-rel32 < 1*time.Second {
-					t.Logf("NOTE: gap between 32nd and 33rd release was %v (check restore delay / worker saturation)", rel33-rel32)
+				if gap := rel33 - rel32; gap >= time.Second {
+					t.Fatalf("slow handoffs delayed the 33rd release by %v", gap)
 				}
 				time.Sleep(3 * time.Second)
 			})
@@ -1637,8 +1638,13 @@ func TestHPASimulation(t *testing.T) {
 			var firstRecovered atomic.Int64 // nanos since killAt
 			killAt := time.Now()
 			c.sigkillPod(p3)
+			stranded, _ := c.ownershipDist(ctx, victimActors)
+			if stranded[p3.name] != len(victimActors) || len(c.store.releaseEventsSince(killAt)) != 0 {
+				t.Fatalf("SIGKILL released actors: %s", formatDist(stranded))
+			}
 
-			// Run traffic for 26s (> TTL 15s + discovery/takeover margin).
+			// Non-retryable calls can keep forwarding until discovery drops the
+			// dead peer. Allow another full TTL for unchanged heartbeat checks.
 			stop := make(chan struct{})
 			var wg sync.WaitGroup
 			for _, id := range victimActors {
@@ -1694,7 +1700,7 @@ func TestHPASimulation(t *testing.T) {
 				}(id)
 			}
 
-			time.Sleep(26 * time.Second)
+			time.Sleep(3 * cfg.ttl)
 			close(stop)
 			wg.Wait()
 
@@ -1721,10 +1727,10 @@ func TestHPASimulation(t *testing.T) {
 			if time.Duration(firstRecovered.Load()) < cfg.ttl {
 				t.Fatalf("expected recovery after >= TTL (%v), got %v", cfg.ttl, time.Duration(firstRecovered.Load()))
 			}
-			if distAfter["pod-3"] != 0 {
-				t.Fatalf("killed pod-3 still owns actors: %s", formatDist(distAfter))
+			if victimMetrics.ok == 0 || bumpedVictim != len(victimActors) || distAfter[p3.name] != 0 {
+				t.Fatalf("incomplete takeover: %d/%d epoch bumps, owners: %s", bumpedVictim, len(victimActors), formatDist(distAfter))
 			}
-			// Verify ledger consistency on all actors (noting any victim mutations may still have settled only on ok).
+			c.verifyExactCounts(ctx, expected)
 			time.Sleep(3 * time.Second)
 		})
 	})

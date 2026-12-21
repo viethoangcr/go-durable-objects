@@ -81,8 +81,8 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 			s.calls.Wait()
 		})
 	}
-	// Drain any pre-existing hints on legacy shards [shards..15] without
-	// paying steady-state LIST overhead once those shards are empty.
+	// Older writers can add hints after an empty scan during a rolling
+	// upgrade. Poll empty legacy shards less often until they have work.
 	for shard := shards; shard < 16; shard++ {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
@@ -92,7 +92,9 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 				if p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
 					empty, _ := s.scanLegacy(ctx)
 					if empty {
-						break
+						ticker.Reset(15 * time.Second)
+					} else {
+						ticker.Reset(5 * time.Second)
 					}
 				}
 				select {
@@ -102,7 +104,6 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 				case <-ticker.C:
 				}
 			}
-			s.calls.Wait()
 		})
 	}
 	group.Wait()

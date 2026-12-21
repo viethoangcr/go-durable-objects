@@ -37,9 +37,9 @@ type Config struct {
 	AlarmShards                  int  // 1..16 (default 16)
 	AlarmRepairInterval          time.Duration
 	IdleConfirmDelay             time.Duration
-	// MaxConcurrentUploads bounds simultaneous object uploads per pod (0 defaults to 64, range 1..512).
+	// MaxConcurrentUploads bounds concurrent publications (0 defaults to 16, range 1..512).
 	MaxConcurrentUploads int
-	// MaxConcurrentRestores bounds simultaneous object restores per pod (0 defaults to 32, range 1..256).
+	// MaxConcurrentRestores bounds concurrent restores (0 defaults to 4, range 1..256).
 	MaxConcurrentRestores int
 	Peer                  Peer
 }
@@ -92,16 +92,10 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if cfg.IdleConfirmDelay == 0 && cfg.EnableJournal {
 		cfg.IdleConfirmDelay = 2 * time.Second
 	}
-	if cfg.MaxConcurrentUploads == 0 {
-		cfg.MaxConcurrentUploads = 64
-	}
-	if cfg.MaxConcurrentUploads < 1 || cfg.MaxConcurrentUploads > 512 {
+	if cfg.MaxConcurrentUploads < 0 || cfg.MaxConcurrentUploads > 512 {
 		return nil, errors.New("max concurrent uploads must be in [1, 512]")
 	}
-	if cfg.MaxConcurrentRestores == 0 {
-		cfg.MaxConcurrentRestores = 32
-	}
-	if cfg.MaxConcurrentRestores < 1 || cfg.MaxConcurrentRestores > 256 {
+	if cfg.MaxConcurrentRestores < 0 || cfg.MaxConcurrentRestores > 256 {
 		return nil, errors.New("max concurrent restores must be in [1, 256]")
 	}
 	fopts := factory.Options{
@@ -136,8 +130,12 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	p.alarmShards = cfg.AlarmShards
 	p.alarmRepairInterval = cfg.AlarmRepairInterval
 	p.idleConfirmDelay = cfg.IdleConfirmDelay
-	p.uploads = make(chan struct{}, cfg.MaxConcurrentUploads)
-	p.restores = make(chan struct{}, cfg.MaxConcurrentRestores)
+	if cfg.MaxConcurrentUploads > 0 {
+		p.uploads = make(chan struct{}, cfg.MaxConcurrentUploads)
+	}
+	if cfg.MaxConcurrentRestores > 0 {
+		p.restores = make(chan struct{}, cfg.MaxConcurrentRestores)
+	}
 	p.minCompactBytes = cfg.CompactionMinBytes
 	if p.minCompactBytes == 0 {
 		if cfg.EnableJournal {
@@ -172,8 +170,8 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 		data:                data,
 		prefix:              prefix,
 		lease:               lease{store: control, ttl: ttl, self: peer},
-		restores:            make(chan struct{}, 32),
-		uploads:             make(chan struct{}, 64),
+		restores:            make(chan struct{}, 4),
+		uploads:             make(chan struct{}, 16),
 		releases:            make(chan struct{}, 256),
 		alarmShards:         16,
 		alarmRepairInterval: time.Minute,
@@ -230,23 +228,13 @@ func putJSON(ctx context.Context, st store.Store, key string, value any, version
 }
 
 func putManifest(ctx context.Context, st store.Store, key string, m manifest, version string) (string, error) {
-	bp := acquireManifestBuf()
-	body, err := encodeManifestInto(m, *bp)
+	// Even a successful settlement can leave an earlier transport attempt
+	// reading the request body. Give each operation its own immutable bytes.
+	body, err := encodeManifest(m)
 	if err != nil {
-		releaseManifestBuf(bp, *bp)
 		return "", err
 	}
-	v, ok, err := store.PutIfSettled(ctx, st, key, body, version)
-	if err != nil {
-		// Never return body to the pool on error or context cancellation:
-		// net/http's writeLoop may still be reading bytes.NewReader(body).
-		return "", err
-	}
-	releaseManifestBuf(bp, body)
-	if !ok {
-		return "", ErrFenced
-	}
-	return v, nil
+	return putRawManifest(ctx, st, key, body, version)
 }
 
 func putRawManifest(ctx context.Context, st store.Store, key string, body []byte, version string) (string, error) {

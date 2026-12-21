@@ -192,7 +192,7 @@ for policy selection.
   write-behind early-flush, reserving Tier-2 cold eviction for actual memory or
   on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto or
   `lastKnownSize`, capped by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
-  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `2 MiB`,
+  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
   range `2..32 MiB`).
 * **Static mode (`EVICTION_POLICY=static`):** `IDLE_DB_CLOSE_DELAY_S`
   defaults to 15 (5–300); idle eviction runs at `2×` that delay, oldest-first.
@@ -209,9 +209,12 @@ for policy selection.
   until release and local cleanup; eviction never deletes bucket data.
 * On a **dedicated 10 GiB disk**, reserve up to 7 GiB, targeting 5 GiB after
   pressure. On open and after WAL truncation, reserve the DB plus up to
-  `ACTOR_GROWTH_RESERVE_MIB` (server default 2 MiB; library zero value 32 MiB) growth, a full rewrite in the
+  `ACTOR_GROWTH_RESERVE_MIB` (default 32 MiB) growth, a full rewrite in the
   WAL, and overhead for the prior WAL prefix, frame headers, SHM and bootstrap.
-  `max_page_count` enforces the granted DB ceiling. Dirty pages stay in memory
+  `max_page_count` enforces the granted DB ceiling. The runtime checkpoints
+  after the WAL exceeds 8 MiB or half the growth step, whichever is smaller.
+  Size the step for the largest single turn, including its events and receipts.
+  Dirty pages stay in memory
   until commit; keep turns small. Charge an additional half of this working set
   for the folded image (one descriptor per resident actor). Idle close charges
   two checkpointed file sizes. Snapshot staging reserves at most 2 GiB

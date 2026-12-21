@@ -223,7 +223,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 
 func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durable.Config {
 	sc := config.LoadStore(cfg.Bucket)
-	var maxRestores int
+	maxRestores := 32
 	if rt.Eviction.MaxConcurrentRestores > 0 {
 		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
 	}

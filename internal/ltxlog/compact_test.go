@@ -86,6 +86,17 @@ func TestCompactMatchesUpstreamLTXByteForByte(t *testing.T) {
 		compare(t, [][]byte{snap, d1, d2})
 	})
 
+	t.Run("large_compressible_batch", func(t *testing.T) {
+		tr, _ := Open("/nonexistent", ltx.Pos{})
+		pages := make(map[uint32][]byte)
+		for i := uint32(1); i <= 512; i++ {
+			pages[i] = p3
+		}
+		snap := encode(t, tr, 512, pages, 1700000001000)
+		delta := encode(t, tr, 512, map[uint32][]byte{1: p1b}, 1700000002000)
+		compare(t, [][]byte{snap, delta})
+	})
+
 	t.Run("shrink_drops_page_beyond_final_commit", func(t *testing.T) {
 		tr, _ := Open("/nonexistent", ltx.Pos{})
 		_ = encode(t, tr, 4, map[uint32][]byte{1: p1, 2: p2, 3: p3, 4: p4}, 1700000001000)

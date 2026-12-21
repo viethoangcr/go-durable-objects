@@ -56,12 +56,12 @@ credentials—then scale horizontally by adding replicas.
 | `OPEN_FRESH=1` | On | Defers creating `_do_requests` until an actor's first write, skipping baseline snapshot PUTs on cold read-only actors. |
 | `LEASE_BOUNDED_READS=1` | On | Serves clean reads locally while the pod's monotonic lease is valid, skipping per-read `GET leader.json` and the `GroupWindow` wait (read-your-writes preserved). Cuts warm read `p50` from **`10.7–11.1 ms` → `0.41–0.65 ms`**. |
 | `EVICTION_POLICY=adaptive` | `adaptive` | Two-tier pressure routing (`Hot → WarmDormant` at `0` PUTs, `WarmDormant → Evicted` at `1` PUT) + W-TinyLFU + disk-pressure cost-density. **`-38%` R2/S3 cost** and **`0.00%` `429`s** vs `static` in matrix; **`6.6×` higher RPS** than `static` on Miniflare `E1`/`E2`. |
-| `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=0` (auto = `16 MiB` in `adaptive`) | `2` / auto | Avoids `static`'s conservative `1 GiB` restore reservation and `32 MiB` growth step that starve small-disk pods. Lets `1 CPU / 2 GiB` pods hold thousands of actors comfortably (`~171–445 MiB` RSS). |
+| `ACTOR_GROWTH_RESERVE_MIB=32`, `ACTOR_RESTORE_RESERVE_MIB=0` (auto = `16 MiB` in `adaptive`) | `32` / auto | The growth step limits how much a turn can add to SQLite. For small counters the benchmarks used `2 MiB` to fit more open actors on disk. Smaller steps also trigger more frequent checkpoints. |
 | `GROUP_COMMIT_WINDOW_MS=10` | `10` | Coalesces concurrent writes arriving within 10 ms into one manifest CAS PUT; clean `leaseBounded` reads bypass this timer. |
 | `MAX_ACTORS_PER_POD=4096`, `MAX_OPEN_DBS_PER_POD=1000`, `MAX_REQUESTS_PER_ACTOR=512` | `4096` / `1000` / `512` | Balances resident capacity, FD safety (`~5.4` FDs/writer), and Skew burst absorption (`0.03%–0.08%` err at `512` vs `7.4%–10.4%` at `128`). |
 | `MAX_CONCURRENT_UPLOADS=64` | `64` | Safe for real AWS S3/R2/Azure Blob (raise up to `128` for write-heavy clouds; lower to `48` on single-node emulators). |
 | `WRITE_BEHIND_WINDOWS=""` | Off | Strictly synchronous conditional CAS commits by default (zero data-loss window on abrupt `SIGKILL`). |
-| `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600` | `1` / `3600` | Eliminates unnecessary idle `LIST` polling (`$5.00/1M` on S3). Raise `ALARM_SHARDS` (up to `16`) only when alarm throughput needs sharding. |
+| `ALARM_SHARDS=16`, `ALARM_REPAIR_INTERVAL_S=3600` | `16` / `3600` | Keeps all shards active across upgrades. For low alarm volume, set `ALARM_SHARDS=1` across the fleet. Empty legacy shards are rechecked every 15 seconds for late hints. |
 | `LEASE_TTL_S=20`, `IDLE_DB_CLOSE_DELAY_S=15` | `20` / `15` | Cluster lease TTL (must match across all pods). `IDLE_DB_CLOSE_DELAY_S` applies only when `EVICTION_POLICY=static`. |
 
 *(Go library embedders constructing `actor.Options` or `durable.Config` directly keep legacy zero-value defaults unless explicitly configured.)*
@@ -132,7 +132,7 @@ auto `max(16, MaxOpenDBs/4)`). Adjust only when observing specific pressure:
 | Mode | Write `p50` (S3 same-region) | S3 PUTs | Failure Window on Abrupt `SIGKILL` |
 | --- | --- | --- | --- |
 | **Synchronous durable** (`WRITE_BEHIND_WINDOWS` unset) | `48–70 ms` (S3 PUT RTT + `GroupWindow`) | `1` PUT per batch | **Zero** — `200 OK` is returned only after the conditional manifest CAS PUT commits. |
-| **Write-behind** (e.g., `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`) | **`0.67 ms`** (`X-Actor-Provisional: true`) | Lower (batches across window) | **Up to the window duration** — acknowledged provisional writes live only on the pod's local disk until flushed asynchronously. Always guard with `MAX_DIRTY_ACTORS_PER_POD` and handle non-provisional fallback cleanly. |
+| **Write-behind** (e.g., `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`) | **`0.67 ms`** (`X-Actor-Provisional: true`) | Lower (batches across window) | **Until the manifest CAS commits.** The window sets a flush target. Slow or failed uploads can leave older provisional writes at risk beyond that window. Set `MAX_DIRTY_ACTORS_PER_POD` and handle synchronous fallback. |
 
 > **Graceful degradation:** When a write-behind flush falls behind its deadline,
 > `godo` falls back to synchronous durable commits rather than hard-rejecting
@@ -193,10 +193,10 @@ and `LEASE_TTL_S=20`. Measured throughput numbers are from our **3-pod × `1 CPU
 | **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off (`PITR_ENABLED=1`) | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window |
 | **H** | **Webhook / one-shot flood (75%+ unique)** | `adaptive` or `cost_s3fifo` | `1` | `10` | off (`OPEN_FRESH=1`) | `256` | `64–128` | `4096` / `1000` | Protects hot core (`23.7%` W+H vs `11.2%` `hyperbolic`) |
 
-> **Preset B (Mixed SaaS 70/30) is already the default.** Deploy with only
-> `BUCKET_URL`, provider credentials, and `LEASE_TTL_S=20` (optional—already
-> defaults to `20`), then scale out by adding replicas. Override individual env
-> vars only when your workload matches one of the specialized presets above.
+> **Preset B (Mixed SaaS 70/30)** uses the server defaults for the settings in
+> the table. The measured runs used `ACTOR_GROWTH_RESERVE_MIB=2`,
+> `ALARM_SHARDS=1` and `MAX_CONCURRENT_UPLOADS=128`. Check these settings
+> against your write sizes, alarm volume and storage capacity before adopting them.
 
 ---
 

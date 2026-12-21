@@ -162,6 +162,27 @@ func TestTransactionBoundaries(t *testing.T) {
 	checkDB(t, db.path, db.Pos())
 }
 
+func TestSmallGrowthReserveRenewsBeforePageCeiling(t *testing.T) {
+	db := openDB(t, filepath.Join(t.TempDir(), "actor.sqlite"), ltx.Pos{})
+	reserve := func() {
+		if err := db.ReserveGrowthStep(t.Context(), 2<<20, func(int64) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reserve()
+	write(t, db, "CREATE TABLE items(data BLOB)")
+	for range 10 {
+		write(t, db, "INSERT INTO items VALUES(zeroblob(262144))")
+		if db.NeedsCheckpoint() {
+			if err := db.Checkpoint(t.Context(), db.Pos()); err != nil {
+				t.Fatal(err)
+			}
+			reserve()
+		}
+	}
+	checkInt(t, db, "SELECT count(*) FROM items", 10)
+}
+
 func TestCaptureCheckpointAndIdleReopen(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "actor.sqlite")

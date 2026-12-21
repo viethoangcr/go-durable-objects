@@ -38,7 +38,7 @@ prefix (`godo` appends `v1/` automatically):
 | `MAX_ACTORS_PER_POD` | `4096` | `256..100000` | No | Resident actor cap per pod (`actor.Options` zero value remains `256` for embedders). |
 | `MAX_REQUESTS_PER_ACTOR` | `512` | `16..4096` | No | Per-actor mailbox queue depth (`actor.Options` zero value remains `128` for embedders). |
 | `MAX_DIRTY_ACTORS_PER_POD` | `0` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
-| `ACTOR_GROWTH_RESERVE_MIB` | `2` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. |
+| `ACTOR_GROWTH_RESERVE_MIB` | `32` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. Smaller steps limit growth in a single turn. |
 | `ACTOR_RESTORE_RESERVE_MIB` | `0` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (`0` uses `1 GiB` in `static`, `16 MiB` in non-static). |
 | `WRITE_BEHIND_WINDOWS` | `""` (off) | JSON map, e.g. `{"counter":"2s"}` | Yes | Per-namespace opt-in provisional reply window. |
 
@@ -66,7 +66,7 @@ before enabling v2 writers.
 | `PITR_ENABLED` | `0` | `0 \| 1` | Enable 7-day point-in-time recovery timestamps, `.ack` receipts, and 512-delta compaction barrier. |
 | `JOURNAL_ENABLED` | `1` | `0 \| 1` | Enable v2 binary-framed `leader.json` manifest and `.seg` sealed segments. |
 | `JOURNAL_INLINE` | equals `JOURNAL_ENABLED` (`1`) | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the v2 manifest trailer (`1` PUT per commit). |
-| `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds simultaneous object-store upload operations per pod. |
+| `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
 
@@ -75,7 +75,7 @@ All alarm settings are durable-only.
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
 | `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
-| `ALARM_SHARDS` | `1` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards (legacy shards drain automatically). |
+| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are rechecked every 15 seconds during and after rollout. |
 | `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 `RepairAlarms` scans. |
 
 ## 7. Diagnostics, Cluster & Examples
