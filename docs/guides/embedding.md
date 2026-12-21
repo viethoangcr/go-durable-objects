@@ -63,6 +63,37 @@ in `_do_requests` inside the same SQLite transaction.
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
 
+## Reusable application lifecycle (root package `godo`)
+
+Custom Go services can embed the single-node server lifecycle directly via the
+root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
+`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
+`Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+
+```go
+app, err := godo.New(godo.LocalConfig())
+if err != nil {
+    return err
+}
+if err := app.Register("orders", ordersDef); err != nil {
+    return err
+}
+return app.Run(ctx)
+```
+
+- **No bundled demos:** A new `godo.App` starts with an empty registry (no
+  `counter`, `chatroom`, `document`, or `agent` namespaces and no static assets).
+- **Precedence & bind addresses:** Explicit struct fields override defaults;
+  `ConfigFromEnv` loads and validates environment variables and defaults
+  listeners to loopback (`127.0.0.1:8080`, `127.0.0.1:9090`). Pre-bound
+  `ServerOptions.HTTPListener` / `GRPCListener` / `HealthListener` take
+  precedence over `*Addr`.
+- **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
+  unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
+- **Redaction & opt-in write-behind:** `Config.String()` redacts all storage
+  credentials. Provisional write-behind acknowledgments stay off unless
+  `WriteBehindWindows` is explicitly configured.
+
 ## Publisher and manager
 
 `actor.NewManager` requires an explicit `actor.Publisher`. Its session fences

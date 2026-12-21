@@ -1,0 +1,29 @@
+// Package godo provides a reusable single-node application lifecycle and typed
+// configuration for hosting custom durable actor registries.
+//
+// The low-level [actor] and [durable] packages remain usable directly. Package
+// godo coordinates registry validation, storage startup probes, actor manager
+// creation, optional alarm workers, managed or caller-supplied HTTP/gRPC/health
+// listeners, lease-loss fencing, and graceful drain without bundling any demo
+// namespaces, static assets, or example environment dependencies.
+//
+// # Lifecycle
+//
+// Typical usage builds a [Config] with [LocalConfig], [LocalConfigFromEnv], or
+// [ConfigFromEnv], creates an [App] with [New], registers namespaces with
+// [App.Register] or [App.RegisterAll], and runs it with [App.Run] (or [App.Start]
+// followed by [App.Shutdown]). Signals and process exit remain the caller's
+// responsibility.
+//
+// # Configuration precedence and safety
+//
+// Explicit fields on [Config] override defaults. [ConfigFromEnv] loads and
+// validates environment variables via internal/config and sets loopback bind
+// defaults (127.0.0.1:8080 and 127.0.0.1:9090). [LocalConfigFromEnv] rejects
+// every durable-only environment variable. Provisional write-behind replies
+// remain strictly opt-in via [Config.WriteBehindWindows].
+//
+// Caller-owned cache directories ([actor.Options.Dir]) are never cleared unless
+// [ServerOptions.CleanOwnedCacheDir] is explicitly set to true. Formatting a
+// [Config] with [Config.String] redacts all storage credentials.
+package godo

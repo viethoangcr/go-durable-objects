@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
@@ -88,21 +91,61 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 }
 
 func serve(ctx context.Context, local, pod bool) error {
+	if local {
+		if pod {
+			return fmt.Errorf("-pod requires durable mode")
+		}
+		appCfg, err := godo.LocalConfigFromEnv()
+		if err != nil {
+			return err
+		}
+		appCfg.Diagnostics.Telemetry = true
+		appCfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
+		app, err := godo.New(appCfg)
+		if err != nil {
+			return err
+		}
+		reg := counter()
+		reg[agents.Namespace] = agents.Definition(app.Invoke, false)
+		if err := app.RegisterAll(reg); err != nil {
+			return err
+		}
+		log.Print("VOLATILE development server: all state lost on exit")
+		return app.Run(ctx)
+	}
+	if !pod || os.Getenv("POD_IP") == "" {
+		appCfg, err := godo.ConfigFromEnv()
+		if err != nil {
+			return err
+		}
+		appCfg.Diagnostics.Telemetry = true
+		appCfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
+		if pod {
+			appCfg.Actor.Dir = "/data/godo-cache"
+			appCfg.Server.CleanOwnedCacheDir = true
+			appCfg.Server.HTTPAddr = ":8080"
+			appCfg.Server.GRPCAddr = ":9090"
+			appCfg.Server.HealthAddr = ":7000"
+		}
+		app, err := godo.New(appCfg)
+		if err != nil {
+			return err
+		}
+		reg := counter()
+		if appCfg.Alarms.Enabled {
+			enableAlarms(reg)
+			reg[agents.Namespace] = agents.Definition(app.Invoke, true)
+		}
+		if err := app.RegisterAll(reg); err != nil {
+			return err
+		}
+		return app.Run(ctx)
+	}
 	shutdown, err := telemetry.Configure(ctx)
 	if err != nil {
 		return err
 	}
 	defer shutdown()
-	if local {
-		if pod {
-			return fmt.Errorf("-pod requires durable mode")
-		}
-		if err := config.RejectDurableEnvInLocal(); err != nil {
-			return err
-		}
-		log.Print("VOLATILE development server: all state lost on exit")
-		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0, false)
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -124,32 +167,29 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	var peer durable.Peer
 	var creds credentials.TransportCredentials
-	if pod {
-		if ip := os.Getenv("POD_IP"); ip != "" {
-			if net.ParseIP(ip) == nil {
-				return fmt.Errorf("invalid POD_IP")
-			}
-			creds, err = cluster.Credentials("/peer")
-			if err != nil {
-				return err
-			}
-			def := registry["counter"]
-			switch os.Getenv("COUNTER_SCHEMA") {
-			case "1", "":
-			case "2":
-				def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN upgraded INTEGER NOT NULL DEFAULT 1")
-				registry["counter"] = def
-			default:
-				return fmt.Errorf("invalid COUNTER_SCHEMA")
-			}
-			// The release is independent of the enabled counter migration set.
-			peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: "v2"}
-		}
-		opts.Dir = "/data/godo-cache"
-		// A restarted container inherits the emptyDir, including speculative WALs.
-		if err := os.RemoveAll(opts.Dir); err != nil {
-			return err
-		}
+	ip := os.Getenv("POD_IP")
+	if net.ParseIP(ip) == nil {
+		return fmt.Errorf("invalid POD_IP")
+	}
+	creds, err = cluster.Credentials("/peer")
+	if err != nil {
+		return err
+	}
+	def := registry["counter"]
+	switch os.Getenv("COUNTER_SCHEMA") {
+	case "1", "":
+	case "2":
+		def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN upgraded INTEGER NOT NULL DEFAULT 1")
+		registry["counter"] = def
+	default:
+		return fmt.Errorf("invalid COUNTER_SCHEMA")
+	}
+	// The release is independent of the enabled counter migration set.
+	peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: "v2"}
+	opts.Dir = "/data/godo-cache"
+	// A restarted container inherits the emptyDir, including speculative WALs.
+	if err := os.RemoveAll(opts.Dir); err != nil {
+		return err
 	}
 	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -159,9 +199,6 @@ func serve(ctx context.Context, local, pod bool) error {
 	}
 	cancel()
 	defer pub.Close()
-	if creds == nil {
-		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
-	}
 	return superviseLease(ctx, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL, func() error {
 		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
 	})
