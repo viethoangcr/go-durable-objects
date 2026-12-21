@@ -119,7 +119,9 @@ Secret. See [Kubernetes deployment](docs/guides/kubernetes.md) for secrets, netw
 policy, routing, leases and graceful shutdown.
 
 [Operations](docs/operations/operations.md) covers rollout gates, alarms, telemetry and
-incident response. [Testing and verification](docs/guides/testing.md) documents the
+incident response. For workload-specific presets, eviction policy selection and
+concurrency tuning, see [setup and tuning](docs/guides/tuning.md).
+[Testing and verification](docs/guides/testing.md) documents the
 R2, integration, rollback, kind failure, and cloud latency benchmark suites.
 
 ### Alarms and operations
@@ -179,6 +181,8 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Architecture overview](docs/architecture.md)
 * [Implicit state machines](docs/reference/state-machines.md)
 * [Configuration & environment variables](docs/reference/configuration.md)
+* [Setup, configuration & eviction tuning guide](docs/guides/tuning.md)
+* [3-pod `s3_same_region` optimization & profiling report](docs/reference/performance-benchmarks.md)
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
 * [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
 * [Resumable streams](docs/guides/streams.md)

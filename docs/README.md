@@ -37,6 +37,9 @@ reflects the current implementation or an active proposal.
   cursors, reconnects, and replay guarantees.
 - **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica
   manifests, Secrets, mTLS peer routing, and graceful drain.
+- **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Benchmark-backed
+  presets, eviction policy selection, durability/latency trade-offs, sizing, and
+  troubleshooting for production clusters.
 - **[Testing & Verification](guides/testing.md)** — Fast inner loop (`-short`),
   DST, S3Mock, Miniflare R2, `kind` suites, and cloud latency benchmarks.
 
