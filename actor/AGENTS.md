@@ -31,7 +31,7 @@ disk cache, resumable streams, and alarms.
 
 ## Recipe: Adding a New `actor.Options` Field
 
-1. Add the field and exported doc comment in `actor/actor.go` + default in `Options.defaults()`.
+1. Add the field and exported doc comment to the matching scoped sub-struct in `actor/actor.go` (`CacheOptions`, `AdmissionOptions`, `DurabilityOptions`) or `actor/eviction.go` (`EvictionConfig`) + default in `Options.defaults()`.
 2. Add env parsing & validation in the matching scoped sub-struct and loader in `internal/config/runtime.go` (e.g., `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`, `AlarmRuntime`, or a new subsystem struct — never flat on `config.Runtime`) and list durable-only vars in `DurableOnlyEnvVars`.
 3. Wire it in `cmd/godo/main.go`.
 4. Add unit/regression tests in `internal/config/runtime_test.go` and `actor/`.

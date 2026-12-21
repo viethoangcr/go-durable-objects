@@ -79,8 +79,15 @@ func TestS3DurableIntegration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := durable.Config{
-				Endpoint: endpoint, Bucket: s3MockBucket, Prefix: tc.name + "/v1/", LeaseTTL: 20 * time.Second,
-				AccessKeyID: s3MockAccessID, SecretAccessKey: s3MockSecret, EnablePITR: tc.pitr,
+				Store: durable.StoreConfig{
+					Endpoint:        endpoint,
+					Bucket:          s3MockBucket,
+					Prefix:          tc.name + "/v1/",
+					AccessKeyID:     s3MockAccessID,
+					SecretAccessKey: s3MockSecret,
+				},
+				LeaseTTL: 20 * time.Second,
+				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
 			}
 			reg := counter()
 			enableAlarms(reg)
@@ -93,7 +100,7 @@ func TestS3DurableIntegration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Prefix, Dir: t.TempDir()})
+				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Store.Prefix, Dir: t.TempDir()})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -28,7 +28,7 @@ type Server struct {
 
 // GRPC returns a gRPC server with ActorService registered and size limits set.
 func (s Server) GRPC() *grpc.Server {
-	rpc := grpc.NewServer(grpc.MaxRecvMsgSize(s.Manager.opts.MaxBytes), grpc.MaxSendMsgSize(s.Manager.opts.MaxBytes))
+	rpc := grpc.NewServer(grpc.MaxRecvMsgSize(s.Manager.opts.Admission.MaxBytes), grpc.MaxSendMsgSize(s.Manager.opts.Admission.MaxBytes))
 	actorv1.RegisterActorServiceServer(rpc, s)
 	return rpc
 }
@@ -75,7 +75,7 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
 		defer cancel()
 	}
-	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.MaxBytes)))
+	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.Admission.MaxBytes)))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {

@@ -73,8 +73,8 @@ func (w *wbState) canProvisional(c *call, pending *batch, next Head, r result) b
 	ok := w.window > 0 && !w.missed && !c.method.RequireDurable && c.method.alarmHint == "" &&
 		next.Schema == pending.base.Schema && next.Alarm == pending.base.Alarm &&
 		len(r.events) == 0 && len(r.effects) == 0 && r.err == nil && w.a.m.live()
-	if ok && !w.a.dirty.Load() && w.a.m.opts.MaxDirtyActors > 0 &&
-		int(w.a.m.dirtyActors.Load()) >= w.a.m.opts.MaxDirtyActors {
+	if ok && !w.a.dirty.Load() && w.a.m.opts.Durability.MaxDirtyActors > 0 &&
+		int(w.a.m.dirtyActors.Load()) >= w.a.m.opts.Durability.MaxDirtyActors {
 		return false
 	}
 	return ok
@@ -112,7 +112,7 @@ func (w *wbState) recordMutation(pending *batch, dataLen int, flush <-chan time.
 	}
 	pending.provisional = true
 	pending.retainedBytes += dataLen
-	if pending.dataBytes >= store.MaxBatchBytes/2 || pending.retainedBytes >= w.a.m.opts.MaxBytes/2 {
+	if pending.dataBytes >= store.MaxBatchBytes/2 || pending.retainedBytes >= w.a.m.opts.Admission.MaxBytes/2 {
 		flush = nil
 	}
 	return flush

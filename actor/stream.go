@@ -79,7 +79,7 @@ func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRou
 		m.mu.Unlock()
 		return ErrUnavailable
 	}
-	if len(m.streams) >= m.opts.MaxStreams {
+	if len(m.streams) >= m.opts.Admission.MaxStreams {
 		m.mu.Unlock()
 		return ErrOverloaded
 	}

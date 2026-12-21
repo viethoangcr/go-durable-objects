@@ -196,7 +196,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 					return ErrUnavailable
 				}
 				telemetry.ActorReopens.WithLabelValues("from_warm").Inc()
-				if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
+				if err := db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
 					if errors.Is(err, ErrOverloaded) {
 						return ErrOverloaded
 					}
@@ -214,7 +214,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			// Between groups, perform required maintenance before starting
 			// the pending clock or making any speculative SQLite changes.
 			if maint != nil && pending == nil && flight == nil && !c.method.ReadOnly {
-				work, stop := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
+				work, stop := context.WithTimeout(a.m.loading, a.m.opts.Admission.ActivationTimeout)
 				err := maint.PrepareWrite(work)
 				stop()
 				if errors.Is(err, ErrOverloaded) {
@@ -232,14 +232,14 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				flush = nil
 			}
 			allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
-				(c.method.LeaseBoundedRead || a.m.opts.LeaseBoundedReads)
+				(c.method.LeaseBoundedRead || a.m.opts.Durability.LeaseBoundedReads)
 			// Zero-wait synchronous fast path for clean lease-bounded reads:
 			// avoid GroupWindow timer wait and per-read goroutine/channel spawn.
 			if allowLeaseBounded && pending == nil && publishing == nil && !a.dirty.Load() {
 				if !a.m.live() {
 					return ErrUnavailable
 				}
-				r, _, _ := a.execute(db, c, head, time.Now().Add(a.m.opts.MaxPendingAge))
+				r, _, _ := a.execute(db, c, head, time.Now().Add(a.m.opts.Admission.MaxPendingAge))
 				if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) {
 					return ErrUnavailable
 				}
@@ -255,7 +255,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				continue
 			}
 			if pending == nil {
-				deadline := wb.extendBatchDeadline(time.Now().Add(a.m.opts.MaxPendingAge), c)
+				deadline := wb.extendBatchDeadline(time.Now().Add(a.m.opts.Admission.MaxPendingAge), c)
 				if (!wb.enabled() || c.method.RequireDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {
 					flush = time.After(a.m.opts.GroupWindow)
 				}
@@ -281,7 +281,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				}
 				a.m.mu.Unlock()
 				flush = nil
-				pending.deadline = time.Now().Add(a.m.opts.MaxPendingAge)
+				pending.deadline = time.Now().Add(a.m.opts.Admission.MaxPendingAge)
 				c.method.Handle = retryAlarm
 				r, data, next = a.execute(db, c, head, pending.deadline)
 			}
@@ -349,7 +349,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 						a.m.recordKnownSizeLocked(a.key, fi.Size())
 						a.m.mu.Unlock()
 					}
-					err = db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk)
+					err = db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk)
 				}
 			}
 			for _, d := range flight.results {

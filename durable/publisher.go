@@ -17,31 +17,78 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-// Config selects the object store backend, credentials, lease, retention and
-// cost-optimization rollout flags.
+// StoreConfig selects the object-store backend, endpoint, prefix, and
+// credentials.
+type StoreConfig struct {
+	Scheme             string // r2 (default), s3 or az
+	Endpoint           string
+	Region             string
+	Bucket             string
+	Prefix             string // Prefix includes the layout version and trailing slash.
+	Account            string
+	AccessKeyID        string
+	SecretAccessKey    string
+	SessionToken       string
+	BearerToken        string
+	VirtualHostedStyle bool
+}
+
+func (s StoreConfig) factoryOptions() factory.Options {
+	return factory.Options{
+		Scheme:             s.Scheme,
+		Endpoint:           s.Endpoint,
+		Region:             s.Region,
+		Bucket:             s.Bucket,
+		Prefix:             s.Prefix,
+		Account:            s.Account,
+		AccessKeyID:        s.AccessKeyID,
+		SecretAccessKey:    s.SecretAccessKey,
+		SessionToken:       s.SessionToken,
+		BearerToken:        s.BearerToken,
+		VirtualHostedStyle: s.VirtualHostedStyle,
+	}
+}
+
+// CompactionConfig tunes background LTX compaction thresholds and CAS sharing.
+type CompactionConfig struct {
+	Ratio      float64
+	MinBytes   int64
+	MinObjects int
+	ShareCAS   bool
+}
+
+// FormatConfig controls durable manifest format and write-path rollout flags.
+type FormatConfig struct {
+	EnablePITR       bool // opt in only after all readers support the new format
+	EnableJournal    bool // opt in to v2 binary-framed manifest + .seg seals
+	EnableInline     bool // inline small LTX deltas in manifest trailer (with EnableJournal)
+	IdleConfirmDelay time.Duration
+}
+
+// AlarmConfig configures distributed alarm sharding and repair intervals.
+type AlarmConfig struct {
+	Shards         int // 1..16 (default 16)
+	RepairInterval time.Duration
+}
+
+// ConcurrencyConfig bounds simultaneous object-store uploads and restores.
+type ConcurrencyConfig struct {
+	// MaxUploads bounds concurrent publications (0 defaults to 16, range 1..512).
+	MaxUploads int
+	// MaxRestores bounds concurrent restores (0 defaults to 4, range 1..256).
+	MaxRestores int
+}
+
+// Config selects the object-store backend, lease/peer identity, and subsystem
+// tuning for a durable Publisher.
 type Config struct {
-	Scheme                       string // r2 (default), s3 or az
-	Endpoint, Bucket, Prefix     string // Prefix includes the layout version and trailing slash.
-	Region, Account              string
-	AccessKeyID, SecretAccessKey string
-	SessionToken, BearerToken    string
-	VirtualHostedStyle           bool
-	LeaseTTL                     time.Duration
-	CompactionRatio              float64
-	CompactionMinBytes           int64
-	CompactionMinObjects         int
-	ShareCompactionCAS           bool
-	EnablePITR                   bool // opt in only after all readers support the new format
-	EnableJournal                bool // opt in to v2 binary-framed manifest + .seg seals
-	EnableInline                 bool // inline small LTX deltas in manifest trailer (with EnableJournal)
-	AlarmShards                  int  // 1..16 (default 16)
-	AlarmRepairInterval          time.Duration
-	IdleConfirmDelay             time.Duration
-	// MaxConcurrentUploads bounds concurrent publications (0 defaults to 16, range 1..512).
-	MaxConcurrentUploads int
-	// MaxConcurrentRestores bounds concurrent restores (0 defaults to 4, range 1..256).
-	MaxConcurrentRestores int
-	Peer                  Peer
+	Store      StoreConfig
+	Peer       Peer
+	LeaseTTL   time.Duration
+	Compaction CompactionConfig
+	Format     FormatConfig
+	Alarms     AlarmConfig
+	Limits     ConcurrencyConfig
 }
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
@@ -74,43 +121,31 @@ type Publisher struct {
 // Open runs the conditional-write probe and registers a fresh boot identity
 // before returning. Stop serving on Done; drain the manager before Close.
 func Open(ctx context.Context, cfg Config) (*Publisher, error) {
-	if cfg.CompactionRatio == 0 {
-		cfg.CompactionRatio = 1
+	if cfg.Compaction.Ratio == 0 {
+		cfg.Compaction.Ratio = 1
 	}
-	if !(cfg.CompactionRatio >= 1 && cfg.CompactionRatio <= 4) {
+	if !(cfg.Compaction.Ratio >= 1 && cfg.Compaction.Ratio <= 4) {
 		return nil, errors.New("compaction ratio must be in [1, 4]")
 	}
-	if cfg.AlarmShards == 0 {
-		cfg.AlarmShards = 16
+	if cfg.Alarms.Shards == 0 {
+		cfg.Alarms.Shards = 16
 	}
-	if cfg.AlarmShards < 1 || cfg.AlarmShards > 16 {
+	if cfg.Alarms.Shards < 1 || cfg.Alarms.Shards > 16 {
 		return nil, errors.New("alarm shards must be in [1, 16]")
 	}
-	if cfg.AlarmRepairInterval == 0 {
-		cfg.AlarmRepairInterval = time.Minute
+	if cfg.Alarms.RepairInterval == 0 {
+		cfg.Alarms.RepairInterval = time.Minute
 	}
-	if cfg.IdleConfirmDelay == 0 && cfg.EnableJournal {
-		cfg.IdleConfirmDelay = 2 * time.Second
+	if cfg.Format.IdleConfirmDelay == 0 && cfg.Format.EnableJournal {
+		cfg.Format.IdleConfirmDelay = 2 * time.Second
 	}
-	if cfg.MaxConcurrentUploads < 0 || cfg.MaxConcurrentUploads > 512 {
+	if cfg.Limits.MaxUploads < 0 || cfg.Limits.MaxUploads > 512 {
 		return nil, errors.New("max concurrent uploads must be in [1, 512]")
 	}
-	if cfg.MaxConcurrentRestores < 0 || cfg.MaxConcurrentRestores > 256 {
+	if cfg.Limits.MaxRestores < 0 || cfg.Limits.MaxRestores > 256 {
 		return nil, errors.New("max concurrent restores must be in [1, 256]")
 	}
-	fopts := factory.Options{
-		Scheme:             cfg.Scheme,
-		Endpoint:           cfg.Endpoint,
-		Region:             cfg.Region,
-		Bucket:             cfg.Bucket,
-		Prefix:             cfg.Prefix,
-		Account:            cfg.Account,
-		AccessKeyID:        cfg.AccessKeyID,
-		SecretAccessKey:    cfg.SecretAccessKey,
-		SessionToken:       cfg.SessionToken,
-		BearerToken:        cfg.BearerToken,
-		VirtualHostedStyle: cfg.VirtualHostedStyle,
-	}
+	fopts := cfg.Store.factoryOptions()
 	data, err := factory.Open(fopts)
 	if err != nil {
 		return nil, err
@@ -120,37 +155,37 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := startPeer(ctx, data, control, cfg.Prefix, cfg.LeaseTTL, cfg.Peer)
+	p, err := startPeer(ctx, data, control, cfg.Store.Prefix, cfg.LeaseTTL, cfg.Peer)
 	if err != nil {
 		return nil, err
 	}
-	p.legacyWrites = !cfg.EnablePITR && !cfg.EnableJournal
-	p.enableJournal = cfg.EnableJournal
-	p.enableInline = cfg.EnableJournal && cfg.EnableInline
-	p.alarmShards = cfg.AlarmShards
-	p.alarmRepairInterval = cfg.AlarmRepairInterval
-	p.idleConfirmDelay = cfg.IdleConfirmDelay
-	if cfg.MaxConcurrentUploads > 0 {
-		p.uploads = make(chan struct{}, cfg.MaxConcurrentUploads)
+	p.legacyWrites = !cfg.Format.EnablePITR && !cfg.Format.EnableJournal
+	p.enableJournal = cfg.Format.EnableJournal
+	p.enableInline = cfg.Format.EnableJournal && cfg.Format.EnableInline
+	p.alarmShards = cfg.Alarms.Shards
+	p.alarmRepairInterval = cfg.Alarms.RepairInterval
+	p.idleConfirmDelay = cfg.Format.IdleConfirmDelay
+	if cfg.Limits.MaxUploads > 0 {
+		p.uploads = make(chan struct{}, cfg.Limits.MaxUploads)
 	}
-	if cfg.MaxConcurrentRestores > 0 {
-		p.restores = make(chan struct{}, cfg.MaxConcurrentRestores)
+	if cfg.Limits.MaxRestores > 0 {
+		p.restores = make(chan struct{}, cfg.Limits.MaxRestores)
 	}
-	p.minCompactBytes = cfg.CompactionMinBytes
+	p.minCompactBytes = cfg.Compaction.MinBytes
 	if p.minCompactBytes == 0 {
-		if cfg.EnableJournal {
+		if cfg.Format.EnableJournal {
 			p.minCompactBytes = 1 << 20
 		} else {
 			p.minCompactBytes = 128 << 10
 		}
 	}
-	p.minCompactObjects = cfg.CompactionMinObjects
-	if p.minCompactObjects == 0 && cfg.EnableJournal {
+	p.minCompactObjects = cfg.Compaction.MinObjects
+	if p.minCompactObjects == 0 && cfg.Format.EnableJournal {
 		p.minCompactObjects = 32
 	}
-	p.shareCompactionCAS = cfg.ShareCompactionCAS || cfg.EnableJournal
+	p.shareCompactionCAS = cfg.Compaction.ShareCAS || cfg.Format.EnableJournal
 	p.clockError = r2ClockError
-	p.runMaintenance(cfg.CompactionRatio)
+	p.runMaintenance(cfg.Compaction.Ratio)
 	return p, nil
 }
 

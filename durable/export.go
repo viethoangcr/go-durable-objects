@@ -202,23 +202,11 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 // invokes any actor code or migrations.
 func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path string) (actor.Head, error) {
 	ctx = telemetry.WithPurpose(ctx, "export")
-	data, err := factory.Open(factory.Options{
-		Scheme:             cfg.Scheme,
-		Endpoint:           cfg.Endpoint,
-		Region:             cfg.Region,
-		Bucket:             cfg.Bucket,
-		Prefix:             cfg.Prefix,
-		Account:            cfg.Account,
-		AccessKeyID:        cfg.AccessKeyID,
-		SecretAccessKey:    cfg.SecretAccessKey,
-		SessionToken:       cfg.SessionToken,
-		BearerToken:        cfg.BearerToken,
-		VirtualHostedStyle: cfg.VirtualHostedStyle,
-	})
+	data, err := factory.Open(cfg.Store.factoryOptions())
 	if err != nil {
 		return actor.Head{}, err
 	}
-	p := Publisher{data: data, prefix: cfg.Prefix, restores: make(chan struct{}, 1), clockError: r2ClockError}
+	p := Publisher{data: data, prefix: cfg.Store.Prefix, restores: make(chan struct{}, 1), clockError: r2ClockError}
 	return p.export(ctx, key, at, path, time.Now())
 }
 

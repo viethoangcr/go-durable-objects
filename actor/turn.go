@@ -64,7 +64,7 @@ func (a *instance) run() {
 		}
 	}()
 	path := filepath.Join(dir, "db.sqlite")
-	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.ActivationTimeout)
+	ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.Admission.ActivationTimeout)
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
 	acquireStart := time.Now()
@@ -118,7 +118,7 @@ func (a *instance) run() {
 			db.Discard()
 		}
 	}()
-	if err := db.ReserveGrowthStep(ctx, a.m.opts.GrowthReserveBytes, a.reserveDisk); err != nil {
+	if err := db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
 		if errors.Is(err, ErrOverloaded) {
 			failure = ErrOverloaded
 		}
@@ -130,7 +130,7 @@ func (a *instance) run() {
 	// commit with the first mutation, even for a brand-new generation.
 	// With OpenFresh enabled, defer even _do_requests creation to the first
 	// mutation so cold reads on absent actors cost 0 PUTs.
-	if head.Pos.IsZero() && a.m.opts.OpenFresh {
+	if head.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
 		var version uint32
 		if err := db.Preview(ctx, func(tx sqlite.Tx) error {
 			return tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
@@ -250,7 +250,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return r, nil, base
 	}
 	mutate := func(tx sqlite.Tx) error {
-		if base.Pos.IsZero() && a.m.opts.OpenFresh {
+		if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
 			if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
 				key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
 			) WITHOUT ROWID`); err != nil {
@@ -289,7 +289,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		sum := sha256.Sum256(raw)
 		key := c.req.IdempotencyKey
 		var stored, payload []byte
-		if base.Pos.IsZero() && a.m.opts.OpenFresh {
+		if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
 			err = sql.ErrNoRows
 		} else {
 			err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", key).Scan(&stored, &payload)

@@ -28,7 +28,7 @@ func until(t *testing.T, m *Manager, condition func() bool) {
 func TestIdleCloseReopenAndEviction(t *testing.T) {
 	var path string
 	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { path = db }}
-	m := manager(t, fixture(), p, Options{IdleDBClose: 20 * time.Millisecond, IdleEvict: 500 * time.Millisecond})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{IdleDBClose: 20 * time.Millisecond, IdleEvict: 500 * time.Millisecond}})
 	expect(t, m, "add", "first", "1")
 	until(t, m, func() bool { return m.open == 0 && len(m.actors) == 1 })
 	if _, err := os.Stat(path); err != nil {
@@ -52,7 +52,7 @@ func TestIdleCloseReopenAndEviction(t *testing.T) {
 func TestHandlePressureAndLostWorkingCopy(t *testing.T) {
 	var paths []string
 	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { paths = append(paths, db) }}
-	m := manager(t, fixture(), p, Options{MaxOpenDBs: 1})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxOpenDBs: 1}})
 	expect(t, m, "add", "first", "1")
 	second := request("get", "")
 	second.ActorId = "two"
@@ -82,7 +82,7 @@ func TestRestoreReservationsPinLoadingActors(t *testing.T) {
 		started <- struct{}{}
 		<-release
 	}}
-	m := manager(t, fixture(), p, Options{DiskHigh: maxWorkingSet})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}})
 	var results []<-chan result
 	for _, id := range []string{"one", "two"} {
 		req := request("add", "key")
@@ -106,7 +106,7 @@ func TestRestoreReservationsPinLoadingActors(t *testing.T) {
 
 func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 	m := manager(t, fixture(), NewVolatile(8<<20), Options{
-		DiskHigh: maxWorkingSet, DiskLow: 300 << 20,
+		Cache: CacheOptions{DiskHigh: maxWorkingSet, DiskLow: 300 << 20},
 	})
 	var loaded int
 	for i := range 30 {
@@ -123,7 +123,7 @@ func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 		t.Fatalf("unexpected pressure at %d actors", loaded)
 	}
 	until(t, m, func() bool {
-		return m.disk <= m.opts.DiskLow && len(m.actors) < loaded &&
+		return m.disk <= m.opts.Cache.DiskLow && len(m.actors) < loaded &&
 			m.actors[Key{"test", "0"}] == nil && m.actors[Key{"test", strconv.Itoa(loaded - 1)}] != nil
 	})
 	req := request("get", "")
@@ -134,7 +134,7 @@ func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 }
 
 func TestRaceEvictionWithInvocation(t *testing.T) {
-	m := manager(t, fixture(), NewVolatile(8<<20), Options{MaxActors: 1})
+	m := manager(t, fixture(), NewVolatile(8<<20), Options{Cache: CacheOptions{MaxActors: 1}})
 	for i := 1; i <= 32; i++ {
 		key := strconv.Itoa(i)
 		done := make(chan bool, 1)
@@ -161,7 +161,7 @@ func TestPressureDoesNotDropPendingCommit(t *testing.T) {
 		}
 		return nil
 	}
-	m := manager(t, fixture(), p, Options{MaxActors: 1})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxActors: 1}})
 	done := invokeAsync(t.Context(), m, request("add", "first"))
 	await(t, started)
 	req := request("get", "")
@@ -181,7 +181,7 @@ func TestPressureDoesNotDropPendingCommit(t *testing.T) {
 func TestRetriesWaitForPendingReclamation(t *testing.T) {
 	fill := func(t *testing.T) (*Manager, *volatile) {
 		p := NewVolatile(8 << 20).(*volatile)
-		m := manager(t, fixture(), p, Options{MaxActors: 4, MaxOpenDBs: 4})
+		m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxActors: 4, MaxOpenDBs: 4}})
 		for i := range 4 {
 			req := request("get", "")
 			req.ActorId = strconv.Itoa(i)

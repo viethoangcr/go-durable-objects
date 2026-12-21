@@ -28,13 +28,19 @@ func TestSignedR2(t *testing.T) {
 	}
 	ctx := t.Context()
 	cfg := durable.Config{
-		Endpoint: endpoint, Bucket: "proof-bucket", Prefix: "test/v1/", LeaseTTL: 20 * time.Second,
-		AccessKeyID: strings.Repeat("L", 32), SecretAccessKey: "wrong",
+		Store: durable.StoreConfig{
+			Endpoint:        endpoint,
+			Bucket:          "proof-bucket",
+			Prefix:          "test/v1/",
+			AccessKeyID:     strings.Repeat("L", 32),
+			SecretAccessKey: "wrong",
+		},
+		LeaseTTL: 20 * time.Second,
 	}
 	if _, err := durable.Open(ctx, cfg); err == nil || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {
 		t.Fatalf("bad signature: %v", err)
 	}
-	cfg.SecretAccessKey = "local-only-proof-secret"
+	cfg.Store.SecretAccessKey = "local-only-proof-secret"
 	reg := counter()
 	enableAlarms(reg)
 	open := func() (*durable.Publisher, *actor.Manager) {
@@ -44,7 +50,7 @@ func TestSignedR2(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pub.Close)
-		m, err := actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Prefix, Dir: t.TempDir()})
+		m, err := actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Store.Prefix, Dir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
