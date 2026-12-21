@@ -48,9 +48,11 @@ Spread replicas across workers with enough capacity for a rolling surge.
 * Discovery lists `meta/nodes/` every TTL/6. Each boot publishes a new
   128-bit ID, immutable address and counter schema capability. LIST times
   only filter placement candidates; skew can delay routing, never justify a
-  takeover. An immutable `<boot>.draining` marker updates cached membership
-  through LIST. A failed cold forward refreshes the heartbeat and skips that
-  candidate on retry unless the manifest names an owner.
+  takeover. LIST discovers immutable `<boot>.cordoned` and `<boot>.draining`
+  notices. Cordon excludes a boot from new placements and handoffs without
+  blocking pinned owners. A definite cold rejection due to cordon, drain, or
+  saturation updates placement eligibility from its trailer and retries
+  without the ordinary backoff.
 * Distributed `godo` charges each successful heartbeat from the **start** of
   its PUT. With TTL 20s (allowed 15–60s), admission closes at 14s and a
   separate goroutine calls `os.Exit(1)` at 15s (TTL minus 6s and 5s).
@@ -71,10 +73,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
 
 ### Routing and forwarding
 
-* Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned; cold
-  placement uses rendezvous hashing among compatible peers. Routes cache
-  for 30 seconds (up to 16,384 entries). Peer RPCs use TLS 1.3 mutual authentication and one
-  pooled control connection per boot ID plus four lazy stream connections
+* Every pod accepts HTTP, gRPC and WebSocket clients. A live owner stays pinned;
+  cold placement uses rendezvous hashing among eligible peers by default. Routes
+  cache for 30 seconds (up to 65,536 entries). Peer RPCs use TLS 1.3 mutual
+  authentication and one pooled control connection per boot ID plus four lazy stream connections
   sharded by `FNV-1a(namespace + NUL + actor ID) % 4`. Up to 64 stream
   peer pools can coexist, including detached pools with active streams.
   If LIST omits a boot, it immediately

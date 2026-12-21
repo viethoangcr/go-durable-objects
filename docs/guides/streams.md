@@ -141,9 +141,11 @@ connection and four lazy stream connections, selected by hashing the actor's
 namespace and ID. The limit is 64 stream pools, including detached pools
 with active borrowers. Each detached connection closes after its last user.
 
-SIGTERM stops stream admission after endpoint propagation and staggers
-disconnects over five seconds before release. Losing a proxy leaves direct
-subscriptions and the owner epoch intact. Losing the owner requires a new
+In multi mode, SIGTERM immediately cordons the pod against cold stream
+placements. Handshakes targeting a pinned owner epoch can still proceed during
+endpoint propagation. After that wait, the manager stops stream admission and
+staggers existing disconnects over five seconds before release. Losing a proxy
+leaves direct subscriptions and the owner epoch intact. Losing the owner requires a new
 conditional claim and verified restore. Measure recovery through the last
 missing event, not merely a successful handshake. `./scripts/test-kind.sh multi`
 exercises both failures, drain, stale peer metadata, a non-reading client
