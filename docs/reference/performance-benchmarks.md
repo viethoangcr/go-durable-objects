@@ -92,6 +92,7 @@ flowchart LR
 | **`T2_mixed_saas_s3`** | Mixed SaaS | `zipf (1.15)` | `70% / 30%` | `GROUP_COMMIT_WINDOW_MS=10` | `s1(350,800,192)` → `s2(700,2000,320)` → `s3(1200,3000,512)*` → `s4_sat(max,3000,768)` |
 | **`T3a_write_heavy_durable_s3`** | Write-heavy durable | `zipf (1.15)` | `20% / 80%` | `GROUP_COMMIT_WINDOW_MS=15` | `s1(300,800,192)` → `s2(600,2000,320)` → `s3_sat(max,3000,512)` |
 | **`T3b_write_heavy_wb_s3`** | Write-heavy buffered | `zipf (1.15)` | `20% / 80%` | `WRITE_BEHIND_WINDOWS={"counter":"2s"}`, `MAX_DIRTY=2048` | `s1(300,800,192)` → `s2(600,2000,320)` → `s3(1200,3000,512)*` → `s4_sat(max,3000,768)` |
+| **`E1_evict_static`** | Static eviction baseline (Miniflare) | `tiered` | `70% / 30%` | `EVICTION_POLICY=static`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(150,300,64)` → `s2(350,1000,160)` → `s3(600,2500,256)` → `s4_sat(max,4000,384)` |
 | **`E2_evict_adaptive`** | Eviction under pressure | `tiered` | `70% / 30%` | `EVICTION_POLICY=adaptive`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)*` |
 | **`E4_evict_sieve`** | Eviction comparison | `tiered` | `70% / 30%` | `EVICTION_POLICY=sieve`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)` |
 | **`T5_uniform_mixed_s3`** | Horizontal cluster (mixed) | `uniform` | `70% / 30%` | Warm all 1,500 actors on `s1` (`warmup_s=8`) | `s1(1000,1500,320)` → `s2(2000,1500,512)` → `s3(3500,1500,768)*` → `s4_sat(max,1500,1024)` |
