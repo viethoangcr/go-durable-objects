@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"math/rand/v2"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -69,7 +70,7 @@ func (w *wbState) extendBatchDeadline(deadline time.Time, c *call) time.Time {
 }
 
 func (w *wbState) canProvisional(c *call, pending *batch, next Head, r result) bool {
-	ok := w.window > 0 && !c.method.RequireDurable && c.method.alarmHint == "" &&
+	ok := w.window > 0 && !w.missed && !c.method.RequireDurable && c.method.alarmHint == "" &&
 		next.Schema == pending.base.Schema && next.Alarm == pending.base.Alarm &&
 		len(r.events) == 0 && len(r.effects) == 0 && r.err == nil && w.a.m.live()
 	if ok && !w.a.dirty.Load() && w.a.m.opts.MaxDirtyActors > 0 &&
@@ -80,7 +81,12 @@ func (w *wbState) canProvisional(c *call, pending *batch, next Head, r result) b
 }
 
 func (w *wbState) flushTimer(until time.Time) <-chan time.Time {
-	reserve := min(time.Second, w.window/5)
+	maxJitter := min(500*time.Millisecond, w.window/10)
+	var jitter time.Duration
+	if maxJitter > 0 {
+		jitter = rand.N(maxJitter)
+	}
+	reserve := min(time.Second, w.window/5) + jitter
 	if rem := time.Until(until) - reserve; rem > 0 {
 		return time.After(rem)
 	}

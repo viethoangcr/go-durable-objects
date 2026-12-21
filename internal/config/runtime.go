@@ -79,6 +79,7 @@ type ActorRuntime struct {
 	LeaseBoundedReads    bool
 	MaxActorsPerPod      int
 	MaxDirtyActorsPerPod int
+	MaxRequestsPerActor  int
 	GrowthReserveBytes   int64
 	RestoreReserveBytes  int64
 	WriteBehindWindows   string
@@ -103,9 +104,10 @@ type EvictionRuntime struct {
 
 // StorageRuntime holds durable object-storage format and retention flags.
 type StorageRuntime struct {
-	PITREnabled    bool
-	JournalEnabled bool
-	JournalInline  bool
+	PITREnabled          bool
+	JournalEnabled       bool
+	JournalInline        bool
+	MaxConcurrentUploads int
 }
 
 // AlarmRuntime holds alarm execution, sharding, and repair settings.
@@ -159,6 +161,7 @@ var DurableOnlyEnvVars = []string{
 	"WRITE_BEHIND_WINDOWS",
 	"JOURNAL_ENABLED",
 	"JOURNAL_INLINE",
+	"MAX_CONCURRENT_UPLOADS",
 	"OPEN_FRESH",
 	"LEASE_BOUNDED_READS",
 	"ALARM_SHARDS",
@@ -244,6 +247,9 @@ func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	if a.MaxActorsPerPod, err = parseIntRange(getenv, "MAX_ACTORS_PER_POD", 0, 256, 100000); err != nil {
 		return ActorRuntime{}, err
 	}
+	if a.MaxRequestsPerActor, err = parseIntRange(getenv, "MAX_REQUESTS_PER_ACTOR", 0, 16, 4096); err != nil {
+		return ActorRuntime{}, err
+	}
 	growthMiB, err := parseIntRange(getenv, "ACTOR_GROWTH_RESERVE_MIB", 0, 2, 32)
 	if err != nil {
 		return ActorRuntime{}, err
@@ -295,6 +301,9 @@ func loadStorageRuntime(getenv func(string) string) (StorageRuntime, error) {
 		return StorageRuntime{}, err
 	}
 	if s.JournalInline, err = parseBool("JOURNAL_INLINE", getenv("JOURNAL_INLINE"), s.JournalEnabled); err != nil {
+		return StorageRuntime{}, err
+	}
+	if s.MaxConcurrentUploads, err = parseIntRange(getenv, "MAX_CONCURRENT_UPLOADS", 64, 1, 512); err != nil {
 		return StorageRuntime{}, err
 	}
 	return s, nil

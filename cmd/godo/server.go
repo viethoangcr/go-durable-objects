@@ -223,25 +223,31 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 
 func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durable.Config {
 	sc := config.LoadStore(cfg.Bucket)
+	var maxRestores int
+	if rt.Eviction.MaxConcurrentRestores > 0 {
+		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
+	}
 	return durable.Config{
-		Scheme:              sc.Scheme,
-		Endpoint:            sc.Endpoint,
-		Region:              sc.Region,
-		Bucket:              sc.Bucket,
-		Prefix:              sc.Prefix,
-		Account:             sc.Account,
-		AccessKeyID:         sc.AccessKeyID,
-		SecretAccessKey:     sc.SecretAccessKey,
-		SessionToken:        sc.SessionToken,
-		BearerToken:         sc.BearerToken,
-		VirtualHostedStyle:  sc.VirtualHostedStyle,
-		LeaseTTL:            cfg.LeaseTTL,
-		Peer:                peer,
-		CompactionRatio:     cfg.CompactionRatio,
-		EnablePITR:          rt.Storage.PITREnabled,
-		EnableJournal:       rt.Storage.JournalEnabled,
-		EnableInline:        rt.Storage.JournalInline,
-		AlarmShards:         rt.Alarms.Shards,
-		AlarmRepairInterval: rt.Alarms.RepairInterval,
+		Scheme:                sc.Scheme,
+		Endpoint:              sc.Endpoint,
+		Region:                sc.Region,
+		Bucket:                sc.Bucket,
+		Prefix:                sc.Prefix,
+		Account:               sc.Account,
+		AccessKeyID:           sc.AccessKeyID,
+		SecretAccessKey:       sc.SecretAccessKey,
+		SessionToken:          sc.SessionToken,
+		BearerToken:           sc.BearerToken,
+		VirtualHostedStyle:    sc.VirtualHostedStyle,
+		LeaseTTL:              cfg.LeaseTTL,
+		Peer:                  peer,
+		CompactionRatio:       cfg.CompactionRatio,
+		EnablePITR:            rt.Storage.PITREnabled,
+		EnableJournal:         rt.Storage.JournalEnabled,
+		EnableInline:          rt.Storage.JournalInline,
+		MaxConcurrentUploads:  rt.Storage.MaxConcurrentUploads,
+		MaxConcurrentRestores: maxRestores,
+		AlarmShards:           rt.Alarms.Shards,
+		AlarmRepairInterval:   rt.Alarms.RepairInterval,
 	}
 }

@@ -36,6 +36,7 @@ prefix (`godo` appends `v1/` automatically):
 | `OPEN_FRESH` | `0` | `0 \| 1` | Yes | Defer `_do_requests` table creation until first mutation (cold reads skip baseline PUT). |
 | `LEASE_BOUNDED_READS` | `0` | `0 \| 1` | Yes | Allow clean read-only groups to validate via local lease (`0` GETs) unless `RequireDurable` or alarm read. |
 | `MAX_ACTORS_PER_POD` | `256` | `256..100000` | No | Resident actor cap per pod (`0` keeps `actor.Options` default `256`). |
+| `MAX_REQUESTS_PER_ACTOR` | `128` | `16..4096` | No | Per-actor mailbox queue depth (`0` keeps `actor.Options` default `128`). |
 | `MAX_DIRTY_ACTORS_PER_POD` | `0` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
 | `ACTOR_GROWTH_RESERVE_MIB` | `32` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. |
 | `ACTOR_RESTORE_RESERVE_MIB` | `0` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (`0` uses `1 GiB` in `static`, `16 MiB` in non-static). |
@@ -64,6 +65,7 @@ enabling writers.
 | `PITR_ENABLED` | `0` | `0 \| 1` | Enable 7-day point-in-time recovery timestamps, `.ack` receipts, and 512-delta compaction barrier. |
 | `JOURNAL_ENABLED` | `0` | `0 \| 1` | Enable v2 binary-framed `leader.json` manifest and `.seg` sealed segments. |
 | `JOURNAL_INLINE` | equals `JOURNAL_ENABLED` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the v2 manifest trailer (`1` PUT per commit). |
+| `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds simultaneous object-store upload operations per pod. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
 

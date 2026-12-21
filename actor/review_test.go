@@ -55,18 +55,27 @@ func TestLeaseBoundedReadsRespectsRequireDurableAndValidateLocal(t *testing.T) {
 		},
 	}
 	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
-		Dir: t.TempDir(), LeaseBoundedReads: true,
+		Dir: t.TempDir(), LeaseBoundedReads: true, GroupWindow: 20 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
 
+	// Warm activation + first read.
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err != nil {
 		t.Fatalf("lease-bounded get: %v", err)
 	}
-	if sess.localCalls.Load() != 1 || sess.valCalls.Load() != 0 {
-		t.Fatalf("expected ValidateLocal=1 Validate=0, got local=%d val=%d", sess.localCalls.Load(), sess.valCalls.Load())
+	// Second warm clean read must bypass GroupWindow (20ms) synchronously.
+	start := time.Now()
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err != nil {
+		t.Fatalf("warm lease-bounded get: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed >= 15*time.Millisecond {
+		t.Fatalf("warm lease-bounded read waited for GroupWindow: %v", elapsed)
+	}
+	if sess.localCalls.Load() != 2 || sess.valCalls.Load() != 0 {
+		t.Fatalf("expected ValidateLocal=2 Validate=0, got local=%d val=%d", sess.localCalls.Load(), sess.valCalls.Load())
 	}
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "strong"}); err != nil {
 		t.Fatalf("require-durable get: %v", err)

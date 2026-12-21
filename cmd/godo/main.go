@@ -48,6 +48,7 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 		LeaseBoundedReads:     rt.Actor.LeaseBoundedReads,
 		MaxDirtyActors:        rt.Actor.MaxDirtyActorsPerPod,
 		MaxActors:             rt.Actor.MaxActorsPerPod,
+		MaxRequests:           rt.Actor.MaxRequestsPerActor,
 		GrowthReserveBytes:    rt.Actor.GrowthReserveBytes,
 		RestoreReserveBytes:   rt.Actor.RestoreReserveBytes,
 		MaxConcurrentRestores: rt.Eviction.MaxConcurrentRestores,
