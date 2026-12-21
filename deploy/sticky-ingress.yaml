@@ -10,12 +10,9 @@ kind: Ingress
 metadata:
   name: godo-sticky-http
   annotations:
-    # Consistent hash by x-actor-key header (or fall back to the request URI,
-    # which begins with /v1/actors/{namespace}/{id}/...).
-    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key$request_uri"
-    nginx.ingress.kubernetes.io/upstream-hash-by-subset: "true"
-    nginx.ingress.kubernetes.io/upstream-hash-by-subset-size: "3"
-    # Required for WebSocket upgrades on /v1/actors/{ns}/{id}/ws.
+    # Supply the same x-actor-key on every request and WebSocket upgrade.
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key"
+    # Allow long-lived WebSocket connections.
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
 spec:
@@ -55,13 +52,19 @@ spec:
                 name: godo
                 port: {number: 9090}
 ---
-# Equivalent Envoy / Gateway API ring_hash / maglev snippet (cluster config):
+# Envoy gRPC example: add this cluster under static_resources.clusters.
+# godo-grpc is the headless Service from deploy/multi.yaml.
 #
 # clusters:
 #   - name: godo_actors
 #     type: STRICT_DNS
 #     lb_policy: MAGLEV # or RING_HASH
 #     dns_lookup_family: V4_ONLY
+#     typed_extension_protocol_options:
+#       envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+#         "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+#         explicit_http_config:
+#           http2_protocol_options: {}
 #     load_assignment:
 #       cluster_name: godo_actors
 #       endpoints:
@@ -69,11 +72,16 @@ spec:
 #             - endpoint:
 #                 address:
 #                   socket_address: {address: godo-grpc.default.svc.cluster.local, port_value: 9090}
-#     # Hash on x-actor-key metadata header (for both REST/WS and gRPC):
+# Add this route under the gRPC virtual host's routes:
 # routes:
-#   - match: {prefix: "/"}
+#   - match: {prefix: "/actor.v1.ActorService/"}
 #     route:
 #       cluster: godo_actors
 #       hash_policy:
 #         - header:
 #             header_name: "x-actor-key"
+#
+# For Envoy REST/WebSocket routing, use a separate HTTP cluster on port 8080
+# with pod endpoints (for example via a headless HTTP Service). Match
+# /v1/actors/, reuse the same hash policy, and enable the websocket upgrade
+# in the HTTP connection manager's upgrade_configs.

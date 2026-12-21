@@ -42,6 +42,9 @@ func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) 
 		return err
 	}
 	if target.peer.Node == r.pub.Self().Node {
+		if r.rejectsLocalCold(target.epoch) {
+			return actor.ErrMoved
+		}
 		return r.deliverAlarm(ctx, key, target.epoch, hint)
 	}
 	client, release, err := r.Borrow(target.peer)

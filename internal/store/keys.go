@@ -90,17 +90,20 @@ type AlarmHint struct {
 	Millis            uint64
 }
 
-// ParseDrainNotice validates an advisory drain-notice key under meta/nodes/.
+// ParseDrainNotice validates an advisory drain or cordon key under meta/nodes/.
 // It never matches live .json heartbeats.
 func ParseDrainNotice(key string) (ID, bool) {
 	const prefix = "meta/nodes/"
-	const suffix = ".draining"
-	if !strings.HasPrefix(key, prefix) || !strings.HasSuffix(key, suffix) {
+	name, ok := strings.CutPrefix(key, prefix)
+	if !ok {
 		return ID{}, false
 	}
-	raw := strings.TrimSuffix(strings.TrimPrefix(key, prefix), suffix)
+	raw, suffix, _ := strings.Cut(name, ".")
+	if suffix != "draining" && suffix != "cordoned" {
+		return ID{}, false
+	}
 	var id ID
-	if err := id.UnmarshalText([]byte(raw)); err != nil || key != prefix+id.String()+suffix {
+	if err := id.UnmarshalText([]byte(raw)); err != nil || raw != id.String() {
 		return ID{}, false
 	}
 	return id, true

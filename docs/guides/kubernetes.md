@@ -98,13 +98,14 @@ Spread replicas across workers with enough capacity for a rolling surge.
 ### Graceful shutdown and handoff
 
 * SIGTERM immediately calls `Router.Cordon()` (`t = 0s`), setting the local
-  cordon gate and writing `meta/nodes/<bootID>.draining` so peers stop assigning
+  cordon gate and writing `meta/nodes/<bootID>.cordoned` so peers stop assigning
   new cold placements or handoffs during the 15-second endpoint-removal wait
   while warm owned actors (`epoch != 0`) and remote forwarding continue.
   **Do not add `preStop: sleep 15`** on top of `godo` — it double-waits and cuts
   into `terminationGracePeriodSeconds`.
 * Peer unary calls continue during the five-second stagger of stream
-  disconnects and public shutdown. The manager releases all resident actors
+  disconnects and public shutdown. Full drain then announces `.draining` and
+  the manager releases all resident actors
   hottest first (up to 32 in parallel) before sending best-effort `Handoff` RPCs
   on a separate worker pool so slow RPCs cannot head-of-line block releases.
   RPCs still resolving ownership can fail before enqueue. Each successor sizes
@@ -129,8 +130,11 @@ stream slots on high-throughput or stream-heavy clusters.
   rather than actor key, which breaks load distribution for multiplexed gRPC
   clients and stateless WebSocket gateways.
 * **Header convention (no protobuf change):**
-  * **REST / WebSocket (`:8080`):** consistent-hash on `/v1/actors/{namespace}/{id}/...`
-    or an advisory `x-actor-key: <namespace>/<actor_id>` header.
+  * **REST / WebSocket (`:8080`):** send the same advisory
+    `x-actor-key: <namespace>/<actor_id>` on every request and upgrade. For
+    clients that cannot set headers, configure the proxy to extract only the
+    namespace and actor ID from the path; hashing the full URI includes the
+    method or `/ws` and breaks stickiness.
   * **gRPC (`:9090`):** because `namespace` and `actor_id` live inside the
     protobuf frames rather than HTTP/2 headers, clients should attach the
     advisory metadata header `x-actor-key: <namespace>/<actor_id>` on `Invoke`
@@ -143,13 +147,16 @@ stream slots on high-throughput or stream-heavy clusters.
   cold actors locally, while warm owners and failover forwarding remain
   authoritative.
 * See [deploy/sticky-ingress.yaml](../../deploy/sticky-ingress.yaml) for
-  ready-to-adapt NGINX Ingress and Envoy/Gateway API examples.
+  NGINX Ingress recipes and an Envoy gRPC example.
 
 ### Autoscaling (HPA v2 / KEDA) & pressure-aware spillover
 
 See [deploy/hpa.yaml](../../deploy/hpa.yaml) for a starter `HorizontalPodAutoscaler`
 (`autoscaling/v2`) and commented KEDA `ScaledObject` / `PodDisruptionBudget`
 templates:
+
+Use the KEDA `ScaledObject` in place of the standalone HPA. Its generated HPA
+uses the same scale-down limits.
 
 * **Scale down one pod at a time:** Set `scaleDown.stabilizationWindowSeconds: 600`
   and `policies: [{type: Pods, value: 1, periodSeconds: 120}]` with
@@ -168,10 +175,11 @@ templates:
   * `BandAbundant` (`< 0.50`) / `BandElevated` (`0.50–0.75`): normal placement
     and gentle Tier-1 demotions.
   * `BandScarce` / `BandCritical` (`>= 0.75`): rejects new cold placements and
-    handoffs (`epoch == 0`) with `FailedPrecondition` (`NodeSaturated`) and
+    handoffs (`epoch == 0`) with `FailedPrecondition` (`RequestNotDelivered`) and
     trailer `x-node-saturated: 1`. Callers record a short saturation TTL (`10s`)
-    and spill over to the next healthy peer; warm owned actors (`epoch != 0`)
-    continue unaffected.
+    and try the next healthy peer. When all eligible peers are saturated,
+    foreground cold requests return overload and best-effort handoffs are
+    skipped. Warm owned actors (`epoch != 0`) continue unaffected.
 * **Optional abundance eviction override:** Non-static eviction policies keep
   idle actors resident for `60m` when abundant. Set `EVICTION_ABUNDANT_EVICT_AGE_S`
   (e.g., `300–900`) only if you want faster idle shedding on cost-sensitive

@@ -27,6 +27,7 @@ type Peer struct {
 	MaxSchema uint32   `json:"max_schema_version"`
 	Binary    string   `json:"binary_version"`
 	Draining  bool     `json:"draining"`
+	Cordoned  bool     `json:"-"` // Discovery-only cold-placement exclusion.
 }
 
 type heartbeat struct {
@@ -127,6 +128,15 @@ func (p *Publisher) AnnounceDrain(ctx context.Context, stopped bool) error {
 }
 
 func drainKey(id store.ID) string { return "meta/nodes/" + id.String() + ".draining" }
+
+func cordonKey(id store.ID) string { return "meta/nodes/" + id.String() + ".cordoned" }
+
+// AnnounceCordon excludes this boot from cold placements without changing its
+// heartbeat or the routability of its existing owners.
+func (p *Publisher) AnnounceCordon(ctx context.Context) error {
+	_, _, err := store.PutIfSettled(ctx, p.data, cordonKey(p.lease.node), []byte(p.lease.node.String()), "")
+	return err
+}
 
 // Charge the complete round to the lease, including any scheduler pause.
 func (l *lease) extend(start time.Time) {
@@ -270,17 +280,17 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 		return nil, err
 	}
 	peers := map[store.ID]Peer{p.lease.node: p.Self()}
-	draining := make(map[string]bool)
+	notices := make(map[string]bool)
 	del, canDel := p.data.(interface {
 		DeleteImmutable(context.Context, string) error
 	})
 	for _, item := range items {
-		if strings.HasSuffix(item.Key, ".draining") {
+		if _, ok := store.ParseDrainNotice(item.Key); ok {
 			if canDel && time.Since(item.LastModified).Abs() > 10*p.lease.ttl {
 				_ = del.DeleteImmutable(ctx, item.Key)
 				continue
 			}
-			draining[item.Key] = true
+			notices[item.Key] = true
 		}
 	}
 	for _, item := range items {
@@ -299,7 +309,8 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 			peer = beat.Peer
 		}
 		if peer.Address != "" {
-			peer.Draining = peer.Draining || draining[drainKey(id)]
+			peer.Draining = peer.Draining || notices[drainKey(id)]
+			peer.Cordoned = peer.Cordoned || notices[cordonKey(id)]
 			peers[id] = peer
 		}
 	}

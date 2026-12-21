@@ -51,6 +51,7 @@ spec:
 # Optional KEDA ScaledObject scaling on max composite pressure rather than
 # average CPU (catches FD/disk/actor saturation before CPU saturates and avoids
 # dilution from newly scaled idle proxy pods):
+# Apply it instead of the standalone HPA above; KEDA creates its own HPA.
 #
 # apiVersion: keda.sh/v1alpha1
 # kind: ScaledObject
@@ -62,7 +63,18 @@ spec:
 #   minReplicaCount: 3
 #   maxReplicaCount: 12
 #   pollingInterval: 15
-#   cooldownPeriod: 600
+#   advanced:
+#     horizontalPodAutoscalerConfig:
+#       behavior:
+#         scaleUp:
+#           stabilizationWindowSeconds: 60
+#           policies:
+#             - {type: Pods, value: 2, periodSeconds: 60}
+#         scaleDown:
+#           stabilizationWindowSeconds: 600
+#           selectPolicy: Min
+#           policies:
+#             - {type: Pods, value: 1, periodSeconds: 120}
 #   triggers:
 #     - type: prometheus
 #       metadata:

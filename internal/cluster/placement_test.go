@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"context"
+	"errors"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,7 +11,10 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -18,6 +23,8 @@ type placementDir struct {
 	self      durable.Peer
 	peers     map[store.ID]durable.Peer
 	announced atomic.Int32
+	owner     store.ID
+	epoch     uint64
 }
 
 func (d *placementDir) Self() durable.Peer { return d.self }
@@ -26,7 +33,7 @@ func (d *placementDir) Discover(context.Context, map[store.ID]durable.Peer) (map
 	return d.peers, nil
 }
 func (d *placementDir) Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
-	return store.ID{}, 0, 1, nil
+	return d.owner, d.epoch, 1, nil
 }
 func (d *placementDir) Observe(_ context.Context, id store.ID) (durable.Peer, bool, error) {
 	p, ok := d.peers[id]
@@ -37,7 +44,11 @@ func (d *placementDir) AnnounceDrain(context.Context, bool) error {
 	return nil
 }
 
-func TestCordonRejectsColdButAllowsWarmAndDedupsAnnounce(t *testing.T) {
+func (d *placementDir) AnnounceCordon(context.Context) error {
+	return errors.New("cordon write failed")
+}
+
+func TestCordonRejectsColdButAllowsWarm(t *testing.T) {
 	self := durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
 	other := durable.Peer{Node: store.ID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
 	dir := &placementDir{self: self, peers: map[store.ID]durable.Peer{self.Node: self, other.Node: other}}
@@ -52,9 +63,8 @@ func TestCordonRejectsColdButAllowsWarmAndDedupsAnnounce(t *testing.T) {
 	}
 
 	r.Cordon(t.Context())
-	r.BeginDrain(t.Context())
-	if got := dir.announced.Load(); got != 1 {
-		t.Fatalf("AnnounceDrain calls = %d, want 1", got)
+	if got := dir.announced.Load(); got != 0 {
+		t.Fatalf("AnnounceDrain calls during cordon = %d, want 0", got)
 	}
 
 	// Cold admission (no epoch header) must be rejected with drain header.
@@ -63,8 +73,7 @@ func TestCordonRejectsColdButAllowsWarmAndDedupsAnnounce(t *testing.T) {
 		t.Fatalf("cold admit after Cordon: got %v, want FailedPrecondition", err)
 	}
 
-	// Warm admission (epoch != 0) must still succeed while cordoned before BeginDrain stops readiness.
-	r.draining.Store(false)
+	// Warm admission (epoch != 0) must still succeed until full drain.
 	warmCtx := metadata.NewIncomingContext(t.Context(), metadata.Pairs(nodeHeader, self.Node.String(), epochHeader, "7"))
 	if ep, err := r.admit(warmCtx); err != nil || ep != 7 {
 		t.Fatalf("warm admit while cordoned: ep=%d err=%v, want 7, nil", ep, err)
@@ -72,10 +81,24 @@ func TestCordonRejectsColdButAllowsWarmAndDedupsAnnounce(t *testing.T) {
 
 	// Cold placement must exclude the cordoned self and select the healthy peer.
 	r.mu.Lock()
-	picked := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "room-1"}, store.ID{}, nil, 1, time.Now())
+	key := actor.Key{Namespace: "chat", ID: "room-1"}
+	picked, _ := r.pickColdPeerLocked(key, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if picked.Node != other.Node {
 		t.Fatalf("pickColdPeerLocked while cordoned = %v, want %v", picked.Node, other.Node)
+	}
+	r.rejected(other.Node, "RequestNotDelivered", metadata.Pairs(saturatedHeader, "1"))
+	if _, err := r.resolve(t.Context(), key, false, nil); !errors.Is(err, actor.ErrOverloaded) {
+		t.Fatalf("resolve with only a saturated successor = %v, want overload", err)
+	}
+	delete(r.peers, other.Node)
+	if _, err := r.resolve(t.Context(), key, false, nil); !errors.Is(err, actor.ErrUnavailable) {
+		t.Fatalf("resolve with only cordoned self = %v, want unavailable", err)
+	}
+	r.BeginDrain(t.Context())
+	r.BeginDrain(t.Context())
+	if got := dir.announced.Load(); got != 1 {
+		t.Fatalf("AnnounceDrain calls after failed cordon and BeginDrain = %d, want 1", got)
 	}
 }
 
@@ -96,19 +119,19 @@ func TestPressureSpilloverAndFallback(t *testing.T) {
 	// Mark p1 saturated via rejection trailer; cold placement must spill to p2.
 	r.rejected(p1.Node, "NodeSaturated", metadata.Pairs(saturatedHeader, "1"))
 	r.mu.Lock()
-	picked := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
+	picked, _ := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if picked.Node != p2.Node {
 		t.Fatalf("cold placement with p1 saturated = %v, want %v", picked.Node, p2.Node)
 	}
 
-	// Mark p2 saturated too; fallback must still return a candidate instead of empty.
+	// Mark p2 saturated too; placement must return overload rather than bypass pressure.
 	r.rejected(p2.Node, "NodeSaturated", metadata.Pairs(saturatedHeader, "1"))
 	r.mu.Lock()
-	fallback := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
+	_, err := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
-	if fallback.Address == "" {
-		t.Fatal("expected fallback candidate when all peers are saturated")
+	if !errors.Is(err, actor.ErrOverloaded) {
+		t.Fatalf("all saturated = %v, want overload", err)
 	}
 }
 
@@ -143,7 +166,7 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 
 	// Default off: follows rendezvous hash to remote peer.
 	r.mu.Lock()
-	gotDefault := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotDefault, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotDefault.Node == p1.Node {
 		t.Fatalf("expected default placement to pick remote peer, got self")
@@ -152,7 +175,7 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 	// Opt-in on: healthy self claims cold actor locally.
 	r.SetLocalFirstColdPlacement(true)
 	r.mu.Lock()
-	gotSticky := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotSticky, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotSticky.Node != p1.Node {
 		t.Fatalf("expected local-first placement to pick self, got %v", gotSticky.Node)
@@ -161,9 +184,139 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 	// Cordoned self must defer to a healthy remote peer even with local-first enabled.
 	r.cordoned.Store(true)
 	r.mu.Lock()
-	gotCordoned := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotCordoned, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotCordoned.Node == p1.Node {
 		t.Fatalf("expected cordoned self to defer cold placement, got self")
+	}
+}
+
+type placementPeerServer struct {
+	pb.UnimplementedInternalActorServiceServer
+	healthy   store.ID
+	cordoned  store.ID
+	handedOff atomic.Int32
+}
+
+func (p *placementPeerServer) admit(ctx context.Context) error {
+	node := metadata.ValueFromIncomingContext(ctx, nodeHeader)[0]
+	if node == p.healthy.String() || len(metadata.ValueFromIncomingContext(ctx, epochHeader)) != 0 {
+		return nil
+	}
+	header := saturatedHeader
+	if node == p.cordoned.String() {
+		header = cordonHeader
+	}
+	_ = grpc.SetTrailer(ctx, metadata.Pairs(header, "1"))
+	return status.Error(codes.FailedPrecondition, "RequestNotDelivered")
+}
+
+func (p *placementPeerServer) ForwardInvoke(ctx context.Context, _ *actor.Request) (*actor.Response, error) {
+	return &actor.Response{}, p.admit(ctx)
+}
+
+func (p *placementPeerServer) ForwardStream(s pb.InternalActorService_ForwardStreamServer) error {
+	if err := p.admit(s.Context()); err != nil {
+		return err
+	}
+	if _, err := s.Recv(); err != nil {
+		return err
+	}
+	return s.Send(&actor.Frame{})
+}
+
+func (p *placementPeerServer) Handoff(ctx context.Context, _ *pb.HandoffRequest) (*actor.Response, error) {
+	if err := p.admit(ctx); err != nil {
+		return nil, err
+	}
+	p.handedOff.Add(1)
+	return &actor.Response{}, nil
+}
+
+func TestPlacementSpillover(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	defer server.Stop()
+	peerServer := &placementPeerServer{}
+	pb.RegisterInternalActorServiceServer(server, peerServer)
+	key := actor.Key{Namespace: "chat", ID: "room"}
+	self := durable.Peer{Node: store.ID{7}, Address: ln.Addr().String(), MaxSchema: 1}
+	peers := make(map[store.ID]durable.Peer)
+	for i := byte(1); i <= 6; i++ {
+		id := store.ID{i}
+		peers[id] = durable.Peer{Node: id, Address: self.Address, MaxSchema: 1}
+	}
+	// The healthy peer is last in rendezvous order. One of the first five is cordoned.
+	for i := range 6 {
+		p := preferred(key, peers, 1, store.ID{})
+		if i == 0 {
+			peerServer.cordoned = p.Node
+		}
+		if i == 5 {
+			peerServer.healthy = p.Node
+		}
+		delete(peers, p.Node)
+	}
+	go server.Serve(ln)
+	for _, operation := range []string{"invoke", "stream", "handoff", "all-saturated", "warm-owner"} {
+		t.Run(operation, func(t *testing.T) {
+			members := map[store.ID]durable.Peer{self.Node: self}
+			for i := byte(1); i <= 6; i++ {
+				id := store.ID{i}
+				if operation != "all-saturated" || id != peerServer.healthy {
+					members[id] = durable.Peer{Node: id, Address: self.Address, MaxSchema: 1}
+				}
+			}
+			dir := &placementDir{self: self, peers: members}
+			if operation == "warm-owner" {
+				dir.owner, dir.epoch = peerServer.cordoned, 7
+			}
+			reg := actor.Registry{key.Namespace: {Methods: map[string]actor.Method{"read": {ReadOnly: true, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+				panic("unexpected local dispatch")
+			}}}}}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			r, err := New(ctx, dir, nil, reg, insecure.NewCredentials(), time.Hour)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			r.cordoned.Store(true)
+			r.Jitter = func(time.Duration) time.Duration {
+				t.Fatal("placement rejection used the transient retry path")
+				return 0
+			}
+			req := &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "read"}
+			switch operation {
+			case "stream":
+				stream, err := r.Stream(ctx, &actor.Frame{Namespace: key.Namespace, ActorId: key.ID}, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stream.Close()
+			case "handoff":
+				r.handoff(ctx, self, key)
+				if peerServer.handedOff.Load() != 1 {
+					t.Fatal("handoff did not reach the healthy successor")
+				}
+			case "all-saturated":
+				if _, err := r.Invoke(ctx, req); !errors.Is(err, actor.ErrOverloaded) {
+					t.Fatalf("Invoke = %v, want overload", err)
+				}
+				if _, err := r.Stream(ctx, &actor.Frame{Namespace: key.Namespace, ActorId: key.ID}, nil); !errors.Is(err, actor.ErrOverloaded) {
+					t.Fatalf("Stream = %v, want overload", err)
+				}
+			default:
+				if operation == "warm-owner" {
+					r.rejected(dir.owner, "RequestNotDelivered", metadata.Pairs(cordonHeader, "1"))
+				}
+				if _, err := r.Invoke(ctx, req); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }
