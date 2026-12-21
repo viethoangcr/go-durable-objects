@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -53,7 +54,7 @@ func TestBlobSidecarWriteAndStreamBeyondDefaultMaxBytes(t *testing.T) {
 	blobs := NewVolatileBlobStore(32 << 20)
 	key := Key{Namespace: "docs", ID: "d1"}
 
-	resp, ref, err := WriteBlobAndCommit(t.Context(), m, blobs, key, "gen-1", "put_ref", "k1", "application/octet-stream", bytes.NewReader(payload), nil)
+	resp, ref, err := WriteBlobAndCommit(t.Context(), m, blobs, key, "", "put_ref", "k1", "application/octet-stream", bytes.NewReader(payload), nil)
 	if err != nil {
 		t.Fatalf("WriteBlobAndCommit: %v", err)
 	}
@@ -79,6 +80,14 @@ func TestBlobSidecarWriteAndStreamBeyondDefaultMaxBytes(t *testing.T) {
 	if got.Len() != size || chunks < 200 || !bytes.Equal(got.Bytes(), payload) {
 		t.Fatalf("streamed mismatch: len=%d chunks=%d", got.Len(), chunks)
 	}
+	write := &Request{Namespace: "docs", ActorId: "d1", Method: "put_ref", IdempotencyKey: "blocked", Payload: []byte("not a ref")}
+	if err := StreamBlob(t.Context(), m, blobs, write, nil, 0, func([]byte) error { return nil }); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("StreamBlob write = %v, want invalid request", err)
+	}
+	after, err := m.Invoke(t.Context(), &Request{Namespace: "docs", ActorId: "d1", Method: "get_ref"})
+	if err != nil || !bytes.Equal(after.GetPayload(), resp.GetPayload()) {
+		t.Fatalf("StreamBlob ran the write handler: %v, %v", after, err)
+	}
 
 	// Verify tamper detection on OpenBlob.
 	badRef := ref
@@ -95,6 +104,20 @@ func TestBlobSidecarWriteAndStreamBeyondDefaultMaxBytes(t *testing.T) {
 		t.Fatalf("OpenBlob valid read failed: %v", err)
 	}
 	_ = rc.Close()
+	badRef = ref
+	badRef.Size = 0
+	rc, err = blobs.OpenBlob(t.Context(), key, badRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := io.Copy(io.Discard, rc); err == nil || n != 0 {
+		t.Fatalf("nonempty blob with zero size delivered %d bytes, %v", n, err)
+	}
+	_ = rc.Close()
+	badRef.Size = -1
+	if _, err := blobs.OpenBlob(t.Context(), key, badRef); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("negative blob size = %v", err)
+	}
 
 	// Verify budget enforcement.
 	tiny := NewVolatileBlobStore(10)

@@ -106,8 +106,8 @@ type Publisher struct {
 	maintenance         context.CancelFunc
 	workers             sync.WaitGroup
 	budget              stagingBudget
+	blobSpool           stagingBudget
 	legacyWrites        bool
-	enablePITR          bool
 	enableJournal       bool
 	enableInline        bool
 	alarmShards         int
@@ -161,7 +161,6 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 		return nil, err
 	}
 	p.legacyWrites = !cfg.Format.EnablePITR && !cfg.Format.EnableJournal
-	p.enablePITR = cfg.Format.EnablePITR
 	p.enableJournal = cfg.Format.EnableJournal
 	p.enableInline = cfg.Format.EnableJournal && cfg.Format.EnableInline
 	p.alarmShards = cfg.Alarms.Shards

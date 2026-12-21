@@ -223,7 +223,7 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 		t.Fatal("invalid blob key should fail")
 	}
 	ak, _ := store.NewActorKey("v1/", "docs", "doc-1")
-	blobKey := ak.Blob(store.NewID(), strings.Repeat("cd", 32))
+	blobKey := ak.Blob(store.NewID(), 1, strings.Repeat("cd", 32))
 	if ok, err := c.PutBlob(ctx, blobKey, bytes.NewReader([]byte("blob")), 4); err != nil || !ok {
 		t.Fatalf("PutBlob = (%v, %v)", ok, err)
 	}

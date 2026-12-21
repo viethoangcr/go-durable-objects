@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"net/http/httptest"
@@ -72,6 +75,7 @@ func startS3Mock(t *testing.T) string {
 
 func TestS3DurableIntegration(t *testing.T) {
 	endpoint := startS3Mock(t)
+	t.Run("blob-sidecars", func(t *testing.T) { testS3BlobSidecar(t, endpoint) })
 	for _, tc := range []struct {
 		name string
 		pitr bool
@@ -244,5 +248,81 @@ func TestS3DurableIntegration(t *testing.T) {
 			}
 			closeOpen()
 		})
+	}
+}
+
+func testS3BlobSidecar(t *testing.T, endpoint string) {
+	ctx := t.Context()
+	cfg := durable.StoreConfig{Endpoint: endpoint, Bucket: s3MockBucket, Prefix: "sidecars/v1/", AccessKeyID: s3MockAccessID, SecretAccessKey: s3MockSecret}
+	pub, err := durable.Open(ctx, durable.Config{Store: cfg, LeaseTTL: 20 * time.Second, Format: durable.FormatConfig{EnableJournal: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Close()
+	mgr, err := actor.NewManager(counter(), pub, actor.Options{BucketPrefix: cfg.Prefix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	key := actor.Key{Namespace: "counter", ID: "sidecar"}
+	if _, err := mgr.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "increment", IdempotencyKey: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	gen, err := pub.ActorGeneration(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("sidecar-fixture-"), (18<<20)/16)
+	ref, err := pub.PutBlobReader(ctx, key, gen, bytes.NewReader(data), "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := pub.OpenBlob(ctx, key, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("sidecar round trip: bytes=%d error=%v", len(got), err)
+	}
+	if !mgr.Evict(key) {
+		t.Fatal("evict before DeleteAll")
+	}
+	if err := pub.DeleteAll(ctx, key, gen); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := pub.CollectRetiredBlobs(ctx, key); err != nil || n != 0 {
+		t.Fatalf("first collection: deleted=%d err=%v", n, err)
+	}
+	client, err := r2.New(endpoint, cfg.Bucket, cfg.Prefix, cfg.AccessKeyID, cfg.SecretAccessKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ak, err := store.NewActorKey(cfg.Prefix, key.Namespace, key.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var genID store.ID
+	if err := genID.UnmarshalText([]byte(gen)); err != nil {
+		t.Fatal(err)
+	}
+	marker := ak.BlobPrefix(genID) + ".retired"
+	_, version, err := client.Get(ctx, marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aged := time.Now().Add(-8 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
+	if _, applied, err := client.PutIfMatch(ctx, marker, []byte(aged), version); err != nil || !applied {
+		t.Fatalf("age retirement marker: applied=%v err=%v", applied, err)
+	}
+	if n, err := pub.CollectRetiredBlobs(ctx, key); err != nil || n != 1 {
+		t.Fatalf("aged collection: deleted=%d err=%v", n, err)
+	}
+	if rc, err := pub.OpenBlob(ctx, key, ref); !errors.Is(err, store.ErrNotFound) {
+		if rc != nil {
+			_ = rc.Close()
+		}
+		t.Fatalf("open collected object = %v, want not found", err)
 	}
 }

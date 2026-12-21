@@ -211,6 +211,10 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				a.reply(c, result{err: err})
 				continue
 			}
+			if c.generation != nil && a.generation != *c.generation {
+				a.reply(c, result{err: ErrMoved})
+				continue
+			}
 			// Between groups, perform required maintenance before starting
 			// the pending clock or making any speculative SQLite changes.
 			if maint != nil && pending == nil && flight == nil && !c.method.ReadOnly {

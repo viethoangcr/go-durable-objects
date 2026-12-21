@@ -124,22 +124,24 @@ func TestBlobKeys(t *testing.T) {
 	}
 	gen := NewID()
 	sumHex := strings.Repeat("ab", 32)
-	key := k.Blob(gen, sumHex)
+	key := k.Blob(gen, 7, sumHex)
 	if !strings.HasPrefix(key, k.BlobPrefix(gen)) || !strings.HasPrefix(key, k.ActorBlobPrefix()) {
 		t.Fatalf("blob key missing prefix: %s", key)
 	}
 	bk, ok := ParseBlobKey(key)
-	if !ok || bk.Actor != k || bk.Generation != gen {
+	if !ok || bk.Actor != k || bk.Generation != gen || bk.Epoch != 7 {
 		t.Fatalf("ParseBlobKey failed: key=%s bk=%+v ok=%v", key, bk, ok)
 	}
 	for _, bad := range []string{
 		k.Leader(),
-		k.Blob(ID{}, sumHex),
-		k.Blob(gen, strings.ToUpper(sumHex)),
-		k.Blob(gen, "short"),
+		k.Blob(ID{}, 7, sumHex),
+		k.Blob(gen, 0, sumHex),
+		k.Blob(gen, 7, strings.ToUpper(sumHex)),
+		k.Blob(gen, 7, "short"),
 		strings.Replace(key, "blobs/", "data/do/", 1),
 		key + "/extra",
-		k.Blob(gen, strings.Repeat("ab", 31)+"../"),
+		k.Blob(gen, 7, strings.Repeat("ab", 31)+"../"),
+		k.BlobPrefix(gen) + ".retired",
 	} {
 		if _, ok := ParseBlobKey(bad); ok {
 			t.Errorf("ParseBlobKey accepted invalid key %q", bad)

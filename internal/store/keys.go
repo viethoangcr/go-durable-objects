@@ -159,10 +159,11 @@ func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
 const BlobRoot = "blobs/"
 
 // BlobKey identifies a canonical immutable sidecar blob under
-// blobs/<nsHash>/<b64ID>/<generation>/<sha256>.
+// blobs/<nsHash>/<b64ID>/<generation>/<epoch>-<sha256>.
 type BlobKey struct {
 	Actor      ActorKey
 	Generation ID
+	Epoch      uint64
 	SHA256     [32]byte
 }
 
@@ -180,15 +181,15 @@ func (k ActorKey) BlobPrefix(generation ID) string {
 
 // Blob returns the canonical immutable object key for a content-addressed
 // sidecar blob identified by its lowercase 64-character SHA-256 hex digest.
-func (k ActorKey) Blob(generation ID, sha256Hex string) string {
-	return k.BlobPrefix(generation) + sha256Hex
+func (k ActorKey) Blob(generation ID, epoch uint64, sha256Hex string) string {
+	return k.BlobPrefix(generation) + strconv.FormatUint(epoch, 10) + "-" + sha256Hex
 }
 
 // ParseBlobKey validates a canonical sidecar blob key and rejects non-canonical
 // encodings, uppercase hex digests, zero generations, or path traversal.
 func ParseBlobKey(key string) (BlobKey, bool) {
 	p := strings.Split(key, "/")
-	if len(p) != 5 || p[0] != "blobs" || len(p[4]) != 64 {
+	if len(p) != 5 || p[0] != "blobs" {
 		return BlobKey{}, false
 	}
 	actor, ok := parseActor(p[1], p[2])
@@ -199,17 +200,35 @@ func ParseBlobKey(key string) (BlobKey, bool) {
 	if gen.UnmarshalText([]byte(p[3])) != nil || gen == (ID{}) {
 		return BlobKey{}, false
 	}
-	sumBytes, err := hex.DecodeString(p[4])
-	if err != nil || len(sumBytes) != 32 {
+	epochText, hashText, ok := strings.Cut(p[4], "-")
+	if !ok || !ValidBlobDigest(hashText) {
+		return BlobKey{}, false
+	}
+	epoch, err := strconv.ParseUint(epochText, 10, 64)
+	if err != nil || epoch == 0 {
 		return BlobKey{}, false
 	}
 	var sum [32]byte
-	copy(sum[:], sumBytes)
-	expected := actor.Blob(gen, hex.EncodeToString(sum[:]))
+	_, _ = hex.Decode(sum[:], []byte(hashText))
+	expected := actor.Blob(gen, epoch, hashText)
 	if key != expected {
 		return BlobKey{}, false
 	}
-	return BlobKey{Actor: actor, Generation: gen, SHA256: sum}, true
+	return BlobKey{Actor: actor, Generation: gen, Epoch: epoch, SHA256: sum}, true
+}
+
+// ValidBlobDigest reports whether text is a canonical SHA-256 digest.
+func ValidBlobDigest(text string) bool {
+	if len(text) != 64 {
+		return false
+	}
+	for i := range len(text) {
+		b := text[i]
+		if (b < '0' || b > '9') && (b < 'a' || b > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // DataPrefix isolates deletion and late uploads from a recreated actor (§15.2).

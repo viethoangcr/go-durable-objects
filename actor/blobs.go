@@ -18,10 +18,11 @@ import (
 // by [StreamBlob] when callers pass a non-positive chunk size.
 const DefaultBlobChunkSize = 64 << 10
 
-// BlobRef identifies an immutable content-addressed sidecar blob associated
-// with one actor generation. Store only BlobRef metadata inside SQLite turns.
+// BlobRef identifies an immutable content-addressed sidecar blob. Durable
+// refs carry their generation and upload epoch; volatile refs have no epoch.
 type BlobRef struct {
 	Generation  string `json:"generation"`
+	Epoch       uint64 `json:"epoch,omitempty"`
 	SHA256      string `json:"sha256"`
 	Size        int64  `json:"size"`
 	ContentType string `json:"content_type,omitempty"`
@@ -38,7 +39,9 @@ type BlobStore interface {
 // WriteBlobAndCommit implements the two-phase outside-turn sidecar upload
 // pattern: it streams r into blobs outside any SQLite transaction, then commits
 // the small BlobRef metadata payload inside a normal idempotent actor turn.
-// When buildPayload is nil, ref is JSON-encoded as the request payload.
+// When buildPayload is nil, ref is JSON-encoded as the request payload. If
+// commit fails after upload, retry [CommitBlob] with the returned ref and the
+// original key and payload builder, rather than uploading again.
 func WriteBlobAndCommit(
 	ctx context.Context,
 	m *Manager,
@@ -51,39 +54,83 @@ func WriteBlobAndCommit(
 	if m == nil || blobs == nil {
 		return nil, BlobRef{}, errors.New("manager and blob store are required")
 	}
+	if _, err := m.blobCommitMethod(ctx, key, method, idempotencyKey); err != nil {
+		return nil, BlobRef{}, err
+	}
 	ref, err := blobs.PutBlobReader(ctx, key, generation, r, contentType)
 	if err != nil {
 		return nil, BlobRef{}, err
+	}
+	if ref.Generation != generation {
+		return nil, ref, ErrMoved
+	}
+	resp, err := CommitBlob(ctx, m, key, method, idempotencyKey, ref, buildPayload)
+	return resp, ref, err
+}
+
+func (m *Manager) blobCommitMethod(ctx context.Context, key Key, method, idempotencyKey string) (Method, error) {
+	if err := m.validateKey(ctx, key); err != nil {
+		return Method{}, err
+	}
+	if method == "" || idempotencyKey == "" {
+		return Method{}, ErrInvalid
+	}
+	def := m.registry[key.Namespace].Methods[method]
+	if def.Handle == nil {
+		return Method{}, ErrNotFound
+	}
+	if def.ReadOnly {
+		return Method{}, ErrInvalid
+	}
+	def.RequireDurable = true
+	return def, nil
+}
+
+// CommitBlob invokes a write method only in ref's generation. Retry an
+// ambiguous result with the same idempotency key and exact payload bytes.
+func CommitBlob(ctx context.Context, m *Manager, key Key, method, idempotencyKey string, ref BlobRef, buildPayload func(BlobRef) ([]byte, error)) (*Response, error) {
+	if m == nil {
+		return nil, ErrInvalid
+	}
+	def, err := m.blobCommitMethod(ctx, key, method, idempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	var generation store.ID
+	if ref.Generation != "" && (generation.UnmarshalText([]byte(ref.Generation)) != nil || generation == (store.ID{})) {
+		return nil, ErrInvalid
+	}
+	if (ref.Generation == "") != (ref.Epoch == 0) || ref.Size < 0 || ref.Size > store.MaxBlobBytes || !store.ValidBlobDigest(ref.SHA256) {
+		return nil, ErrInvalid
 	}
 	var payload []byte
 	if buildPayload != nil {
 		payload, err = buildPayload(ref)
 		if err != nil {
-			return nil, ref, err
+			return nil, err
 		}
 	} else {
 		payload, err = json.Marshal(ref)
 		if err != nil {
-			return nil, ref, err
+			return nil, err
 		}
 	}
-	resp, err := m.Invoke(ctx, &Request{
+	req := &Request{
 		Namespace:      key.Namespace,
 		ActorId:        key.ID,
 		Method:         method,
 		IdempotencyKey: idempotencyKey,
 		Payload:        payload,
-	})
-	if err != nil {
-		return nil, ref, err
 	}
-	return resp, ref, nil
+	return m.runCall(key, req, &call{ctx: ctx, req: req, method: def, generation: &generation}, 0)
 }
 
 // StreamBlob executes a fenced read-only actor request to obtain a committed
 // BlobRef, then streams the sidecar blob in chunks of chunkSize (default
 // DefaultBlobChunkSize) without holding SQLite locks or exceeding unary/stream
 // payload caps. When parseRef is nil, the response payload is decoded as JSON.
+// The callback must consume each chunk before returning; discard any partial
+// output if the stream fails verification or otherwise returns an error.
 func StreamBlob(
 	ctx context.Context,
 	m *Manager,
@@ -99,7 +146,20 @@ func StreamBlob(
 	if chunkSize <= 0 {
 		chunkSize = DefaultBlobChunkSize
 	}
-	resp, err := m.Invoke(ctx, req)
+	chunkSize = min(chunkSize, store.MaxBlobBytes)
+	key := Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	if err := m.validateKey(ctx, key); err != nil {
+		return err
+	}
+	method := m.registry[key.Namespace].Methods[req.GetMethod()]
+	if method.Handle == nil {
+		return ErrNotFound
+	}
+	if !method.ReadOnly {
+		return ErrInvalid
+	}
+	method.RequireDurable = true
+	resp, err := m.invoke(ctx, key, req, method, 0, nil)
 	if err != nil {
 		return err
 	}
@@ -112,7 +172,7 @@ func StreamBlob(
 	if err != nil {
 		return fmt.Errorf("decode blob ref: %w", err)
 	}
-	rc, err := blobs.OpenBlob(ctx, Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}, ref)
+	rc, err := blobs.OpenBlob(ctx, key, ref)
 	if err != nil {
 		return err
 	}
@@ -120,17 +180,20 @@ func StreamBlob(
 
 	buf := make([]byte, chunkSize)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, readErr := rc.Read(buf)
+		if readErr != nil && readErr != io.EOF {
+			return readErr
+		}
 		if n > 0 {
 			if err := onChunk(buf[:n]); err != nil {
 				return err
 			}
 		}
-		if errors.Is(readErr, io.EOF) {
+		if readErr == io.EOF {
 			return nil
-		}
-		if readErr != nil {
-			return readErr
 		}
 	}
 }
@@ -218,6 +281,9 @@ func (v *volatileBlobStore) OpenBlob(ctx context.Context, key Key, ref BlobRef) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if ref.Size < 0 || ref.Size > store.MaxBlobBytes || !store.ValidBlobDigest(ref.SHA256) {
+		return nil, ErrInvalid
+	}
 	bk := volatileBlobKey(key, ref.Generation, ref.SHA256)
 	v.mu.Lock()
 	data, ok := v.data[bk]
@@ -225,40 +291,5 @@ func (v *volatileBlobStore) OpenBlob(ctx context.Context, key Key, ref BlobRef) 
 	if !ok {
 		return nil, store.ErrNotFound
 	}
-	return &verifyReader{
-		rc:       io.NopCloser(bytes.NewReader(data)),
-		h:        sha256.New(),
-		wantHash: ref.SHA256,
-		wantSize: ref.Size,
-	}, nil
+	return store.VerifyBlob(io.NopCloser(bytes.NewReader(data)), ref.Size, ref.SHA256), nil
 }
-
-type verifyReader struct {
-	rc io.ReadCloser
-	h  interface {
-		Write([]byte) (int, error)
-		Sum([]byte) []byte
-	}
-	gotSize  int64
-	wantHash string
-	wantSize int64
-}
-
-func (vr *verifyReader) Read(p []byte) (int, error) {
-	n, err := vr.rc.Read(p)
-	if n > 0 {
-		vr.gotSize += int64(n)
-		_, _ = vr.h.Write(p[:n])
-	}
-	if errors.Is(err, io.EOF) {
-		if vr.wantSize > 0 && vr.gotSize != vr.wantSize {
-			return n, fmt.Errorf("blob size mismatch: got %d, want %d", vr.gotSize, vr.wantSize)
-		}
-		if got := hex.EncodeToString(vr.h.Sum(nil)); got != vr.wantHash {
-			return n, fmt.Errorf("blob digest mismatch: got %s, want %s", got, vr.wantHash)
-		}
-	}
-	return n, err
-}
-
-func (vr *verifyReader) Close() error { return vr.rc.Close() }

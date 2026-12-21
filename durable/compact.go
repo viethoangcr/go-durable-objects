@@ -143,6 +143,9 @@ func (p *Publisher) runMaintenance(ratio float64) {
 				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
 					log.Printf("retention: %v", err)
 				}
+				if _, err := p.collectRetiredBlobs(telemetry.WithPurpose(ctx, "blob_gc"), store.BlobRoot, now); err != nil {
+					log.Printf("blob retention: %v", err)
+				}
 			}
 		}
 	})

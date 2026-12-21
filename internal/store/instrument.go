@@ -197,7 +197,21 @@ func (s *InstrumentedStore) PutBlob(ctx context.Context, key string, body io.Rea
 	}
 	st, ok := s.inner.(blobPutter)
 	if !ok {
-		return false, errors.New("store lacks streaming blob support")
+		if _, ok := ParseBlobKey(key); !ok || size < 0 || size > MaxBatchBytes {
+			return false, errors.New("invalid blob or store lacks streaming blob support")
+		}
+		if _, err := body.Seek(0, io.SeekStart); err != nil {
+			return false, err
+		}
+		data, err := io.ReadAll(io.LimitReader(body, size+1))
+		if err != nil {
+			return false, err
+		}
+		if int64(len(data)) != size {
+			return false, errors.New("blob size mismatch")
+		}
+		_, applied, err := s.PutIfAbsent(ctx, key, data)
+		return applied, err
 	}
 	start := time.Now()
 	atomic.AddUint64(&s.puts, 1)

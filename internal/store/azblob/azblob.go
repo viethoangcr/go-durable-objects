@@ -337,7 +337,11 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return "", false, err
 	}
-	req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), body)
+	var reader io.Reader = body
+	if size == 0 {
+		reader = http.NoBody
+	}
+	req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), reader)
 	if err != nil {
 		return "", false, err
 	}

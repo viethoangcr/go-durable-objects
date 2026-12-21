@@ -83,15 +83,16 @@ type instance struct {
 }
 
 type call struct {
-	actor   *instance
-	ctx     context.Context
-	req     *Request
-	method  Method
-	expires time.Time
-	claimed atomic.Bool
-	result  chan result
-	stream  *subscription
-	warm    bool
+	actor      *instance
+	ctx        context.Context
+	req        *Request
+	method     Method
+	expires    time.Time
+	claimed    atomic.Bool
+	result     chan result
+	stream     *subscription
+	warm       bool
+	generation *store.ID // nil for calls that do not pin a generation
 }
 
 type result struct {

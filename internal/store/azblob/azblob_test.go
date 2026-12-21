@@ -145,7 +145,7 @@ func TestAzureSharedKeyValidationAndDrainDelete(t *testing.T) {
 		t.Fatal("expected live heartbeat .json delete to be rejected")
 	}
 	ak, _ := store.NewActorKey("v1/", "docs", "doc-1")
-	blobKey := ak.Blob(id, strings.Repeat("ef", 32))
+	blobKey := ak.Blob(id, 1, strings.Repeat("ef", 32))
 	if err := c.DeleteImmutable(t.Context(), blobKey); err != nil {
 		t.Fatalf("expected canonical blob key delete to succeed: %v", err)
 	}

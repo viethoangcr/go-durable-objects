@@ -71,16 +71,18 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (v1 JSON or v2 binary-framed)
-└── data/
-    └── do/<ns-hash>/<b64-id>/<generation>/
-        ├── snapshot/<desc-epoch>/<desc-txid>-<op>.ltx  (+ .idx link, optional .ack)
-        ├── log/<desc-epoch>/<asc-txid>-<op>.ltx        (+ v1 .json link, optional .ack)
-        └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # v2 single-object sealed journal segment
+├── data/
+│   └── do/<ns-hash>/<b64-id>/<generation>/
+│       ├── snapshot/<desc-epoch>/<desc-txid>-<op>.ltx  (+ .idx link, optional .ack)
+│       ├── log/<desc-epoch>/<asc-txid>-<op>.ltx        (+ v1 .json link, optional .ack)
+│       └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # v2 single-object sealed journal segment
+└── blobs/<ns-hash>/<b64-id>/<generation>/
+    ├── <epoch>-<sha256>                       # immutable sidecar
+    └── .retired                               # first observation of retirement
 ```
 
-`DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
-and valid `.cordoned` or `.draining` notices — never `leader.json` or live `.json`
-heartbeats.
+`DeleteImmutable` strictly allows deleting only `data/do/`, valid sidecar keys,
+valid alarm hints, and valid `.cordoned` or `.draining` notices.
 
 ## Offline export and retention
 
@@ -189,21 +191,32 @@ caps without bloating SQLite WALs or LTX capture budgets, store immutable blobs
 under the dedicated sidecar prefix:
 
 ```text
-blobs/<nsHash>/<b64ID>/<generation>/<sha256>
+blobs/<nsHash>/<b64ID>/<generation>/<epoch>-<sha256>
 ```
 
 - **Two-phase upload outside turns (`actor.WriteBlobAndCommit`):** Stream the
   blob into `durable.Publisher.PutBlobReader` (or `actor.NewVolatileBlobStore`
   in local dev) **outside** any SQLite transaction, then commit only the small
-  `actor.BlobRef` metadata row inside an idempotent actor turn.
-  `Turn.Generation()` exposes the active durable generation ID.
+  `actor.BlobRef` metadata row inside an idempotent, generation-fenced actor
+  turn. Activate the actor before a durable upload, then get the generation
+  from `Publisher.ActorGeneration` or `Turn.Generation()`. On a commit error
+  after upload, keep the returned ref and retry `actor.CommitBlob` with the
+  original idempotency key and identical metadata payload.
 - **Fenced streaming reads (`actor.StreamBlob`):** Reads the committed `BlobRef`
-  through a normal fenced read-only turn, then streams bytes in `64 KiB` chunks
-  (`actor.DefaultBlobChunkSize`) with SHA-256 and size verification on `io.EOF`.
-- **PITR-safe collection (`durable.Publisher.CollectBlobs`):** Removes
-  unreferenced or retired-generation sidecars only after the 7-day PITR window
-  (plus clock error) when `PITR_ENABLED=1`, or after `orphanGrace` (default
-  `1h`) when PITR is disabled so in-flight uploads are never deleted prematurely.
+  through a fenced read-only turn and passes verified-size chunks to the caller
+  outside the turn. The default chunk size is `64 KiB`; successful completion
+  verifies the entire SHA-256 digest and exact byte count. Discard partial output
+  after an error. This helper can back a custom endpoint.
+- **Retired-generation collection:** Background retention (or an explicit
+  `Publisher.CollectRetiredBlobs` call) records when it first sees a generation
+  retired by `DeleteAll`. It waits at least seven days plus clock allowance
+  before deleting that generation's blobs, regardless of PITR flags. All blobs
+  of active generations are retained; SQLite history can still reference them
+  even after the application's current rows change.
+- **Backups and access:** Include `blobs/` in prefix backups, replication, and
+  object-store permissions. `doctl export` writes the SQLite database only.
+  Copy the sidecars and rewrite refs when moving an actor to a different key or
+  generation.
 - **Security:** Never expose raw object-storage credentials to untrusted clients.
   Proxy uploads/downloads or issue scoped presigned URLs behind trusted auth.
 
