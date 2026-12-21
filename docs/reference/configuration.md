@@ -1,8 +1,9 @@
 # Configuration & Environment Variables
 
 All runtime settings are parsed and validated centrally in `internal/config`
-(`config.go` and `runtime.go`). Boolean flags require strict `"0"` or `"1"`
-values; out-of-range integers fail fast on startup.
+(split by subsystem across `config.go`, `store.go`, `actor.go`, `eviction.go`,
+`storage.go`, `alarms.go`, and `diagnostics.go`). Boolean flags require strict
+`"0"` or `"1"` values; out-of-range integers fail fast on startup.
 
 Run `godo -help-config` to print the live catalog (sourced from
 `internal/config/catalog.go`) with every environment variable's default, valid
@@ -19,7 +20,7 @@ prefix (`godo` appends `v1/` automatically):
 | Scheme | `BUCKET_URL` format | Required / optional env vars |
 | --- | --- | --- |
 | **Cloudflare R2** | `r2://bucket[/prefix]` | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` |
-| **Amazon S3** | `s3://bucket[/prefix]` | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `AWS_ENDPOINT_URL_S3` (or `AWS_ENDPOINT_URL`), `AWS_SESSION_TOKEN`, `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` (`1`/`true`) |
+| **Amazon S3** | `s3://bucket[/prefix]` | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`; optional `AWS_ENDPOINT_URL_S3` (fallback `AWS_ENDPOINT_URL`), `AWS_SESSION_TOKEN`, `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` (`1`/`true`) |
 | **Azure Blob** | `az://container[/prefix]` | `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_KEY` (or `AZURE_STORAGE_TOKEN`); optional `AZURE_STORAGE_SERVICE_ENDPOINT` |
 
 ## 2. Core Operator Settings (`internal/config/config.go`)

@@ -109,7 +109,8 @@ reader. A subscription pins the incarnation and ownership, not its SQLite
 handle. A quiet handle can close and reopens on the next turn. Lost ownership,
 failed publication or lease fencing interrupts affected streams.
 
-`Options.MaxStreams` defaults to 256 per manager, including proxy legs and
+`Options.Admission.MaxStreams` defaults to 256 for Go embedders (`cmd/godo`
+exposes `MAX_STREAMS_PER_POD`, defaulting to 1024), including proxy legs and
 incomplete handshakes. Allow 10s for the first frame, 30s for opening and
 10s per network write. The runtime accepts 32 KiB protobuf frames (64 KiB
 WebSocket JSON), 16 KiB payloads, 4 KiB attachments and up to 16 additional

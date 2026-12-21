@@ -148,10 +148,12 @@ change fails the export.
 
 ## Current bounds
 
-The durable `godo` server defaults to 4,096 resident actors and 512 outstanding
-requests per actor (Go embedders calling `actor.NewManager` with zero values
-default to 256 and 128). Per-actor and total request/result/captured budgets
-are 8 MiB and 128 MiB, with a 5s mailbox wait and 30s pending batch deadline.
+The durable `godo` server defaults to 4,096 resident actors, 512 outstanding
+requests per actor, and 1,024 concurrent streams (`MAX_STREAMS_PER_POD`; Go
+embedders calling `actor.NewManager` with zero values default to 256, 128, and
+256). Per-actor and total request/result/captured budgets default to 8 MiB and
+128 MiB (`MAX_TOTAL_PENDING_MIB`), with a 5s mailbox wait (`MAX_WAIT_MS`) and
+30s pending batch deadline (`MAX_PENDING_AGE_S`).
 These are admission budgets, not RSS limits. The durable server allows up to
 64 simultaneous publications (`MAX_CONCURRENT_UPLOADS`) and 32 restores per
 publisher by default (`durable.Config` zero values remain 16 and 4). Batches
@@ -172,8 +174,9 @@ write starts the pending clock. Batch numbers continue across snapshots.
 Activation reads one snapshot and one link and LTX per trailing delta.
 Historical export skips older segments via one index per crossed snapshot.
 Legacy uncompacted chains of up to 65,536 batches may still take hours on
-first restore. The command allows 6h for cold activation
-(`actor.Options.Admission.ActivationTimeout` defaults to 15 minutes when embedding).
+first restore. The command allows 6h for cold activation by default
+(`ACTIVATION_TIMEOUT_S`, default `21600`;
+`actor.Options.Admission.ActivationTimeout` defaults to 15 minutes when embedding).
 A caller may time out while the shared restore continues; retry with backoff.
 Shutdown allows 30s for pending activations to drain.
 
@@ -195,7 +198,8 @@ for policy selection.
   Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
   range `2..32 MiB`).
 * **Static mode (`EVICTION_POLICY=static`):** `IDLE_DB_CLOSE_DELAY_S`
-  defaults to 15 (5–300); idle eviction runs at `2×` that delay, oldest-first.
+  defaults to 15 (5–300); idle eviction defaults to `2×` that delay, oldest-first
+  (`IDLE_EVICT_DELAY_S`, must be `> IDLE_DB_CLOSE_DELAY_S`).
   A cold open reserves up to `2 GiB` (`1 GiB` DB doubled for the folded image)
   plus bootstrap overhead.
 * `MAX_OPEN_DBS_PER_POD` defaults to 1,000 (500–10,000); the current resident
@@ -207,8 +211,9 @@ for policy selection.
   Admission stops under the same lock as victim selection. Retry 429/503 with
   backoff and the original key during reclamation. Each actor retains its slot
   until release and local cleanup; eviction never deletes bucket data.
-* On a **dedicated 10 GiB disk**, reserve up to 7 GiB, targeting 5 GiB after
-  pressure. On open and after WAL truncation, reserve the DB plus up to
+* On a **dedicated 10 GiB disk**, reserve up to 7 GiB (`DISK_HIGH_MIB`,
+  default `0` → `7168 MiB`), targeting 5 GiB after pressure (`DISK_LOW_MIB`,
+  default `0` → `5/7` of high). On open and after WAL truncation, reserve the DB plus up to
   `ACTOR_GROWTH_RESERVE_MIB` (default 32 MiB) growth, a full rewrite in the
   WAL, and overhead for the prior WAL prefix, frame headers, SHM and bootstrap.
   `max_page_count` enforces the granted DB ceiling. The runtime checkpoints

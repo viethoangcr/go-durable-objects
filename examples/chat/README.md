@@ -80,3 +80,15 @@ proxy and owner. Before each kill it watches the active WebSocket for close.
 It verifies the terminated container and new boot identities, the new
 socket's cursor and replay frames, and both browsers' histories through
 takeover.
+
+## Enterprise scale simulator
+
+`examples/chat/sim/` models skewed Slack-like workloads from `1,000` to
+`100,000` users and `150` to `10,000` channels (mega channels, firehose rooms,
+active team channels, and quiet rooms) to evaluate direct vs. gateway-muxed
+deployments and run live multi-pod tests:
+
+```sh
+go run ./examples/chat/cmd/chatsim -mode=matrix
+CGO_ENABLED=1 go test -race -v ./examples/chat/sim
+```
