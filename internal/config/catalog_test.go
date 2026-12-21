@@ -24,8 +24,8 @@ func TestCatalogCompleteness(t *testing.T) {
 			durableCount++
 		}
 	}
-	if len(DurableOnlyEnvVars) != 25 || len(DurableOnlyEnvVars) != durableCount {
-		t.Errorf("DurableOnlyEnvVars count = %d (catalog durable = %d), want 25", len(DurableOnlyEnvVars), durableCount)
+	if len(DurableOnlyEnvVars) != 27 || len(DurableOnlyEnvVars) != durableCount {
+		t.Errorf("DurableOnlyEnvVars count = %d (catalog durable = %d), want 27", len(DurableOnlyEnvVars), durableCount)
 	}
 	for _, name := range DurableOnlyEnvVars {
 		doc, ok := seen[name]

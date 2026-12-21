@@ -119,6 +119,11 @@ of encoded messages, plus one replay page and transport buffers. Full queues
 disconnect only the slow subscriber. Size the pod for all buffers and tune
 the admission cap before scaling.
 
+In multi-replica deployments, clients and multiplexing gateways can optionally
+send `x-actor-key: <namespace>/<actor_id>` behind a consistent-hash L7 proxy
+paired with `STICKY_LOCAL_PLACEMENT=1` to avoid extra proxy stream legs (see
+[Kubernetes deployment](kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+
 ## Deployment
 
 Use the existing single or multi manifests. Route HTTP/1.1 upgrades on 8080
@@ -136,9 +141,11 @@ connection and four lazy stream connections, selected by hashing the actor's
 namespace and ID. The limit is 64 stream pools, including detached pools
 with active borrowers. Each detached connection closes after its last user.
 
-SIGTERM stops stream admission after endpoint propagation and staggers
-disconnects over five seconds before release. Losing a proxy leaves direct
-subscriptions and the owner epoch intact. Losing the owner requires a new
+In multi mode, SIGTERM immediately cordons the pod against cold stream
+placements. Handshakes targeting a pinned owner epoch can still proceed during
+endpoint propagation. After that wait, the manager stops stream admission and
+staggers existing disconnects over five seconds before release. Losing a proxy
+leaves direct subscriptions and the owner epoch intact. Losing the owner requires a new
 conditional claim and verified restore. Measure recovery through the last
 missing event, not merely a successful handshake. `./scripts/test-kind.sh multi`
 exercises both failures, drain, stale peer metadata, a non-reading client

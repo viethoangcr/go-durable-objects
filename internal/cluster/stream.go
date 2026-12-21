@@ -53,25 +53,35 @@ func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) er
 func (r *Router) Stream(ctx context.Context, first *actor.Frame, local func(uint64) (actor.Endpoint, error)) (actor.Endpoint, error) {
 	key := actor.Key{Namespace: first.Namespace, ID: first.ActorId}
 	failed := make(map[store.ID]bool)
-	for attempt := range 5 {
+	for attempt, spillovers := 0, 0; attempt < 5; {
 		if !r.pub.Ready() || r.draining.Load() {
 			return nil, actor.ErrUnavailable
 		}
 		target, err := r.resolve(ctx, key, attempt > 0, failed)
 		var endpoint actor.Endpoint
 		if err == nil {
-			if target.peer.Node == r.pub.Self().Node {
+			switch {
+			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch):
+				err = errColdPlacementRejected
+			case target.peer.Node == r.pub.Self().Node:
 				var epoch uint64
 				epoch, err = r.localEpoch(ctx, key, target.epoch)
 				if err == nil {
 					endpoint, err = local(epoch)
 				}
-			} else {
+			default:
 				endpoint, err = r.proxy(ctx, first, target)
 			}
 		}
 		if err == nil {
 			return endpoint, nil
+		}
+		if errors.Is(err, errColdPlacementRejected) {
+			if !r.spilloverAllowed(ctx, spillovers) {
+				return nil, actor.ErrUnavailable
+			}
+			spillovers++
+			continue
 		}
 		if errors.Is(err, store.ErrThrottled) {
 			return nil, actor.ErrOverloaded
@@ -94,6 +104,7 @@ func (r *Router) Stream(ctx context.Context, first *actor.Frame, local func(uint
 			return nil, actor.ErrUnavailable
 		case <-time.After(delay + r.Jitter(delay)):
 		}
+		attempt++
 	}
 	return nil, actor.ErrUnavailable
 }
@@ -167,12 +178,19 @@ func (r *Router) proxy(ctx context.Context, first *actor.Frame, target route) (a
 				err = context.DeadlineExceeded
 			}
 			if status.Code(err) == codes.FailedPrecondition {
-				r.rejected(target.peer.Node, status.Convert(err).Message(), stream.Trailer())
+				reason, trailers := status.Convert(err).Message(), stream.Trailer()
+				r.rejected(target.peer.Node, reason, trailers)
+				if target.epoch == 0 && coldPlacementRejected(reason, trailers) {
+					err = errColdPlacementRejected
+				}
 			}
 		}
 	}
 	timer.Stop()
 	cancel()
 	release()
+	if errors.Is(err, errColdPlacementRejected) {
+		return nil, err
+	}
 	return nil, streamError(err)
 }

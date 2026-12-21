@@ -15,6 +15,7 @@ type Runtime struct {
 	Storage     StorageRuntime
 	Alarms      AlarmRuntime
 	Diagnostics DiagnosticsRuntime
+	Cluster     ClusterRuntime
 }
 
 // LoadRuntime parses and validates all durable server feature flags and tuning
@@ -44,12 +45,17 @@ func loadRuntime(getenv func(string) string) (Runtime, error) {
 	if err != nil {
 		return Runtime{}, err
 	}
+	clusterCfg, err := loadClusterRuntime(getenv)
+	if err != nil {
+		return Runtime{}, err
+	}
 	return Runtime{
 		Actor:       actorCfg,
 		Eviction:    evictCfg,
 		Storage:     storageCfg,
 		Alarms:      alarmCfg,
 		Diagnostics: diagCfg,
+		Cluster:     clusterCfg,
 	}, nil
 }
 

@@ -1,0 +1,87 @@
+# Optional actor-sticky L7 routing recipes for REST/WebSocket (:8080) and gRPC (:9090).
+# Sticky routing is strictly a best-effort locality optimization — internal/cluster.Router
+# remains authoritative for correctness, failover, and rolling upgrades.
+#
+# Pair with STICKY_LOCAL_PLACEMENT=1 on godo pods so cold actors claim locally on
+# the receiving healthy pod instead of hashing over random boot IDs.
+# See docs/guides/kubernetes.md for full details.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: godo-sticky-http
+  annotations:
+    # Supply the same x-actor-key on every request and WebSocket upgrade.
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key"
+    # Allow long-lived WebSocket connections.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: godo.internal
+      http:
+        paths:
+          - path: /v1/actors/
+            pathType: Prefix
+            backend:
+              service:
+                name: godo
+                port: {number: 8080}
+---
+# Separate gRPC Ingress hashing on the advisory metadata header
+# x-actor-key: <namespace>/<actor_id> sent by clients on Invoke and Stream calls.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: godo-sticky-grpc
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: "GRPC"
+    nginx.ingress.kubernetes.io/upstream-hash-by: "$http_x_actor_key"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: godo-grpc.internal
+      http:
+        paths:
+          - path: /actor.v1.ActorService/
+            pathType: Prefix
+            backend:
+              service:
+                name: godo
+                port: {number: 9090}
+---
+# Envoy gRPC example: add this cluster under static_resources.clusters.
+# godo-grpc is the headless Service from deploy/multi.yaml.
+#
+# clusters:
+#   - name: godo_actors
+#     type: STRICT_DNS
+#     lb_policy: MAGLEV # or RING_HASH
+#     dns_lookup_family: V4_ONLY
+#     typed_extension_protocol_options:
+#       envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+#         "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+#         explicit_http_config:
+#           http2_protocol_options: {}
+#     load_assignment:
+#       cluster_name: godo_actors
+#       endpoints:
+#         - lb_endpoints:
+#             - endpoint:
+#                 address:
+#                   socket_address: {address: godo-grpc.default.svc.cluster.local, port_value: 9090}
+# Add this route under the gRPC virtual host's routes:
+# routes:
+#   - match: {prefix: "/actor.v1.ActorService/"}
+#     route:
+#       cluster: godo_actors
+#       hash_policy:
+#         - header:
+#             header_name: "x-actor-key"
+#
+# For Envoy REST/WebSocket routing, use a separate HTTP cluster on port 8080
+# with pod endpoints (for example via a headless HTTP Service). Match
+# /v1/actors/, reuse the same hash policy, and enable the websocket upgrade
+# in the HTTP connection manager's upgrade_configs.

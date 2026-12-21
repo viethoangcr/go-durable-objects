@@ -46,6 +46,7 @@ type Manager struct {
 	wg              sync.WaitGroup
 	alarms          map[Key]bool
 	dirtyActors     atomic.Int64
+	lastBand        atomic.Int32
 	drainMu         sync.Mutex
 	drainErr        error
 }
@@ -137,18 +138,31 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		cancel()
 		return nil, err
 	}
+	maxRestores := opts.Eviction.MaxConcurrentRestores
+	if maxRestores == 0 && opts.Eviction.Policy != eviction.PolicyStatic {
+		maxRestores = max(16, opts.Cache.MaxOpenDBs/4)
+	}
+	warmingCap := 2
+	if opts.Eviction.Policy != eviction.PolicyStatic {
+		restoreRes := opts.Cache.RestoreReserveBytes
+		if restoreRes <= 0 {
+			restoreRes = adaptiveRestoreDefault
+		}
+		if calc := int(opts.Cache.DiskHigh / (2 * restoreRes) / 2); calc > warmingCap {
+			warmingCap = min(calc, 32)
+		}
+		if maxRestores > 0 && warmingCap > maxRestores {
+			warmingCap = maxRestores
+		}
+	}
 	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
 		lastKnownSize: make(map[Key]int64),
 		evictSeed:     maphash.MakeSeed(),
 		evictPolicy:   pol,
-		warming:       make(chan struct{}, 2),
+		warming:       make(chan struct{}, warmingCap),
 		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
 	if opts.Eviction.Policy != eviction.PolicyStatic {
 		m.evictCtrl = eviction.NewController(cap, evictCfg)
-	}
-	maxRestores := opts.Eviction.MaxConcurrentRestores
-	if maxRestores == 0 && m.evictCtrl != nil {
-		maxRestores = max(16, opts.Cache.MaxOpenDBs/4)
 	}
 	if maxRestores > 0 {
 		m.coldRestores = make(chan struct{}, maxRestores)
@@ -397,6 +411,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		}
 		a.admitted = true
 		m.actors[key] = a
+		telemetry.ResidentActors.Set(float64(len(m.actors)))
 		m.evictPolicy.OnAdmit(&a.evictEntry, now)
 		coldAdmit = true
 		telemetry.ActorReopens.WithLabelValues("from_cold").Inc()
@@ -527,6 +542,7 @@ func (a *instance) finish(failure error) {
 	m.mu.Lock()
 	now := m.evictionNow()
 	delete(m.actors, a.key)
+	telemetry.ResidentActors.Set(float64(len(m.actors)))
 	if a.admitted {
 		m.evictPolicy.OnEvictT2(&a.evictEntry, now)
 		a.admitted = false

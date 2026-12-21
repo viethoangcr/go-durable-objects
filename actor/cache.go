@@ -216,6 +216,7 @@ func (m *Manager) sweep() {
 			if m.evictCtrl != nil {
 				m.sweepAdaptiveLocked(now, sample)
 			} else {
+				telemetry.ResidentActors.Set(float64(len(m.actors)))
 				for _, a := range m.actors {
 					if !a.idle() {
 						continue

@@ -79,8 +79,10 @@ func TestCollectionCandidates(t *testing.T) {
 
 func TestParseDrainNotice(t *testing.T) {
 	id := NewID()
-	if got, ok := ParseDrainNotice("meta/nodes/" + id.String() + ".draining"); !ok || got != id {
-		t.Fatalf("expected valid drain notice, got %v %v", got, ok)
+	for _, suffix := range []string{".draining", ".cordoned"} {
+		if got, ok := ParseDrainNotice("meta/nodes/" + id.String() + suffix); !ok || got != id {
+			t.Fatalf("expected valid %s notice, got %v %v", suffix, got, ok)
+		}
 	}
 	for _, bad := range []string{
 		"meta/nodes/" + id.String() + ".json",
