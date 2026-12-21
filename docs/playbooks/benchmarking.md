@@ -54,5 +54,17 @@ gate, rollback, Node upstream tests, S3Mock integration, and signed Miniflare R2
 ./scripts/run-validation.sh --update-baseline /path/to/results.json
 ```
 
+## 7. Multi-Pod & Pod-Sizing Matrix
+
+```sh
+./scripts/bench/sizing/run.sh --list
+./scripts/bench/sizing/run.sh
+```
+
+Runs 15 Kubernetes deployment topologies (`250m/256Mi` → `4 CPU/8 GiB`, `1–6`
+replicas) across 6 workloads on the 64-shard `gos3mock` (`s3_same_region`). See
+[`scripts/bench/sizing/README.md`](../../scripts/bench/sizing/README.md) and the
+[`main @ e51b944` report](../../scripts/bench/sizing/results/2026-12-21-e51b944-report.md).
+
 See [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#5-benchmark-methodology--measured-results)
 for full reference numbers and the 5-layer test taxonomy.

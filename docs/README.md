@@ -25,6 +25,10 @@ reflects the current implementation or an active proposal.
   Self-contained benchmark report covering `main` → Round 1 → Round 2 → Round 3
   (`gos3mock` & Miniflare), `pprof` evolution, manifest v2 micro-benchmarks,
   HPA drain simulations, and recommended 3 × `1 CPU / 2 GiB` parameter presets.
+- **[Deployment Sizing & Scaling Matrix (`main @ e51b944`)](../scripts/bench/sizing/results/2026-12-21-e51b944-report.md)** —
+  Reproducible 15-topology × 6-workload Kubernetes sizing benchmark (`1–6`
+  replicas, `250m/256Mi` → `4 CPU/8 GiB`), raw data, and runner scripts in
+  [`scripts/bench/sizing/`](../scripts/bench/sizing/README.md).
 
 ## Guides
 
