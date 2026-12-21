@@ -212,7 +212,7 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 	if err != nil {
 		return nil, err
 	}
-	res, err := r.dispatch(ctx, req, epoch)
+	res, err := r.dispatch(ctx, req, epoch, false)
 	switch {
 	case err == nil:
 		return res, nil

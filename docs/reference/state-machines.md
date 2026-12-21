@@ -247,8 +247,8 @@ stateDiagram-v2
 - **Mailbox bounds:** `MaxRequests`, `MaxBytes`, and `MaxTotalBytes`. `MaxWait`
   only bounds the wait in `Queued`; once the loop wins `claimed`, the caller
   waits for the output gate.
-- **Pre-turn rejects:** Calls whose `wb.missed` flag is set or whose `expires`
-  deadline passed before `execute` reply immediately without running SQLite.
+- **Pre-turn rejects:** Calls past their mailbox deadline (`expires`) return
+  `ErrOverloaded` before the handler runs.
 - **Post-gate effects:** Stream events dispatch in order before `Replied`.
   `AfterCommit` callbacks run on the caller goroutine afterward; losing the
   lease turns the return into `ErrUnavailable` without undoing the commit.
@@ -296,18 +296,19 @@ stateDiagram-v2
     Failed --> [*]
 ```
 
-- **Provisional eligibility (`canProvisional`):** Requires live manager,
+- **Provisional eligibility (`canProvisional`):** Requires a live manager, no missed flush deadline,
   unchanged schema and alarm hint, no stream events or `AfterCommit` effects,
   no handler error, `!RequireDurable`, and `< MaxDirtyActors` when clean.
 - **Timers & caps:** The first dirty mutation sets `wb.deadline = now + window`
-  and arms a flush timer for `wb.deadline - min(1s, window/5)`. Later mutations
+  and schedules a flush `min(1s, window/5)` before that deadline, with up to
+  `min(500ms, window/10)` of additional jitter toward earlier flushes. Later mutations
   retain their LTX bytes in `batch.retainedBytes` and keep `pending.deadline`
   at least `wb.deadline + 10s`, without resetting `wb.deadline`. Reaching half
   of `MaxBatchBytes` or `MaxBytes`, or receiving a `flushWB` pressure hint,
   forces an immediate flush.
-- **Missed deadline:** Crossing `wb.deadline` sets `missed = true` and rejects
-  that call (and subsequent mutations) with `ErrOverloaded` until `onFlightDone`
-  clears `dirty` and `missed`.
+- **Missed deadline:** When a call arrives past `wb.deadline`, the actor requests
+  an immediate flush and disables provisional replies. Calls wait for the durable
+  gate until `onFlightDone` clears `dirty` and `missed`.
 
 ### 2.3 Actor handle close & release handshake
 
@@ -359,7 +360,7 @@ stateDiagram-v2
     WriteTurn --> Capturing: Commit & WAL capture
     Capturing --> HealthyIdle: capture OK (Pos advances)
     Capturing --> Broken: commit or capture error
-    HealthyIdle --> Checkpointing: WAL > 8 MiB at durable Pos
+    HealthyIdle --> Checkpointing: WAL exceeds checkpoint limit at durable Pos
     Checkpointing --> HealthyIdle: TRUNCATE OK
     Checkpointing --> Broken: busy or incomplete
     HealthyIdle --> Closed: Close or Discard
@@ -371,9 +372,11 @@ stateDiagram-v2
   savepoints, `ATTACH`/`DETACH`, and non-allowlisted pragmas; the commit hook
   blocks implicit autocommits. `Preview` runs schema setup writable, flips to
   read-only for the handler, and always rolls back.
-- `broken` is set **before** `tx.Commit()` and cleared only after WAL capture
-  and LTX encoding succeed. Any `Broken` DB must be discarded and restored from
-  the manifest.
+- The checkpoint limit is the smaller of 8 MiB and half the growth reservation.
+  Truncation at the durable position lets the actor renew its SQLite page ceiling.
+- `broken` is set **before** `tx.Commit()` and cleared after commit and, for
+  writable turns, successful WAL capture and LTX encoding. Any `Broken` DB must
+  be discarded and restored from the manifest.
 
 #### Schema bootstrap & migration
 

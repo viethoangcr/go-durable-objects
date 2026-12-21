@@ -236,10 +236,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 			}
 			target := route{p, epoch, time.Now()}
 			r.mu.Lock()
-			if len(r.routes) >= 16384 {
-				clear(r.routes)
-			}
-			r.routes[key] = target
+			r.cacheRouteLocked(key, target)
 			r.mu.Unlock()
 			return target, nil
 		}
@@ -259,6 +256,30 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 		return route{}, actor.ErrUnavailable
 	}
 	return route{peer: peer}, nil
+}
+
+const maxRouteEntries = 65536
+
+func (r *Router) cacheRouteLocked(key actor.Key, target route) {
+	if len(r.routes) >= maxRouteEntries {
+		now := time.Now()
+		for k, v := range r.routes {
+			if now.Sub(v.at) >= 30*time.Second {
+				delete(r.routes, k)
+			}
+		}
+		if len(r.routes) >= maxRouteEntries {
+			evict := maxRouteEntries / 4
+			for k := range r.routes {
+				delete(r.routes, k)
+				evict--
+				if evict <= 0 {
+					break
+				}
+			}
+		}
+	}
+	r.routes[key] = target
 }
 
 func retry(err error, method actor.Method) bool {
@@ -290,7 +311,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 		var response *actor.Response
 		if err == nil {
 			if target.peer.Node == r.pub.Self().Node {
-				response, err = r.dispatch(ctx, req, target.epoch)
+				response, err = r.dispatch(ctx, req, target.epoch, target.epoch == 0)
 			} else {
 				response, err = r.forward(ctx, req, target)
 			}
@@ -306,10 +327,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			}
 			if target.epoch != 0 {
 				r.mu.Lock()
-				if len(r.routes) >= 16384 {
-					clear(r.routes)
-				}
-				r.routes[key] = route{peer: target.peer, epoch: target.epoch, at: time.Now()}
+				r.cacheRouteLocked(key, route{peer: target.peer, epoch: target.epoch, at: time.Now()})
 				r.mu.Unlock()
 			}
 			return response, nil
@@ -398,16 +416,27 @@ func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint
 	}
 }
 
-func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64) (*actor.Response, error) {
+func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64, resolvedCold bool) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
 	// Warm resident fast path: skip redundant pre-enqueue Owner GET when this
 	// pod already owns the incarnation at epoch under a live lease. Mutations
 	// are fenced by manifest CAS and strong reads by session.Validate.
-	if epoch != 0 && r.manager.HasEpoch(key, epoch) && r.pub.Ready() {
-		resp, err := r.manager.InvokeAt(ctx, req, epoch)
-		if !errors.Is(err, actor.ErrMoved) {
-			return resp, err
+	if r.pub.Ready() {
+		warmEpoch := epoch
+		if warmEpoch == 0 {
+			if ep, ok := r.manager.LocalEpoch(key); ok {
+				warmEpoch = ep
+			}
 		}
+		if warmEpoch != 0 && r.manager.HasEpoch(key, warmEpoch) {
+			resp, err := r.manager.InvokeAt(ctx, req, warmEpoch)
+			if !errors.Is(err, actor.ErrMoved) {
+				return resp, err
+			}
+		}
+	}
+	if epoch == 0 && resolvedCold {
+		return r.manager.InvokeAt(ctx, req, 0)
 	}
 	epoch, err := r.localEpoch(ctx, key, epoch)
 	if err != nil {

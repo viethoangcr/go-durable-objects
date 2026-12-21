@@ -596,25 +596,52 @@ func (m *Manager) DrainErr(handoff func(Key)) error {
 	// the original drain allowance rather than blocking shutdown for hours.
 	timer := time.AfterFunc(30*time.Second, m.stopLoading)
 	defer timer.Stop()
-	var transfers sync.WaitGroup
+	// Phase 1: release all resident actors first so slow best-effort handoff
+	// RPCs cannot head-of-line block releases past worker slot #32.
+	var releases sync.WaitGroup
 	limit := make(chan struct{}, 32)
-	for _, a := range actors {
+	handoffKeys := make([]Key, 0, len(actors))
+	var handoffMu sync.Mutex
+	var handoffNeeded []bool
+	if handoff != nil {
+		handoffNeeded = make([]bool, len(actors))
+	}
+	for i, a := range actors {
 		limit <- struct{}{}
 		m.mu.Lock()
 		a.releasing.Store(true)
 		a.drain()
 		m.mu.Unlock()
-		transfers.Go(func() {
+		releases.Go(func() {
 			defer func() { <-limit }()
 			<-a.done
 			if handoff != nil && a.epoch != 0 {
-				handoff(a.key)
+				handoffMu.Lock()
+				handoffNeeded[i] = true
+				handoffMu.Unlock()
 			}
 		})
 	}
-	transfers.Wait()
+	releases.Wait()
 	m.wg.Wait()
 	m.stopLoading()
+	// Phase 2: send best-effort handoff RPCs hottest-first on a separate pool.
+	if handoff != nil {
+		for i, a := range actors {
+			if handoffNeeded[i] {
+				handoffKeys = append(handoffKeys, a.key)
+			}
+		}
+		var transfers sync.WaitGroup
+		for _, key := range handoffKeys {
+			limit <- struct{}{}
+			transfers.Go(func() {
+				defer func() { <-limit }()
+				handoff(key)
+			})
+		}
+		transfers.Wait()
+	}
 	m.drainMu.Lock()
 	err := m.drainErr
 	m.drainMu.Unlock()

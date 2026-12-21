@@ -37,7 +37,11 @@ type Config struct {
 	AlarmShards                  int  // 1..16 (default 16)
 	AlarmRepairInterval          time.Duration
 	IdleConfirmDelay             time.Duration
-	Peer                         Peer
+	// MaxConcurrentUploads bounds concurrent publications (0 defaults to 16, range 1..512).
+	MaxConcurrentUploads int
+	// MaxConcurrentRestores bounds concurrent restores (0 defaults to 4, range 1..256).
+	MaxConcurrentRestores int
+	Peer                  Peer
 }
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
@@ -88,6 +92,12 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if cfg.IdleConfirmDelay == 0 && cfg.EnableJournal {
 		cfg.IdleConfirmDelay = 2 * time.Second
 	}
+	if cfg.MaxConcurrentUploads < 0 || cfg.MaxConcurrentUploads > 512 {
+		return nil, errors.New("max concurrent uploads must be in [1, 512]")
+	}
+	if cfg.MaxConcurrentRestores < 0 || cfg.MaxConcurrentRestores > 256 {
+		return nil, errors.New("max concurrent restores must be in [1, 256]")
+	}
 	fopts := factory.Options{
 		Scheme:             cfg.Scheme,
 		Endpoint:           cfg.Endpoint,
@@ -120,6 +130,12 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	p.alarmShards = cfg.AlarmShards
 	p.alarmRepairInterval = cfg.AlarmRepairInterval
 	p.idleConfirmDelay = cfg.IdleConfirmDelay
+	if cfg.MaxConcurrentUploads > 0 {
+		p.uploads = make(chan struct{}, cfg.MaxConcurrentUploads)
+	}
+	if cfg.MaxConcurrentRestores > 0 {
+		p.restores = make(chan struct{}, cfg.MaxConcurrentRestores)
+	}
 	p.minCompactBytes = cfg.CompactionMinBytes
 	if p.minCompactBytes == 0 {
 		if cfg.EnableJournal {
@@ -212,10 +228,16 @@ func putJSON(ctx context.Context, st store.Store, key string, value any, version
 }
 
 func putManifest(ctx context.Context, st store.Store, key string, m manifest, version string) (string, error) {
+	// Even a successful settlement can leave an earlier transport attempt
+	// reading the request body. Give each operation its own immutable bytes.
 	body, err := encodeManifest(m)
 	if err != nil {
 		return "", err
 	}
+	return putRawManifest(ctx, st, key, body, version)
+}
+
+func putRawManifest(ctx context.Context, st store.Store, key string, body []byte, version string) (string, error) {
 	v, ok, err := store.PutIfSettled(ctx, st, key, body, version)
 	if err != nil {
 		return "", err
@@ -263,6 +285,16 @@ func (p *Publisher) transition(ctx context.Context, key store.ActorKey, m *manif
 	return putManifest(ctx, p.data, key.Leader(), *m, v)
 }
 
+func (p *Publisher) transitionEncoded(ctx context.Context, key store.ActorKey, m *manifest, body []byte, v string) (string, error) {
+	if !p.lease.live() {
+		return "", ErrFenced
+	}
+	if !m.valid() {
+		return "", errors.New("invalid manifest transition")
+	}
+	return putRawManifest(ctx, p.data, key.Leader(), body, v)
+}
+
 // Acquire claims an actor and restores its committed database to path.
 func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
 	return p.acquire(ctx, key, path, maxSchema, "")
@@ -301,7 +333,9 @@ func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, max
 	}
 	// Strong reads need the verified head and ownership guard only.
 	// Repair time receipts before advancing the head or snapshot instead.
-	if err == nil {
+	// Fresh empty actors just won claim()'s manifest CAS with no restore;
+	// skip the redundant post-claim Validate GET.
+	if err == nil && !head.Pos.IsZero() {
 		err = s.Validate(ctx, head)
 	}
 	if err != nil {

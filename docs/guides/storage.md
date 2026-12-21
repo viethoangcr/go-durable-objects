@@ -37,7 +37,7 @@ update and tombstone semantics before opening listeners.
   Failed releases retry independently with 5s attempts and up to 10s backoff.
   At 256 outstanding retries, another failed release stops lease renewal so
   peers can recover ownership.
-* `GROUP_COMMIT_WINDOW_MS` defaults to 0 (0–20). Only the conditional PUT of
+* `GROUP_COMMIT_WINDOW_MS` defaults to 10 (0–20). Only the conditional PUT of
   `leader.json` commits a batch. Reads validate the generation, owner, epoch,
   schema and head against this record (or validate via local lease when
   `LEASE_BOUNDED_READS=1`). In legacy v1 (`JOURNAL_ENABLED=0`), each delta
@@ -148,11 +148,14 @@ change fails the export.
 
 ## Current bounds
 
-The command admits 256 resident actors, 128 outstanding requests per actor,
-8 MiB per actor and 128 MiB total request/result/captured data, with a 5s
-mailbox wait and 30s pending batch deadline. These are admission budgets, not
-RSS limits. There are at most 16 simultaneous publications and four restores
-per publisher. Batches are limited to 16 MiB, compacted snapshots to
+The durable `godo` server defaults to 4,096 resident actors and 512 outstanding
+requests per actor (Go embedders calling `actor.NewManager` with zero values
+default to 256 and 128). Per-actor and total request/result/captured budgets
+are 8 MiB and 128 MiB, with a 5s mailbox wait and 30s pending batch deadline.
+These are admission budgets, not RSS limits. The durable server allows up to
+64 simultaneous publications (`MAX_CONCURRENT_UPLOADS`) and 32 restores per
+publisher by default (`durable.Config` zero values remain 16 and 4). Batches
+are limited to 16 MiB, compacted snapshots to
 1,152 MiB including framing and index, metadata objects to 16 KiB, and
 SQLite to 1 GiB per actor. Recovery streams each signed R2 object through the
 LTX decoder into a temporary file, checking its hash and intermediate position
@@ -183,18 +186,19 @@ Shutdown allows 30s for pending activations to drain.
 and [rfcs/eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md)
 for policy selection.
 
-* **Static mode (`EVICTION_POLICY=static`, default):** `IDLE_DB_CLOSE_DELAY_S`
-  defaults to 15 (5–300); idle eviction runs at `2×` that delay, oldest-first.
-  A cold open reserves up to `2 GiB` (`1 GiB` DB doubled for the folded image)
-  plus bootstrap overhead.
-* **Adaptive / pluggable policies (`EVICTION_POLICY=adaptive|cost_wtinylfu|cost_s3fifo|s3fifo|wtinylfu|sieve|gdsf|hyperbolic`):**
+* **Adaptive / pluggable policies (`EVICTION_POLICY=adaptive` default, also `cost_wtinylfu|cost_s3fifo|s3fifo|wtinylfu|sieve|gdsf|hyperbolic`):**
   A dimension-routed pressure controller routes FD, `MaxOpenDBs`, and transient
   growth-reserve pressure exclusively to Tier-1 demotion (`0` PUTs) and
   write-behind early-flush, reserving Tier-2 cold eviction for actual memory or
-  on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` default or
+  on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto or
   `lastKnownSize`, capped by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
-  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, `2..32 MiB`).
-* `MAX_OPEN_DBS_PER_POD` defaults to 2,500 (500–10,000); the current resident
+  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
+  range `2..32 MiB`).
+* **Static mode (`EVICTION_POLICY=static`):** `IDLE_DB_CLOSE_DELAY_S`
+  defaults to 15 (5–300); idle eviction runs at `2×` that delay, oldest-first.
+  A cold open reserves up to `2 GiB` (`1 GiB` DB doubled for the folded image)
+  plus bootstrap overhead.
+* `MAX_OPEN_DBS_PER_POD` defaults to 1,000 (500–10,000); the current resident
   and disk budgets can bind sooner. Handle pressure requests a Tier-1 close
   without dropping the session. A missing or corrupt idle copy fails the
   current request; a later request activates fresh from the manifest.
@@ -207,7 +211,10 @@ for policy selection.
   pressure. On open and after WAL truncation, reserve the DB plus up to
   `ACTOR_GROWTH_RESERVE_MIB` (default 32 MiB) growth, a full rewrite in the
   WAL, and overhead for the prior WAL prefix, frame headers, SHM and bootstrap.
-  `max_page_count` enforces the granted DB ceiling. Dirty pages stay in memory
+  `max_page_count` enforces the granted DB ceiling. The runtime checkpoints
+  after the WAL exceeds 8 MiB or half the growth step, whichever is smaller.
+  Size the step for the largest single turn, including its events and receipts.
+  Dirty pages stay in memory
   until commit; keep turns small. Charge an additional half of this working set
   for the folded image (one descriptor per resident actor). Idle close charges
   two checkpointed file sizes. Snapshot staging reserves at most 2 GiB

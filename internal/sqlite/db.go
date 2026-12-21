@@ -58,6 +58,9 @@ func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int
 	if actual != limit {
 		return errors.New("failed to set reserved page ceiling")
 	}
+	// New pages also occupy WAL frames. Renew small reservations while at
+	// least half a step of growth is still available for the next turn.
+	d.checkpointLimit = min(checkpointBytes, step/2)
 	return nil
 }
 
@@ -67,16 +70,17 @@ var (
 )
 
 type DB struct {
-	path     string
-	pool     *sql.DB
-	conn     *sql.Conn
-	wal      *os.File
-	shm      *os.File
-	tail     tail
-	tracker  *ltxlog.Tracker
-	inTurn   bool
-	readOnly bool
-	broken   bool
+	path            string
+	pool            *sql.DB
+	conn            *sql.Conn
+	wal             *os.File
+	shm             *os.File
+	tail            tail
+	tracker         *ltxlog.Tracker
+	inTurn          bool
+	readOnly        bool
+	broken          bool
+	checkpointLimit int64
 }
 
 // Open accepts an empty directory's new DB path or a verified restore/idle
@@ -101,7 +105,7 @@ func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
 		return nil, err
 	}
 	pool.SetMaxOpenConns(1)
-	d := &DB{path: path, pool: pool, tracker: tracker}
+	d := &DB{path: path, pool: pool, tracker: tracker, checkpointLimit: checkpointBytes}
 	defer func() {
 		if err != nil {
 			d.Discard()
@@ -122,7 +126,7 @@ func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
 	if mode != "wal" {
 		return nil, fmt.Errorf("unexpected SQLite journal mode: %s", mode)
 	}
-	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-128"); err != nil {
+	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=-128; PRAGMA mmap_size=4194304"); err != nil {
 		return nil, err
 	}
 	var pageSize, maxPages int
@@ -197,7 +201,7 @@ func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
 
 // NeedsCheckpoint tells the turn loop to drain speculation before another
 // transaction can push the WAL beyond the capture ceiling.
-func (d *DB) NeedsCheckpoint() bool { return d.tail.size() > checkpointBytes }
+func (d *DB) NeedsCheckpoint() bool { return d.tail.size() > d.checkpointLimit }
 
 // Read uses SQLite's authorizer rather than trusting the method declaration.
 func (d *DB) Read(ctx context.Context, fn func(Tx) error) (ltx.Pos, error) {
@@ -264,8 +268,10 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	if err := tx.Commit(); err != nil {
 		return ltx.Pos{}, errors.Join(ErrBroken, err)
 	}
-	if err := d.capture(dst); err != nil {
-		return ltx.Pos{}, errors.Join(ErrBroken, err)
+	if !d.readOnly {
+		if err := d.capture(dst); err != nil {
+			return ltx.Pos{}, errors.Join(ErrBroken, err)
+		}
 	}
 	d.broken = false
 	return d.Pos(), nil
@@ -281,7 +287,14 @@ func (d *DB) capture(dst io.Writer) error {
 			return err
 		}
 	}
-	pages, commit, err := d.tail.capture(d.wal, d.shm)
+	bp := walBufPool.Get().(*[]byte)
+	pages, commit, buf, err := d.tail.captureWithBuf(d.wal, d.shm, *bp)
+	defer func() {
+		if cap(buf) > 0 && cap(buf) <= 256<<10 {
+			*bp = buf[:0]
+			walBufPool.Put(bp)
+		}
+	}()
 	if err != nil || commit == 0 {
 		return err
 	}

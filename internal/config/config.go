@@ -48,9 +48,9 @@ func load(lookup func(string) (string, bool)) (Config, error) {
 		fallback, lower, upper int
 	}{
 		{"LEASE_TTL_S", &ttl, 20, 15, 60},
-		{"GROUP_COMMIT_WINDOW_MS", &window, 0, 0, 20},
+		{"GROUP_COMMIT_WINDOW_MS", &window, 10, 0, 20},
 		{"IDLE_DB_CLOSE_DELAY_S", &idle, 15, 5, 300},
-		{"MAX_OPEN_DBS_PER_POD", &c.MaxOpenDBsPerPod, 2500, 500, 10000},
+		{"MAX_OPEN_DBS_PER_POD", &c.MaxOpenDBsPerPod, 1000, 500, 10000},
 	} {
 		v := setting.fallback
 		if raw, ok := lookup(setting.name); ok {

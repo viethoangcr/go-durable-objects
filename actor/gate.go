@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"os"
 	"time"
 
-	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
@@ -68,16 +67,8 @@ func (b *batch) publish(ctx context.Context, s Session) (err error) {
 	if len(b.files) == 1 {
 		payload = b.files[0]
 	} else {
-		readers := make([]io.Reader, len(b.files))
-		for i, data := range b.files {
-			readers[i] = bytes.NewReader(data)
-		}
 		var data bytes.Buffer
-		compactor, err := ltx.NewCompactor(&data, readers)
-		if err != nil {
-			return err
-		}
-		if err := compactor.Compact(ctx); err != nil {
+		if err := ltxlog.Compact(ctx, &data, b.files); err != nil {
 			return err
 		}
 		payload = data.Bytes()
@@ -198,10 +189,6 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				continue
 			}
 			held = nil
-			if wb.missed && !c.method.ReadOnly {
-				a.reply(c, result{err: ErrOverloaded})
-				continue
-			}
 			if db == nil {
 				var err error
 				db, err = sqlite.Open(ctx, path, head.Pos)
@@ -243,11 +230,30 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			}
 			if wb.checkDeadline(time.Now()) {
 				flush = nil
-				a.reply(c, result{err: ErrOverloaded})
-				continue
 			}
 			allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
 				(c.method.LeaseBoundedRead || a.m.opts.LeaseBoundedReads)
+			// Zero-wait synchronous fast path for clean lease-bounded reads:
+			// avoid GroupWindow timer wait and per-read goroutine/channel spawn.
+			if allowLeaseBounded && pending == nil && publishing == nil && !a.dirty.Load() {
+				if !a.m.live() {
+					return ErrUnavailable
+				}
+				r, _, _ := a.execute(db, c, head, time.Now().Add(a.m.opts.MaxPendingAge))
+				if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) {
+					return ErrUnavailable
+				}
+				if lv, ok := session.(localValidator); ok {
+					if err := lv.ValidateLocal(head); err != nil {
+						return ErrUnavailable
+					}
+				}
+				if !a.m.live() {
+					return ErrUnavailable
+				}
+				a.reply(c, r)
+				continue
+			}
 			if pending == nil {
 				deadline := wb.extendBatchDeadline(time.Now().Add(a.m.opts.MaxPendingAge), c)
 				if (!wb.enabled() || c.method.RequireDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {

@@ -36,6 +36,16 @@ spec:
             - {name: SSL_CERT_FILE, value: /trust/ca.crt}
             - {name: PITR_ENABLED, value: "1"}
             - {name: ALARMS_ENABLED, value: "1"}
+            # Pin legacy v1/static settings for kind suites: rolling upgrades
+            # against pre-v2 commit ffa7edc9, single.py TXID-1 & JSON.parse
+            # barrier checks, multi.py block-GET warm read checks, and fleet.py
+            # fixed idle-close sweeps.
+            - {name: JOURNAL_ENABLED, value: "0"}
+            - {name: OPEN_FRESH, value: "0"}
+            - {name: LEASE_BOUNDED_READS, value: "0"}
+            - {name: EVICTION_POLICY, value: "static"}
+            - {name: ALARM_SHARDS, value: "16"}
+            - {name: ALARM_REPAIR_INTERVAL_S, value: "60"}
             - {name: GROUP_COMMIT_WINDOW_MS, value: "10"}
             - {name: IDLE_DB_CLOSE_DELAY_S, value: "5"}
             - {name: LEASE_TTL_S, value: "15"}

@@ -1,12 +1,19 @@
 package durable
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
@@ -150,5 +157,551 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	replay, err := m2.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "inc", IdempotencyKey: "k-10"})
 	if err != nil || string(replay.Payload) != "10" {
 		t.Fatalf("idempotency replay after .seg restore: %q %v", replay.GetPayload(), err)
+	}
+}
+
+func TestManifestEncodedSizeMatchesEncodeManifest(t *testing.T) {
+	makeRef := func(epoch, batch uint64, prev reference, raw []byte) reference {
+		r := reference{
+			Operation: store.NewID(),
+			Epoch:     epoch,
+			Batch:     batch,
+			Head:      actor.Head{Pos: ltx.Pos{TXID: ltx.TXID(batch), PostApplyChecksum: ltx.ChecksumFlag | ltx.Checksum(batch)}, Schema: 1},
+			DataHash:  digest(raw),
+			Started:   int64(1700000000000000000 + batch),
+			Size:      int64(len(raw)),
+		}
+		if batch > 1 {
+			prevJSON, err := json.Marshal(prev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.ParentHash = digest(prevJSON)
+		}
+		return r
+	}
+
+	raw1 := bytes.Repeat([]byte("snapshot-payload-"), 20)
+	raw2 := bytes.Repeat([]byte("inline-delta-two-"), 30)
+	raw3 := bytes.Repeat([]byte("inline-delta-three-"), 40)
+	r1 := makeRef(1, 1, reference{}, raw1)
+	r2 := makeRef(1, 2, r1, raw2)
+	r3 := makeRef(1, 3, r2, raw3)
+	enc2, comp2 := compressIfSmaller(raw2)
+	enc3, comp3 := compressIfSmaller(raw3)
+
+	base := manifest{
+		Format:     manifestFormatV2,
+		Transition: store.NewID(),
+		Generation: store.NewID(),
+		Owner:      store.NewID(),
+		Epoch:      1,
+		Snapshot:   r1,
+		Latest:     r1,
+	}
+	extOnly := base
+	extOnly.Latest = r2
+	extOnly.Journal = []journalEntry{{Ref: r2, Inline: false}}
+
+	singleInline := base
+	singleInline.Latest = r2
+	singleInline.Journal = []journalEntry{{Ref: r2, Inline: true, Compressed: comp2, rawData: enc2}}
+
+	multiInline := base
+	multiInline.Latest = r3
+	multiInline.Journal = []journalEntry{
+		{Ref: r2, Inline: true, Compressed: comp2, rawData: enc2},
+		{Ref: r3, Inline: true, Compressed: comp3, rawData: enc3},
+	}
+
+	deleted := multiInline
+	deleted.Deleted = true
+	deleted.Owner = store.ID{}
+
+	cases := []struct {
+		name string
+		m    manifest
+	}{
+		{"empty_journal", base},
+		{"external_only", extOnly},
+		{"single_inline", singleInline},
+		{"multi_inline", multiInline},
+		{"deleted", deleted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := encodeManifest(tc.m)
+			if err != nil {
+				t.Fatalf("encodeManifest: %v", err)
+			}
+			sz, err := manifestEncodedSize(tc.m)
+			if err != nil {
+				t.Fatalf("manifestEncodedSize: %v", err)
+			}
+			if sz != len(encoded) {
+				t.Fatalf("size mismatch: got %d, want %d", sz, len(encoded))
+			}
+			decoded, err := decodeManifest(encoded)
+			if err != nil {
+				t.Fatalf("decodeManifest: %v", err)
+			}
+			reencoded, err := encodeManifest(decoded)
+			if err != nil {
+				t.Fatalf("re-encodeManifest: %v", err)
+			}
+			if !bytes.Equal(encoded, reencoded) {
+				t.Fatalf("round-trip byte mismatch")
+			}
+		})
+	}
+}
+
+func makeBenchManifestV2(n int) manifest {
+	makeRef := func(batch uint64, prev reference, raw []byte) reference {
+		r := reference{
+			Operation: store.NewID(),
+			Epoch:     1,
+			Batch:     batch,
+			Head:      actor.Head{Pos: ltx.Pos{TXID: ltx.TXID(batch), PostApplyChecksum: ltx.ChecksumFlag | ltx.Checksum(batch)}, Schema: 1},
+			DataHash:  digest(raw),
+			Started:   int64(1700000000000000000 + batch),
+			Size:      int64(len(raw)),
+		}
+		if batch > 1 {
+			prevJSON, _ := json.Marshal(prev)
+			r.ParentHash = digest(prevJSON)
+		}
+		return r
+	}
+	snapRaw := bytes.Repeat([]byte("snapshot-bench-payload-"), 16)
+	snap := makeRef(1, reference{}, snapRaw)
+	m := manifest{
+		Format:     manifestFormatV2,
+		Transition: store.NewID(),
+		Generation: store.NewID(),
+		Owner:      store.NewID(),
+		Epoch:      1,
+		Snapshot:   snap,
+		Latest:     snap,
+	}
+	prev := snap
+	for i := 2; i <= n+1; i++ {
+		raw := bytes.Repeat([]byte{byte(i), 0x42, 0x7a, 0x11}, 128)
+		r := makeRef(uint64(i), prev, raw)
+		enc, comp := compressIfSmaller(raw)
+		m.Journal = append(m.Journal, journalEntry{
+			Ref:        r,
+			Inline:     true,
+			Compressed: comp,
+			rawData:    enc,
+		})
+		m.Latest = r
+		prev = r
+	}
+	return m
+}
+
+func BenchmarkEncodeManifestV2(b *testing.B) {
+	m := makeBenchManifestV2(16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		out, err := encodeManifest(m)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_ = out
+	}
+}
+
+func BenchmarkValidJournalV2(b *testing.B) {
+	m := makeBenchManifestV2(16)
+	if err := m.warmRefHashes(); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if !m.validJournal() {
+			b.Fatal("expected valid journal")
+		}
+	}
+}
+
+func BenchmarkEncodeManifestIntoPooledV2(b *testing.B) {
+	m := makeBenchManifestV2(16)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		bp := acquireManifestBuf()
+		out, err := encodeManifestInto(m, *bp)
+		if err != nil {
+			releaseManifestBuf(bp, *bp)
+			b.Fatal(err)
+		}
+		releaseManifestBuf(bp, out)
+	}
+}
+
+func TestManifestRefHashCacheInvalidationAndTampering(t *testing.T) {
+	m := makeBenchManifestV2(4)
+	if err := m.warmRefHashes(); err != nil {
+		t.Fatalf("warmRefHashes: %v", err)
+	}
+	if !m.validJournal() {
+		t.Fatal("warmed manifest must validate")
+	}
+	// Mutating Ref in place without clearing refHash must invalidate the cache
+	// and fail ParentHash verification on the next entry.
+	tampered := cloneManifest(m)
+	tampered.Journal[1].Ref.Size += 1
+	if tampered.validJournal() {
+		t.Fatal("expected mutated Ref to fail validJournal despite stale refHash")
+	}
+	// Mutating ParentHash must fail validJournal.
+	badParent := cloneManifest(m)
+	badParent.Journal[2].Ref.ParentHash = digest([]byte("wrong"))
+	if badParent.validJournal() {
+		t.Fatal("expected tampered ParentHash to fail validJournal")
+	}
+	// Wire decodeManifest must always verify from scratch (no cached hashes).
+	wire, err := encodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := decodeManifest(wire)
+	if err != nil {
+		t.Fatalf("decodeManifest: %v", err)
+	}
+	for i, e := range dec.Journal {
+		if e.refHash != "" {
+			t.Fatalf("decoded entry %d unexpectedly retained refHash", i)
+		}
+	}
+	// Mutating a single byte of an inline header field or payload must fail decodeManifest.
+	header, trailer, ok := bytes.Cut(wire, []byte{'\n'})
+	if !ok || len(trailer) < 10 {
+		t.Fatal("expected v2 binary trailer")
+	}
+	corruptPayload := bytes.Clone(wire)
+	corruptPayload[len(header)+1+len(trailer)-1] ^= 0xff
+	if _, err := decodeManifest(corruptPayload); err == nil {
+		t.Fatal("expected corrupted payload to fail decodeManifest")
+	}
+	truncated := wire[:len(wire)-1]
+	if _, err := decodeManifest(truncated); err == nil {
+		t.Fatal("expected truncated trailer to fail decodeManifest")
+	}
+	trailing := append(bytes.Clone(wire), 0x00)
+	if _, err := decodeManifest(trailing); err == nil {
+		t.Fatal("expected trailing byte to fail decodeManifest")
+	}
+	// Corrupt inline length prefix.
+	badLen := bytes.Clone(wire)
+	binary.BigEndian.PutUint32(badLen[len(header)+1:len(header)+5], 0xffffffff)
+	if _, err := decodeManifest(badLen); err == nil {
+		t.Fatal("expected corrupt trailer length prefix to fail decodeManifest")
+	}
+}
+
+func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
+	// 1. maxJournalEntries boundary: 31 -> valid, 32 -> valid, 33 -> invalid.
+	m31 := makeBenchManifestV2(maxJournalEntries - 1)
+	if !m31.validJournal() {
+		t.Fatalf("expected %d entries valid", len(m31.Journal))
+	}
+	m32 := makeBenchManifestV2(maxJournalEntries)
+	if !m32.validJournal() {
+		t.Fatalf("expected %d entries valid", len(m32.Journal))
+	}
+	m33 := makeBenchManifestV2(maxJournalEntries + 1)
+	if m33.validJournal() {
+		t.Fatalf("expected %d entries invalid", len(m33.Journal))
+	}
+
+	// 2. Exact maxManifestBytes boundary (-1, exact, +1) via manifestEncodedSize vs encodeManifest.
+	base := makeBenchManifestV2(1)
+	enc, err := encodeManifest(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []int{maxManifestBytes - 1, maxManifestBytes, maxManifestBytes + 1} {
+		delta := target - len(enc)
+		if delta <= 0 {
+			t.Fatalf("unexpected base size %d >= %d", len(enc), target)
+		}
+		m := cloneManifest(base)
+		e := m.Journal[0]
+		e.Compressed = false
+		e.rawData = bytes.Repeat([]byte{'x'}, len(e.rawData)+delta)
+		e.Ref.Size = int64(len(e.rawData))
+		e.Ref.DataHash = digest(e.rawData)
+		m.Journal[0] = e
+		m.Latest = e.Ref
+		// Adjust if json digit count of Size changed by a byte.
+		wire, err := encodeManifest(m)
+		if err != nil {
+			t.Fatalf("target=%d encodeManifest: %v", target, err)
+		}
+		if diff := target - len(wire); diff != 0 {
+			e.rawData = bytes.Repeat([]byte{'x'}, len(e.rawData)+diff)
+			e.Ref.Size = int64(len(e.rawData))
+			e.Ref.DataHash = digest(e.rawData)
+			m.Journal[0] = e
+			m.Latest = e.Ref
+			wire, err = encodeManifest(m)
+			if err != nil {
+				t.Fatalf("target=%d re-encode: %v", target, err)
+			}
+		}
+		sz, err := manifestEncodedSize(m)
+		if err != nil {
+			t.Fatalf("target=%d manifestEncodedSize: %v", target, err)
+		}
+		if len(wire) != target || sz != target {
+			t.Fatalf("target=%d: len(wire)=%d manifestEncodedSize=%d", target, len(wire), sz)
+		}
+		if _, err := decodeManifest(wire); err != nil {
+			t.Fatalf("target=%d decodeManifest: %v", target, err)
+		}
+	}
+
+	// 3. Oversized manifest (> maxManifestWireBytes) must be rejected by decodeManifest.
+	over := makeBenchManifestV2(1)
+	over.Journal[0].Compressed = false
+	over.Journal[0].rawData = bytes.Repeat([]byte{'z'}, maxManifestWireBytes+1)
+	overWire, err := encodeManifest(over)
+	if err != nil {
+		t.Fatalf("encode oversized: %v", err)
+	}
+	if _, err := decodeManifest(overWire); err == nil {
+		t.Fatal("expected oversized v2 manifest to fail decodeManifest")
+	}
+
+	// 4. Empty rawData on inline entry must fail encodeManifest and manifestEncodedSize.
+	missingRaw := makeBenchManifestV2(1)
+	missingRaw.Journal[0].rawData = nil
+	if _, err := encodeManifest(missingRaw); err == nil {
+		t.Fatal("expected inline entry with nil rawData to fail encodeManifest")
+	}
+	if _, err := manifestEncodedSize(missingRaw); err == nil {
+		t.Fatal("expected inline entry with nil rawData to fail manifestEncodedSize")
+	}
+
+	// 5. Anti-thrash spill: fewer than minSealEntries open with an inline entry
+	// that would push manifestEncodedSize > maxManifestBytes spills externally
+	// instead of sealing a tiny segment.
+	ctx := t.Context()
+	mem := storetest.Streaming{Memory: storetest.New(time.Now)}
+	p, err := start(ctx, mem, mem, "v1/", 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.legacyWrites = false
+	p.enableJournal = true
+	p.enableInline = true
+	p.minCompactBytes = 1 << 20
+	p.minCompactObjects = 32
+	defer p.Close()
+
+	ak, _ := store.NewActorKey("v1/", "counter", "antithrash")
+	seeded := makeBenchManifestV2(minSealEntries - 1) // 3 open entries (< minSealEntries=4)
+	for i := range seeded.Journal {
+		big := bytes.Repeat([]byte{byte(i + 1), 0x5a}, 11<<10) // 22 KiB each -> ~66 KiB total if uncompressed
+		seeded.Journal[i].Compressed = false
+		seeded.Journal[i].rawData = big
+		seeded.Journal[i].Ref.Size = int64(len(big))
+		seeded.Journal[i].Ref.DataHash = digest(big)
+		if i > 0 {
+			prevJSON, _ := json.Marshal(seeded.Journal[i-1].Ref)
+			seeded.Journal[i].Ref.ParentHash = digest(prevJSON)
+		}
+	}
+	seeded.Latest = seeded.Journal[len(seeded.Journal)-1].Ref
+	seeded.Owner = p.lease.node
+	seedWire, err := encodeManifest(seeded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, ok, err := mem.PutIfAbsent(ctx, ak.Leader(), seedWire)
+	if err != nil || !ok {
+		t.Fatalf("seed antithrash manifest: %v %v", ok, err)
+	}
+	sess := &session{
+		p:         p,
+		key:       ak,
+		m:         seeded,
+		version:   ver,
+		confirmed: seeded.Latest.Started,
+		maxSchema: 1,
+	}
+	// Trigger anti-thrash spill with a compressible payload that would otherwise
+	// be inlined (encoded <= inlineCandidateCap) yet pushes total manifest > 64 KiB.
+	nextHead := seeded.Latest.Head
+	nextHead.Pos.TXID++
+	spillData := bytes.Repeat([]byte("compressible-spill-payload-"), 64)
+	if err := sess.publishV2Locked(ctx, cloneManifest(seeded), nil, seeded.Latest.Head, nextHead, spillData, false); err != nil {
+		t.Fatalf("publishV2Locked antithrash: %v", err)
+	}
+	if sess.m.PrevSeg != nil {
+		t.Fatalf("expected anti-thrash spill instead of sealing, got PrevSeg=%+v", sess.m.PrevSeg)
+	}
+	if got := sess.m.Journal[len(sess.m.Journal)-1].Inline; got {
+		t.Fatal("expected spilled entry to have Inline=false")
+	}
+
+	// Confirm encodeManifest and json.Marshal match identically for v1 manifests
+	// including HTML-significant characters.
+	v1 := manifest{
+		Transition: store.NewID(),
+		Generation: store.NewID(),
+		Owner:      store.NewID(),
+		Epoch:      1,
+	}
+	v1.Latest.Head.Alarm = "a<b>c&d"
+	v1.Snapshot = v1.Latest
+	wantV1, err := json.Marshal(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotV1, err := encodeManifest(v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotV1, wantV1) {
+		t.Fatalf("v1 canonical mismatch:\n got: %s\nwant: %s", gotV1, wantV1)
+	}
+
+	// Confirm custom v2 header serializer matches json.Marshal byte-for-byte
+	// across PrevSeg, Observed, Alarm with HTML chars, Inline/Packed/Compressed,
+	// Offset/Length, SourceHash, and zero/non-zero fields.
+	v2 := makeBenchManifestV2(4)
+	v2.PrevSeg = &segRef{
+		Operation: store.NewID(), Epoch: 3, EndTXID: 99, MaxBatch: 42,
+		SHA256: digest([]byte("seg")), Size: 4096,
+	}
+	v2.Snapshot.SourceHash = digest([]byte("src"))
+	v2.Journal[0].Observed = v2.Journal[0].Ref.Started + 100
+	v2.Journal[1].Inline = false
+	v2.Journal[1].Compressed = true // must be zeroed on non-inline entry
+	v2.Journal[1].Packed = true
+	v2.Journal[2].Ref.Head.Alarm = "alarm/<id>&x=\"1\""
+	v2.Latest = v2.Journal[len(v2.Journal)-1].Ref
+	wireV2, err := encodeManifest(v2)
+	if err != nil {
+		t.Fatalf("encodeManifest v2 parity: %v", err)
+	}
+	hdrV2, _, _ := bytes.Cut(wireV2, []byte{'\n'})
+	cpV2 := cloneManifest(v2)
+	off := uint32(0)
+	for i := range cpV2.Journal {
+		if !cpV2.Journal[i].Inline {
+			cpV2.Journal[i].Offset, cpV2.Journal[i].Length, cpV2.Journal[i].Compressed = 0, 0, false
+			continue
+		}
+		cpV2.Journal[i].Offset = off
+		cpV2.Journal[i].Length = uint32(len(cpV2.Journal[i].rawData))
+		off += 4 + cpV2.Journal[i].Length
+	}
+	wantV2Hdr, err := json.Marshal(cpV2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(hdrV2, wantV2Hdr) {
+		t.Fatalf("v2 header mismatch vs json.Marshal:\n got: %s\nwant: %s", hdrV2, wantV2Hdr)
+	}
+}
+
+type lostManifestResponse struct {
+	*storetest.Memory
+	held []byte
+}
+
+func (s *lostManifestResponse) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	v, ok, err := s.Memory.PutIfAbsent(ctx, key, body)
+	if ok {
+		s.held = body
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return v, ok, err
+}
+
+func TestSettledManifestRetainsOriginalBytes(t *testing.T) {
+	st := &lostManifestResponse{Memory: storetest.New(time.Now)}
+	m := makeBenchManifestV2(3)
+	v, err := putManifest(t.Context(), st, "leader.json", m, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := bytes.Clone(st.held)
+	m.Transition = store.NewID()
+	if _, err := putManifest(t.Context(), st, "leader.json", m, v); err != nil {
+		t.Fatal(err)
+	}
+	if len(first) == 0 || !bytes.Equal(first, st.held) {
+		t.Fatal("a subsequent PUT changed the body retained by a settled write")
+	}
+}
+
+type asyncRetainStore struct {
+	*storetest.Memory
+	failEvery int64
+	calls     atomic.Int64
+	wg        sync.WaitGroup
+	bad       atomic.Bool
+}
+
+func (s *asyncRetainStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
+	n := s.calls.Add(1)
+	if s.failEvery > 0 && n%s.failEvery == 0 {
+		// Snapshot body bytes and simulate net/http's writeLoop still reading
+		// the request buffer briefly after returning an error / cancellation.
+		snap := bytes.Clone(body)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for range 20 {
+				if !bytes.Equal(body, snap) {
+					s.bad.Store(true)
+					return
+				}
+				time.Sleep(100 * time.Microsecond)
+			}
+		}()
+		return "", false, errors.New("simulated canceled put")
+	}
+	return s.Memory.PutIfMatch(ctx, key, body, version)
+}
+
+func TestPutManifestConcurrentPoolSafetyOnErrors(t *testing.T) {
+	base := storetest.New(time.Now)
+	st := &asyncRetainStore{Memory: base, failEvery: 2}
+	m := makeBenchManifestV2(8)
+	initBody, err := encodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "data/do/test/leader.json"
+	ver, ok, err := base.PutIfAbsent(t.Context(), key, initBody)
+	if err != nil || !ok {
+		t.Fatalf("seed put: %v %v", ok, err)
+	}
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			local := cloneManifest(m)
+			for i := range 25 {
+				local.Epoch = uint64(id*100 + i + 1)
+				local.Transition = store.NewID()
+				_, _ = putManifest(t.Context(), st, key, local, ver)
+			}
+		}(g)
+	}
+	wg.Wait()
+	st.wg.Wait()
+	if st.bad.Load() {
+		t.Fatal("pooled manifest buffer was mutated while async reader still held it after error")
 	}
 }

@@ -172,7 +172,8 @@ func New(opts Options) *Client {
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.IdleConnTimeout = 30 * time.Second
-	base.MaxIdleConnsPerHost = 64
+	base.MaxIdleConns = 512
+	base.MaxIdleConnsPerHost = 256
 	s3Opts := s3.Options{
 		Region:             opts.Region,
 		UsePathStyle:       opts.UsePathStyle,

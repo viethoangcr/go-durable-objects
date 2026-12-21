@@ -436,6 +436,31 @@ func (r blockedAlarmRouter) DispatchAlarm(ctx context.Context, _ actor.Key, _ st
 	return ctx.Err()
 }
 
+func TestLegacyAlarmArrivingAfterEmptyScan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		old := newAlarmFixture(t, handler)
+		old.key.ID = "other"
+		old.k, _ = store.NewActorKey("v1/", old.key.Namespace, old.key.ID)
+		p := node(t, old.data, 15*time.Second)
+		p.alarmShards = 1
+		router := blockedAlarmRouter{make(chan struct{})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go p.RunAlarms(ctx, old.m, actor.Registry{"test": {Alarm: handler}}, router)
+		synctest.Wait()
+		old.call("set", "one")
+		if strings.HasPrefix(old.hint(), store.AlarmShardPrefix(0)) {
+			t.Fatal("expected a legacy shard")
+		}
+		select {
+		case <-router.started:
+		case <-time.After(time.Minute):
+			t.Fatal("late legacy alarm was never dispatched")
+		}
+	})
+}
+
 func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }

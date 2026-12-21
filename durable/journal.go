@@ -8,6 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"slices"
+	"strconv"
+	"sync"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/superfly/ltx"
@@ -17,14 +21,33 @@ import (
 )
 
 const (
-	manifestFormatV2   = 2
-	maxManifestBytes   = 64 << 10
-	maxJournalEntries  = 32
-	inlineCandidateCap = 12 << 10
-	minSealEntries     = 4
-	segmentMagic       = "GSEG"
-	maxSegmentBytes    = store.MaxBatchBytes
+	manifestFormatV2     = 2
+	maxManifestBytes     = 64 << 10
+	maxManifestWireBytes = maxManifestBytes + 16<<10
+	maxJournalEntries    = 32
+	inlineCandidateCap   = 12 << 10
+	minSealEntries       = 4
+	segmentMagic         = "GSEG"
+	maxSegmentBytes      = store.MaxBatchBytes
 )
+
+var manifestBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 8<<10)
+		return &b
+	},
+}
+
+func acquireManifestBuf() *[]byte {
+	return manifestBufPool.Get().(*[]byte)
+}
+
+func releaseManifestBuf(bp *[]byte, buf []byte) {
+	if cap(buf) <= maxManifestWireBytes {
+		*bp = buf[:0]
+		manifestBufPool.Put(bp)
+	}
+}
 
 var (
 	zstdEnc, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
@@ -62,6 +85,148 @@ type journalEntry struct {
 	Offset     uint32    `json:"offset,omitempty"`
 	Length     uint32    `json:"length,omitempty"`
 	rawData    []byte    // in-memory payload bytes when inline or packed
+	refHash    string    // cached SHA-256 hex of canonical JSON(Ref) when hashedRef == Ref
+	hashedRef  reference // exact Ref value bound to refHash
+}
+
+const hexDigits = "0123456789abcdef"
+
+func appendJSONStr(dst []byte, s string) []byte {
+	for i := range len(s) {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			b, _ := json.Marshal(s)
+			return append(dst, b...)
+		}
+	}
+	dst = append(dst, '"')
+	dst = append(dst, s...)
+	return append(dst, '"')
+}
+
+func appendJSONID(dst []byte, id store.ID) []byte {
+	var buf [34]byte
+	buf[0] = '"'
+	for i, b := range id {
+		buf[1+2*i] = hexDigits[b>>4]
+		buf[2+2*i] = hexDigits[b&0x0f]
+	}
+	buf[33] = '"'
+	return append(dst, buf[:]...)
+}
+
+func appendJSONHex64(dst []byte, v uint64) []byte {
+	var buf [18]byte
+	buf[0] = '"'
+	for i := 15; i >= 0; i-- {
+		buf[1+i] = hexDigits[v&0x0f]
+		v >>= 4
+	}
+	buf[17] = '"'
+	return append(dst, buf[:]...)
+}
+
+func appendJSONReference(dst []byte, r reference) []byte {
+	dst = append(dst, `{"operation":`...)
+	dst = appendJSONID(dst, r.Operation)
+	dst = append(dst, `,"epoch":`...)
+	dst = strconv.AppendUint(dst, r.Epoch, 10)
+	dst = append(dst, `,"batch":`...)
+	dst = strconv.AppendUint(dst, r.Batch, 10)
+	dst = append(dst, `,"head":{"Pos":{"TXID":`...)
+	dst = appendJSONHex64(dst, uint64(r.Head.Pos.TXID))
+	dst = append(dst, `,"PostApplyChecksum":`...)
+	dst = appendJSONHex64(dst, uint64(r.Head.Pos.PostApplyChecksum))
+	dst = append(dst, `},"Schema":`...)
+	dst = strconv.AppendUint(dst, uint64(r.Head.Schema), 10)
+	if r.Head.Alarm != "" {
+		dst = append(dst, `,"alarm":`...)
+		dst = appendJSONStr(dst, r.Head.Alarm)
+	}
+	dst = append(dst, `},"ltx_sha256":`...)
+	dst = appendJSONStr(dst, r.DataHash)
+	dst = append(dst, `,"parent_sha256":`...)
+	dst = appendJSONStr(dst, r.ParentHash)
+	if r.Started != 0 {
+		dst = append(dst, `,"started_ns":`...)
+		dst = strconv.AppendInt(dst, r.Started, 10)
+	}
+	if r.Size != 0 {
+		dst = append(dst, `,"bytes":`...)
+		dst = strconv.AppendInt(dst, r.Size, 10)
+	}
+	if r.SourceHash != "" {
+		dst = append(dst, `,"source_sha256":`...)
+		dst = appendJSONStr(dst, r.SourceHash)
+	}
+	return append(dst, '}')
+}
+
+func appendJSONSegRef(dst []byte, sr segRef) []byte {
+	dst = append(dst, `{"operation":`...)
+	dst = appendJSONID(dst, sr.Operation)
+	dst = append(dst, `,"epoch":`...)
+	dst = strconv.AppendUint(dst, sr.Epoch, 10)
+	dst = append(dst, `,"end_txid":`...)
+	dst = strconv.AppendUint(dst, sr.EndTXID, 10)
+	dst = append(dst, `,"max_batch":`...)
+	dst = strconv.AppendUint(dst, sr.MaxBatch, 10)
+	dst = append(dst, `,"sha256":`...)
+	dst = appendJSONStr(dst, sr.SHA256)
+	dst = append(dst, `,"bytes":`...)
+	dst = strconv.AppendInt(dst, sr.Size, 10)
+	return append(dst, '}')
+}
+
+func appendJSONJournalEntry(dst []byte, e journalEntry, inline bool, compressed bool, offset, length uint32) []byte {
+	dst = append(dst, `{"ref":`...)
+	dst = appendJSONReference(dst, e.Ref)
+	if e.Observed != 0 {
+		dst = append(dst, `,"observed_ns":`...)
+		dst = strconv.AppendInt(dst, e.Observed, 10)
+	}
+	if inline {
+		dst = append(dst, `,"inline":true`...)
+	}
+	if e.Packed {
+		dst = append(dst, `,"packed":true`...)
+	}
+	if compressed {
+		dst = append(dst, `,"zstd":true`...)
+	}
+	if offset != 0 {
+		dst = append(dst, `,"offset":`...)
+		dst = strconv.AppendUint(dst, uint64(offset), 10)
+	}
+	if length != 0 {
+		dst = append(dst, `,"length":`...)
+		dst = strconv.AppendUint(dst, uint64(length), 10)
+	}
+	return append(dst, '}')
+}
+
+func (e *journalEntry) canonicalRefHash() (string, error) {
+	if e.refHash != "" && e.hashedRef == e.Ref {
+		return e.refHash, nil
+	}
+	var stack [512]byte
+	b := appendJSONReference(stack[:0], e.Ref)
+	h := digest(b)
+	e.refHash = h
+	e.hashedRef = e.Ref
+	return h, nil
+}
+
+// warmRefHashes populates value-bound refHash caches on an exclusively owned
+// manifest's open journal entries so subsequent validJournal() checks are O(1)
+// per entry. Call only under exclusive ownership (e.g. session.mu).
+func (m *manifest) warmRefHashes() error {
+	for i := range m.Journal {
+		if _, err := m.Journal[i].canonicalRefHash(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type segmentIndex struct {
@@ -84,14 +249,7 @@ func cloneManifest(m manifest) manifest {
 		m.PrevSeg = &cp
 	}
 	if m.Journal != nil {
-		cp := make([]journalEntry, len(m.Journal))
-		for i, e := range m.Journal {
-			if e.rawData != nil {
-				e.rawData = bytes.Clone(e.rawData)
-			}
-			cp[i] = e
-		}
-		m.Journal = cp
+		m.Journal = slices.Clone(m.Journal)
 	}
 	return m
 }
@@ -135,44 +293,137 @@ func decompressEntry(data []byte, compressed bool, expectedLen int64) ([]byte, e
 
 // encodeManifest serializes v1 manifests as plain canonical JSON (preserving
 // full wire compatibility) and v2 manifests as canonical JSON + "\n" + binary
-// length-prefixed payload trailer.
+// length-prefixed payload trailer. The returned slice is freshly allocated and
+// owned by the caller.
 func encodeManifest(m manifest) ([]byte, error) {
+	return encodeManifestInto(m, nil)
+}
+
+// encodeManifestInto serializes m using dst as the backing buffer when non-nil.
+// Pooled buffers are for local scratch only. Use encodeManifest for network I/O.
+func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 	if m.Format != manifestFormatV2 {
-		return json.Marshal(m)
+		buf := bytes.NewBuffer(dst[:0])
+		if err := json.NewEncoder(buf).Encode(m); err != nil {
+			return nil, err
+		}
+		out := buf.Bytes()
+		return out[:len(out)-1], nil
 	}
 	if m.Deleted {
 		m.Journal = nil
 		m.PrevSeg = nil
 	}
-	var trailer bytes.Buffer
-	cp := cloneManifest(m)
-	for i := range cp.Journal {
-		e := &cp.Journal[i]
+	var stackMeta [maxJournalEntries]struct {
+		offset uint32
+		length uint32
+	}
+	var meta []struct {
+		offset uint32
+		length uint32
+	}
+	if len(m.Journal) > 0 {
+		if len(m.Journal) <= len(stackMeta) {
+			meta = stackMeta[:len(m.Journal)]
+		} else {
+			meta = make([]struct {
+				offset uint32
+				length uint32
+			}, len(m.Journal))
+		}
+	}
+	var trailerLen uint64
+	for i := range m.Journal {
+		e := &m.Journal[i]
 		if !e.Inline {
-			e.Offset, e.Length, e.Compressed = 0, 0, false
 			continue
 		}
-		if len(e.rawData) == 0 {
+		rawLen := uint64(len(e.rawData))
+		if rawLen == 0 {
 			return nil, errors.New("inline journal entry missing payload bytes")
 		}
-		e.Offset = uint32(trailer.Len())
-		e.Length = uint32(len(e.rawData))
-		var hdr [4]byte
-		binary.BigEndian.PutUint32(hdr[:], e.Length)
-		trailer.Write(hdr[:])
-		trailer.Write(e.rawData)
+		if rawLen > math.MaxUint32 || trailerLen > math.MaxUint32 || rawLen+4 > uint64(math.MaxUint32)-trailerLen {
+			return nil, errors.New("inline manifest trailer overflow")
+		}
+		meta[i].offset = uint32(trailerLen)
+		meta[i].length = uint32(rawLen)
+		trailerLen += 4 + rawLen
 	}
-	header, err := json.Marshal(cp)
-	if err != nil {
-		return nil, err
+	estHeader := 512 + len(m.Journal)*512
+	estTotal := uint64(estHeader)
+	if trailerLen > 0 {
+		estTotal += 1 + trailerLen
 	}
-	if trailer.Len() == 0 {
-		return header, nil
+	var out []byte
+	if dst == nil {
+		if estTotal > maxManifestWireBytes && trailerLen <= uint64(math.MaxInt) {
+			out = make([]byte, 0, int(trailerLen)+estHeader)
+		} else {
+			out = make([]byte, 0, int(estTotal))
+		}
+	} else {
+		out = dst[:0]
+		if trailerLen <= uint64(math.MaxInt-estHeader) && cap(out) < int(estTotal) {
+			out = slices.Grow(out, int(estTotal))
+		}
 	}
-	out := make([]byte, 0, len(header)+1+trailer.Len())
-	out = append(out, header...)
+	out = append(out, `{"format":`...)
+	out = strconv.AppendInt(out, int64(m.Format), 10)
+	out = append(out, `,"transition_id":`...)
+	out = appendJSONID(out, m.Transition)
+	out = append(out, `,"generation":`...)
+	out = appendJSONID(out, m.Generation)
+	out = append(out, `,"owner":`...)
+	out = appendJSONID(out, m.Owner)
+	out = append(out, `,"epoch":`...)
+	out = strconv.AppendUint(out, m.Epoch, 10)
+	if m.Deleted {
+		out = append(out, `,"deleted":true`...)
+	} else {
+		out = append(out, `,"deleted":false`...)
+	}
+	out = append(out, `,"snapshot":`...)
+	out = appendJSONReference(out, m.Snapshot)
+	out = append(out, `,"latest":`...)
+	out = appendJSONReference(out, m.Latest)
+	if m.PrevSeg != nil {
+		out = append(out, `,"prev_seg":`...)
+		out = appendJSONSegRef(out, *m.PrevSeg)
+	}
+	if len(m.Journal) > 0 {
+		out = append(out, `,"journal":[`...)
+		for i := range m.Journal {
+			if i > 0 {
+				out = append(out, ',')
+			}
+			e := m.Journal[i]
+			if e.Inline {
+				out = appendJSONJournalEntry(out, e, true, e.Compressed, meta[i].offset, meta[i].length)
+			} else {
+				out = appendJSONJournalEntry(out, e, false, false, 0, 0)
+			}
+		}
+		out = append(out, ']')
+	}
+	out = append(out, '}')
+	if trailerLen == 0 {
+		return out, nil
+	}
+	if trailerLen > uint64(math.MaxInt-len(out)-1) {
+		return nil, errors.New("inline manifest trailer overflow")
+	}
+	out = slices.Grow(out, 1+int(trailerLen))
 	out = append(out, '\n')
-	out = append(out, trailer.Bytes()...)
+	var hdr [4]byte
+	for i := range m.Journal {
+		e := &m.Journal[i]
+		if !e.Inline {
+			continue
+		}
+		binary.BigEndian.PutUint32(hdr[:], meta[i].length)
+		out = append(out, hdr[:]...)
+		out = append(out, e.rawData...)
+	}
 	return out, nil
 }
 
@@ -197,7 +448,7 @@ func decodeManifest(body []byte) (manifest, error) {
 	if m.Format != manifestFormatV2 {
 		return manifest{}, fmt.Errorf("unsupported manifest format %d", m.Format)
 	}
-	if len(body) > maxManifestBytes+16<<10 {
+	if len(body) > maxManifestWireBytes {
 		return manifest{}, errors.New("oversized v2 manifest")
 	}
 	pos := 0
@@ -254,8 +505,17 @@ func (m manifest) validJournal() bool {
 				prev.Ref.Head.Pos.TXID >= e.Ref.Head.Pos.TXID {
 				return false
 			}
-			prevJSON, err := json.Marshal(prev.Ref)
-			if err != nil || digest(prevJSON) != e.Ref.ParentHash {
+			var prevHash string
+			if prev.refHash != "" && prev.hashedRef == prev.Ref {
+				prevHash = prev.refHash
+			} else {
+				prevJSON, err := json.Marshal(prev.Ref)
+				if err != nil {
+					return false
+				}
+				prevHash = digest(prevJSON)
+			}
+			if prevHash != e.Ref.ParentHash {
 				return false
 			}
 		}
@@ -273,18 +533,22 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("cannot seal empty segment")
 	}
-	var payloads bytes.Buffer
+	var payloadLen uint64
 	cp := make([]journalEntry, len(entries))
 	for i, e := range entries {
 		if e.Inline || e.Packed {
-			if len(e.rawData) == 0 {
+			rawLen := uint64(len(e.rawData))
+			if rawLen == 0 {
 				return nil, fmt.Errorf("missing payload for inline batch %d", e.Ref.Batch)
+			}
+			if rawLen > math.MaxUint32 || payloadLen > math.MaxUint32 || rawLen > uint64(maxSegmentBytes)-payloadLen {
+				return nil, errors.New("sealed segment exceeds size limit")
 			}
 			e.Inline = false
 			e.Packed = true
-			e.Offset = uint32(payloads.Len())
-			e.Length = uint32(len(e.rawData))
-			payloads.Write(e.rawData)
+			e.Offset = uint32(payloadLen)
+			e.Length = uint32(rawLen)
+			payloadLen += rawLen
 			e.rawData = nil
 		} else {
 			e.Offset, e.Length, e.Compressed = 0, 0, false
@@ -300,17 +564,21 @@ func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	total := 4 + 4 + len(header) + payloads.Len()
+	total := uint64(4) + uint64(4) + uint64(len(header)) + payloadLen
 	if total > maxSegmentBytes {
 		return nil, errors.New("sealed segment exceeds size limit")
 	}
-	out := make([]byte, 0, total)
+	out := make([]byte, 0, int(total))
 	out = append(out, segmentMagic...)
 	var hlen [4]byte
 	binary.BigEndian.PutUint32(hlen[:], uint32(len(header)))
 	out = append(out, hlen[:]...)
 	out = append(out, header...)
-	out = append(out, payloads.Bytes()...)
+	for i := range entries {
+		if entries[i].Inline || entries[i].Packed {
+			out = append(out, entries[i].rawData...)
+		}
+	}
 	return out, nil
 }
 
@@ -409,10 +677,18 @@ func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, erro
 	return sr, nil
 }
 
-// buildManifestSize estimates the exact encoded byte size of m.
+// manifestEncodedSize returns the exact encoded byte length of m using a
+// pooled scratch buffer that never escapes this function.
 func manifestEncodedSize(m manifest) (int, error) {
-	b, err := encodeManifest(m)
-	return len(b), err
+	bp := acquireManifestBuf()
+	out, err := encodeManifestInto(m, *bp)
+	if err != nil {
+		releaseManifestBuf(bp, *bp)
+		return 0, err
+	}
+	n := len(out)
+	releaseManifestBuf(bp, out)
+	return n, nil
 }
 
 // v2EntryReader returns a streaming ReadCloser for a resolved journalEntry.

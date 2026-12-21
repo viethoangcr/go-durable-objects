@@ -19,6 +19,13 @@ import (
 
 var testKey = actor.Key{Namespace: "counter", ID: "a/b"}
 
+func TestPublisherConcurrencyDefaults(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	if cap(p.uploads) != 16 || cap(p.restores) != 4 {
+		t.Fatalf("got %d uploads, %d restores", cap(p.uploads), cap(p.restores))
+	}
+}
+
 func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
