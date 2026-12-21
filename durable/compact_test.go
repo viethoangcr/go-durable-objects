@@ -644,14 +644,15 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected local Miniflare")
 	}
 	ctx := t.Context()
+	storeCfg := StoreConfig{
+		Endpoint:        endpoint,
+		Bucket:          "proof-bucket",
+		Prefix:          "pitr/v1/",
+		AccessKeyID:     strings.Repeat("L", 32),
+		SecretAccessKey: "local-only-proof-secret",
+	}
 	cfg := Config{
-		Store: StoreConfig{
-			Endpoint:        endpoint,
-			Bucket:          "proof-bucket",
-			Prefix:          "pitr/v1/",
-			AccessKeyID:     strings.Repeat("L", 32),
-			SecretAccessKey: "local-only-proof-secret",
-		},
+		Store:    storeCfg,
 		LeaseTTL: 20 * time.Second,
 		Format:   FormatConfig{EnablePITR: true},
 	}

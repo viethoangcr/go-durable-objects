@@ -44,20 +44,19 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	memUsed.Store(100) // 10% -> p_mem = 0 -> Abundant
 
 	pub := NewVolatile(64 << 20)
-	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-		Eviction: EvictionConfig{
-			Policy:      "adaptive",
-			MemLowPct:   50,
-			MemHighPct:  90,
-			FDLowPct:    50,
-			FDHighPct:   90,
-			DiskLowPct:  60,
-			DiskHighPct: 90,
-			SampleK:     8,
-			SampleMem:   func() (int64, int64, bool) { return memUsed.Load(), memLimit, true },
-			SampleFD:    func() (int, int, bool) { return 10, 1000, true },
-		},
-	})
+	evict := EvictionConfig{
+		Policy:      "adaptive",
+		MemLowPct:   50,
+		MemHighPct:  90,
+		FDLowPct:    50,
+		FDHighPct:   90,
+		DiskLowPct:  60,
+		DiskHighPct: 90,
+		SampleK:     8,
+		SampleMem:   func() (int64, int64, bool) { return memUsed.Load(), memLimit, true },
+		SampleFD:    func() (int, int, bool) { return 10, 1000, true },
+	}
+	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{Eviction: evict})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,21 +124,23 @@ func TestEvictionAllPoliciesEndToEnd(t *testing.T) {
 			fdPct.Store(10)
 
 			pub := NewVolatile(64 << 20)
+			cache := CacheOptions{
+				MaxActors:          8,
+				MaxOpenDBs:         8,
+				IdleDBClose:        time.Hour,
+				IdleEvict:          2 * time.Hour,
+				GrowthReserveBytes: 2 << 20,
+			}
+			evict := EvictionConfig{
+				Policy:    pol,
+				SampleK:   8,
+				SampleMem: func() (int64, int64, bool) { return 20, 100, true },
+				SampleFD:  func() (int, int, bool) { return int(fdPct.Load()), 100, true },
+				Now:       getNow,
+			}
 			m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-				Cache: CacheOptions{
-					MaxActors:          8,
-					MaxOpenDBs:         8,
-					IdleDBClose:        time.Hour,
-					IdleEvict:          2 * time.Hour,
-					GrowthReserveBytes: 2 << 20,
-				},
-				Eviction: EvictionConfig{
-					Policy:    pol,
-					SampleK:   8,
-					SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-					SampleFD:  func() (int, int, bool) { return int(fdPct.Load()), 100, true },
-					Now:       getNow,
-				},
+				Cache:    cache,
+				Eviction: evict,
 			})
 			if err != nil {
 				t.Fatalf("NewManager(%s): %v", pol, err)
@@ -224,23 +225,25 @@ func TestEvictionDimensionRoutingFDTier1OnlyAndInstantMemRecovery(t *testing.T) 
 	fdPct.Store(10)
 
 	pub := NewVolatile(64 << 20)
+	cache := CacheOptions{
+		IdleDBClose: time.Hour,
+		IdleEvict:   2 * time.Hour,
+	}
+	evict := EvictionConfig{
+		Policy:      "adaptive",
+		MemLowPct:   50,
+		MemHighPct:  90,
+		FDLowPct:    50,
+		FDHighPct:   90,
+		DiskLowPct:  60,
+		DiskHighPct: 90,
+		SampleK:     8,
+		SampleMem:   func() (int64, int64, bool) { return memPct.Load(), 100, true },
+		SampleFD:    func() (int, int, bool) { return int(fdPct.Load()), 100, true },
+	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-		Cache: CacheOptions{
-			IdleDBClose: time.Hour,
-			IdleEvict:   2 * time.Hour,
-		},
-		Eviction: EvictionConfig{
-			Policy:      "adaptive",
-			MemLowPct:   50,
-			MemHighPct:  90,
-			FDLowPct:    50,
-			FDHighPct:   90,
-			DiskLowPct:  60,
-			DiskHighPct: 90,
-			SampleK:     8,
-			SampleMem:   func() (int64, int64, bool) { return memPct.Load(), 100, true },
-			SampleFD:    func() (int, int, bool) { return int(fdPct.Load()), 100, true },
-		},
+		Cache:    cache,
+		Eviction: evict,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -316,18 +319,20 @@ func TestEvictionActualDiskPreventsHotScoreInversion(t *testing.T) {
 	for _, pol := range []string{"gdsf", "cost_s3fifo", "cost_wtinylfu"} {
 		t.Run(pol, func(t *testing.T) {
 			pub := NewVolatile(64 << 20)
+			cache := CacheOptions{
+				IdleDBClose:        time.Hour,
+				IdleEvict:          2 * time.Hour,
+				GrowthReserveBytes: 32 << 20,
+			}
+			evict := EvictionConfig{
+				Policy:    pol,
+				SampleK:   16,
+				SampleMem: func() (int64, int64, bool) { return 20, 100, true },
+				SampleFD:  func() (int, int, bool) { return 10, 100, true },
+			}
 			m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-				Cache: CacheOptions{
-					IdleDBClose:        time.Hour,
-					IdleEvict:          2 * time.Hour,
-					GrowthReserveBytes: 32 << 20,
-				},
-				Eviction: EvictionConfig{
-					Policy:    pol,
-					SampleK:   16,
-					SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-					SampleFD:  func() (int, int, bool) { return 10, 100, true },
-				},
+				Cache:    cache,
+				Eviction: evict,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -383,20 +388,22 @@ func TestEvictionActualDiskPreventsHotScoreInversion(t *testing.T) {
 func TestEvictionResizeDemotesTier1BeforeColdEvicting(t *testing.T) {
 	pub := NewVolatile(64 << 20)
 	diskHigh := int64(maxWorkingSet) + 64<<20
+	cache := CacheOptions{
+		DiskHigh:           diskHigh,
+		DiskLow:            diskHigh - 32<<20,
+		IdleDBClose:        time.Hour,
+		IdleEvict:          2 * time.Hour,
+		GrowthReserveBytes: 16 << 20,
+	}
+	evict := EvictionConfig{
+		Policy:    "adaptive",
+		SampleK:   8,
+		SampleMem: func() (int64, int64, bool) { return 20, 100, true },
+		SampleFD:  func() (int, int, bool) { return 10, 100, true },
+	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-		Cache: CacheOptions{
-			DiskHigh:           diskHigh,
-			DiskLow:            diskHigh - 32<<20,
-			IdleDBClose:        time.Hour,
-			IdleEvict:          2 * time.Hour,
-			GrowthReserveBytes: 16 << 20,
-		},
-		Eviction: EvictionConfig{
-			Policy:    "adaptive",
-			SampleK:   8,
-			SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-			SampleFD:  func() (int, int, bool) { return 10, 100, true },
-		},
+		Cache:    cache,
+		Eviction: evict,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -450,17 +457,19 @@ func TestEvictionMaxConcurrentRestoresCap(t *testing.T) {
 		entered: make(chan struct{}, 4),
 		release: make(chan struct{}),
 	}
+	cache := CacheOptions{
+		MaxActors:  16,
+		MaxOpenDBs: 16,
+	}
+	evict := EvictionConfig{
+		Policy:                "adaptive",
+		MaxConcurrentRestores: 2,
+		SampleMem:             func() (int64, int64, bool) { return 10, 100, true },
+		SampleFD:              func() (int, int, bool) { return 5, 100, true },
+	}
 	m, err := NewManager(adaptiveCounterRegistry(), gate, Options{
-		Cache: CacheOptions{
-			MaxActors:  16,
-			MaxOpenDBs: 16,
-		},
-		Eviction: EvictionConfig{
-			Policy:                "adaptive",
-			MaxConcurrentRestores: 2,
-			SampleMem:             func() (int64, int64, bool) { return 10, 100, true },
-			SampleFD:              func() (int, int, bool) { return 5, 100, true },
-		},
+		Cache:    cache,
+		Eviction: evict,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -516,19 +525,21 @@ func TestEvictionEarlyFlushRelievesDirtyWriteBehindStarvation(t *testing.T) {
 	reg["counter"] = def
 
 	pub := NewVolatile(64 << 20)
+	cache := CacheOptions{
+		MaxActors:   8,
+		MaxOpenDBs:  2,
+		IdleDBClose: time.Hour,
+		IdleEvict:   2 * time.Hour,
+	}
+	evict := EvictionConfig{
+		Policy:    "adaptive",
+		SampleMem: func() (int64, int64, bool) { return 20, 100, true },
+		SampleFD:  func() (int, int, bool) { return 10, 100, true },
+	}
 	m, err := NewManager(reg, pub, Options{
-		Cache: CacheOptions{
-			MaxActors:   8,
-			MaxOpenDBs:  2,
-			IdleDBClose: time.Hour,
-			IdleEvict:   2 * time.Hour,
-		},
+		Cache:      cache,
 		Durability: DurabilityOptions{OpenFresh: true},
-		Eviction: EvictionConfig{
-			Policy:    "adaptive",
-			SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-			SampleFD:  func() (int, int, bool) { return 10, 100, true },
-		},
+		Eviction:   evict,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -586,17 +597,19 @@ func TestEvictionEarlyFlushRelievesDirtyWriteBehindStarvation(t *testing.T) {
 
 func TestAdaptiveTwoStageRestoreReservation(t *testing.T) {
 	pub := NewVolatile(64 << 20)
+	cache := CacheOptions{
+		DiskHigh:           maxWorkingSet + 256<<20,
+		DiskLow:            maxWorkingSet,
+		GrowthReserveBytes: 2 << 20,
+	}
+	evict := EvictionConfig{
+		Policy:    "adaptive",
+		SampleMem: func() (int64, int64, bool) { return 10, 100, true },
+		SampleFD:  func() (int, int, bool) { return 1, 1000, true },
+	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-		Cache: CacheOptions{
-			DiskHigh:           maxWorkingSet + 256<<20,
-			DiskLow:            maxWorkingSet,
-			GrowthReserveBytes: 2 << 20,
-		},
-		Eviction: EvictionConfig{
-			Policy:    "adaptive",
-			SampleMem: func() (int64, int64, bool) { return 10, 100, true },
-			SampleFD:  func() (int, int, bool) { return 1, 1000, true },
-		},
+		Cache:    cache,
+		Eviction: evict,
 	})
 	if err != nil {
 		t.Fatal(err)

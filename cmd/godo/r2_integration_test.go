@@ -78,14 +78,15 @@ func TestS3DurableIntegration(t *testing.T) {
 	}{{"legacy", false}, {"pitr", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
+			storeCfg := durable.StoreConfig{
+				Endpoint:        endpoint,
+				Bucket:          s3MockBucket,
+				Prefix:          tc.name + "/v1/",
+				AccessKeyID:     s3MockAccessID,
+				SecretAccessKey: s3MockSecret,
+			}
 			cfg := durable.Config{
-				Store: durable.StoreConfig{
-					Endpoint:        endpoint,
-					Bucket:          s3MockBucket,
-					Prefix:          tc.name + "/v1/",
-					AccessKeyID:     s3MockAccessID,
-					SecretAccessKey: s3MockSecret,
-				},
+				Store:    storeCfg,
 				LeaseTTL: 20 * time.Second,
 				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
 			}

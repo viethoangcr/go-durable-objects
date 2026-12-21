@@ -27,14 +27,15 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected loopback Miniflare endpoint")
 	}
 	ctx := t.Context()
+	storeCfg := durable.StoreConfig{
+		Endpoint:        endpoint,
+		Bucket:          "proof-bucket",
+		Prefix:          "test/v1/",
+		AccessKeyID:     strings.Repeat("L", 32),
+		SecretAccessKey: "wrong",
+	}
 	cfg := durable.Config{
-		Store: durable.StoreConfig{
-			Endpoint:        endpoint,
-			Bucket:          "proof-bucket",
-			Prefix:          "test/v1/",
-			AccessKeyID:     strings.Repeat("L", 32),
-			SecretAccessKey: "wrong",
-		},
+		Store:    storeCfg,
 		LeaseTTL: 20 * time.Second,
 	}
 	if _, err := durable.Open(ctx, cfg); err == nil || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {

@@ -38,36 +38,40 @@ func main() {
 }
 
 func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
+	cache := actor.CacheOptions{
+		MaxActors:           rt.Actor.MaxActorsPerPod,
+		MaxOpenDBs:          cfg.MaxOpenDBsPerPod,
+		IdleDBClose:         cfg.IdleDBCloseDelay,
+		GrowthReserveBytes:  rt.Actor.GrowthReserveBytes,
+		RestoreReserveBytes: rt.Actor.RestoreReserveBytes,
+	}
+	admission := actor.AdmissionOptions{
+		MaxRequests:       rt.Actor.MaxRequestsPerActor,
+		ActivationTimeout: 6 * time.Hour,
+	}
+	durability := actor.DurabilityOptions{
+		OpenFresh:         rt.Actor.OpenFresh,
+		LeaseBoundedReads: rt.Actor.LeaseBoundedReads,
+		MaxDirtyActors:    rt.Actor.MaxDirtyActorsPerPod,
+	}
+	eviction := actor.EvictionConfig{
+		Policy:                rt.Eviction.Policy,
+		MaxConcurrentRestores: rt.Eviction.MaxConcurrentRestores,
+		MemLowPct:             rt.Eviction.Mem.Low,
+		MemHighPct:            rt.Eviction.Mem.High,
+		FDLowPct:              rt.Eviction.FD.Low,
+		FDHighPct:             rt.Eviction.FD.High,
+		DiskLowPct:            rt.Eviction.Disk.Low,
+		DiskHighPct:           rt.Eviction.Disk.High,
+		SampleK:               rt.Eviction.SampleK,
+	}
 	return actor.Options{
 		BucketPrefix: cfg.Bucket.Prefix,
 		GroupWindow:  cfg.GroupCommitWindow,
-		Cache: actor.CacheOptions{
-			MaxActors:           rt.Actor.MaxActorsPerPod,
-			MaxOpenDBs:          cfg.MaxOpenDBsPerPod,
-			IdleDBClose:         cfg.IdleDBCloseDelay,
-			GrowthReserveBytes:  rt.Actor.GrowthReserveBytes,
-			RestoreReserveBytes: rt.Actor.RestoreReserveBytes,
-		},
-		Admission: actor.AdmissionOptions{
-			MaxRequests:       rt.Actor.MaxRequestsPerActor,
-			ActivationTimeout: 6 * time.Hour,
-		},
-		Durability: actor.DurabilityOptions{
-			OpenFresh:         rt.Actor.OpenFresh,
-			LeaseBoundedReads: rt.Actor.LeaseBoundedReads,
-			MaxDirtyActors:    rt.Actor.MaxDirtyActorsPerPod,
-		},
-		Eviction: actor.EvictionConfig{
-			Policy:                rt.Eviction.Policy,
-			MaxConcurrentRestores: rt.Eviction.MaxConcurrentRestores,
-			MemLowPct:             rt.Eviction.Mem.Low,
-			MemHighPct:            rt.Eviction.Mem.High,
-			FDLowPct:              rt.Eviction.FD.Low,
-			FDHighPct:             rt.Eviction.FD.High,
-			DiskLowPct:            rt.Eviction.Disk.Low,
-			DiskHighPct:           rt.Eviction.Disk.High,
-			SampleK:               rt.Eviction.SampleK,
-		},
+		Cache:        cache,
+		Admission:    admission,
+		Durability:   durability,
+		Eviction:     eviction,
 	}
 }
 
