@@ -76,6 +76,7 @@ func actorOptions(cfg config.Config, rt config.Runtime) actor.Options {
 		DiskLowPct:            rt.Eviction.Disk.Low,
 		DiskHighPct:           rt.Eviction.Disk.High,
 		SampleK:               rt.Eviction.SampleK,
+		AbundantEvictAge:      rt.Eviction.AbundantEvictAge,
 	}
 	return actor.Options{
 		BucketPrefix: cfg.Bucket.Prefix,
@@ -101,7 +102,7 @@ func serve(ctx context.Context, local, pod bool) error {
 			return err
 		}
 		log.Print("VOLATILE development server: all state lost on exit")
-		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0, false)
+		return listen(ctx, actor.NewVolatile(128<<20), actor.Options{GroupWindow: 2 * time.Millisecond}, counter(), nil, 0, false, false)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -160,9 +161,9 @@ func serve(ctx context.Context, local, pod bool) error {
 	cancel()
 	defer pub.Close()
 	if creds == nil {
-		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
+		return listen(ctx, pub, opts, registry, nil, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled, rt.Cluster.StickyLocalPlacement)
 	}
 	return superviseLease(ctx, pub.Done(), pub.LeaseDeadline, cfg.LeaseTTL, func() error {
-		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled)
+		return listen(ctx, pub, opts, registry, creds, cfg.LeaseTTL, rt.Diagnostics.PprofEnabled, rt.Cluster.StickyLocalPlacement)
 	})
 }

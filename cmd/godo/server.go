@@ -94,7 +94,7 @@ func buildHealthMux(ctx context.Context, ready func() bool, pprofEnabled bool) *
 	return mux
 }
 
-func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration, pprofEnabled bool) error {
+func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration, pprofEnabled, stickyLocal bool) error {
 	var invoke agents.Invoke
 	p, persistent := pub.(*durable.Publisher)
 	if !persistent || registry["counter"].Alarm != nil {
@@ -125,6 +125,7 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 			return err
 		}
 		defer router.Close()
+		router.SetLocalFirstColdPlacement(stickyLocal)
 		alarmRouter = router
 		p.SetGCOwner(router.OwnsGC)
 		api.Route = router.Invoke
@@ -176,6 +177,11 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 	select {
 	case <-ctx.Done():
 		if router != nil {
+			// Immediately cordon so peers exclude this pod from new cold
+			// placements and handoffs during the 15s endpoint-removal wait.
+			cordonCtx, cordonCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			router.Cordon(cordonCtx)
+			cordonCancel()
 			// Let endpoint removal propagate while continuing to serve.
 			select {
 			case <-time.After(15 * time.Second):

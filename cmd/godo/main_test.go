@@ -150,10 +150,14 @@ func TestConfigWiring(t *testing.T) {
 			CompactionShareCAS:   true,
 			MaxConcurrentUploads: 48,
 		},
-		Alarms: config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
+		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
+		Eviction: config.EvictionRuntime{Policy: "adaptive", AbundantEvictAge: 5 * time.Minute, Mem: config.PctBand{Low: 55, High: 85}, FD: config.PctBand{Low: 50, High: 85}, Disk: config.PctBand{Low: 60, High: 85}, SampleK: 8},
 	}
 
 	opts := actorOptions(cfg, rt)
+	if opts.Eviction.AbundantEvictAge != 5*time.Minute {
+		t.Fatalf("unexpected AbundantEvictAge: %v", opts.Eviction.AbundantEvictAge)
+	}
 	if opts.Cache.MaxActors != 8192 || opts.Cache.MaxOpenDBs != 1500 ||
 		opts.Cache.IdleDBClose != 15*time.Second || opts.Cache.IdleEvict != 60*time.Second ||
 		opts.Cache.DiskHigh != 32768<<20 || opts.Cache.DiskLow != 24576<<20 ||

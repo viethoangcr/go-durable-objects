@@ -754,6 +754,9 @@ func (c *hpaCluster) verifyExactCounts(ctx context.Context, expected map[string]
 func (c *hpaCluster) gracefulDrainPod(pod *hpaPod, endpointDelay, streamStagger time.Duration) error {
 	// 1. /ready returns 503 -> removed from K8s Service LB.
 	pod.ready.Store(false)
+	cordonCtx, stopCordon := context.WithTimeout(context.Background(), 3*time.Second)
+	pod.router.Cordon(cordonCtx)
+	stopCordon()
 	// 2. Allow endpoint removal to propagate while continuing to serve peers.
 	if endpointDelay > 0 {
 		time.Sleep(endpointDelay)
