@@ -21,6 +21,10 @@ reflects the current implementation or an active proposal.
   `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
   comparison, the 5-layer test taxonomy, and all measured benchmarks (loopback,
   AWS S3, Cloudflare R2, brownout/blackout chaos, and 2C/4G 1k RPS `pprof`).
+- **[3-Pod `s3_same_region` Optimization & Profiling Report](reference/performance-benchmarks.md)** —
+  Self-contained benchmark report covering `main` → Round 1 → Round 2 → Round 3
+  (`gos3mock` & Miniflare), `pprof` evolution, manifest v2 micro-benchmarks,
+  HPA drain simulations, and recommended 3 × `1 CPU / 2 GiB` parameter presets.
 
 ## Guides
 
