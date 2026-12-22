@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,20 @@ type StoreConfig struct {
 	BearerToken        string
 	VirtualHostedStyle bool
 }
+
+// String formats s with all credentials redacted.
+func (s StoreConfig) String() string {
+	for _, secret := range []*string{&s.AccessKeyID, &s.SecretAccessKey, &s.SessionToken, &s.BearerToken} {
+		if *secret != "" {
+			*secret = "[REDACTED]"
+		}
+	}
+	type plain StoreConfig
+	return fmt.Sprintf("%+v", plain(s))
+}
+
+// GoString implements [fmt.GoStringer] with the same redaction as String.
+func (s StoreConfig) GoString() string { return s.String() }
 
 func (s StoreConfig) factoryOptions() factory.Options {
 	return factory.Options{
@@ -84,7 +99,7 @@ type ConcurrencyConfig struct {
 type Config struct {
 	Store      StoreConfig
 	Peer       Peer
-	LeaseTTL   time.Duration
+	LeaseTTL   time.Duration // 15–60s (default 20s)
 	Compaction CompactionConfig
 	Format     FormatConfig
 	Alarms     AlarmConfig
@@ -119,32 +134,59 @@ type Publisher struct {
 	alarmNamespaces     atomic.Pointer[map[string]bool]
 }
 
+func (c *Config) defaults() {
+	if c.LeaseTTL == 0 {
+		c.LeaseTTL = 20 * time.Second
+	}
+	if c.Compaction.Ratio == 0 {
+		c.Compaction.Ratio = 1
+	}
+	if c.Alarms.Shards == 0 {
+		c.Alarms.Shards = 16
+	}
+	if c.Alarms.RepairInterval == 0 {
+		c.Alarms.RepairInterval = time.Minute
+	}
+	if c.Format.IdleConfirmDelay == 0 && c.Format.EnableJournal {
+		c.Format.IdleConfirmDelay = 2 * time.Second
+	}
+}
+
+// Validate checks tuning limits after applying defaults, without opening
+// storage or checking credentials.
+func (c Config) Validate() error {
+	c.defaults()
+	if err := validateLeaseTTL(c.LeaseTTL); err != nil {
+		return err
+	}
+	if !(c.Compaction.Ratio >= 1 && c.Compaction.Ratio <= 4) {
+		return errors.New("compaction ratio must be in [1, 4]")
+	}
+	if c.Alarms.Shards < 1 || c.Alarms.Shards > 16 {
+		return errors.New("alarm shards must be in [1, 16]")
+	}
+	if c.Limits.MaxUploads < 0 || c.Limits.MaxUploads > 512 {
+		return errors.New("max concurrent uploads must be in [1, 512]")
+	}
+	if c.Limits.MaxRestores < 0 || c.Limits.MaxRestores > 256 {
+		return errors.New("max concurrent restores must be in [1, 256]")
+	}
+	return nil
+}
+
+func validateLeaseTTL(ttl time.Duration) error {
+	if ttl < 15*time.Second || ttl > 60*time.Second {
+		return errors.New("lease TTL must be 15–60s")
+	}
+	return nil
+}
+
 // Open runs the conditional-write probe and registers a fresh boot identity
 // before returning. Stop serving on Done; drain the manager before Close.
 func Open(ctx context.Context, cfg Config) (*Publisher, error) {
-	if cfg.Compaction.Ratio == 0 {
-		cfg.Compaction.Ratio = 1
-	}
-	if !(cfg.Compaction.Ratio >= 1 && cfg.Compaction.Ratio <= 4) {
-		return nil, errors.New("compaction ratio must be in [1, 4]")
-	}
-	if cfg.Alarms.Shards == 0 {
-		cfg.Alarms.Shards = 16
-	}
-	if cfg.Alarms.Shards < 1 || cfg.Alarms.Shards > 16 {
-		return nil, errors.New("alarm shards must be in [1, 16]")
-	}
-	if cfg.Alarms.RepairInterval == 0 {
-		cfg.Alarms.RepairInterval = time.Minute
-	}
-	if cfg.Format.IdleConfirmDelay == 0 && cfg.Format.EnableJournal {
-		cfg.Format.IdleConfirmDelay = 2 * time.Second
-	}
-	if cfg.Limits.MaxUploads < 0 || cfg.Limits.MaxUploads > 512 {
-		return nil, errors.New("max concurrent uploads must be in [1, 512]")
-	}
-	if cfg.Limits.MaxRestores < 0 || cfg.Limits.MaxRestores > 256 {
-		return nil, errors.New("max concurrent restores must be in [1, 256]")
+	cfg.defaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 	fopts := cfg.Store.factoryOptions()
 	data, err := factory.Open(fopts)
@@ -195,8 +237,8 @@ func start(ctx context.Context, data, control store.Store, prefix string, ttl ti
 }
 
 func startPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer) (*Publisher, error) {
-	if ttl < 15*time.Second || ttl > 60*time.Second {
-		return nil, errors.New("lease TTL must be 15–60s")
+	if err := validateLeaseTTL(ttl); err != nil {
+		return nil, err
 	}
 	if _, err := store.NewActorKey(prefix, "x", "x"); err != nil {
 		return nil, err

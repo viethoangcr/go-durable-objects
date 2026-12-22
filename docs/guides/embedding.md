@@ -63,6 +63,51 @@ in `_do_requests` inside the same SQLite transaction.
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
 
+## Reusable application lifecycle (root package `godo`)
+
+Custom Go services can embed the single-node server lifecycle directly via the
+root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
+`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
+`Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+
+```go
+app, err := godo.New(godo.LocalConfig())
+if err != nil {
+    return err
+}
+if err := app.Register("orders", ordersDef); err != nil {
+    return err
+}
+return app.Run(ctx)
+```
+
+- **No bundled demos:** A new `godo.App` starts with an empty registry (no
+  `counter`, `chatroom`, `document`, or `agent` namespaces and no static assets).
+- **Precedence & bind addresses:** Explicit struct fields override defaults;
+  `ConfigFromEnv` loads and validates environment variables and defaults
+  listeners to loopback (`127.0.0.1:8080`, `127.0.0.1:9090`). Pre-bound
+  `ServerOptions.HTTPListener` / `GRPCListener` / `HealthListener` take
+  precedence over `*Addr`. The app takes ownership on successful startup;
+  a failed `Start` leaves supplied listeners open for reuse.
+- **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
+  unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
+- **Redaction & opt-in write-behind:** Formatting a `Config` redacts all storage
+  credentials. Provisional write-behind acknowledgments stay off unless
+  `WriteBehindWindows` is explicitly configured on a durable app.
+- **Shutdown deadlines:** `Shutdown` cancels startup or stops the running app,
+  forcing managed connections closed if graceful shutdown runs out of time.
+  If a caller times out, cleanup continues and the app keeps its publisher open
+  until admitted turns drain. Call `Shutdown` again with a fresh context to wait
+  for the final result before exiting the process or reusing the cache directory
+  or storage resources. This also applies when `Run` returns
+  `context.DeadlineExceeded`.
+- **Tracing:** The app uses the process-wide OpenTelemetry tracer provider and
+  propagator. Configure both in the host; the app never replaces them.
+- **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
+  listener error or lease loss, or returns when shutdown completes. Canceling
+  `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when
+  the app should wait and shut down for you.
+
 ## Publisher and manager
 
 `actor.NewManager` requires an explicit `actor.Publisher`. Its session fences

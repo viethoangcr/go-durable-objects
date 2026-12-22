@@ -248,3 +248,21 @@ func (o *Options) defaults() {
 		o.Eviction.SampleK = d.SampleK
 	}
 }
+
+var errInvalidOptions = errors.New("invalid actor configuration")
+
+// Validate checks option limits after applying defaults.
+func (o Options) Validate() error {
+	o.defaults()
+	if o.GroupWindow < 0 || o.GroupWindow > 20*time.Millisecond ||
+		o.Cache.MaxActors < 1 || o.Admission.MaxRequests < 1 || o.Admission.MaxStreams < 1 ||
+		o.Admission.MaxBytes < 1 || o.Admission.MaxTotalBytes < 1 ||
+		o.Cache.MaxOpenDBs < 1 || o.Cache.IdleDBClose <= 0 || o.Cache.IdleEvict <= o.Cache.IdleDBClose ||
+		o.Cache.DiskHigh < maxWorkingSet || o.Cache.DiskLow < 1 || o.Cache.DiskLow >= o.Cache.DiskHigh ||
+		o.Admission.MaxWait <= 0 || o.Admission.MaxPendingAge <= o.GroupWindow || o.Admission.ActivationTimeout <= 0 ||
+		o.Eviction.MaxConcurrentRestores < 0 ||
+		!eviction.ValidPolicy(o.Eviction.Policy) || !o.Eviction.toInternal().Valid() {
+		return errInvalidOptions
+	}
+	return nil
+}
