@@ -300,6 +300,9 @@ func TestAppLifecycleDirectAndManagedHTTP(t *testing.T) {
 	if err := app.Shutdown(t.Context()); err != nil {
 		t.Fatalf("shutdown 2: %v", err)
 	}
+	if err := app.Wait(t.Context()); err != nil {
+		t.Fatalf("Wait after clean shutdown: %v", err)
+	}
 }
 
 func TestAppPartialStartupCleanup(t *testing.T) {
@@ -366,6 +369,50 @@ func TestAppShutdownCancelsStartup(t *testing.T) {
 	}
 	if app.Ready() || !errors.Is(app.Start(ctx), ErrClosed) {
 		t.Fatal("app could start serving after shutdown")
+	}
+}
+
+func TestAppWaitReportsListenerFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	app, err := New(Config{Volatile: true, Server: ServerOptions{HTTPListener: ln}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Wait(ctx); !errors.Is(err, ErrNotStarted) {
+		t.Fatalf("Wait before Start = %v, want ErrNotStarted", err)
+	}
+	if err := app.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(ctx)
+	if !app.Ready() {
+		t.Fatal("app did not become ready")
+	}
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if err := app.Wait(stopped); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Wait = %v, want context.Canceled", err)
+	}
+
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := app.Wait(ctx); !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "serve HTTP") {
+			t.Fatalf("Wait after listener failure = %v, want serve HTTP error", err)
+		}
+	}
+	if app.Ready() {
+		t.Fatal("listener failure left the app ready")
+	}
+	if err := app.Run(ctx); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Run after Wait = %v, want listener failure", err)
 	}
 }
 
@@ -609,6 +656,9 @@ func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	}
 	if app.Ready() {
 		t.Fatal("expected app.Ready() == false after lease loss")
+	}
+	if err := app.Wait(t.Context()); !errors.Is(err, durable.ErrFenced) {
+		t.Fatalf("Wait after Run = %v, want durable.ErrFenced", err)
 	}
 }
 

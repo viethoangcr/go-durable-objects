@@ -12,8 +12,8 @@
 // Typical usage builds a [Config] with [LocalConfig], [LocalConfigFromEnv], or
 // [ConfigFromEnv], creates an [App] with [New], registers namespaces with
 // [App.Register] or [App.RegisterAll], and runs it with [App.Run] (or [App.Start]
-// followed by [App.Shutdown]). Signals and process exit remain the caller's
-// responsibility.
+// with [App.Wait] to observe runtime failures and [App.Shutdown] to release
+// resources). Signals and process exit remain the caller's responsibility.
 //
 // # Configuration precedence and safety
 //

@@ -43,7 +43,6 @@ type App struct {
 	startDone    chan struct{}
 	started      bool
 	shuttingDown atomic.Bool
-	fenced       atomic.Bool
 
 	pub         actor.Publisher
 	durablePub  *durable.Publisher
@@ -64,7 +63,9 @@ type App struct {
 	watchCancel context.CancelFunc
 	watchDone   chan struct{}
 
-	errCh        chan error
+	failed       chan struct{}
+	failOnce     sync.Once
+	fatalErr     error
 	stopping     chan struct{}
 	shutdownDone chan struct{}
 	shutdownErr  error
@@ -83,7 +84,7 @@ func New(cfg Config) (*App, error) {
 	return &App{
 		cfg:          cfg,
 		registry:     make(actor.Registry),
-		errCh:        make(chan error, 8),
+		failed:       make(chan struct{}),
 		stopping:     make(chan struct{}),
 		shutdownDone: make(chan struct{}),
 	}, nil
@@ -164,6 +165,7 @@ func cloneDefinition(def actor.Definition) actor.Definition {
 // Start validates write-behind settings, opens storage, initializes the actor
 // manager, starts optional alarm workers and listeners, and begins watching for
 // lease loss. Any startup failure cleans up partially created resources.
+// Use Wait to observe failures after startup and Shutdown to release resources.
 func (a *App) Start(ctx context.Context) (retErr error) {
 	a.mu.Lock()
 	if a.shuttingDown.Load() {
@@ -302,7 +304,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		a.grpcAddr = grpcLn.Addr().String()
 		a.servers.Go(func() {
 			if err := a.grpcSrv.Serve(grpcLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
-				a.sendErr(fmt.Errorf("serve gRPC: %w", err))
+				a.fail(fmt.Errorf("serve gRPC: %w", err))
 			}
 		})
 	}
@@ -345,8 +347,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			select {
 			case <-watchCtx.Done():
 			case <-done:
-				a.fenced.Store(true)
-				a.sendErr(durable.ErrFenced)
+				a.fail(durable.ErrFenced)
 			}
 		}()
 	}
@@ -356,17 +357,23 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 
 func (a *App) serveHTTP(srv *http.Server, ln net.Listener, name string) {
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		a.sendErr(fmt.Errorf("serve %s: %w", name, err))
+		a.fail(fmt.Errorf("serve %s: %w", name, err))
 	}
 }
 
-func (a *App) sendErr(err error) {
-	if err == nil {
-		return
-	}
+func (a *App) fail(err error) {
+	a.failOnce.Do(func() {
+		a.fatalErr = err
+		close(a.failed)
+	})
+}
+
+func (a *App) failure() error {
 	select {
-	case a.errCh <- err:
+	case <-a.failed:
+		return a.fatalErr
 	default:
+		return nil
 	}
 }
 
@@ -407,22 +414,39 @@ func (a *App) Run(ctx context.Context) error {
 			return err
 		}
 	}
-	var fatal error
 	select {
 	case <-ctx.Done():
-	case fatal = <-a.errCh:
+	case <-a.failed:
 	case <-a.stopping:
 	}
 	drainCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Server.ShutdownTimeout)
 	defer cancel()
 	shutdownErr := a.Shutdown(drainCtx)
-	if fatal == nil {
-		select {
-		case fatal = <-a.errCh:
-		default:
-		}
+	return errors.Join(a.failure(), shutdownErr)
+}
+
+// Wait waits for a fatal error, completed shutdown, or ctx cancellation. It
+// returns ErrNotStarted before a successful Start. The first fatal error is
+// available to every waiter. Wait does not start or shut down the App.
+func (a *App) Wait(ctx context.Context) error {
+	a.mu.Lock()
+	started := a.started
+	a.mu.Unlock()
+	if !started {
+		return ErrNotStarted
 	}
-	return errors.Join(fatal, shutdownErr)
+	var err error
+	select {
+	case <-a.failed:
+	case <-a.shutdownDone:
+		err = a.shutdownErr
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if fatal := a.failure(); fatal != nil {
+		return fatal
+	}
+	return err
 }
 
 // Invoke dispatches a direct in-process actor call without going through HTTP
@@ -435,7 +459,7 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, 
 	if !started || mgr == nil {
 		return nil, ErrNotStarted
 	}
-	if a.shuttingDown.Load() || a.fenced.Load() {
+	if a.shuttingDown.Load() || a.failure() != nil {
 		return nil, actor.ErrUnavailable
 	}
 	return mgr.Invoke(ctx, req)
@@ -449,14 +473,14 @@ func (a *App) HTTPHandler() http.Handler {
 	return a.httpHandler
 }
 
-// Ready reports whether the App is started, not shutting down, not fenced, and
-// backed by a ready durable publisher.
+// Ready reports whether the App is started, has no fatal error, is not shutting
+// down, and is backed by a ready publisher in durable mode.
 func (a *App) Ready() bool {
 	a.mu.Lock()
 	started := a.started
 	dp := a.durablePub
 	a.mu.Unlock()
-	if !started || a.shuttingDown.Load() || a.fenced.Load() {
+	if !started || a.shuttingDown.Load() || a.failure() != nil {
 		return false
 	}
 	if dp != nil {

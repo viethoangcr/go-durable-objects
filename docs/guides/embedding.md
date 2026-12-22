@@ -68,7 +68,7 @@ in `_do_requests` inside the same SQLite transaction.
 Custom Go services can embed the single-node server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
 `Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
-`Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+`Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
 
 ```go
 app, err := godo.New(godo.LocalConfig())
@@ -99,6 +99,10 @@ return app.Run(ctx)
   If a caller times out, cleanup continues and the app keeps its publisher open
   until admitted turns drain. Call `Shutdown` again with a fresh context to wait
   for the final result before reusing the cache directory or storage resources.
+- **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
+  listener error or lease loss, or returns when shutdown completes. Canceling
+  `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when
+  the app should wait and shut down for you.
 
 ## Publisher and manager
 
