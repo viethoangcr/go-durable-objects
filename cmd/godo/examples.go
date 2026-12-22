@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,7 +14,6 @@ import (
 )
 
 func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
-	cfg.Diagnostics.Telemetry = true
 	cfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
 	app, err := godo.New(cfg)
 	if err != nil {
@@ -34,24 +32,13 @@ func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
 	return app, nil
 }
 
-func applyWriteBehind(registry actor.Registry, raw string) error {
-	if raw == "" {
-		return nil
-	}
-	var policy map[string]string
-	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
-		return fmt.Errorf("invalid WRITE_BEHIND_WINDOWS JSON: %w", err)
-	}
-	for ns, val := range policy {
+func applyWriteBehind(registry actor.Registry, windows map[string]time.Duration) error {
+	for ns, window := range windows {
 		def, ok := registry[ns]
 		if !ok {
 			return fmt.Errorf("unknown namespace %q in WRITE_BEHIND_WINDOWS", ns)
 		}
-		d, err := time.ParseDuration(val)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid write-behind duration %q for %q", val, ns)
-		}
-		def.WriteBehindWindow = d
+		def.WriteBehindWindow = window
 		registry[ns] = def
 	}
 	return nil

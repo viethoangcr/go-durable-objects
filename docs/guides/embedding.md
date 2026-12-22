@@ -91,14 +91,18 @@ return app.Run(ctx)
   a failed `Start` leaves supplied listeners open for reuse.
 - **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
   unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
-- **Redaction & opt-in write-behind:** `Config.String()` redacts all storage
+- **Redaction & opt-in write-behind:** Formatting a `Config` redacts all storage
   credentials. Provisional write-behind acknowledgments stay off unless
   `WriteBehindWindows` is explicitly configured on a durable app.
 - **Shutdown deadlines:** `Shutdown` cancels startup or stops the running app,
   forcing managed connections closed if graceful shutdown runs out of time.
   If a caller times out, cleanup continues and the app keeps its publisher open
   until admitted turns drain. Call `Shutdown` again with a fresh context to wait
-  for the final result before reusing the cache directory or storage resources.
+  for the final result before exiting the process or reusing the cache directory
+  or storage resources. This also applies when `Run` returns
+  `context.DeadlineExceeded`.
+- **Tracing:** The app uses the process-wide OpenTelemetry tracer provider and
+  propagator. Configure both in the host; the app never replaces them.
 - **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
   listener error or lease loss, or returns when shutdown completes. Canceling
   `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when

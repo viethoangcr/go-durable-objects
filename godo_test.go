@@ -15,6 +15,9 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func testCounterDef() actor.Definition {
@@ -64,6 +67,15 @@ func TestAppRegistrationValidation(t *testing.T) {
 	}
 	if err := app.Register("orders", testCounterDef()); err != nil {
 		t.Fatalf("register orders: %v", err)
+	}
+	streaming := testCounterDef()
+	streaming.Streams = &actor.StreamConfig{Ping: "ping", Pong: "pong"}
+	if err := app.Register("streaming", streaming); err != nil {
+		t.Fatal(err)
+	}
+	streaming.Streams.Pong = "changed"
+	if got := app.registry["streaming"].Streams.Pong; got != "pong" {
+		t.Fatalf("registered stream config changed to %q", got)
 	}
 	if err := app.Register("orders", testCounterDef()); !errors.Is(err, ErrDuplicateNamespace) {
 		t.Fatalf("duplicate register err = %v, want ErrDuplicateNamespace", err)
@@ -286,8 +298,20 @@ func TestAppLifecycleDirectAndManagedHTTP(t *testing.T) {
 	if readyResp.StatusCode != http.StatusOK {
 		t.Fatalf("/ready status = %d, want 200", readyResp.StatusCode)
 	}
-	if app.GRPCAddr() == "" || app.HTTPHandler() == nil {
-		t.Fatal("expected non-empty GRPCAddr and HTTPHandler")
+	if app.HTTPHandler() == nil {
+		t.Fatal("expected non-nil HTTPHandler")
+	}
+
+	conn, err := grpc.NewClient(app.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	grpcRes, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(), &actorv1.InvokeRequest{
+		Namespace: "orders", ActorId: "a1", Method: "inc", IdempotencyKey: "k3",
+	})
+	if err != nil || string(grpcRes.GetPayload()) != "3" {
+		t.Fatalf("gRPC invoke: res=%v err=%v", grpcRes, err)
 	}
 
 	// Repeated Shutdown must be idempotent.
@@ -403,7 +427,7 @@ func TestAppWaitReportsListenerFailure(t *testing.T) {
 	if err := ln.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
+	for range 2 {
 		if err := app.Wait(ctx); !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "serve HTTP") {
 			t.Fatalf("Wait after listener failure = %v, want serve HTTP error", err)
 		}

@@ -72,20 +72,18 @@ type ServerOptions struct {
 	CleanOwnedCacheDir bool
 }
 
-// DiagnosticsOptions toggles runtime profiling and OpenTelemetry trace export.
+// DiagnosticsOptions toggles runtime profiling. Traces use the process-wide
+// OpenTelemetry provider and propagator, which the host configures.
 type DiagnosticsOptions struct {
 	// PprofEnabled exposes /debug/pprof/ handlers on the health listener.
 	PprofEnabled bool
-	// Telemetry configures OpenTelemetry OTLP/HTTP export from standard OTEL_*
-	// environment variables on Start and flushes on Shutdown.
-	Telemetry bool
 }
 
 // Config configures a single-node godo [App]. Fields are grouped by subsystem
 // and explicit values always override defaults.
 type Config struct {
-	// Volatile runs strictly in memory (all state is lost on exit) and rejects
-	// durable-only configuration.
+	// Volatile loses all state on exit and rejects durable-only configuration.
+	// SQLite working files still use disk under Actor.Dir.
 	Volatile bool
 	// VolatileBudget bounds in-memory storage bytes in Volatile mode
 	// (default 128 MiB).
@@ -99,7 +97,7 @@ type Config struct {
 	Alarms AlarmOptions
 	// Server configures HTTP, gRPC, health listeners, and drain timeouts.
 	Server ServerOptions
-	// Diagnostics configures profiling and tracing.
+	// Diagnostics configures profiling.
 	Diagnostics DiagnosticsOptions
 	// WriteBehindWindows enables opt-in provisional write-behind replies per
 	// namespace. Leave empty for strictly synchronous durable commits.
@@ -145,6 +143,10 @@ func ConfigFromEnv() (Config, error) {
 	if err := rt.ValidateWith(cfg); err != nil {
 		return Config{}, err
 	}
+	return fromRuntime(cfg, rt)
+}
+
+func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 	windows, err := parseWriteBehindJSON(rt.Actor.WriteBehindWindows)
 	if err != nil {
 		return Config{}, err
@@ -265,7 +267,8 @@ func parseWriteBehindJSON(raw string) (map[string]time.Duration, error) {
 	return out, nil
 }
 
-// Validate checks mode-specific invariants and rejects negative durations.
+// Validate checks mode-specific invariants, storage and actor limits, and
+// rejects negative durations.
 func (c Config) Validate() error {
 	if c.Volatile {
 		switch {
@@ -283,6 +286,14 @@ func (c Config) Validate() error {
 		}
 	} else if c.Storage.Store.Bucket == "" {
 		return errors.New("durable mode requires Storage.Store.Bucket")
+	} else if err := c.Storage.Validate(); err != nil {
+		return err
+	}
+	if err := c.Actor.Validate(); err != nil {
+		return err
+	}
+	if c.Alarms.Shards < 0 || c.Alarms.Shards > 16 {
+		return errors.New("alarm shards must be in [1, 16]")
 	}
 	if c.Server.ReadTimeout < 0 || c.Server.WriteTimeout < 0 || c.Server.ShutdownTimeout < 0 ||
 		c.Server.StreamDrainWindow < 0 || c.Server.StartupTimeout < 0 {
@@ -332,22 +343,14 @@ func (c *Config) applyDefaults() {
 // String returns a human-readable summary of c with all storage credentials
 // redacted.
 func (c Config) String() string {
-	redact := func(s string) string {
-		if s == "" {
-			return ""
-		}
-		return "[REDACTED]"
-	}
 	mode := "durable"
 	if c.Volatile {
 		mode = "volatile"
 	}
-	return fmt.Sprintf(
-		"godo.Config{mode=%s scheme=%q bucket=%q prefix=%q http=%q grpc=%q health=%q dir=%q alarms=%t pprof=%t accessKey=%q secretKey=%q sessionToken=%q bearerToken=%q}",
-		mode, c.Storage.Store.Scheme, c.Storage.Store.Bucket, c.Storage.Store.Prefix,
-		c.Server.HTTPAddr, c.Server.GRPCAddr, c.Server.HealthAddr, c.Actor.Dir,
-		c.Alarms.Enabled, c.Diagnostics.PprofEnabled,
-		redact(c.Storage.Store.AccessKeyID), redact(c.Storage.Store.SecretAccessKey),
-		redact(c.Storage.Store.SessionToken), redact(c.Storage.Store.BearerToken),
-	)
+	return fmt.Sprintf("godo.Config{mode=%s store=%v http=%q grpc=%q health=%q dir=%q alarms=%t pprof=%t}",
+		mode, c.Storage.Store, c.Server.HTTPAddr, c.Server.GRPCAddr, c.Server.HealthAddr, c.Actor.Dir,
+		c.Alarms.Enabled, c.Diagnostics.PprofEnabled)
 }
+
+// GoString implements [fmt.GoStringer] with the same redaction as String.
+func (c Config) GoString() string { return c.String() }

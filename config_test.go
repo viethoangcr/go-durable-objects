@@ -1,0 +1,133 @@
+package godo
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/config"
+)
+
+func TestNewRejectsInvalidLimits(t *testing.T) {
+	base := Config{Storage: durable.Config{Store: durable.StoreConfig{Bucket: "b"}}}
+	if _, err := New(base); err != nil {
+		t.Fatalf("defaults rejected: %v", err)
+	}
+	for name, set := range map[string]func(*Config){
+		"lease TTL":            func(c *Config) { c.Storage.LeaseTTL = time.Hour },
+		"alarm shards":         func(c *Config) { c.Alarms.Shards = -1 },
+		"storage alarm shards": func(c *Config) { c.Storage.Alarms.Shards = 17 },
+		"max actors":           func(c *Config) { c.Actor.Cache.MaxActors = -1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base
+			set(&cfg)
+			if _, err := New(cfg); err == nil {
+				t.Fatal("invalid limit accepted")
+			}
+		})
+	}
+}
+
+func TestConfigFormattingRedactsCredentials(t *testing.T) {
+	cfg := Config{Storage: durable.Config{Store: durable.StoreConfig{
+		AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2", SessionToken: "LEAK3", BearerToken: "LEAK4",
+	}}}
+	for _, value := range []any{cfg, &cfg, cfg.Storage, cfg.Storage.Store} {
+		for _, verb := range []string{"%v", "%+v", "%#v"} {
+			if out := fmt.Sprintf(verb, value); strings.Contains(out, "LEAK") {
+				t.Errorf("%s of %T leaked credentials: %s", verb, value, out)
+			}
+		}
+	}
+}
+
+func TestParseWriteBehindJSON(t *testing.T) {
+	for _, bad := range []string{`not-json`, `{"counter":"-5ms"}`, `{"counter":"bad"}`} {
+		if _, err := parseWriteBehindJSON(bad); err == nil {
+			t.Errorf("expected error for %q", bad)
+		}
+	}
+}
+
+func TestServerStorageConcurrency(t *testing.T) {
+	rt := config.Runtime{Storage: config.StorageRuntime{MaxConcurrentUploads: 64}}
+	for limit, want := range map[int]int{0: 32, 8: 8, 512: 256} {
+		rt.Eviction.MaxConcurrentRestores = limit
+		loaded, err := fromRuntime(config.Config{}, rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := loaded.Storage
+		if cfg.Limits.MaxUploads != 64 || cfg.Limits.MaxRestores != want {
+			t.Fatalf("restore limit %d: got %d uploads, %d restores", limit, cfg.Limits.MaxUploads, cfg.Limits.MaxRestores)
+		}
+	}
+}
+
+func TestConfigWiring(t *testing.T) {
+	cfg := config.Config{
+		Bucket:            config.Bucket{Scheme: "s3", Name: "b", Prefix: "v1/"},
+		LeaseTTL:          20 * time.Second,
+		GroupCommitWindow: 10 * time.Millisecond,
+		IdleDBCloseDelay:  15 * time.Second,
+		MaxOpenDBsPerPod:  1500,
+		CompactionRatio:   2,
+	}
+	rt := config.Runtime{
+		Actor: config.ActorRuntime{
+			MaxActorsPerPod:      8192,
+			MaxRequestsPerActor:  256,
+			MaxStreamsPerPod:     16384,
+			DiskHighBytes:        32768 << 20,
+			DiskLowBytes:         24576 << 20,
+			IdleEvictDelay:       60 * time.Second,
+			MaxTotalPendingBytes: 256 << 20,
+			MaxWait:              2 * time.Second,
+			MaxPendingAge:        20 * time.Second,
+			ActivationTimeout:    time.Hour,
+			GrowthReserveBytes:   4 << 20,
+			RestoreReserveBytes:  16 << 20,
+		},
+		Storage: config.StorageRuntime{
+			JournalEnabled:       true,
+			JournalInline:        true,
+			JournalIdleConfirm:   1500 * time.Millisecond,
+			CompactionMinBytes:   2048 << 10,
+			CompactionMinObjects: 64,
+			CompactionShareCAS:   true,
+			MaxConcurrentUploads: 48,
+		},
+		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
+		Eviction: config.EvictionRuntime{Policy: "adaptive", AbundantEvictAge: 5 * time.Minute, Mem: config.PctBand{Low: 55, High: 85}, FD: config.PctBand{Low: 50, High: 85}, Disk: config.PctBand{Low: 60, High: 85}, SampleK: 8},
+	}
+
+	loaded, err := fromRuntime(cfg, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := loaded.Actor
+	if opts.Eviction.AbundantEvictAge != 5*time.Minute {
+		t.Fatalf("unexpected AbundantEvictAge: %v", opts.Eviction.AbundantEvictAge)
+	}
+	if opts.Cache.MaxActors != 8192 || opts.Cache.MaxOpenDBs != 1500 ||
+		opts.Cache.IdleDBClose != 15*time.Second || opts.Cache.IdleEvict != 60*time.Second ||
+		opts.Cache.DiskHigh != 32768<<20 || opts.Cache.DiskLow != 24576<<20 ||
+		opts.Cache.GrowthReserveBytes != 4<<20 || opts.Cache.RestoreReserveBytes != 16<<20 {
+		t.Fatalf("unexpected cache opts: %+v", opts.Cache)
+	}
+	if opts.Admission.MaxRequests != 256 || opts.Admission.MaxStreams != 16384 ||
+		opts.Admission.MaxTotalBytes != 256<<20 || opts.Admission.MaxWait != 2*time.Second ||
+		opts.Admission.MaxPendingAge != 20*time.Second || opts.Admission.ActivationTimeout != time.Hour {
+		t.Fatalf("unexpected admission opts: %+v", opts.Admission)
+	}
+
+	sc := loaded.Storage
+	if sc.Compaction.Ratio != 2 || sc.Compaction.MinBytes != 2048<<10 ||
+		sc.Compaction.MinObjects != 64 || !sc.Compaction.ShareCAS ||
+		sc.Format.IdleConfirmDelay != 1500*time.Millisecond {
+		t.Fatalf("unexpected store config: compaction=%+v format=%+v", sc.Compaction, sc.Format)
+	}
+}

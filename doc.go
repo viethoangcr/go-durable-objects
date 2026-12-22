@@ -25,5 +25,5 @@
 //
 // Caller-owned cache directories ([actor.Options.Dir]) are never cleared unless
 // [ServerOptions.CleanOwnedCacheDir] is explicitly set to true. Formatting a
-// [Config] with [Config.String] redacts all storage credentials.
+// [Config] redacts all storage credentials.
 package godo

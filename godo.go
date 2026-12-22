@@ -7,16 +7,14 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/http/pprof"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/grpc"
 )
 
@@ -57,7 +55,6 @@ type App struct {
 	healthAddr  string
 	servers     sync.WaitGroup
 
-	telShutdown func()
 	alarmCancel context.CancelFunc
 	alarmDone   chan struct{}
 	watchCancel context.CancelFunc
@@ -90,78 +87,6 @@ func New(cfg Config) (*App, error) {
 	}, nil
 }
 
-// Register adds a single actor namespace before Start. It rejects empty
-// namespaces, definitions without runnable methods, duplicate namespaces, and
-// calls after Start.
-func (a *App) Register(namespace string, def actor.Definition) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.shuttingDown.Load() {
-		return ErrClosed
-	}
-	if a.startDone != nil || a.started {
-		return ErrAlreadyStarted
-	}
-	if err := validateDefinition(namespace, def, a.registry); err != nil {
-		return err
-	}
-	a.registry[namespace] = cloneDefinition(def)
-	return nil
-}
-
-// RegisterAll atomically validates and registers every namespace in reg before
-// Start. If any entry is invalid or duplicated, no namespaces are added.
-func (a *App) RegisterAll(reg actor.Registry) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.shuttingDown.Load() {
-		return ErrClosed
-	}
-	if a.startDone != nil || a.started {
-		return ErrAlreadyStarted
-	}
-	staged := maps.Clone(a.registry)
-	for ns, def := range reg {
-		if err := validateDefinition(ns, def, staged); err != nil {
-			return err
-		}
-		staged[ns] = cloneDefinition(def)
-	}
-	a.registry = staged
-	return nil
-}
-
-func validateDefinition(namespace string, def actor.Definition, existing actor.Registry) error {
-	if namespace == "" {
-		return errors.New("actor namespace cannot be empty")
-	}
-	if _, dup := existing[namespace]; dup {
-		return fmt.Errorf("%w: %q", ErrDuplicateNamespace, namespace)
-	}
-	if def.WriteBehindWindow != 0 {
-		return fmt.Errorf("namespace %q: configure write-behind through Config.WriteBehindWindows", namespace)
-	}
-	if len(def.Methods) == 0 {
-		return fmt.Errorf("namespace %q must register at least one method", namespace)
-	}
-	for name, method := range def.Methods {
-		if name == "" || method.Handle == nil {
-			return fmt.Errorf("namespace %q method %q must have a non-empty name and Handle", namespace, name)
-		}
-	}
-	return nil
-}
-
-func cloneDefinition(def actor.Definition) actor.Definition {
-	def.Methods = maps.Clone(def.Methods)
-	if def.Migrations != nil {
-		m := make([]string, len(def.Migrations))
-		copy(m, def.Migrations)
-		def.Migrations = m
-	}
-	return def
-}
-
 // Start validates write-behind settings, opens storage, initializes the actor
 // manager, starts optional alarm workers and listeners, and begins watching for
 // lease loss. Any startup failure cleans up partially created resources.
@@ -186,8 +111,8 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	defer func() {
 		cancelStart()
 		if retErr != nil {
-			for i := len(closers) - 1; i >= 0; i-- {
-				closers[i]()
+			for _, closer := range slices.Backward(closers) {
+				closer()
 			}
 		}
 		a.mu.Lock()
@@ -214,16 +139,6 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			return fmt.Errorf("clean cache dir: %w", err)
 		}
 	}
-	var telShutdown func()
-	if a.cfg.Diagnostics.Telemetry {
-		shutdown, err := telemetry.Configure(ctx)
-		if err != nil {
-			return err
-		}
-		telShutdown = shutdown
-		closers = append(closers, shutdown)
-	}
-
 	var pub actor.Publisher
 	var err error
 	if a.pubFactory != nil {
@@ -296,7 +211,6 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	a.manager = mgr
 	a.api = api
 	a.httpHandler = handler
-	a.telShutdown = telShutdown
 	a.started = true
 
 	if grpcLn != nil {
@@ -355,12 +269,6 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	return nil
 }
 
-func (a *App) serveHTTP(srv *http.Server, ln net.Listener, name string) {
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		a.fail(fmt.Errorf("serve %s: %w", name, err))
-	}
-}
-
 func (a *App) fail(err error) {
 	a.failOnce.Do(func() {
 		a.fatalErr = err
@@ -377,24 +285,6 @@ func (a *App) failure() error {
 	}
 }
 
-func (a *App) healthMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.Handler())
-	if a.cfg.Diagnostics.PprofEnabled {
-		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
-		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
-		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
-		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
-		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
-	}
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
-		if !a.Ready() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-		}
-	})
-	return mux
-}
-
 func doneChannel(pub actor.Publisher) <-chan struct{} {
 	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
 		return p.Done()
@@ -404,7 +294,9 @@ func doneChannel(pub actor.Publisher) <-chan struct{} {
 
 // Run starts the App if not already started, blocks until ctx is canceled or a
 // fatal error (such as lease loss or listener failure) occurs, or Shutdown
-// begins. It waits for cleanup up to ServerOptions.ShutdownTimeout.
+// begins. It waits for cleanup up to ServerOptions.ShutdownTimeout. If that
+// expires, actors are still draining: call Shutdown again before exiting the
+// process.
 func (a *App) Run(ctx context.Context) error {
 	a.mu.Lock()
 	already := a.started
@@ -489,27 +381,6 @@ func (a *App) Ready() bool {
 	return true
 }
 
-// HTTPAddr returns the bound HTTP listener address, or empty if disabled.
-func (a *App) HTTPAddr() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.httpAddr
-}
-
-// GRPCAddr returns the bound gRPC listener address, or empty if disabled.
-func (a *App) GRPCAddr() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.grpcAddr
-}
-
-// HealthAddr returns the bound health listener address, or empty if disabled.
-func (a *App) HealthAddr() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.healthAddr
-}
-
 // Shutdown cancels active startup or stops the running App. The first call
 // starts cleanup and supplies the deadline for graceful listener shutdown.
 // If a caller's context expires, Shutdown returns its error while the App
@@ -573,47 +444,8 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	if a.durablePub != nil {
 		a.durablePub.Close()
 	}
-	if a.telShutdown != nil {
-		a.telShutdown()
-	}
 	if err := ctx.Err(); err != nil && !errors.Is(serverErr, err) {
 		serverErr = errors.Join(serverErr, err)
 	}
 	a.shutdownErr = errors.Join(serverErr, drainErr)
-}
-
-func (a *App) shutdownServers(ctx context.Context) error {
-	var wg sync.WaitGroup
-	var grpcErr, httpErr, healthErr error
-	if a.grpcSrv != nil {
-		wg.Go(func() {
-			stopped := make(chan struct{})
-			go func() {
-				a.grpcSrv.GracefulStop()
-				close(stopped)
-			}()
-			select {
-			case <-stopped:
-			case <-ctx.Done():
-				a.grpcSrv.Stop()
-				grpcErr = ctx.Err()
-			}
-		})
-	}
-	if a.httpSrv != nil {
-		wg.Go(func() { httpErr = shutdownHTTP(ctx, a.httpSrv) })
-	}
-	if a.healthSrv != nil {
-		wg.Go(func() { healthErr = shutdownHTTP(ctx, a.healthSrv) })
-	}
-	wg.Wait()
-	a.servers.Wait()
-	return errors.Join(grpcErr, httpErr, healthErr)
-}
-
-func shutdownHTTP(ctx context.Context, srv *http.Server) error {
-	if err := srv.Shutdown(ctx); err != nil {
-		return errors.Join(err, srv.Close())
-	}
-	return nil
 }

@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/config"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -114,66 +112,5 @@ func TestUnaryTransports(t *testing.T) {
 	}
 	if tag := trailers.Get("overloaded"); len(tag) != 1 || tag[0] != "true" {
 		t.Fatalf("missing overload signal: %v", trailers)
-	}
-}
-
-func TestConfigWiring(t *testing.T) {
-	cfg := config.Config{
-		Bucket:            config.Bucket{Scheme: "s3", Name: "b", Prefix: "v1/"},
-		LeaseTTL:          20 * time.Second,
-		GroupCommitWindow: 10 * time.Millisecond,
-		IdleDBCloseDelay:  15 * time.Second,
-		MaxOpenDBsPerPod:  1500,
-		CompactionRatio:   2,
-	}
-	rt := config.Runtime{
-		Actor: config.ActorRuntime{
-			MaxActorsPerPod:      8192,
-			MaxRequestsPerActor:  256,
-			MaxStreamsPerPod:     16384,
-			DiskHighBytes:        32768 << 20,
-			DiskLowBytes:         24576 << 20,
-			IdleEvictDelay:       60 * time.Second,
-			MaxTotalPendingBytes: 256 << 20,
-			MaxWait:              2 * time.Second,
-			MaxPendingAge:        20 * time.Second,
-			ActivationTimeout:    time.Hour,
-			GrowthReserveBytes:   4 << 20,
-			RestoreReserveBytes:  16 << 20,
-		},
-		Storage: config.StorageRuntime{
-			JournalEnabled:       true,
-			JournalInline:        true,
-			JournalIdleConfirm:   1500 * time.Millisecond,
-			CompactionMinBytes:   2048 << 10,
-			CompactionMinObjects: 64,
-			CompactionShareCAS:   true,
-			MaxConcurrentUploads: 48,
-		},
-		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
-		Eviction: config.EvictionRuntime{Policy: "adaptive", AbundantEvictAge: 5 * time.Minute, Mem: config.PctBand{Low: 55, High: 85}, FD: config.PctBand{Low: 50, High: 85}, Disk: config.PctBand{Low: 60, High: 85}, SampleK: 8},
-	}
-
-	opts := actorOptions(cfg, rt)
-	if opts.Eviction.AbundantEvictAge != 5*time.Minute {
-		t.Fatalf("unexpected AbundantEvictAge: %v", opts.Eviction.AbundantEvictAge)
-	}
-	if opts.Cache.MaxActors != 8192 || opts.Cache.MaxOpenDBs != 1500 ||
-		opts.Cache.IdleDBClose != 15*time.Second || opts.Cache.IdleEvict != 60*time.Second ||
-		opts.Cache.DiskHigh != 32768<<20 || opts.Cache.DiskLow != 24576<<20 ||
-		opts.Cache.GrowthReserveBytes != 4<<20 || opts.Cache.RestoreReserveBytes != 16<<20 {
-		t.Fatalf("unexpected cache opts: %+v", opts.Cache)
-	}
-	if opts.Admission.MaxRequests != 256 || opts.Admission.MaxStreams != 16384 ||
-		opts.Admission.MaxTotalBytes != 256<<20 || opts.Admission.MaxWait != 2*time.Second ||
-		opts.Admission.MaxPendingAge != 20*time.Second || opts.Admission.ActivationTimeout != time.Hour {
-		t.Fatalf("unexpected admission opts: %+v", opts.Admission)
-	}
-
-	sc := storeConfig(cfg, rt, durable.Peer{})
-	if sc.Compaction.Ratio != 2 || sc.Compaction.MinBytes != 2048<<10 ||
-		sc.Compaction.MinObjects != 64 || !sc.Compaction.ShareCAS ||
-		sc.Format.IdleConfirmDelay != 1500*time.Millisecond {
-		t.Fatalf("unexpected store config: compaction=%+v format=%+v", sc.Compaction, sc.Format)
 	}
 }

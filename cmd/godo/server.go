@@ -18,7 +18,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/examples/chat"
 	"github.com/viethoangcr/go-durable-objects/examples/editor"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
-	"github.com/viethoangcr/go-durable-objects/internal/config"
 	"google.golang.org/grpc/credentials"
 )
 
@@ -224,55 +223,5 @@ func listen(ctx context.Context, pub actor.Publisher, opts actor.Options, regist
 		return durable.ErrFenced
 	case err := <-errs:
 		return fmt.Errorf("serve: %w", err)
-	}
-}
-
-func storeConfig(cfg config.Config, rt config.Runtime, peer durable.Peer) durable.Config {
-	sc := config.LoadStore(cfg.Bucket)
-	maxRestores := 32
-	if rt.Eviction.MaxConcurrentRestores > 0 {
-		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
-	}
-	store := durable.StoreConfig{
-		Scheme:             sc.Scheme,
-		Endpoint:           sc.Endpoint,
-		Region:             sc.Region,
-		Bucket:             sc.Bucket,
-		Prefix:             sc.Prefix,
-		Account:            sc.Account,
-		AccessKeyID:        sc.AccessKeyID,
-		SecretAccessKey:    sc.SecretAccessKey,
-		SessionToken:       sc.SessionToken,
-		BearerToken:        sc.BearerToken,
-		VirtualHostedStyle: sc.VirtualHostedStyle,
-	}
-	format := durable.FormatConfig{
-		EnablePITR:       rt.Storage.PITREnabled,
-		EnableJournal:    rt.Storage.JournalEnabled,
-		EnableInline:     rt.Storage.JournalInline,
-		IdleConfirmDelay: rt.Storage.JournalIdleConfirm,
-	}
-	alarms := durable.AlarmConfig{
-		Shards:         rt.Alarms.Shards,
-		RepairInterval: rt.Alarms.RepairInterval,
-	}
-	limits := durable.ConcurrencyConfig{
-		MaxUploads:  rt.Storage.MaxConcurrentUploads,
-		MaxRestores: maxRestores,
-	}
-	compaction := durable.CompactionConfig{
-		Ratio:      cfg.CompactionRatio,
-		MinBytes:   rt.Storage.CompactionMinBytes,
-		MinObjects: rt.Storage.CompactionMinObjects,
-		ShareCAS:   rt.Storage.CompactionShareCAS,
-	}
-	return durable.Config{
-		Store:      store,
-		Peer:       peer,
-		LeaseTTL:   cfg.LeaseTTL,
-		Compaction: compaction,
-		Format:     format,
-		Alarms:     alarms,
-		Limits:     limits,
 	}
 }

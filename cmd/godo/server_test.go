@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,8 +11,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects"
-	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/config"
+	"github.com/viethoangcr/go-durable-objects/actor"
 )
 
 func TestStandaloneLocalDemoRoutes(t *testing.T) {
@@ -60,37 +60,70 @@ func TestStandaloneLocalDemoRoutes(t *testing.T) {
 	}
 }
 
-func TestServerStorageConcurrency(t *testing.T) {
-	rt := config.Runtime{Storage: config.StorageRuntime{MaxConcurrentUploads: 64}}
-	for limit, want := range map[int]int{0: 32, 8: 8, 512: 256} {
-		rt.Eviction.MaxConcurrentRestores = limit
-		cfg := storeConfig(config.Config{}, rt, durable.Peer{})
-		if cfg.Limits.MaxUploads != 64 || cfg.Limits.MaxRestores != want {
-			t.Fatalf("restore limit %d: got %d uploads, %d restores", limit, cfg.Limits.MaxUploads, cfg.Limits.MaxRestores)
-		}
+func TestApplyWriteBehind(t *testing.T) {
+	reg := counter()
+	if err := applyWriteBehind(reg, map[string]time.Duration{"counter": 250 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg["counter"].WriteBehindWindow; got != 250*time.Millisecond {
+		t.Fatalf("WriteBehindWindow = %v, want 250ms", got)
+	}
+	if err := applyWriteBehind(reg, map[string]time.Duration{"missing": time.Second}); err == nil {
+		t.Fatal("unknown namespace accepted")
 	}
 }
 
-func TestApplyWriteBehind(t *testing.T) {
-	reg := counter()
-	if err := applyWriteBehind(reg, ""); err != nil {
-		t.Fatalf("empty policy: %v", err)
+func TestRunAppWaitsForDrainPastDeadline(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	cfg := godo.LocalConfig()
+	cfg.Server.HTTPAddr, cfg.Server.GRPCAddr = "127.0.0.1:0", ""
+	cfg.Server.ShutdownTimeout = 20 * time.Millisecond
+	app, err := godo.New(cfg)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := applyWriteBehind(reg, `{"counter":"250ms"}`); err != nil {
-		t.Fatalf("valid policy: %v", err)
+	if err := app.Register("slow", actor.Definition{Methods: map[string]actor.Method{
+		"wait": {Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+			entered <- struct{}{}
+			<-release
+			return &actor.Response{}, nil
+		}},
+	}}); err != nil {
+		t.Fatal(err)
 	}
-	if reg["counter"].WriteBehindWindow != 250*time.Millisecond {
-		t.Fatalf("WriteBehindWindow = %v, want 250ms", reg["counter"].WriteBehindWindow)
-	}
-	for _, bad := range []string{
-		`not-json`,
-		`{"missing":"100ms"}`,
-		`{"counter":"-5ms"}`,
-		`{"counter":"bad"}`,
-	} {
-		if err := applyWriteBehind(counter(), bad); err == nil {
-			t.Errorf("expected error for %q", bad)
+	runErr := make(chan error, 1)
+	go func() { runErr <- runApp(ctx, app) }()
+	for !app.Ready() {
+		select {
+		case err := <-runErr:
+			t.Fatal(err)
+		case <-time.After(time.Millisecond):
 		}
+	}
+	invokeErr := make(chan error, 1)
+	go func() {
+		_, err := app.Invoke(t.Context(), &actor.Request{Namespace: "slow", ActorId: "one", Method: "wait", IdempotencyKey: "k"})
+		invokeErr <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-invokeErr:
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-runErr:
+		t.Fatalf("runApp returned during an admitted turn: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if err := <-invokeErr; err != nil {
+		t.Fatalf("admitted turn: %v", err)
+	}
+	if err := <-runErr; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("runApp = %v, want deadline exceeded", err)
 	}
 }
 
