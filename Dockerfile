@@ -4,6 +4,7 @@ ARG VERSION
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
+COPY *.go ./
 COPY actor/ actor/
 COPY cmd/ cmd/
 COPY durable/ durable/

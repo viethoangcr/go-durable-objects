@@ -2,33 +2,43 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/examples/editor"
 )
 
-func applyWriteBehind(registry actor.Registry, raw string) error {
-	if raw == "" {
-		return nil
+func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
+	cfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
+	app, err := godo.New(cfg)
+	if err != nil {
+		return nil, err
 	}
-	var policy map[string]string
-	if err := json.Unmarshal([]byte(raw), &policy); err != nil {
-		return fmt.Errorf("invalid WRITE_BEHIND_WINDOWS JSON: %w", err)
+	reg := counter()
+	if cfg.Alarms.Enabled {
+		enableAlarms(reg)
 	}
-	for ns, val := range policy {
+	if cfg.Volatile || cfg.Alarms.Enabled {
+		reg[agents.Namespace] = agents.Definition(app.Invoke, !cfg.Volatile)
+	}
+	if err := app.RegisterAll(reg); err != nil {
+		return nil, err
+	}
+	return app, nil
+}
+
+func applyWriteBehind(registry actor.Registry, windows map[string]time.Duration) error {
+	for ns, window := range windows {
 		def, ok := registry[ns]
 		if !ok {
 			return fmt.Errorf("unknown namespace %q in WRITE_BEHIND_WINDOWS", ns)
 		}
-		d, err := time.ParseDuration(val)
-		if err != nil || d < 0 {
-			return fmt.Errorf("invalid write-behind duration %q for %q", val, ns)
-		}
-		def.WriteBehindWindow = d
+		def.WriteBehindWindow = window
 		registry[ns] = def
 	}
 	return nil

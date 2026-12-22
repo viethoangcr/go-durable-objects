@@ -110,15 +110,11 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		}
 	}
 	evictCfg := opts.Eviction.toInternal()
-	if pub == nil || opts.GroupWindow < 0 || opts.GroupWindow > 20*time.Millisecond ||
-		opts.Cache.MaxActors < 1 || opts.Admission.MaxRequests < 1 || opts.Admission.MaxStreams < 1 ||
-		opts.Admission.MaxBytes < 1 || opts.Admission.MaxTotalBytes < 1 ||
-		opts.Cache.MaxOpenDBs < 1 || opts.Cache.IdleDBClose <= 0 || opts.Cache.IdleEvict <= opts.Cache.IdleDBClose ||
-		opts.Cache.DiskHigh < maxWorkingSet || opts.Cache.DiskLow < 1 || opts.Cache.DiskLow >= opts.Cache.DiskHigh ||
-		opts.Admission.MaxWait <= 0 || opts.Admission.MaxPendingAge <= opts.GroupWindow || opts.Admission.ActivationTimeout <= 0 ||
-		opts.Eviction.MaxConcurrentRestores < 0 ||
-		!eviction.ValidPolicy(opts.Eviction.Policy) || !evictCfg.Valid() {
-		return nil, errors.New("invalid actor configuration")
+	if pub == nil {
+		return nil, errInvalidOptions
+	}
+	if err := opts.Validate(); err != nil {
+		return nil, err
 	}
 	if opts.Dir != "" {
 		if err := os.MkdirAll(opts.Dir, 0700); err != nil {
