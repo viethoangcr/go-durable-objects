@@ -1,0 +1,72 @@
+# Inventory: embed godo in your own module
+
+A small service that keeps stock per item. It uses only the public `godo` and
+`actor` packages: no fork, `internal/` imports, `protoc` or demo assets.
+
+| File | What you change |
+| --- | --- |
+| [`inventory.go`](inventory.go) | Migrations and methods |
+| [`main.go`](main.go) | Flags and namespace registration |
+| [`inventory_test.go`](inventory_test.go) | Replay, conflict, rollback, isolation and migration tests |
+
+## Start a module
+
+Requires Go 1.27.5 or newer, `CGO_ENABLED=1` and a C compiler. SQLite is
+compiled in, so a build without CGO fails.
+
+```sh
+mkdir inventory && cd inventory
+# Copy the three .go files from this directory, then:
+go mod init example.com/inventory
+go get github.com/viethoangcr/go-durable-objects@<version>
+go mod tidy
+CGO_ENABLED=1 go test -race ./...
+CGO_ENABLED=1 go run . -local
+```
+
+`<version>` is a [release tag](https://github.com/viethoangcr/go-durable-objects/tags).
+Until the first one is published, use a full commit hash from `main`. Avoid
+`@latest` and branch names in builds. `go.mod` records the exact version.
+
+```sh
+curl -H 'Idempotency-Key: restock-1' -d '{"quantity":10}' http://127.0.0.1:8080/v1/actors/inventory/widget/restock
+curl -H 'Idempotency-Key: order-1' -d '{"quantity":3}' http://127.0.0.1:8080/v1/actors/inventory/widget/reserve
+curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
+```
+
+Repeat the `order-1` request: it returns the same reservation and takes no more
+stock. `-local` loses all state on exit. For durable state, drop the flag and
+set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
+[storage](../../docs/guides/storage.md). Run one replica: `godo.App` is
+single-node. The listener has no authentication, so keep it private.
+
+## Upgrade
+
+```sh
+go list -m -versions github.com/viethoangcr/go-durable-objects
+go get github.com/viethoangcr/go-durable-objects@<new-version>
+go mod tidy
+CGO_ENABLED=1 go test -race ./...
+```
+
+Read the release notes first; APIs can change between v0 minor versions. To
+change your own schema, append a migration and never edit a deployed one. Older
+builds cannot open an actor once a newer migration has been committed to it.
+
+## Rules the handlers rely on
+
+- **Transaction:** a handler runs in one SQLite transaction. Returning an error
+  rolls back everything, including the idempotency key, so the same request can
+  succeed later. Never do network or file I/O in a handler.
+- **Replay:** keys are scoped to one actor. The same key and identical request
+  returns the stored response without running the handler. A different request
+  under that key fails with `actor.ErrConflict` (HTTP 409).
+- **After commit:** `turn.AfterCommit` is best effort: it can be lost in a crash
+  and does not run on replay. If delivery matters, insert an outbox row in the
+  same transaction and send it from outside the turn.
+
+See [embedding](../../docs/guides/embedding.md) for the details, and
+[`durable.Open`](../../durable/example_test.go) to wire the manager, lease loss
+and shutdown yourself.
+
+`./scripts/test-consumer.sh` runs this directory as an independent module.

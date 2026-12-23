@@ -32,6 +32,8 @@ reflects the current implementation or an active proposal.
 
 ## Guides
 
+- **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
+  run a custom actor service from your own Go module; version pinning and upgrades.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, and error semantics.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
@@ -59,6 +61,8 @@ reflects the current implementation or an active proposal.
   zero-downtime rolling upgrades or rollbacks.
 - **[Pre-Merge Invariant Review Checklist](playbooks/review-checklist.md)** —
   Concurrency, CAS fencing, retention GC, and write-behind checklist.
+- **[Release Checklist](playbooks/release-checklist.md)** — Checks before and
+  after pushing a version tag.
 - **[Benchmarking & Baseline Comparison](playbooks/benchmarking.md)** — Running
   local, S3/R2 latency, blackout, and 2C/4G stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).

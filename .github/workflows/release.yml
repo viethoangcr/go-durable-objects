@@ -45,3 +45,18 @@ jobs:
       - run: |
           cosign sign --yes "ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}"
           echo "Image: ghcr.io/${{ github.repository }}@${{ steps.image.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: ./scripts/test-consumer.sh "$GITHUB_REF_NAME"

@@ -63,6 +63,7 @@ jobs:
       - run: python3 -I -B scripts/kind/test_rolling.py
       - run: python3 -I -B scripts/kind/test_failover.py
       - run: python3 -B -m unittest discover -s scripts/bench -v
+      - run: ./scripts/test-consumer.sh
       - run: ./scripts/test-rollback.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:

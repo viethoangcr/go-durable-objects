@@ -11,7 +11,7 @@ persistence (Cloudflare R2, Amazon S3, Azure Blob).
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
-- `examples/` — Beacon chat, Folio editor, ACP agents and Node upstream example.
+- `examples/` — Beacon chat, Folio editor, ACP agents, Node upstream and embedded inventory examples.
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
 - `internal/` — private packages: cluster routing, centralized config, SQLite, LTX, R2/S3/Azure store adapters (`internal/store/AGENTS.md`), telemetry and version.
 - `proto/actor/v1/` — protobuf contract and generated Go files.
@@ -38,7 +38,7 @@ CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
 
 Optional environment-dependent suites are documented in `docs/guides/testing.md`:
-`./scripts/test-integration.sh`, `./scripts/test-r2.sh`,
+`./scripts/test-integration.sh`, `./scripts/test-r2.sh`, `./scripts/test-consumer.sh`,
 `./scripts/test-rollback.sh` and `./scripts/test-kind.sh <mode>`. Fuzz targets
 live beside their packages and can be run with
 `go test -fuzz=FuzzParseBucket ./internal/config`.

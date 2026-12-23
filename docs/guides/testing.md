@@ -34,6 +34,11 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
   S3Mock suite for both legacy and PITR storage formats: probes, conditional
   writes, recovery, alarms, streams, export and deletion.
+* `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
+  clean module with `GOWORK=off`, then tests, builds and runs it. It also checks
+  the Go and CGO requirements and that example-only packages stay out of the
+  build. Without an argument it uses the checkout; with a tag or commit it
+  downloads the published module.
 * `./scripts/test-rollback.sh` also needs the legacy pre-PITR baseline commit
   in local Git history. It builds that version to seed a bucket and reopen it
   after a canary.

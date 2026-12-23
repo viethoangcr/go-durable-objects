@@ -134,8 +134,8 @@ retry bounds and repair behavior.
 
 ## Embedding
 
-Build an `actor.Registry` from a namespace, ordered SQL migrations and named
-handlers. See [`counter()`](cmd/godo/examples.go) for a working registry and
+Start with the [inventory quick start](examples/inventory/README.md), a small
+service in its own Go module with custom migrations, methods and tests. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory testing alternative.
@@ -156,6 +156,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
   Miniflare bucket.
 * `./scripts/test-integration.sh` runs the testcontainers S3Mock suites for
   legacy and PITR formats.
+* `./scripts/test-consumer.sh` builds, tests and runs the inventory example as
+  an independent Go module.
 * `./scripts/test-rollback.sh` verifies reopening a bucket after a canary.
 * `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
   failure suites without cloud credentials.
@@ -169,7 +171,7 @@ Additional suites are described in [testing](docs/guides/testing.md):
 | [`examples/agents/cmd/acp`](examples/agents/cmd/acp/main.go) | ACP bridge example |
 | [`actor`](actor) | Actor runtime, registry, turns, streams and alarms |
 | [`durable`](durable) | Object-storage publisher (R2/S3/Azure), recovery, compaction and retention |
-| [`examples`](examples) | Runnable Beacon, Folio, ACP and upstream examples |
+| [`examples`](examples) | Runnable Beacon, Folio, ACP, upstream and embedding examples |
 | [`proto`](proto) | HTTP/gRPC protocol contract |
 | [`deploy`](deploy) | Kubernetes manifests |
 | [`docs`](docs) | Design, operations and subsystem guides |

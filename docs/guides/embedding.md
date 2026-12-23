@@ -1,6 +1,8 @@
 # Embedding godo
 
-See [`counter()`](../../cmd/godo/examples.go) for a complete `actor.Registry`.
+Start with the [inventory quick start](../../examples/inventory/README.md), a
+complete service in its own Go module.
+
 A namespace provides ordered SQL migrations, named handlers, and optional
 stream, alarm, write-behind, and idempotency settings. Keep the registry
 immutable after starting the manager.
@@ -113,7 +115,7 @@ return app.Run(ctx)
 `actor.NewManager` requires an explicit `actor.Publisher`. Its session fences
 strong reads, atomically publishes a batch against the expected head, and
 restores only committed history on activation. Use `durable.Open` as in
-[`cmd/godo/main.go`](../../cmd/godo/main.go), watch `Publisher.Done()`, and
+[this example](../../durable/example_test.go), watch `Publisher.Done()`, and
 close the manager before the publisher. `actor.NewVolatile` provides an
 in-memory alternative for local testing.
 
