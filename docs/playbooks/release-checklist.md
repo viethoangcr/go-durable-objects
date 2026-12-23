@@ -36,7 +36,7 @@ git push origin v0.1.0
 ## After tagging
 
 - [ ] Both jobs in the `Release` workflow pass: `image` and `consumer`.
-- [ ] `ghcr.io/viethoangcr/go-durable-objects:<version>` can be pulled and
+- [ ] `ghcr.io/viethoangcr/go-durable-objects:0.1.0` (no `v`) can be pulled and
   `-version` prints the tag.
 - [ ] The version appears on
   [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
