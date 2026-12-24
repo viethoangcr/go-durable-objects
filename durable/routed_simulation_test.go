@@ -14,6 +14,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/linearizability"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -29,11 +30,15 @@ func TestDistributedSimulation(t *testing.T) {
 	}
 	for seed := uint64(1); seed <= seeds; seed++ {
 		t.Run(fmt.Sprintf("seed-%02d", seed), func(t *testing.T) {
+			var attempts linearizability.Recorder
 			synctest.Test(t, func(t *testing.T) {
-				durable.Simulate(t, seed, func(pubs []*durable.Publisher, rooms []durable.SimulationRoom) {
-					recoverRooms(t, seed, pubs, rooms)
+				durable.Simulate(t, seed, &attempts, func(pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
+					recoverRooms(t, seed, &attempts, pubs, rooms, inject)
 				})
 			})
+			if err := linearizability.Check(attempts.Attempts()); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }
@@ -46,9 +51,29 @@ type link struct {
 	net  *network
 }
 type network struct {
-	routers                  map[string]*cluster.Router
+	routers map[string]*cluster.Router
+
+	mu                       sync.Mutex
 	random                   *rand.Rand
 	dropped, lost, delivered int
+	faulty                   bool
+	late                     sync.WaitGroup
+}
+
+func (n *network) duration(limit time.Duration) time.Duration {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return time.Duration(n.random.Int64N(int64(limit)))
+}
+
+// fault returns a percentile while faults are enabled, otherwise 100.
+func (n *network) fault() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.faulty {
+		return 100
+	}
+	return n.random.IntN(100)
 }
 
 func (l link) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest, _ ...grpc.CallOption) (*actor.Response, error) {
@@ -62,16 +87,32 @@ func (n *network) borrow(peer durable.Peer) (pb.InternalActorServiceClient, func
 
 func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, _ ...grpc.CallOption) (*actor.Response, error) {
 	n := l.net
-	if n.dropped == 0 {
+	fault := n.fault()
+	n.mu.Lock()
+	drop := n.dropped == 0 || fault < 5
+	if drop {
 		n.dropped++
+	}
+	n.mu.Unlock()
+	if drop {
 		return nil, status.Error(codes.FailedPrecondition, "RequestNotDelivered")
 	}
-	time.Sleep(time.Duration(n.random.IntN(25)) * time.Millisecond)
 	md, _ := metadata.FromOutgoingContext(ctx)
+	if fault < 10 {
+		// The connection dies with the request still on its way.
+		n.late.Go(func() {
+			time.Sleep(n.duration(2 * time.Second))
+			_, _ = l.dest.ForwardInvoke(metadata.NewIncomingContext(context.WithoutCancel(ctx), md), req)
+		})
+		return nil, status.Error(codes.Unavailable, "connection lost")
+	}
+	time.Sleep(n.duration(25) * time.Millisecond)
 	res, err := l.dest.ForwardInvoke(metadata.NewIncomingContext(ctx, md), req)
 	if err == nil {
+		n.mu.Lock()
+		defer n.mu.Unlock()
 		n.delivered++
-		if n.lost == 0 {
+		if n.lost == 0 || fault < 15 {
 			n.lost++
 			return nil, status.Error(codes.Unavailable, "committed reply lost")
 		}
@@ -79,7 +120,7 @@ func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, _ ...grpc.C
 	return res, err
 }
 
-func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []durable.SimulationRoom) {
+func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
 	ctx := t.Context()
 	net := network{routers: make(map[string]*cluster.Router), random: rand.New(rand.NewPCG(seed, 17))}
 	var turns atomic.Int32
@@ -98,9 +139,14 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 		err := turn.SQL.QueryRowContext(ctx, "UPDATE ledger SET value=value||'healed' RETURNING value").Scan(&value)
 		return &actor.Response{Payload: []byte(value)}, err
 	}}
+	get := actor.Method{ReadOnly: true, Retryable: true, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		var value string
+		err := turn.SQL.QueryRowContext(ctx, "SELECT value FROM ledger").Scan(&value)
+		return &actor.Response{Payload: []byte(value)}, err
+	}}
 	for _, p := range pubs {
 		migrations := []string{"CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('')", "CREATE INDEX by_value ON ledger(value)"}
-		reg := actor.Registry{"sim": {Alarm: alarm, Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add}}}
+		reg := actor.Registry{"sim": {Alarm: alarm, Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add, "get": get}}}
 		m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), Cache: actor.CacheOptions{IdleDBClose: time.Hour}})
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +158,7 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 		}
 		defer r.Close()
 		r.Borrow = net.borrow
-		r.Jitter = func(d time.Duration) time.Duration { return time.Duration(net.random.Int64N(int64(d))) }
+		r.Jitter = net.duration
 		net.routers[p.Self().Address] = r
 		scanners = append(scanners, func(ctx context.Context) { p.RunAlarms(ctx, m, reg, r) })
 	}
@@ -122,7 +168,7 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 		caller := net.routers[pubs[0].Self().Address]
 		deadline := time.Now().Add(70 * time.Second)
 		for {
-			resp, err := caller.Invoke(ctx, req)
+			resp, err := invoke(ctx, attempts, "recovery", caller, req)
 			if err == nil {
 				if string(resp.Payload) != room.History+"healed" {
 					t.Fatalf("%v history: %q after %q", room.Key, resp.Payload, room.History)
@@ -146,6 +192,10 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 	if turns.Load() != int32(len(rooms)) || net.dropped == 0 || net.lost == 0 || net.delivered < 2 {
 		t.Fatalf("turns=%d dropped=%d lost=%d delivered=%d", turns.Load(), net.dropped, net.lost, net.delivered)
 	}
+	// Alarms mutate the ledger without a client to acknowledge them.
+	for _, room := range rooms {
+		attempts.Call("alarm", room.Key.ID, "alarm")
+	}
 	run, stop := context.WithCancel(ctx)
 	var group sync.WaitGroup
 	for _, scan := range scanners {
@@ -163,5 +213,94 @@ func recoverRooms(t *testing.T, seed uint64, pubs []*durable.Publisher, rooms []
 		if seen[room.Key] != 1 {
 			t.Fatalf("alarm recovery: %v", seen)
 		}
+	}
+
+	overlap(t, seed, attempts, &net, pubs, rooms[:2], inject)
+}
+
+// invoke records one attempt by client. Attempts with the same idempotency key
+// belong to one mutation.
+func invoke(ctx context.Context, attempts *linearizability.Recorder, client string, router *cluster.Router, req *actor.Request) (*actor.Response, error) {
+	returned := attempts.Call(client, req.ActorId, req.IdempotencyKey)
+	res, err := router.Invoke(ctx, req)
+	returned(durable.Entries(string(res.GetPayload())), linearizability.ErrorOutcome(err))
+	return res, err
+}
+
+// overlap runs concurrent readers and writers through every router while the
+// store and the wire lose requests and replies and one actor's owner dies.
+func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net *network, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
+	ctx := t.Context()
+	owner, epoch, _, err := pubs[0].Owner(ctx, rooms[0].Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Retry with the same key until success. An impatient client may give up and
+	// leave its last outcome ambiguous.
+	request := func(client string, random *rand.Rand, room durable.SimulationRoom, key string, patient bool) {
+		req := &actor.Request{Namespace: room.Key.Namespace, ActorId: room.Key.ID, Method: "get", IdempotencyKey: key}
+		if key != "" {
+			req.Method = "add"
+		}
+		for deadline := time.Now().Add(2 * time.Minute); ; {
+			router := net.routers[pubs[random.IntN(len(pubs))].Self().Address]
+			call, cancel := context.WithTimeout(ctx, time.Duration(1+random.IntN(10000))*time.Millisecond)
+			_, err := invoke(call, attempts, client, router, req)
+			cancel()
+			if err == nil || !patient && random.IntN(8) == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("%s: %v did not recover: %v", client, room.Key, err)
+				return
+			}
+			time.Sleep(time.Duration(random.IntN(1000)) * time.Millisecond)
+		}
+	}
+	inject(true)
+	net.faulty = true
+	var inFlight, overlapping atomic.Int32
+	var clients sync.WaitGroup
+	for i := range uint64(6) {
+		clients.Go(func() {
+			client, random := fmt.Sprint("client-", i), rand.New(rand.NewPCG(seed, 100+i))
+			for n := range 12 {
+				key := ""
+				if random.IntN(2) == 0 {
+					key = fmt.Sprint(client, "-", n)
+				}
+				if inFlight.Add(1) > 1 {
+					overlapping.Add(1)
+				}
+				request(client, random, rooms[random.IntN(len(rooms))], key, false)
+				inFlight.Add(-1)
+				time.Sleep(time.Duration(random.IntN(100)) * time.Millisecond)
+			}
+		})
+	}
+	time.Sleep(300 * time.Millisecond)
+	for _, p := range pubs {
+		if p.Self().Node == owner {
+			p.Close()
+		}
+	}
+	clients.Wait()
+	net.late.Wait()
+	net.faulty = false
+	inject(false)
+	final := rand.New(rand.NewPCG(seed, 200))
+	for _, room := range rooms {
+		request("final", final, room, "", true)
+	}
+	for _, p := range pubs {
+		if p.Self().Node == owner {
+			continue
+		}
+		if _, after, _, err := p.Owner(ctx, rooms[0].Key); err != nil || after <= epoch {
+			t.Fatalf("no takeover during concurrent traffic: epoch %d after %d: %v", after, epoch, err)
+		}
+	}
+	if overlapping.Load() == 0 {
+		t.Fatal("clients never overlapped")
 	}
 }

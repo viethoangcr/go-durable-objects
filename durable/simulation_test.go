@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/linearizability"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -40,6 +41,12 @@ func (s *faultStore) Walk(ctx context.Context, prefix string, visit func(store.O
 
 func (s *faultStore) DeleteImmutable(ctx context.Context, key string) error {
 	return s.Store.(collector).DeleteImmutable(ctx, key)
+}
+
+func (s *faultStore) inject(enabled bool) {
+	s.mu.Lock()
+	s.enabled = enabled
+	s.mu.Unlock()
 }
 
 func (s *faultStore) put(send func() (string, bool, error)) (string, bool, error) {
@@ -106,6 +113,7 @@ type room struct {
 	ack     actor.Head
 	epoch   uint64
 	history string
+	entries int64 // in the owner's copy, including unacknowledged writes
 }
 
 type SimulationRoom struct {
@@ -114,9 +122,16 @@ type SimulationRoom struct {
 	Epoch   uint64
 }
 
+// Entries counts the mutations in a ledger: numbered writes from Simulate, then
+// one word per recovery increment or alarm. Clients see it as a counter.
+func Entries(ledger string) int64 {
+	return int64(strings.Count(ledger, ",") + strings.Count(ledger, "healed") + strings.Count(ledger, "awake"))
+}
+
 // Simulate passes the surviving store, via fresh publishers, to the external
 // package test so recovery can use the real router without an import cycle.
-func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []SimulationRoom)) {
+// The last argument of recoverRooms switches data PUT faults.
+func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, recoverRooms func([]*Publisher, []SimulationRoom, func(bool))) {
 	random := rand.New(rand.NewPCG(seed, 99))
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -208,6 +223,7 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 		if !head.Pos.IsZero() {
 			var history string
 			var actual uint32
+			returned := attempts.Call(p.Self().Address, r.key.ID, "")
 			_, err = db.Turn(ctx, io.Discard, func(tx sqlite.Tx) error {
 				if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil {
 					return err
@@ -217,6 +233,10 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 			if err != nil || actual != head.Schema || !strings.HasPrefix(history, r.history) {
 				t.Fatalf("step %d: restored %q after %q: %v", step, history, r.history, err)
 			}
+			r.entries = Entries(history)
+			returned(r.entries, linearizability.OK)
+		} else {
+			r.entries = 0
 		}
 		return true
 	}
@@ -226,6 +246,7 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 		schema := r.owner.maxSchema
 		ms := time.Now().UnixMilli()
 		hint := r.owner.key.Hint(uint64(ms), r.owner.m.Generation, store.NewID())
+		returned := attempts.Call(r.owner.p.Self().Address, r.key.ID, fmt.Sprint(step))
 		pos, err := r.db.Turn(ctx, &buf, func(tx sqlite.Tx) error {
 			if r.head.Pos.IsZero() {
 				if _, err := tx.ExecContext(ctx, `CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('');
@@ -255,7 +276,8 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 			next.Schema < r.ack.Schema || !strings.HasPrefix(history, r.history) {
 			t.Fatalf("step %d: invalid acknowledgment, epoch %d manifest %+v", step, r.epoch, m)
 		}
-		r.ack, r.head, r.history = next, next, history
+		r.ack, r.head, r.history, r.entries = next, next, history, Entries(history)
+		returned(r.entries, linearizability.OK)
 		writes++
 		return true
 	}
@@ -301,14 +323,18 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 				acquire(r, p)
 			} else if random.IntN(3) == 0 {
 				write(r)
-			} else if err := r.owner.Validate(ctx, r.head); err != nil {
-				t.Fatal("owner read", err)
+			} else {
+				returned := attempts.Call(p.Self().Address, r.key.ID, "")
+				if err := r.owner.Validate(ctx, r.head); err != nil {
+					t.Fatal("owner read", err)
+				}
+				returned(r.entries, linearizability.OK)
 			}
 		}
 		time.Sleep(time.Duration(random.IntN(500)) * time.Millisecond)
 		synctest.Wait()
 	}
-	data.enabled = false
+	data.inject(false)
 	if writes == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
 		t.Fatalf("insufficient fault coverage: writes %d restores %d schema refusals %d stale %d faults %v", writes, takeovers, refused, stale, data.counts)
 	}
@@ -338,5 +364,5 @@ func Simulate(t *testing.T, seed uint64, recoverRooms func([]*Publisher, []Simul
 	boot(1, 2)
 	boot(2, 2)
 	skew.Store(0)
-	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected)
+	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected, data.inject)
 }

@@ -1,7 +1,9 @@
 """Unit tests for the high-concurrency failover harness helpers."""
+import json
 import pathlib
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import failover
@@ -50,6 +52,26 @@ class FailoverTest(unittest.TestCase):
         self.assertFalse(dup["exact_once_match"])
         lost = failover.check_exact_once(2, {"a": 1, "b": 2, "c": 2})
         self.assertFalse(lost["exact_once_match"])
+
+    def test_every_attempt_reaches_the_checker(self):
+        with patch("http.client.HTTPConnection") as connect, patch("subprocess.run") as run:
+            response = connect.return_value.getresponse
+            response.return_value.status = 503
+            response.return_value.read.return_value = b"unavailable"
+            failover.raw_post("service", "/increment", key="k")
+            response.side_effect = TimeoutError()
+            failover.raw_post("service", "/increment", key="k")
+            response.side_effect = None
+            response.return_value.status = 200
+            response.return_value.read.return_value = b"7"
+            failover.raw_post("service", "/get")
+            with self.assertRaises(ZeroDivisionError), failover.history.checked("checker"):
+                1 / 0
+        lines = [json.loads(line) for line in run.call_args.kwargs["input"].splitlines()]
+        self.assertEqual([(a["key"], a["status"], a["value"]) for a in lines],
+                         [("k", 503, 0), ("k", 0, 0), ("", 200, 7)])
+        times = [t for a in lines for t in (a["call"], a["return"])]
+        self.assertEqual(times, sorted(times))
 
     def test_parse_prometheus_metrics(self):
         sample = """

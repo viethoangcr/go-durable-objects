@@ -181,7 +181,8 @@ def reconcile(nodes, actors):
 
 
 if __name__ == "__main__":
-    with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log:
+    with m.forward("miniflare", 8888) as m.fixture, open(m.ledger, "x", buffering=1) as m.log, \
+            m.history.checked(m.checkhistory):
         previous = os.environ["PREVIOUS_IMAGE"]
         nodes = m.members()
         old = release(nodes, previous, "v1")

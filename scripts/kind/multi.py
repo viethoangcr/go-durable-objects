@@ -21,11 +21,16 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cluster_client
 import common
+from history import History
 
 service, control, ledger = sys.argv[1:]
 mixed = os.environ["KIND_MODE"] == "mixed"
 fleet_mode = os.environ["KIND_MODE"] == "fleet"
 probe = pathlib.Path(ledger).with_name("probe")
+checkhistory = pathlib.Path(ledger).with_name("checkhistory")
+history = History()
+# Counters mutated only by recorded requests: no alarms and no other probe calls.
+recorded = ("bucket", "crash", "handoff", "race", "rolling", "worker")
 lock = threading.Lock()
 errors = collections.Counter()
 zero = "0" * 32
@@ -94,6 +99,7 @@ def attempt(address, actor, key=None, timeout=8, failures=None):
     return cluster_client.attempt_counter(
         address, actor, key=key, timeout=timeout,
         on_failure=lambda code: failed(code, failures),
+        history=history if actor.startswith(recorded) else None,
     )
 
 
@@ -145,10 +151,12 @@ def contention(nodes):
         assert direct(addrs[0], ids[1], "never", "stream") == "FailedPrecondition WrongNode"
         assert direct(addrs[0], ids[0], "never", "stream", 7) == "FailedPrecondition ActorMoved"
         assert "never" not in state()["actors"]
+        returned = history.call("race", "first")
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             results = list(pool.map(lambda i: direct(addrs[i], ids[i], "race", "first"), range(2)))
     assert set(state()["claims"]) == set(ids), state()
     assert sorted(results) == ["1", "FailedPrecondition ActorMoved"], results
+    returned(200, 1)
     acknowledge("race", "first", 1)
     original = manifest("race")
     assert original["epoch"] == 1
@@ -283,7 +291,9 @@ def bucket():
 
 def seed(nodes, node, actor):
     with forward(nodes[node]["name"], 7000) as addr:
+        returned = history.call(actor, "seed")
         assert direct(addr, node, actor, "seed") == "1"
+        returned(200, 1)
     acknowledge(actor, "seed", 1)
     assert manifest(actor)["owner"] == node
 
@@ -869,20 +879,21 @@ def main():
         sys.exit(0)
     if mixed:
         assert sorted(p["schema"] for p in nodes.values()) == [1, 1, 2]
-    contention(nodes)
-    bucket()
-    if not mixed:
-        balance(nodes)
-        nodes = loss(nodes, False)
-        nodes = loss(nodes, True)
-        nodes = mid_restore(nodes)
-        nodes = streams(nodes)
-        nodes = stream_drain(nodes)
-        nodes = alarms(nodes)
-    else:
-        nodes = drain(nodes, next(n for n,p in nodes.items() if p["schema"] == 1))
-        rollout(nodes)
-    verify()
+    with history.checked(checkhistory):
+        contention(nodes)
+        bucket()
+        if not mixed:
+            balance(nodes)
+            nodes = loss(nodes, False)
+            nodes = loss(nodes, True)
+            nodes = mid_restore(nodes)
+            nodes = streams(nodes)
+            nodes = stream_drain(nodes)
+            nodes = alarms(nodes)
+        else:
+            nodes = drain(nodes, next(n for n,p in nodes.items() if p["schema"] == 1))
+            rollout(nodes)
+        verify()
 
 
 if __name__ == "__main__":
