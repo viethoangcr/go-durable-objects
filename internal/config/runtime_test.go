@@ -3,21 +3,25 @@ package config
 import (
 	"testing"
 	"time"
+
+	"github.com/viethoangcr/go-durable-objects/durable"
 )
 
 func TestLoadStoreAllProviders(t *testing.T) {
-	r2 := loadStore(Bucket{Scheme: "r2", Name: "b", Prefix: "v1/"}, func(k string) string {
+	r2Raw := loadStore(Bucket{Scheme: "r2", Name: "b", Prefix: "v1/"}, func(k string) string {
 		return map[string]string{
 			"R2_ENDPOINT":          "https://r2.example",
 			"R2_ACCESS_KEY_ID":     "ak",
 			"R2_SECRET_ACCESS_KEY": "sk",
 		}[k]
 	})
-	if r2.Endpoint != "https://r2.example" || r2.AccessKeyID != "ak" || r2.SecretAccessKey != "sk" {
-		t.Fatalf("r2 store opts: %+v", r2)
+	r2, ok := r2Raw.(durable.R2Config)
+	if !ok || r2.Endpoint != "https://r2.example" || r2.Bucket != "b" || r2.Prefix != "v1/" ||
+		r2.AccessKeyID != "ak" || r2.SecretAccessKey != "sk" {
+		t.Fatalf("r2 store cfg: %#v", r2Raw)
 	}
 
-	s3 := loadStore(Bucket{Scheme: "s3", Name: "b", Prefix: "v1/"}, func(k string) string {
+	s3Raw := loadStore(Bucket{Scheme: "s3", Name: "b", Prefix: "v1/"}, func(k string) string {
 		return map[string]string{
 			"AWS_ENDPOINT_URL":                 "https://s3.example",
 			"AWS_REGION":                       "us-east-1",
@@ -27,11 +31,14 @@ func TestLoadStoreAllProviders(t *testing.T) {
 			"AWS_VIRTUAL_HOSTED_STYLE_REQUEST": "true",
 		}[k]
 	})
-	if s3.Endpoint != "https://s3.example" || s3.Region != "us-east-1" || s3.SessionToken != "st" || !s3.VirtualHostedStyle {
-		t.Fatalf("s3 store opts: %+v", s3)
+	s3, ok := s3Raw.(durable.S3Config)
+	if !ok || s3.Endpoint != "https://s3.example" || s3.Region != "us-east-1" || s3.Bucket != "b" ||
+		s3.Prefix != "v1/" || s3.AccessKeyID != "ak" || s3.SecretAccessKey != "sk" ||
+		s3.SessionToken != "st" || !s3.VirtualHostedStyle {
+		t.Fatalf("s3 store cfg: %#v", s3Raw)
 	}
 
-	az := loadStore(Bucket{Scheme: "az", Name: "c", Prefix: "v1/"}, func(k string) string {
+	azRaw := loadStore(Bucket{Scheme: "az", Name: "c", Prefix: "v1/"}, func(k string) string {
 		return map[string]string{
 			"AZURE_STORAGE_SERVICE_ENDPOINT": "https://acct.blob.core.windows.net",
 			"AZURE_STORAGE_ACCOUNT":          "acct",
@@ -39,8 +46,10 @@ func TestLoadStoreAllProviders(t *testing.T) {
 			"AZURE_STORAGE_TOKEN":            "tok",
 		}[k]
 	})
-	if az.Account != "acct" || az.SecretAccessKey != "key" || az.BearerToken != "tok" {
-		t.Fatalf("az store opts: %+v", az)
+	az, ok := azRaw.(durable.AzureBlobConfig)
+	if !ok || az.Endpoint != "https://acct.blob.core.windows.net" || az.Account != "acct" ||
+		az.Container != "c" || az.Prefix != "v1/" || az.AccountKey != "key" || az.BearerToken != "tok" {
+		t.Fatalf("az store cfg: %#v", azRaw)
 	}
 }
 

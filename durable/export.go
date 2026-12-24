@@ -16,7 +16,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/store/factory"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
@@ -201,12 +200,15 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 // Export uses only signed reads. It neither opens a publisher lease nor
 // invokes any actor code or migrations.
 func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path string) (actor.Head, error) {
+	if cfg.Store == nil {
+		return actor.Head{}, errors.New("durable storage config is required")
+	}
 	ctx = telemetry.WithPurpose(ctx, "export")
-	data, err := factory.Open(cfg.Store.factoryOptions())
+	data, err := cfg.Store.openStore()
 	if err != nil {
 		return actor.Head{}, err
 	}
-	p := Publisher{data: data, prefix: cfg.Store.Prefix, restores: make(chan struct{}, 1), clockError: r2ClockError}
+	p := Publisher{data: data, prefix: cfg.Store.storePrefix(), restores: make(chan struct{}, 1), clockError: r2ClockError}
 	return p.export(ctx, key, at, path, time.Now())
 }
 

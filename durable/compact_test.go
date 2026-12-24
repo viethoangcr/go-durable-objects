@@ -644,7 +644,7 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected local Miniflare")
 	}
 	ctx := t.Context()
-	storeCfg := StoreConfig{
+	storeCfg := R2Config{
 		Endpoint:        endpoint,
 		Bucket:          "proof-bucket",
 		Prefix:          "pitr/v1/",

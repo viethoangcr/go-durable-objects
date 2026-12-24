@@ -83,21 +83,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	sc := config.LoadStore(cfg.Bucket)
-	store := durable.StoreConfig{
-		Scheme:             sc.Scheme,
-		Endpoint:           sc.Endpoint,
-		Region:             sc.Region,
-		Bucket:             sc.Bucket,
-		Prefix:             sc.Prefix,
-		Account:            sc.Account,
-		AccessKeyID:        sc.AccessKeyID,
-		SecretAccessKey:    sc.SecretAccessKey,
-		SessionToken:       sc.SessionToken,
-		BearerToken:        sc.BearerToken,
-		VirtualHostedStyle: sc.VirtualHostedStyle,
-	}
-	dc := durable.Config{Store: store}
+	dc := durable.Config{Store: config.LoadStore(cfg.Bucket)}
 	head, err := durable.Export(ctx, dc, key, at, path)
 	if err != nil {
 		return err

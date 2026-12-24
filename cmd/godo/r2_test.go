@@ -27,7 +27,7 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal("expected loopback Miniflare endpoint")
 	}
 	ctx := t.Context()
-	storeCfg := durable.StoreConfig{
+	storeCfg := durable.R2Config{
 		Endpoint:        endpoint,
 		Bucket:          "proof-bucket",
 		Prefix:          "test/v1/",
@@ -41,7 +41,8 @@ func TestSignedR2(t *testing.T) {
 	if _, err := durable.Open(ctx, cfg); err == nil || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {
 		t.Fatalf("bad signature: %v", err)
 	}
-	cfg.Store.SecretAccessKey = "local-only-proof-secret"
+	storeCfg.SecretAccessKey = "local-only-proof-secret"
+	cfg.Store = storeCfg
 	reg := counter()
 	enableAlarms(reg)
 	open := func() (*durable.Publisher, *actor.Manager) {
@@ -51,7 +52,7 @@ func TestSignedR2(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(pub.Close)
-		m, err := actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Store.Prefix, Dir: t.TempDir()})
+		m, err := actor.NewManager(reg, pub, actor.Options{BucketPrefix: storeCfg.Prefix, Dir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}

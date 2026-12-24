@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -14,55 +13,8 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/store/factory"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
-
-// StoreConfig selects the object-store backend, endpoint, prefix, and
-// credentials.
-type StoreConfig struct {
-	Scheme             string // r2 (default), s3 or az
-	Endpoint           string
-	Region             string
-	Bucket             string
-	Prefix             string // Prefix includes the layout version and trailing slash.
-	Account            string
-	AccessKeyID        string
-	SecretAccessKey    string
-	SessionToken       string
-	BearerToken        string
-	VirtualHostedStyle bool
-}
-
-// String formats s with all credentials redacted.
-func (s StoreConfig) String() string {
-	for _, secret := range []*string{&s.AccessKeyID, &s.SecretAccessKey, &s.SessionToken, &s.BearerToken} {
-		if *secret != "" {
-			*secret = "[REDACTED]"
-		}
-	}
-	type plain StoreConfig
-	return fmt.Sprintf("%+v", plain(s))
-}
-
-// GoString implements [fmt.GoStringer] with the same redaction as String.
-func (s StoreConfig) GoString() string { return s.String() }
-
-func (s StoreConfig) factoryOptions() factory.Options {
-	return factory.Options{
-		Scheme:             s.Scheme,
-		Endpoint:           s.Endpoint,
-		Region:             s.Region,
-		Bucket:             s.Bucket,
-		Prefix:             s.Prefix,
-		Account:            s.Account,
-		AccessKeyID:        s.AccessKeyID,
-		SecretAccessKey:    s.SecretAccessKey,
-		SessionToken:       s.SessionToken,
-		BearerToken:        s.BearerToken,
-		VirtualHostedStyle: s.VirtualHostedStyle,
-	}
-}
 
 // CompactionConfig tunes background LTX compaction thresholds and CAS sharing.
 type CompactionConfig struct {
@@ -151,10 +103,22 @@ func (c *Config) defaults() {
 	}
 }
 
+// IsZero reports whether c has no storage backend or durable tuning configured.
+func (c Config) IsZero() bool {
+	return c.Store == nil && c.Peer == (Peer{}) && c.LeaseTTL == 0 &&
+		c.Compaction == (CompactionConfig{}) && c.Format == (FormatConfig{}) &&
+		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{})
+}
+
 // Validate checks tuning limits after applying defaults, without opening
 // storage or checking credentials.
 func (c Config) Validate() error {
 	c.defaults()
+	if c.Store != nil {
+		if err := c.Store.validateStore(); err != nil {
+			return err
+		}
+	}
 	if err := validateLeaseTTL(c.LeaseTTL); err != nil {
 		return err
 	}
@@ -187,17 +151,19 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	fopts := cfg.Store.factoryOptions()
-	data, err := factory.Open(fopts)
+	if cfg.Store == nil {
+		return nil, errors.New("durable storage config is required")
+	}
+	data, err := cfg.Store.openStore()
 	if err != nil {
 		return nil, err
 	}
 	// Lease I/O must not queue behind LTX traffic on the same transport.
-	control, err := factory.Open(fopts)
+	control, err := cfg.Store.openStore()
 	if err != nil {
 		return nil, err
 	}
-	p, err := startPeer(ctx, data, control, cfg.Store.Prefix, cfg.LeaseTTL, cfg.Peer)
+	p, err := startPeer(ctx, data, control, cfg.Store.storePrefix(), cfg.LeaseTTL, cfg.Peer)
 	if err != nil {
 		return nil, err
 	}

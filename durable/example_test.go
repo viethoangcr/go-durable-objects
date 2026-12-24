@@ -22,8 +22,7 @@ func ExampleOpen() {
 		const prefix = "inventory/v1/"
 		startup, cancel := context.WithTimeout(ctx, 45*time.Second)
 		defer cancel()
-		pub, err := durable.Open(startup, durable.Config{Store: durable.StoreConfig{
-			Scheme:          "r2",
+		pub, err := durable.Open(startup, durable.Config{Store: durable.R2Config{
 			Endpoint:        os.Getenv("R2_ENDPOINT"),
 			Bucket:          "my-bucket",
 			Prefix:          prefix,

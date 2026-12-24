@@ -70,8 +70,9 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
   `durable.Config`) grouped into well-scoped 1-level subsystem structs (e.g.,
   `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`, `AlarmRuntime`,
   `DiagnosticsRuntime`; `actor.CacheOptions`, `AdmissionOptions`,
-  `DurabilityOptions`, `EvictionConfig`; `durable.StoreConfig`,
-  `CompactionConfig`, `FormatConfig`, `AlarmConfig`, `ConcurrencyConfig`); do
+  `DurabilityOptions`, `EvictionConfig`; `durable.StoreConfig` (`R2Config`,
+  `S3Config`, `AzureBlobConfig`), `CompactionConfig`, `FormatConfig`,
+  `AlarmConfig`, `ConcurrencyConfig`); do
   **not** add unrelated flat fields directly onto top-level config structs.
 - Never log credentials or secret environment values. Client ports are
   plaintext and unauthenticated; deploy behind trusted infrastructure.

@@ -428,8 +428,7 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			t.Fatal(err)
 		}
 		pub, err := durable.Open(ctx, durable.Config{
-			Store: durable.StoreConfig{
-				Scheme:          "r2",
+			Store: durable.R2Config{
 				Endpoint:        s3.srv.URL,
 				Bucket:          "chat-sim",
 				Prefix:          prefix + "/",
