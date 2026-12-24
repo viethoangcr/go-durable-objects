@@ -1,58 +1,53 @@
 package config
 
-import "os"
+import (
+	"os"
 
-// StoreOptions holds provider-specific endpoint and credential settings shared
-// by both cmd/godo and cmd/doctl.
-type StoreOptions struct {
-	Scheme             string
-	Bucket             string
-	Prefix             string
-	Endpoint           string
-	Region             string
-	Account            string
-	AccessKeyID        string
-	SecretAccessKey    string
-	SessionToken       string
-	BearerToken        string
-	VirtualHostedStyle bool
-}
+	"github.com/viethoangcr/go-durable-objects/durable"
+)
 
 // LoadStore resolves provider-specific endpoint and credential environment
-// variables for bucket.
-func LoadStore(bucket Bucket) StoreOptions {
+// variables for bucket as a typed [durable.StoreConfig].
+func LoadStore(bucket Bucket) durable.StoreConfig {
 	return loadStore(bucket, os.Getenv)
 }
 
-func loadStore(bucket Bucket, getenv func(string) string) StoreOptions {
-	opts := StoreOptions{
-		Scheme: bucket.Scheme,
-		Bucket: bucket.Name,
-		Prefix: bucket.Prefix,
-	}
+func loadStore(bucket Bucket, getenv func(string) string) durable.StoreConfig {
 	switch bucket.Scheme {
 	case "s3":
-		opts.Endpoint = getenv("AWS_ENDPOINT_URL_S3")
-		if opts.Endpoint == "" {
-			opts.Endpoint = getenv("AWS_ENDPOINT_URL")
+		endpoint := getenv("AWS_ENDPOINT_URL_S3")
+		if endpoint == "" {
+			endpoint = getenv("AWS_ENDPOINT_URL")
 		}
-		opts.Region = getenv("AWS_REGION")
-		opts.AccessKeyID = getenv("AWS_ACCESS_KEY_ID")
-		opts.SecretAccessKey = getenv("AWS_SECRET_ACCESS_KEY")
-		opts.SessionToken = getenv("AWS_SESSION_TOKEN")
 		vhost := getenv("AWS_VIRTUAL_HOSTED_STYLE_REQUEST")
-		opts.VirtualHostedStyle = vhost == "true" || vhost == "1"
+		return durable.S3Config{
+			Endpoint:           endpoint,
+			Region:             getenv("AWS_REGION"),
+			Bucket:             bucket.Name,
+			Prefix:             bucket.Prefix,
+			AccessKeyID:        getenv("AWS_ACCESS_KEY_ID"),
+			SecretAccessKey:    getenv("AWS_SECRET_ACCESS_KEY"),
+			SessionToken:       getenv("AWS_SESSION_TOKEN"),
+			VirtualHostedStyle: vhost == "true" || vhost == "1",
+		}
 	case "az":
-		opts.Endpoint = getenv("AZURE_STORAGE_SERVICE_ENDPOINT")
-		opts.Account = getenv("AZURE_STORAGE_ACCOUNT")
-		opts.SecretAccessKey = getenv("AZURE_STORAGE_KEY")
-		opts.BearerToken = getenv("AZURE_STORAGE_TOKEN")
+		return durable.AzureBlobConfig{
+			Endpoint:    getenv("AZURE_STORAGE_SERVICE_ENDPOINT"),
+			Account:     getenv("AZURE_STORAGE_ACCOUNT"),
+			Container:   bucket.Name,
+			Prefix:      bucket.Prefix,
+			AccountKey:  getenv("AZURE_STORAGE_KEY"),
+			BearerToken: getenv("AZURE_STORAGE_TOKEN"),
+		}
 	default:
-		opts.Endpoint = getenv("R2_ENDPOINT")
-		opts.AccessKeyID = getenv("R2_ACCESS_KEY_ID")
-		opts.SecretAccessKey = getenv("R2_SECRET_ACCESS_KEY")
+		return durable.R2Config{
+			Endpoint:        getenv("R2_ENDPOINT"),
+			Bucket:          bucket.Name,
+			Prefix:          bucket.Prefix,
+			AccessKeyID:     getenv("R2_ACCESS_KEY_ID"),
+			SecretAccessKey: getenv("R2_SECRET_ACCESS_KEY"),
+		}
 	}
-	return opts
 }
 
 func storeSettingDocs() []SettingDoc {

@@ -11,11 +11,25 @@ import (
 )
 
 func TestNewRejectsInvalidLimits(t *testing.T) {
-	base := Config{Storage: durable.Config{Store: durable.StoreConfig{Bucket: "b"}}}
+	base := Config{Storage: durable.Config{Store: durable.R2Config{Bucket: "b"}}}
 	if _, err := New(base); err != nil {
 		t.Fatalf("defaults rejected: %v", err)
 	}
+	for name, store := range map[string]durable.StoreConfig{
+		"s3":    durable.S3Config{Bucket: "b"},
+		"azure": durable.AzureBlobConfig{Container: "c"},
+	} {
+		t.Run("valid_"+name, func(t *testing.T) {
+			if _, err := New(Config{Storage: durable.Config{Store: store}}); err != nil {
+				t.Fatalf("%s config rejected: %v", name, err)
+			}
+		})
+	}
 	for name, set := range map[string]func(*Config){
+		"nil store":            func(c *Config) { c.Storage.Store = nil },
+		"empty r2 bucket":      func(c *Config) { c.Storage.Store = durable.R2Config{} },
+		"empty s3 bucket":      func(c *Config) { c.Storage.Store = durable.S3Config{} },
+		"empty az container":   func(c *Config) { c.Storage.Store = durable.AzureBlobConfig{} },
 		"lease TTL":            func(c *Config) { c.Storage.LeaseTTL = time.Hour },
 		"alarm shards":         func(c *Config) { c.Alarms.Shards = -1 },
 		"storage alarm shards": func(c *Config) { c.Storage.Alarms.Shards = 17 },
@@ -32,15 +46,21 @@ func TestNewRejectsInvalidLimits(t *testing.T) {
 }
 
 func TestConfigFormattingRedactsCredentials(t *testing.T) {
-	cfg := Config{Storage: durable.Config{Store: durable.StoreConfig{
-		AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2", SessionToken: "LEAK3", BearerToken: "LEAK4",
-	}}}
-	for _, value := range []any{cfg, &cfg, cfg.Storage, cfg.Storage.Store} {
-		for _, verb := range []string{"%v", "%+v", "%#v"} {
-			if out := fmt.Sprintf(verb, value); strings.Contains(out, "LEAK") {
-				t.Errorf("%s of %T leaked credentials: %s", verb, value, out)
+	for name, store := range map[string]durable.StoreConfig{
+		"r2":    durable.R2Config{AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2"},
+		"s3":    durable.S3Config{AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2", SessionToken: "LEAK3"},
+		"azure": durable.AzureBlobConfig{AccountKey: "LEAK2", BearerToken: "LEAK4"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{Storage: durable.Config{Store: store}}
+			for _, value := range []any{cfg, &cfg, cfg.Storage, cfg.Storage.Store} {
+				for _, verb := range []string{"%v", "%+v", "%#v"} {
+					if out := fmt.Sprintf(verb, value); strings.Contains(out, "LEAK") {
+						t.Errorf("%s of %T leaked credentials: %s", verb, value, out)
+					}
+				}
 			}
-		}
+		})
 	}
 }
 

@@ -169,8 +169,11 @@ func (c *Client) blobURL(key string, query url.Values) string {
 }
 
 func (c *Client) authorize(req *http.Request, contentLength int64) {
-	now := time.Now().UTC().Format(http.TimeFormat)
-	req.Header.Set("x-ms-date", now)
+	c.authorizeAt(req, contentLength, time.Now().UTC())
+}
+
+func (c *Client) authorizeAt(req *http.Request, contentLength int64, now time.Time) {
+	req.Header.Set("x-ms-date", now.UTC().Format(http.TimeFormat))
 	req.Header.Set("x-ms-version", APIVersion)
 	if len(c.sharedKey) == 0 {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -189,10 +192,10 @@ func (c *Client) authorize(req *http.Request, contentLength int64) {
 	}
 	sort.Strings(msHeaders)
 	escapedPath := req.URL.EscapedPath()
-	canonResource := "/" + c.account + escapedPath
-	if escapedPath == "/"+c.account || strings.HasPrefix(escapedPath, "/"+c.account+"/") {
-		canonResource = escapedPath
+	if !strings.HasPrefix(escapedPath, "/") {
+		escapedPath = "/" + escapedPath
 	}
+	canonResource := "/" + c.account + escapedPath
 	q := req.URL.Query()
 	lowerQ := make(map[string][]string, len(q))
 	for k, vals := range q {

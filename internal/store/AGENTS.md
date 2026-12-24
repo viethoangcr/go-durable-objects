@@ -10,7 +10,7 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 - `keys.go` — Actor key encoding, `ParseLeader`, `ParseDataKey`, `AlarmSharded`/`HintSharded`/`ParseHint`, `ParseDrainNotice`.
 - `probe.go` — Startup capability & conditional-write probe.
 - `instrument.go` — Prometheus request/byte/duration wrapper (`InstrumentedStore`).
-- `factory/` — Unified `r2` / `s3` / `az` constructor (`factory.Open`).
+- `factory/` — Typed instrumented store constructors (`OpenR2`, `OpenS3`, `OpenAzure`).
 - `s3api/` — Shared S3-compatible conditional client used by `r2/` and `s3store/`.
 - `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options).
 - `storetest/` — In-memory `Memory`, `Streaming`, and composable `FaultStore` (`Apply`, `FailBefore`, `FailAfter`, `Unknown`).
@@ -27,5 +27,5 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 ## Recipe: Adding a New Cloud Storage Adapter
 
 1. Add a new package under `internal/store/<provider>/` implementing `Store`, `Open`, `PutSnapshot`, `Walk` (honoring `ErrStopWalk`), `DeleteImmutable`, `ContentionPause`, and passive HTTP `Date` `ClockSkew`.
-2. Register the scheme in `internal/config/config.go` (`parseBucket`), `internal/config/store.go` (`loadStore` and `storeSettingDocs`), and `internal/store/factory/factory.go`.
-3. Add unit tests covering conditional conflicts, ambiguous errors, pagination/`ErrStopWalk`, `DeleteImmutable` allowlist, and `factory.Open`.
+2. Register the scheme in `internal/config/config.go` (`parseBucket`), `internal/config/store.go` (`loadStore` and `storeSettingDocs`), `internal/store/factory/factory.go` (`Open<Provider>`), and `durable/store_config.go` (`<Provider>Config`).
+3. Add unit tests covering conditional conflicts, ambiguous errors, pagination/`ErrStopWalk`, `DeleteImmutable` allowlist, and `factory.Open<Provider>`.

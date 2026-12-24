@@ -151,26 +151,13 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	sc := config.LoadStore(cfg.Bucket)
 	maxRestores := 32
 	if rt.Eviction.MaxConcurrentRestores > 0 {
 		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
 	}
 	return Config{
 		Storage: durable.Config{
-			Store: durable.StoreConfig{
-				Scheme:             sc.Scheme,
-				Endpoint:           sc.Endpoint,
-				Region:             sc.Region,
-				Bucket:             sc.Bucket,
-				Prefix:             sc.Prefix,
-				Account:            sc.Account,
-				AccessKeyID:        sc.AccessKeyID,
-				SecretAccessKey:    sc.SecretAccessKey,
-				SessionToken:       sc.SessionToken,
-				BearerToken:        sc.BearerToken,
-				VirtualHostedStyle: sc.VirtualHostedStyle,
-			},
+			Store:    config.LoadStore(cfg.Bucket),
 			LeaseTTL: cfg.LeaseTTL,
 			Compaction: durable.CompactionConfig{
 				Ratio:      cfg.CompactionRatio,
@@ -272,7 +259,7 @@ func parseWriteBehindJSON(raw string) (map[string]time.Duration, error) {
 func (c Config) Validate() error {
 	if c.Volatile {
 		switch {
-		case c.Storage != (durable.Config{}):
+		case !c.Storage.IsZero():
 			return errors.New("volatile mode cannot configure durable storage")
 		case c.Alarms != (AlarmOptions{}):
 			return errors.New("volatile mode cannot configure durable alarms")
@@ -284,8 +271,8 @@ func (c Config) Validate() error {
 		if c.VolatileBudget < 0 {
 			return errors.New("volatile budget cannot be negative")
 		}
-	} else if c.Storage.Store.Bucket == "" {
-		return errors.New("durable mode requires Storage.Store.Bucket")
+	} else if c.Storage.Store == nil {
+		return errors.New("durable mode requires Storage.Store")
 	} else if err := c.Storage.Validate(); err != nil {
 		return err
 	}

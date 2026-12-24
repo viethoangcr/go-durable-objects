@@ -115,9 +115,9 @@ func TestAppRegistrationValidation(t *testing.T) {
 func TestConfigValidationAndRedaction(t *testing.T) {
 	// Volatile mode rejects durable-only settings.
 	badVol := LocalConfig()
-	badVol.Storage.Store.Bucket = "prod-bucket"
+	badVol.Storage.Store = durable.R2Config{Bucket: "prod-bucket"}
 	if err := badVol.Validate(); err == nil {
-		t.Fatal("expected volatile mode to reject Storage.Store.Bucket")
+		t.Fatal("expected volatile mode to reject Storage.Store")
 	}
 	badVol = LocalConfig()
 	badVol.Alarms.Enabled = true
@@ -130,7 +130,7 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		t.Fatal("expected volatile mode to reject WriteBehindWindows")
 	}
 	for name, set := range map[string]func(*Config){
-		"credentials":      func(c *Config) { c.Storage.Store.SessionToken = "test-token" },
+		"credentials":      func(c *Config) { c.Storage.Store = durable.S3Config{SessionToken: "test-token"} },
 		"lease":            func(c *Config) { c.Storage.LeaseTTL = time.Second },
 		"compaction":       func(c *Config) { c.Storage.Compaction.ShareCAS = true },
 		"alarm shards":     func(c *Config) { c.Alarms.Shards = 2 },
@@ -153,19 +153,17 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	// Redaction check.
 	secretCfg := Config{
 		Storage: durable.Config{
-			Store: durable.StoreConfig{
-				Scheme:          "s3",
+			Store: durable.S3Config{
 				Bucket:          "my-bucket",
 				Prefix:          "v1/",
 				AccessKeyID:     "AKIASECRET123",
 				SecretAccessKey: "TOPSECRET456",
 				SessionToken:    "SESSION789",
-				BearerToken:     "BEARER000",
 			},
 		},
 	}
 	s := secretCfg.String()
-	for _, leaked := range []string{"AKIASECRET123", "TOPSECRET456", "SESSION789", "BEARER000"} {
+	for _, leaked := range []string{"AKIASECRET123", "TOPSECRET456", "SESSION789"} {
 		if strings.Contains(s, leaked) {
 			t.Errorf("Config.String() leaked secret %q: %s", leaked, s)
 		}
@@ -190,7 +188,8 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfigFromEnv: %v", err)
 	}
-	if loaded.Storage.Store.Bucket != "orders-bucket" || loaded.Actor.Admission.MaxStreams != 2048 ||
+	s3Store, ok := loaded.Storage.Store.(durable.S3Config)
+	if !ok || s3Store.Bucket != "orders-bucket" || loaded.Actor.Admission.MaxStreams != 2048 ||
 		loaded.Actor.Eviction.AbundantEvictAge != 5*time.Minute ||
 		loaded.WriteBehindWindows["orders"] != 500*time.Millisecond {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
@@ -566,7 +565,7 @@ func TestAppShutdownWaitCanExpireBeforeWriteBehindDrain(t *testing.T) {
 		}
 	}()
 	app, err := New(Config{
-		Storage:            durable.Config{Store: durable.StoreConfig{Bucket: "test"}},
+		Storage:            durable.Config{Store: durable.R2Config{Bucket: "test"}},
 		WriteBehindWindows: map[string]time.Duration{"orders": time.Hour},
 	})
 	if err != nil {
@@ -628,7 +627,7 @@ func (f *fencedPublisher) Done() <-chan struct{} { return f.done }
 func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	// Unknown namespace in WriteBehindWindows fails Start cleanly.
 	badWB := Config{
-		Storage:            durable.Config{Store: durable.StoreConfig{Bucket: "test"}},
+		Storage:            durable.Config{Store: durable.R2Config{Bucket: "test"}},
 		WriteBehindWindows: map[string]time.Duration{"missing": time.Second},
 	}
 	appWB, err := New(badWB)

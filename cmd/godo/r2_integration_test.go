@@ -20,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"net/http/httptest"
@@ -72,21 +73,34 @@ func startS3Mock(t *testing.T) string {
 
 func TestS3DurableIntegration(t *testing.T) {
 	endpoint := startS3Mock(t)
+	runDurableIntegration(t, func(prefix string) durable.StoreConfig {
+		return durable.R2Config{
+			Endpoint:        endpoint,
+			Bucket:          s3MockBucket,
+			Prefix:          prefix,
+			AccessKeyID:     s3MockAccessID,
+			SecretAccessKey: s3MockSecret,
+		}
+	}, func(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
+		client, err := r2.New(endpoint, s3MockBucket, prefix, s3MockAccessID, s3MockSecret)
+		if err != nil {
+			return nil, err
+		}
+		return client.List(ctx, "")
+	})
+}
+
+func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.StoreConfig, listFn func(context.Context, string) ([]store.ObjectMeta, error)) {
+	t.Helper()
 	for _, tc := range []struct {
 		name string
 		pitr bool
 	}{{"legacy", false}, {"pitr", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			storeCfg := durable.StoreConfig{
-				Endpoint:        endpoint,
-				Bucket:          s3MockBucket,
-				Prefix:          tc.name + "/v1/",
-				AccessKeyID:     s3MockAccessID,
-				SecretAccessKey: s3MockSecret,
-			}
+			prefix := tc.name + "/v1/"
 			cfg := durable.Config{
-				Store:    storeCfg,
+				Store:    makeStore(prefix),
 				LeaseTTL: 20 * time.Second,
 				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
 			}
@@ -101,7 +115,7 @@ func TestS3DurableIntegration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: cfg.Store.Prefix, Dir: t.TempDir()})
+				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: prefix, Dir: t.TempDir()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -137,11 +151,7 @@ func TestS3DurableIntegration(t *testing.T) {
 			call("counter", "demo", "set_alarm", "wake", `{"at_ms":1}`, "")
 			call("counter", "demo", "get_alarm", "", "", "1")
 
-			client, err := r2.New(endpoint, storeCfg.Bucket, storeCfg.Prefix, storeCfg.AccessKeyID, storeCfg.SecretAccessKey)
-			if err != nil {
-				t.Fatal(err)
-			}
-			objects, err := client.List(ctx, "")
+			objects, err := listFn(ctx, prefix)
 			if err != nil {
 				t.Fatal(err)
 			}
