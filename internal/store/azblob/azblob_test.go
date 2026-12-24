@@ -1,6 +1,8 @@
 package azblob
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -119,7 +121,6 @@ func TestAzureSharedKeyValidationAndDrainDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Verify Azurite path-style endpoint is not double-prefixed and mixed-case query keys are lowercased with values.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			w.WriteHeader(http.StatusAccepted)
@@ -129,19 +130,117 @@ func TestAzureSharedKeyValidationAndDrainDelete(t *testing.T) {
 	}))
 	defer srv.Close()
 	c.endpoint = srv.URL + "/devstoreaccount1"
-	req, err := http.NewRequest(http.MethodGet, c.endpoint+"/c/blob?Comp=List&Prefix=v1/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.authorize(req, 0)
-	if !strings.HasPrefix(req.Header.Get("Authorization"), "SharedKey devstoreaccount1:") {
-		t.Fatalf("unexpected auth header: %q", req.Header.Get("Authorization"))
-	}
 	id := store.NewID()
 	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".draining"); err != nil {
 		t.Fatalf("expected .draining delete to succeed: %v", err)
 	}
 	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".json"); err == nil {
 		t.Fatal("expected live heartbeat .json delete to be rejected")
+	}
+}
+
+func TestAzureSharedKeyCanonicalSignature(t *testing.T) {
+	rawKey := []byte("secret-key-bytes")
+	key := base64.StdEncoding.EncodeToString(rawKey)
+	fixedTime := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	fixedDate := fixedTime.Format(http.TimeFormat)
+
+	sign := func(stringToSign string) string {
+		mac := hmac.New(sha256.New, rawKey)
+		mac.Write([]byte(stringToSign))
+		return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	}
+
+	cases := []struct {
+		name             string
+		account          string
+		method           string
+		rawURL           string
+		contentLength    int64
+		headers          map[string]string
+		wantStringToSign string
+	}{
+		{
+			name:    "virtual host get",
+			account: "myacct",
+			method:  http.MethodGet,
+			rawURL:  "https://myacct.blob.core.windows.net/mycontainer/v1/a",
+			wantStringToSign: strings.Join([]string{
+				"GET", "", "", "", "", "", "", "", "", "", "", "",
+				"x-ms-date:" + fixedDate,
+				"x-ms-version:" + APIVersion,
+				"/myacct/mycontainer/v1/a",
+			}, "\n"),
+		},
+		{
+			name:    "virtual host container equals account",
+			account: "myacct",
+			method:  http.MethodGet,
+			rawURL:  "https://myacct.blob.core.windows.net/myacct/v1/a",
+			wantStringToSign: strings.Join([]string{
+				"GET", "", "", "", "", "", "", "", "", "", "", "",
+				"x-ms-date:" + fixedDate,
+				"x-ms-version:" + APIVersion,
+				"/myacct/myacct/v1/a",
+			}, "\n"),
+		},
+		{
+			name:    "azurite path style mixed case query",
+			account: "devstoreaccount1",
+			method:  http.MethodGet,
+			rawURL:  "http://127.0.0.1:10000/devstoreaccount1/c/blob?Comp=List&Prefix=v1/",
+			wantStringToSign: strings.Join([]string{
+				"GET", "", "", "", "", "", "", "", "", "", "", "",
+				"x-ms-date:" + fixedDate,
+				"x-ms-version:" + APIVersion,
+				"/devstoreaccount1/devstoreaccount1/c/blob",
+				"comp:List",
+				"prefix:v1/",
+			}, "\n"),
+		},
+		{
+			name:          "azurite path style put",
+			account:       "devstoreaccount1",
+			method:        http.MethodPut,
+			rawURL:        "http://127.0.0.1:10000/devstoreaccount1/c/v1/a",
+			contentLength: 5,
+			headers: map[string]string{
+				"x-ms-blob-type": "BlockBlob",
+				"If-None-Match":  "*",
+			},
+			wantStringToSign: strings.Join([]string{
+				"PUT", "", "", "5", "", "", "", "", "", "*", "", "",
+				"x-ms-blob-type:BlockBlob",
+				"x-ms-date:" + fixedDate,
+				"x-ms-version:" + APIVersion,
+				"/devstoreaccount1/devstoreaccount1/c/v1/a",
+			}, "\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(Config{
+				Endpoint:   "http://127.0.0.1:10000/" + tc.account,
+				Account:    tc.account,
+				Container:  "c",
+				AccountKey: key,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(tc.method, tc.rawURL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range tc.headers {
+				req.Header.Set(k, v)
+			}
+			c.authorizeAt(req, tc.contentLength, fixedTime)
+			want := "SharedKey " + tc.account + ":" + sign(tc.wantStringToSign)
+			if got := req.Header.Get("Authorization"); got != want {
+				t.Fatalf("Authorization mismatch:\n got: %q\nwant: %q\nstringToSign:\n%s", got, want, tc.wantStringToSign)
+			}
+		})
 	}
 }
