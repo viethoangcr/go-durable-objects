@@ -13,7 +13,7 @@ persistence (Cloudflare R2, Amazon S3, Azure Blob).
 - `cmd/doctl/` — offline read-only export CLI.
 - `examples/` — Beacon chat, Folio editor, ACP agents, Node upstream and embedded inventory examples.
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
-- `internal/` — private packages: cluster routing, centralized config, SQLite, LTX, R2/S3/Azure store adapters (`internal/store/AGENTS.md`), telemetry, version and test-only linearizability checks.
+- `internal/` — private packages: cluster routing, centralized config, SQLite, LTX, R2/S3/Azure store adapters (`internal/store/AGENTS.md`), telemetry, version and test-only helpers (`testutil/`).
 - `proto/actor/v1/` — protobuf contract and generated Go files.
 - `docs/` — canonical index (`docs/README.md`), architecture (`docs/architecture.md`), `guides/`, `operations/`, `playbooks/`, `rfcs/`, and `reference/`.
 - `scripts/` — verification, proto generation, modular benchmark suite (`scripts/bench/`), and integration/kind test suites.

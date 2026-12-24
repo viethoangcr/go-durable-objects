@@ -10,7 +10,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/viethoangcr/go-durable-objects/internal/linearizability"
+	"github.com/viethoangcr/go-durable-objects/internal/testutil/linearizability"
 )
 
 func main() {

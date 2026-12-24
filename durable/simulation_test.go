@@ -17,11 +17,11 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/internal/linearizability"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+	"github.com/viethoangcr/go-durable-objects/internal/testutil/linearizability"
 )
 
 // Randomness drives the single-threaded event schedule and data PUTs only.

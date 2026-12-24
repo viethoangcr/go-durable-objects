@@ -131,7 +131,7 @@ bound is implied.
 
 ## Linearizability checks
 
-`internal/linearizability` records what every client saw and uses
+`internal/testutil/linearizability` records what every client saw and uses
 [Porcupine](https://github.com/anishathalye/porcupine) to look for one order of
 operations, consistent with real time, that a sequential counter could have
 produced. This catches stale reads, split-brain writes and lost acknowledged

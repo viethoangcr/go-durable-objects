@@ -14,7 +14,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
-	"github.com/viethoangcr/go-durable-objects/internal/linearizability"
+	"github.com/viethoangcr/go-durable-objects/internal/testutil/linearizability"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
