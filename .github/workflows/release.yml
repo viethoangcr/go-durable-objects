@@ -116,7 +116,7 @@ jobs:
   verify:
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -125,6 +125,14 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - name: Wait for the Go proxy and checksum database
+        working-directory: ${{ runner.temp }}
+        run: | # both can cache a missing version for up to 30 minutes
+          for _ in {1..35}; do
+            if go mod download "github.com/$GITHUB_REPOSITORY@$VERSION"; then exit 0; fi
+            sleep 60
+          done
+          exit 1
       - run: ./scripts/test-consumer.sh "$VERSION"
       - name: Pull the image without credentials
         run: '[[ $(docker run --rm "$IMAGE:${VERSION#v}" -version) == "$VERSION" ]]'

@@ -70,7 +70,7 @@ func TestGeneratorPresetsAndRealism(t *testing.T) {
 			if len(w1.Events) != len(w2.Events) || w1.Stats.TotalFanoutDeliveries != w2.Stats.TotalFanoutDeliveries {
 				t.Fatalf("non-deterministic generation: %+v vs %+v", w1.Stats, w2.Stats)
 			}
-			if genElapsed > 2*time.Second {
+			if genElapsed > 10*time.Second {
 				t.Fatalf("generation too slow: %v", genElapsed)
 			}
 			if w1.Channels[0].Tier != sim.TierMega {

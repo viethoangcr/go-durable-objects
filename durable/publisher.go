@@ -103,11 +103,11 @@ func (c *Config) defaults() {
 	}
 }
 
+var errStoreRequired = errors.New("durable storage config is required")
+
 // IsZero reports whether c has no storage backend or durable tuning configured.
 func (c Config) IsZero() bool {
-	return c.Store == nil && c.Peer == (Peer{}) && c.LeaseTTL == 0 &&
-		c.Compaction == (CompactionConfig{}) && c.Format == (FormatConfig{}) &&
-		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{})
+	return c == (Config{})
 }
 
 // Validate checks tuning limits after applying defaults, without opening
@@ -115,6 +115,9 @@ func (c Config) IsZero() bool {
 func (c Config) Validate() error {
 	c.defaults()
 	if c.Store != nil {
+		if missingStore(c.Store) {
+			return errStoreRequired
+		}
 		if err := c.Store.validateStore(); err != nil {
 			return err
 		}
@@ -152,7 +155,7 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 		return nil, err
 	}
 	if cfg.Store == nil {
-		return nil, errors.New("durable storage config is required")
+		return nil, errStoreRequired
 	}
 	data, err := cfg.Store.openStore()
 	if err != nil {

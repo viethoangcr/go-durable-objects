@@ -34,7 +34,7 @@ PROXY_READERS = int(os.environ.get("FAILOVER_PROXY_READERS", "4"))
 INTERVAL_S = int(os.environ.get("FAILOVER_INTERVAL_MS", "50")) / 1000.0
 WARMUP_S = float(os.environ.get("FAILOVER_WARMUP_S", "5"))
 POST_FAULT_S = float(os.environ.get("FAILOVER_POST_FAULT_S", "40"))
-ROLLOUT_TAIL_S = float(os.environ.get("FAILOVER_ROLLOUT_TAIL_S", "10"))
+ROLLOUT_TAIL_S = float(os.environ.get("FAILOVER_ROLLOUT_TAIL_S", "25"))
 RESULTS_PATH = os.environ.get("FAILOVER_RESULTS", "")
 
 k = common.kubectl
