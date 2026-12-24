@@ -15,6 +15,11 @@
 // with [App.Wait] to observe runtime failures and [App.Shutdown] to release
 // resources). Signals and process exit remain the caller's responsibility.
 //
+// # Quick start
+//
+// See examples/inventory for a complete service that builds from its own Go
+// module: https://github.com/viethoangcr/go-durable-objects/tree/main/examples/inventory
+//
 // # Configuration precedence and safety
 //
 // Explicit fields on [Config] override defaults. [ConfigFromEnv] loads and
