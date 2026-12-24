@@ -32,8 +32,10 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   credentials, including invalid signature rejection, startup probe, restart,
   replay, snapshot publication, retention, deletion and offline SQLite export.
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
-  S3Mock suite for both legacy and PITR storage formats: probes, conditional
-  writes, recovery, alarms, streams, export and deletion.
+  S3Mock (`s3://`/`r2://`) and Azurite (`az://`) suites for both legacy and
+  PITR storage formats: probes, conditional writes, recovery (including
+  ungraceful owner-loss takeover on Azurite), alarms, streams, export and
+  deletion.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
   clean module with `GOWORK=off`, then tests, builds and runs it. It also checks
   the Go and CGO requirements and that example-only packages stay out of the

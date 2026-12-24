@@ -37,7 +37,7 @@ Stages:
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
   node          Node chat-upstream example tests
-  integration   S3Mock testcontainers suite (./scripts/test-integration.sh)
+  integration   S3Mock and Azurite testcontainers suites (./scripts/test-integration.sh)
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
   kind-multi    3-worker kind distributed suite
