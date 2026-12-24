@@ -34,6 +34,7 @@ go mod tidy
 minimum=$(go list -m -f '{{.GoVersion}}' "$module")
 actual=$(go list -m -f '{{.GoVersion}}')
 [[ $actual == "$minimum" ]] || fail "go directive is $actual, want $minimum"
+export GOTOOLCHAIN="go$minimum" # prove the documented minimum works
 
 go vet ./...
 go test -race -count=1 ./...

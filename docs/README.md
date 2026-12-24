@@ -16,6 +16,8 @@ reflects the current implementation or an active proposal.
 - **[Configuration & Environment Variables](reference/configuration.md)** —
   Canonical reference for every operator and runtime env var grouped by
   `internal/config` subsystem.
+- **[Compatibility](reference/compatibility.md)** — Supported packages, version
+  promises, platforms and storage upgrades for services that import `godo`.
 - **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
   Self-contained technical reference covering Litestream/`superfly/ltx`,
   `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
@@ -62,7 +64,7 @@ reflects the current implementation or an active proposal.
 - **[Pre-Merge Invariant Review Checklist](playbooks/review-checklist.md)** —
   Concurrency, CAS fencing, retention GC, and write-behind checklist.
 - **[Release Checklist](playbooks/release-checklist.md)** — Checks before and
-  after pushing a version tag.
+  after running the release workflow.
 - **[Benchmarking & Baseline Comparison](playbooks/benchmarking.md)** — Running
   local, S3/R2 latency, blackout, and 2C/4G stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).

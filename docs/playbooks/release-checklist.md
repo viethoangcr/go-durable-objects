@@ -1,44 +1,49 @@
 # Playbook: Release Checklist
 
-Pushing a `v*` tag publishes the Go module version, a signed container image
-and runs the consumer smoke test. The module proxy caches tags permanently:
-never move or reuse one. Fix a bad release with a new patch version, and add a
-`retract` directive to `go.mod` if needed.
+Releases are made by the [`Release`](../../.github/workflows/release.yml)
+workflow, never by pushing a tag. A tag publishes the Go module and the module
+proxy keeps it permanently, so the workflow creates it only after these pass:
 
-## Before tagging
+1. **check**: the version is valid for the API changes, the tag is unused, CI is
+   green on the commit, there are no known vulnerabilities, and the consumer
+   test passes against the commit.
+2. **image**: the image is built, reports its version, and is signed.
+3. **publish**: the tag and GitHub release are created.
+4. **verify**: the consumer test passes against the tag, and the image can be
+   pulled without credentials.
 
-- [ ] The commit is on `main` with the full CI matrix green.
-- [ ] `./scripts/test-consumer.sh` passes, and
-  `./scripts/test-consumer.sh <commit>` passes against the pushed commit
-  without a replacement.
-- [ ] The image builds and reports its version:
+## Before
 
-  ```sh
-  docker build --build-arg VERSION=v0.1.0 -t godo-release-check .
-  docker run --rm godo-release-check -version
-  ```
-
-- [ ] The Go version matches in `go.mod`, `Dockerfile`, `README.md` and
-  `examples/inventory/README.md`.
-- [ ] Release notes list API changes, new or renamed environment variables, and
-  storage-format or rollback limits
+- [ ] The version follows [compatibility](../reference/compatibility.md).
+- [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
-- [ ] The version follows semver. While on v0, put breaking changes in a minor
-  version, not a patch.
+- [ ] The Go toolchain matches in `go.mod` and `Dockerfile`.
 
-## Tag
+## Release
+
+Start with a candidate such as `v0.2.0-rc.1` when the workflow, the image or
+storage changed.
 
 ```sh
-git tag -a v0.1.0 -m v0.1.0 <commit>
-git push origin v0.1.0
+gh workflow run release.yml --ref main -f version=v0.1.0
 ```
 
-## After tagging
+If a job fails before `publish`, nothing permanent exists: fix it and run the
+workflow again with the same version.
 
-- [ ] Both jobs in the `Release` workflow pass: `image` and `consumer`.
-- [ ] `ghcr.io/viethoangcr/go-durable-objects:0.1.0` (no `v`) can be pulled and
-  `-version` prints the tag.
+## After
+
+- [ ] All four jobs pass. On the first release the image package may be private:
+  make it public in the package settings, then rerun `verify`.
+- [ ] Edit the generated notes to call out breaking changes, new or renamed
+  environment variables, and storage or rollback limits.
 - [ ] The version appears on
   [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
-- [ ] Publish the GitHub release with the notes. For the first release, replace
-  the commit-hash advice in `examples/inventory/README.md`.
+- [ ] After the first release, replace the commit-hash advice in
+  `examples/inventory/README.md`.
+
+## Bad release
+
+Never move, delete or reuse a tag. Fix it in a new patch version, and add a
+`retract` directive with the reason to `go.mod` in that patch so `go get` avoids
+the bad one.

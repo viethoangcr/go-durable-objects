@@ -11,7 +11,7 @@ A small service that keeps stock per item. It uses only the public `godo` and
 
 ## Start a module
 
-Requires Go 1.27.5 or newer, `CGO_ENABLED=1` and a C compiler. SQLite is
+Requires Go 1.27 or newer, `CGO_ENABLED=1` and a C compiler. SQLite is
 compiled in, so a build without CGO fails.
 
 ```sh
@@ -49,7 +49,8 @@ go mod tidy
 CGO_ENABLED=1 go test -race ./...
 ```
 
-Read the release notes first; APIs can change between v0 minor versions. To
+Read the release notes first; APIs can change between v0 minor versions
+([compatibility](../../docs/reference/compatibility.md)). To
 change your own schema, append a migration and never edit a deployed one. Older
 builds cannot open an actor once a newer migration has been committed to it.
 
