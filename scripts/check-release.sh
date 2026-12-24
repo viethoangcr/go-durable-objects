@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Check that a version is valid for the public API changes since the last tag.
+# gorelease accepts any change on v0; importers also need patch versions to stay
+# compatible, so this rejects breaking changes there.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=${1:?usage: check-release.sh vX.Y.Z[-rc.N]}
+module=github.com/viethoangcr/go-durable-objects
+
+fail() { echo "release: $*" >&2; exit 1; }
+
+number='(0|[1-9][0-9]*)'
+[[ $version =~ ^v$number\.$number\.$number(-rc\.$number)?$ ]] || fail "invalid version $version"
+patch=${BASH_REMATCH[3]}
+
+report=$(go run golang.org/x/exp/cmd/gorelease@v0.0.0-20261221221335-b60be12c2001 -version="$version") ||
+  { echo "$report"; fail "gorelease rejected $version"; }
+echo "$report"
+
+breaking=$(awk -v module="$module" '
+  /^# / { package = $2 }
+  /^## incompatible changes/ && package !~ "^" module "/(cmd|examples)(/|$)" { print package }
+' <<<"$report")
+[[ $patch == 0 || -z $breaking ]] || fail "$version is a patch but breaks: $breaking"

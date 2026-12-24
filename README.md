@@ -19,7 +19,7 @@ shown by the [Node upstream example](examples/chat-upstream/README.md).
 
 ## Quick start
 
-Requires the Go version in [`go.mod`](go.mod) (Go 1.27.5) and a C compiler.
+Requires Go 1.27 or newer and a C compiler.
 A `protoc` toolchain is only needed when regenerating the protocol contract.
 
 ```sh
@@ -139,6 +139,8 @@ service in its own Go module with custom migrations, methods and tests. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory testing alternative.
+[Compatibility](docs/reference/compatibility.md) lists the packages you can rely
+on and what each version number promises.
 
 ## Development
 
