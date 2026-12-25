@@ -31,20 +31,25 @@ def kill_pod(pod, run_fn=common.run):
            "--signal", "SIGKILL", pod["cid"])
 
 
-def attempt_counter(address, actor, key=None, timeout=8, on_failure=None):
+def attempt_counter(address, actor, key=None, timeout=8, on_failure=None, history=None):
     conn = http.client.HTTPConnection(address, timeout=timeout)
     headers = {"Idempotency-Key": key} if key else {}
     method = "increment" if key else "get"
+    returned = history.call(actor, key) if history is not None else lambda *_: None
     try:
         conn.request("POST", f"/v1/actors/counter/{actor}/{method}", headers=headers)
         response = conn.getresponse()
         body = response.read()
         if response.status == 200:
-            return int(body)
+            value = int(body)
+            returned(200, value)
+            return value
+        returned(response.status)
         assert response.status in (429, 503, 504), (actor, key, response.status, body)
         code = response.status
     except (OSError, http.client.HTTPException):
         code = "disconnect"
+        returned(0)
     finally:
         conn.close()
     if on_failure is not None:

@@ -25,6 +25,7 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import cluster_client
 import common
+from history import History
 
 ACTOR = os.environ.get("FAILOVER_ACTOR", "actor1")
 LB_WRITERS = int(os.environ.get("FAILOVER_LB_WRITERS", "12"))
@@ -36,6 +37,7 @@ WARMUP_S = float(os.environ.get("FAILOVER_WARMUP_S", "5"))
 POST_FAULT_S = float(os.environ.get("FAILOVER_POST_FAULT_S", "40"))
 ROLLOUT_TAIL_S = float(os.environ.get("FAILOVER_ROLLOUT_TAIL_S", "10"))
 RESULTS_PATH = os.environ.get("FAILOVER_RESULTS", "")
+history = History()
 
 k = common.kubectl
 run = common.run
@@ -104,13 +106,16 @@ def raw_post(address, path, key=None, timeout=12.0):
     headers = {"Connection": "close"}
     if key is not None:
         headers["Idempotency-Key"] = key
+    returned = history.call(ACTOR, key)
     try:
         conn.request("POST", path, headers=headers)
         resp = conn.getresponse()
         body = resp.read().decode("utf-8", errors="replace").strip()
+        returned(resp.status, int(body) if resp.status == 200 else 0)
         lat = (time.monotonic() - t0) * 1000.0
         return (resp.status == 200, str(resp.status), body, lat)
     except Exception as exc:
+        returned(0)
         lat = (time.monotonic() - t0) * 1000.0
         return (False, f"ERR:{type(exc).__name__}", str(exc), lat)
     finally:
@@ -489,8 +494,9 @@ class FailoverRunner:
 
 
 def main():
-    service_addr, _control_node, _ledger = sys.argv[1:4]
-    with forward("miniflare", 8888) as fixture_addr:
+    service_addr, _control_node, ledger = sys.argv[1:4]
+    checker = pathlib.Path(ledger).with_name("checkhistory")
+    with forward("miniflare", 8888) as fixture_addr, history.checked(checker):
         nodes = get_members(fixture_addr, 3)
         print("Initial 3 replicas:")
         for nid, info in nodes.items():
