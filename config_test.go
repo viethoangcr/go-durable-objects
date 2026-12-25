@@ -1,7 +1,10 @@
 package godo
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +30,7 @@ func TestNewRejectsInvalidLimits(t *testing.T) {
 	}
 	for name, set := range map[string]func(*Config){
 		"nil store":            func(c *Config) { c.Storage.Store = nil },
+		"typed nil r2":         func(c *Config) { c.Storage.Store = (*durable.R2Config)(nil) },
 		"empty r2 bucket":      func(c *Config) { c.Storage.Store = durable.R2Config{} },
 		"empty s3 bucket":      func(c *Config) { c.Storage.Store = durable.S3Config{} },
 		"empty az container":   func(c *Config) { c.Storage.Store = durable.AzureBlobConfig{} },
@@ -58,6 +62,21 @@ func TestConfigFormattingRedactsCredentials(t *testing.T) {
 					if out := fmt.Sprintf(verb, value); strings.Contains(out, "LEAK") {
 						t.Errorf("%s of %T leaked credentials: %s", verb, value, out)
 					}
+				}
+				var logs bytes.Buffer
+				slog.New(slog.NewJSONHandler(&logs, nil)).Info("config", "value", value)
+				slog.New(slog.NewTextHandler(&logs, nil)).Info("config", "value", value)
+				if strings.Contains(logs.String(), "LEAK") {
+					t.Errorf("slog of %T leaked credentials: %s", value, logs.String())
+				}
+			}
+			for _, value := range []any{cfg.Storage, &cfg.Storage, store} {
+				out, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(string(out), "LEAK") || !strings.Contains(string(out), "[REDACTED]") {
+					t.Errorf("JSON of %T is not redacted: %s", value, out)
 				}
 			}
 		})

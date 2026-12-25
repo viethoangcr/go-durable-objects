@@ -10,7 +10,8 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
 2. **image**: the image is built, reports its version, and is signed.
 3. **publish**: the tag and GitHub release are created.
 4. **verify**: the consumer test passes against the tag, and the image can be
-   pulled without credentials.
+   pulled without credentials. It first waits up to 35 minutes, because the Go proxy and
+   checksum database can lag behind a new tag.
 
 ## Before
 
