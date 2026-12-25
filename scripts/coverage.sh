@@ -13,8 +13,18 @@ filtered=$(mktemp)
 trap 'rm -f "$profile" "$filtered"' EXIT
 
 go test -race -count=1 -covermode=atomic -coverprofile="$profile" "${packages[@]}"
-# Coverage reports exclude standalone scripts and generated protobuf files.
-awk 'NR == 1 || ($1 !~ /\/scripts\// && $1 !~ /\/proto\//)' "$profile" > "$filtered"
+# Count only service runtime packages: root, actor, cmd, durable, internal.
+# Tests in examples, scripts and generated proto still run but do not affect
+# the coverage score.
+module=$(go list -m)
+awk -v prefix="$module/" '
+  NR == 1 { print; next }
+  {
+    if (index($1, prefix) != 1) next
+    rest = substr($1, length(prefix) + 1)
+    if (rest ~ /^(actor|cmd|durable|internal)\// || index(rest, "/") == 0) print
+  }
+' "$profile" > "$filtered"
 total=$(go tool cover -func="$filtered" | awk '/^total:/ {gsub("%", "", $NF); print $NF}')
 awk -v total="$total" -v min="$min" 'BEGIN {
   if (total + 0 < min + 0) {
