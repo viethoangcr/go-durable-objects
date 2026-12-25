@@ -422,7 +422,7 @@ func TestPlacement(t *testing.T) {
 	for i := range 100 {
 		key := actor.Key{Namespace: "test", ID: string(rune(i))}
 		p := preferred(key, peers, 2, store.ID{})
-		if p != preferred(key, peers, 2, store.ID{}) || p.MaxSchema < 2 || p.Draining {
+		if !p.Equal(preferred(key, peers, 2, store.ID{})) || p.MaxSchema < 2 || p.Draining {
 			t.Fatal(p)
 		}
 		keys[p.Node] = true

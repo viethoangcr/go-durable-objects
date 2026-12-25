@@ -43,6 +43,9 @@ func (m *Manager) live() bool {
 }
 
 func (m *Manager) subscribe(ctx context.Context, f *Frame, epoch uint64) (Endpoint, error) {
+	if m.registry[f.Namespace].Streams == nil {
+		return nil, ErrNotFound
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &subscription{manager: m, ctx: ctx, cancel: cancel, key: Key{f.Namespace, f.ActorId},
 		tag: f.Tag, tags: f.Tags, attachment: f.Attachment, cursor: f.AfterSeq, out: make(chan *Frame, 64)}
@@ -101,7 +104,7 @@ func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRou
 	if err := m.validateKey(ctx, Key{f.Namespace, f.ActorId}); err != nil {
 		return err
 	}
-	if m.registry[f.Namespace].Streams == nil {
+	if route == nil && m.registry[f.Namespace].Streams == nil {
 		return ErrNotFound
 	}
 	if !m.live() {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
@@ -19,7 +18,7 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := actor.Key{Namespace: "_do_alarms", ID: fmt.Sprintf("%02x", shard)}
-	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
+	return preferredSystem(key, r.peers).Node == r.pub.Self().Node
 }
 
 // OwnsGC reports whether this pod is the rendezvous owner for periodic GC.
@@ -30,7 +29,7 @@ func (r *Router) OwnsGC() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := actor.Key{Namespace: "_do_gc", ID: "default"}
-	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
+	return preferredSystem(key, r.peers).Node == r.pub.Self().Node
 }
 
 func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) error {
