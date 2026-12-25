@@ -1,8 +1,10 @@
 package durable
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/azblob"
@@ -12,13 +14,20 @@ import (
 
 // StoreConfig selects and configures one durable object-storage backend.
 // Concrete implementations are [R2Config], [S3Config], and [AzureBlobConfig].
-// Pass concrete struct values (not nil pointers).
+// Pass concrete struct values; a nil pointer counts as a missing config.
+// Formatting and JSON encoding redact credentials, so encoded configs cannot
+// be decoded back into working ones.
 type StoreConfig interface {
 	fmt.Stringer
 	fmt.GoStringer
 	storePrefix() string
 	validateStore() error
 	openStore() (*store.InstrumentedStore, error)
+}
+
+func missingStore(c StoreConfig) bool {
+	v := reflect.ValueOf(c)
+	return !v.IsValid() || v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 func redact(s *string) {
@@ -38,14 +47,24 @@ type R2Config struct {
 
 // String formats c with all credentials redacted.
 func (c R2Config) String() string {
-	redact(&c.AccessKeyID)
-	redact(&c.SecretAccessKey)
 	type plain R2Config
-	return fmt.Sprintf("R2Config%+v", plain(c))
+	return fmt.Sprintf("R2Config%+v", plain(c.redacted()))
 }
 
 // GoString implements [fmt.GoStringer] with the same redaction as String.
 func (c R2Config) GoString() string { return c.String() }
+
+// MarshalJSON implements [json.Marshaler] with the same redaction as String.
+func (c R2Config) MarshalJSON() ([]byte, error) {
+	type plain R2Config
+	return json.Marshal(plain(c.redacted()))
+}
+
+func (c R2Config) redacted() R2Config {
+	redact(&c.AccessKeyID)
+	redact(&c.SecretAccessKey)
+	return c
+}
 
 func (c R2Config) storePrefix() string { return c.Prefix }
 
@@ -74,15 +93,25 @@ type S3Config struct {
 
 // String formats c with all credentials redacted.
 func (c S3Config) String() string {
-	redact(&c.AccessKeyID)
-	redact(&c.SecretAccessKey)
-	redact(&c.SessionToken)
 	type plain S3Config
-	return fmt.Sprintf("S3Config%+v", plain(c))
+	return fmt.Sprintf("S3Config%+v", plain(c.redacted()))
 }
 
 // GoString implements [fmt.GoStringer] with the same redaction as String.
 func (c S3Config) GoString() string { return c.String() }
+
+// MarshalJSON implements [json.Marshaler] with the same redaction as String.
+func (c S3Config) MarshalJSON() ([]byte, error) {
+	type plain S3Config
+	return json.Marshal(plain(c.redacted()))
+}
+
+func (c S3Config) redacted() S3Config {
+	redact(&c.AccessKeyID)
+	redact(&c.SecretAccessKey)
+	redact(&c.SessionToken)
+	return c
+}
 
 func (c S3Config) storePrefix() string { return c.Prefix }
 
@@ -118,14 +147,24 @@ type AzureBlobConfig struct {
 
 // String formats c with all credentials redacted.
 func (c AzureBlobConfig) String() string {
-	redact(&c.AccountKey)
-	redact(&c.BearerToken)
 	type plain AzureBlobConfig
-	return fmt.Sprintf("AzureBlobConfig%+v", plain(c))
+	return fmt.Sprintf("AzureBlobConfig%+v", plain(c.redacted()))
 }
 
 // GoString implements [fmt.GoStringer] with the same redaction as String.
 func (c AzureBlobConfig) GoString() string { return c.String() }
+
+// MarshalJSON implements [json.Marshaler] with the same redaction as String.
+func (c AzureBlobConfig) MarshalJSON() ([]byte, error) {
+	type plain AzureBlobConfig
+	return json.Marshal(plain(c.redacted()))
+}
+
+func (c AzureBlobConfig) redacted() AzureBlobConfig {
+	redact(&c.AccountKey)
+	redact(&c.BearerToken)
+	return c
+}
 
 func (c AzureBlobConfig) storePrefix() string { return c.Prefix }
 

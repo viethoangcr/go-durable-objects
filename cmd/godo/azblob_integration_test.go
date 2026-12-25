@@ -261,7 +261,7 @@ func TestAzureDurableIntegration(t *testing.T) {
 		defer manager2.Close()
 
 		if _, err := manager2.Invoke(ctx, &actor.Request{Namespace: "counter", ActorId: "demo", Method: "get"}); err == nil {
-			t.Fatal("expected immediate read before LeaseTTL expiry to fail")
+			t.Fatal("first observation of the crashed owner must not take over")
 		}
 
 		deadline := time.Now().Add(30 * time.Second)

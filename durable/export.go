@@ -200,8 +200,8 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 // Export uses only signed reads. It neither opens a publisher lease nor
 // invokes any actor code or migrations.
 func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path string) (actor.Head, error) {
-	if cfg.Store == nil {
-		return actor.Head{}, errors.New("durable storage config is required")
+	if missingStore(cfg.Store) {
+		return actor.Head{}, errStoreRequired
 	}
 	ctx = telemetry.WithPurpose(ctx, "export")
 	data, err := cfg.Store.openStore()
