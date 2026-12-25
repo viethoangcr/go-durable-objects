@@ -20,7 +20,44 @@ const (
 	defaultShutdownTimeout   = 35 * time.Second
 	defaultStreamDrainWindow = 5 * time.Second
 	defaultStartupTimeout    = 45 * time.Second
+	defaultPeerAddr          = ":7000"
+	defaultHandoffTimeout    = 30 * time.Second
+	defaultDiscoveryTimeout  = 15 * time.Second
 )
+
+// ClusterOptions configures multi-replica peer discovery, mTLS peer transport,
+// request/stream forwarding, distributed alarm/GC ownership, and graceful
+// ownership handoff. Leave Enabled false for single-node mode.
+type ClusterOptions struct {
+	// Enabled turns on multi-replica cluster routing and peer mTLS gRPC.
+	Enabled bool
+	// AdvertiseAddr is the host:port advertised in heartbeats (e.g. "<POD_IP>:7000").
+	AdvertiseAddr string
+	// PeerAddr is the local bind address for peer mTLS gRPC (default ":7000").
+	PeerAddr string
+	// PeerListener supplies a pre-bound peer listener, taking precedence over PeerAddr.
+	PeerListener net.Listener
+	// PeerTLSDir is the directory containing ca.crt, tls.crt, and tls.key for peer mTLS.
+	PeerTLSDir string
+	// BinaryVersion is an optional release label advertised to peers for handoff preference.
+	BinaryVersion string
+	// StickyLocalPlacement enables opt-in local-first cold placement behind an
+	// actor-consistent L7 proxy.
+	StickyLocalPlacement bool
+	// DrainCordonDelay waits after cordoning during shutdown so load-balancer
+	// endpoint removal can propagate before stream and ownership drain.
+	DrainCordonDelay time.Duration
+	// HandoffTimeout bounds graceful ownership handoff and drain notice (default 30s).
+	HandoffTimeout time.Duration
+	// DiscoveryTimeout bounds initial peer discovery during Start (default 15s).
+	DiscoveryTimeout time.Duration
+}
+
+func (c ClusterOptions) isZero() bool {
+	return !c.Enabled && c.AdvertiseAddr == "" && c.PeerAddr == "" && c.PeerListener == nil &&
+		c.PeerTLSDir == "" && c.BinaryVersion == "" && !c.StickyLocalPlacement &&
+		c.DrainCordonDelay == 0 && c.HandoffTimeout == 0 && c.DiscoveryTimeout == 0
+}
 
 // AlarmOptions configures distributed alarm workers for durable applications.
 type AlarmOptions struct {
@@ -70,6 +107,11 @@ type ServerOptions struct {
 	// CleanOwnedCacheDir removes Actor.Dir before starting when true. It defaults
 	// to false so caller-owned directories are never cleared implicitly.
 	CleanOwnedCacheDir bool
+	// OnLeaseLoss is an optional non-blocking callback invoked when a durable
+	// lease expires or a process pause exceeds the safe watchdog bound.
+	// Embedded libraries should leave this nil and observe Wait/Done instead;
+	// standalone executables may terminate immediately (e.g. os.Exit(1)).
+	OnLeaseLoss func()
 }
 
 // DiagnosticsOptions toggles runtime profiling. Traces use the process-wide
@@ -95,6 +137,8 @@ type Config struct {
 	Actor actor.Options
 	// Alarms configures alarm scanning for durable mode.
 	Alarms AlarmOptions
+	// Cluster configures optional multi-replica clustering for durable mode.
+	Cluster ClusterOptions
 	// Server configures HTTP, gRPC, health listeners, and drain timeouts.
 	Server ServerOptions
 	// Diagnostics configures profiling.
@@ -224,6 +268,9 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 			Shards:         rt.Alarms.Shards,
 			RepairInterval: rt.Alarms.RepairInterval,
 		},
+		Cluster: ClusterOptions{
+			StickyLocalPlacement: rt.Cluster.StickyLocalPlacement,
+		},
 		Server: ServerOptions{
 			HTTPAddr: "127.0.0.1:8080",
 			GRPCAddr: "127.0.0.1:9090",
@@ -263,6 +310,8 @@ func (c Config) Validate() error {
 			return errors.New("volatile mode cannot configure durable storage")
 		case c.Alarms != (AlarmOptions{}):
 			return errors.New("volatile mode cannot configure durable alarms")
+		case !c.Cluster.isZero():
+			return errors.New("volatile mode cannot configure clustering")
 		case len(c.WriteBehindWindows) > 0:
 			return errors.New("volatile mode cannot enable write-behind windows")
 		case c.Actor.Durability != (actor.DurabilityOptions{}), c.Actor.BucketPrefix != "":
@@ -285,6 +334,18 @@ func (c Config) Validate() error {
 	if c.Server.ReadTimeout < 0 || c.Server.WriteTimeout < 0 || c.Server.ShutdownTimeout < 0 ||
 		c.Server.StreamDrainWindow < 0 || c.Server.StartupTimeout < 0 {
 		return errors.New("server timeouts cannot be negative")
+	}
+	if c.Cluster.DrainCordonDelay < 0 || c.Cluster.HandoffTimeout < 0 || c.Cluster.DiscoveryTimeout < 0 {
+		return errors.New("cluster timeouts cannot be negative")
+	}
+	if c.Cluster.Enabled {
+		host, port, err := net.SplitHostPort(c.Cluster.AdvertiseAddr)
+		if err != nil || host == "" || port == "" {
+			return errors.New("cluster mode requires valid Cluster.AdvertiseAddr (host:port)")
+		}
+		if c.Cluster.PeerTLSDir == "" {
+			return errors.New("cluster mode requires Cluster.PeerTLSDir")
+		}
 	}
 	if c.Alarms.RepairInterval < 0 {
 		return errors.New("alarm repair interval cannot be negative")
@@ -325,6 +386,17 @@ func (c *Config) applyDefaults() {
 	if c.Alarms.RepairInterval > 0 {
 		c.Storage.Alarms.RepairInterval = c.Alarms.RepairInterval
 	}
+	if c.Cluster.Enabled {
+		if c.Cluster.PeerListener == nil && c.Cluster.PeerAddr == "" {
+			c.Cluster.PeerAddr = defaultPeerAddr
+		}
+		if c.Cluster.HandoffTimeout == 0 {
+			c.Cluster.HandoffTimeout = defaultHandoffTimeout
+		}
+		if c.Cluster.DiscoveryTimeout == 0 {
+			c.Cluster.DiscoveryTimeout = defaultDiscoveryTimeout
+		}
+	}
 }
 
 // String returns a human-readable summary of c with all storage credentials
@@ -334,9 +406,9 @@ func (c Config) String() string {
 	if c.Volatile {
 		mode = "volatile"
 	}
-	return fmt.Sprintf("godo.Config{mode=%s store=%v http=%q grpc=%q health=%q dir=%q alarms=%t pprof=%t}",
+	return fmt.Sprintf("godo.Config{mode=%s store=%v http=%q grpc=%q health=%q dir=%q alarms=%t cluster=%t pprof=%t}",
 		mode, c.Storage.Store, c.Server.HTTPAddr, c.Server.GRPCAddr, c.Server.HealthAddr, c.Actor.Dir,
-		c.Alarms.Enabled, c.Diagnostics.PprofEnabled)
+		c.Alarms.Enabled, c.Cluster.Enabled, c.Diagnostics.PprofEnabled)
 }
 
 // GoString implements [fmt.GoStringer] with the same redaction as String.

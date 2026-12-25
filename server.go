@@ -82,7 +82,9 @@ func (a *App) shutdownServers(ctx context.Context) error {
 		wg.Go(func() { healthErr = shutdownHTTP(ctx, a.healthSrv) })
 	}
 	wg.Wait()
-	a.servers.Wait()
+	if a.peerSrv == nil {
+		a.servers.Wait()
+	}
 	return errors.Join(grpcErr, httpErr, healthErr)
 }
 

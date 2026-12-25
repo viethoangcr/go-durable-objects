@@ -109,6 +109,22 @@ return app.Run(ctx)
   listener error or lease loss, or returns when shutdown completes. Canceling
   `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when
   the app should wait and shut down for you.
+- **Multi-replica clustering (`Config.Cluster`):** Set `Cluster.Enabled = true`,
+  `Cluster.AdvertiseAddr`, and `Cluster.PeerTLSDir` to run any custom registry
+  across replicas while keeping peer discovery, mTLS transport, forwarding,
+  distributed alarm/GC ownership, and graceful handoff internal to `godo`.
+  - The runtime automatically advertises per-namespace migration versions and
+    cumulative chain digests (`durable.RegistrySchemas`) in peer heartbeats
+    alongside legacy `max_schema_version`. Absent namespaces and divergent
+    migration histories are rejected on routing, forwarding, streaming, alarms,
+    and handoff; append-only upgrades remain compatible at older committed
+    schemas, and draining newer pods can hand off unmigrated actors back to
+    older peers while keeping migrated actors pinned to capable owners.
+  - Embedded library calls **never** call `os.Exit`. Standalone binaries that
+    want immediate termination on lease loss or scheduling pauses configure
+    `ServerOptions.OnLeaseLoss` (for example `os.Exit(1)` when not shutting
+    down); embedded callers leave it `nil` and handle `durable.ErrFenced` from
+    `Wait`/`Run`.
 
 ## Publisher and manager
 
