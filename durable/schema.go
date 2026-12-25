@@ -3,6 +3,7 @@ package durable
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"maps"
 	"slices"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -36,15 +37,8 @@ func (s NamespaceSchema) CompatibleWith(requiredSchema uint32, expected Namespac
 	if !s.valid() || !expected.valid() || s.MaxSchema < requiredSchema {
 		return false
 	}
-	if len(s.History) > 0 && len(expected.History) > 0 {
-		n := min(len(s.History), len(expected.History))
-		for i := range n {
-			if s.History[i] != expected.History[i] {
-				return false
-			}
-		}
-	}
-	return true
+	n := min(len(s.History), len(expected.History))
+	return slices.Equal(s.History[:n], expected.History[:n])
 }
 
 // RegistrySchemas derives per-namespace migration versions and cumulative
@@ -78,16 +72,6 @@ func RegistrySchemas(reg actor.Registry) map[string]NamespaceSchema {
 	return out
 }
 
-func maxSchemaAcross(schemas map[string]NamespaceSchema) uint32 {
-	var maxV uint32
-	for _, s := range schemas {
-		if s.MaxSchema > maxV {
-			maxV = s.MaxSchema
-		}
-	}
-	return maxV
-}
-
 func cloneNamespaces(in map[string]NamespaceSchema) map[string]NamespaceSchema {
 	if len(in) == 0 {
 		return nil
@@ -99,19 +83,6 @@ func cloneNamespaces(in map[string]NamespaceSchema) map[string]NamespaceSchema {
 	return out
 }
 
-func equalNamespaces(a, b map[string]NamespaceSchema) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, av := range a {
-		bv, ok := b[k]
-		if !ok || !av.Equal(bv) {
-			return false
-		}
-	}
-	return true
-}
-
 // Equal reports whether p and other have identical peer metadata and namespace
 // schema advertisements.
 func (p Peer) Equal(other Peer) bool {
@@ -121,19 +92,13 @@ func (p Peer) Equal(other Peer) bool {
 		p.Binary == other.Binary &&
 		p.Draining == other.Draining &&
 		p.Cordoned == other.Cordoned &&
-		equalNamespaces(p.Namespaces, other.Namespaces)
+		maps.EqualFunc(p.Namespaces, other.Namespaces, NamespaceSchema.Equal)
 }
 
 // IsZero reports whether p has no identity, address, version, flags, or
 // namespace schema metadata set.
 func (p Peer) IsZero() bool {
-	return p.Node == (storeIDZero) &&
-		p.Address == "" &&
-		p.MaxSchema == 0 &&
-		p.Binary == "" &&
-		!p.Draining &&
-		!p.Cordoned &&
-		len(p.Namespaces) == 0
+	return p.Equal(Peer{})
 }
 
 // Clone returns a deep copy of p with independent namespace schema maps and slices.

@@ -495,6 +495,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 }
 
+func (a *App) stopLeaseWatch() {
+	if a.watchCancel != nil {
+		a.watchCancel()
+		<-a.watchDone
+	}
+}
+
 func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	defer close(a.shutdownDone)
 	if startDone != nil {
@@ -535,10 +542,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		// stopped heartbeat. AnnounceDrain(true) closes Publisher.Done();
 		// letting the still-active watcher observe that closure misreports
 		// a clean shutdown as lease loss and fires OnLeaseLoss.
-		if a.watchCancel != nil {
-			a.watchCancel()
-			<-a.watchDone
-		}
+		a.stopLeaseWatch()
 		_ = a.durablePub.AnnounceDrain(handoffCtx, true)
 		cancel()
 		if a.peerSrv != nil {
@@ -552,10 +556,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	if drainErr != nil {
 		drainErr = fmt.Errorf("drain failed: %w", drainErr)
 	}
-	if a.watchCancel != nil {
-		a.watchCancel()
-		<-a.watchDone
-	}
+	a.stopLeaseWatch()
 	if a.durablePub != nil {
 		a.durablePub.Close()
 	}

@@ -1,10 +1,9 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"fmt"
+	"maps"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
@@ -32,57 +31,24 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 // the original all-peer rendezvous. If no advertised peer has a superset set,
 // it falls back to the namespace-agnostic rendezvous rather than electing none.
 func preferredAlarmSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Peer {
-	hasAdvertised := false
+	all := make(map[string]bool)
 	for _, p := range peers {
-		if !p.Draining && p.Address != "" && len(p.Namespaces) > 0 {
-			hasAdvertised = true
-			break
-		}
-	}
-	if !hasAdvertised {
-		return preferredSystem(key, peers)
-	}
-	eligible := make(map[store.ID]bool)
-	for id, p := range peers {
-		if p.Draining || p.Address == "" || len(p.Namespaces) == 0 {
-			continue
-		}
-		superset := true
-		for _, q := range peers {
-			if q.Draining || q.Address == "" || len(q.Namespaces) == 0 {
-				continue
-			}
-			if len(q.Namespaces) > len(p.Namespaces) {
-				superset = false
-				break
-			}
-			for ns := range q.Namespaces {
-				if _, ok := p.Namespaces[ns]; !ok {
-					superset = false
-					break
-				}
-			}
-			if !superset {
-				break
+		if !p.Draining && p.Address != "" {
+			for ns := range p.Namespaces {
+				all[ns] = true
 			}
 		}
-		if superset {
-			eligible[id] = true
-		}
 	}
-	if len(eligible) == 0 {
-		return preferredSystem(key, peers)
+	// A peer covers every advertised namespace exactly when its count matches
+	// the union's; ineligible peers are filtered by preferredSystem.
+	complete := maps.Clone(peers)
+	maps.DeleteFunc(complete, func(_ store.ID, p durable.Peer) bool {
+		return len(p.Namespaces) != len(all)
+	})
+	if p := preferredSystem(key, complete); p.Address != "" {
+		return p
 	}
-	var best durable.Peer
-	var score [32]byte
-	for id := range eligible {
-		p := peers[id]
-		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
-		if best.Address == "" || bytes.Compare(h[:], score[:]) > 0 {
-			best, score = p, h
-		}
-	}
-	return best
+	return preferredSystem(key, peers)
 }
 
 // OwnsGC reports whether this pod is the rendezvous owner for periodic GC.

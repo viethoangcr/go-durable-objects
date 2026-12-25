@@ -3,6 +3,8 @@ package durable
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,10 +43,6 @@ func TestRegistrySchemasAndCompatibility(t *testing.T) {
 	if s1["billing"].MaxSchema != 0 || len(s1["billing"].History) != 0 {
 		t.Fatalf("empty migrations = %+v, want {MaxSchema:0 History:nil}", s1["billing"])
 	}
-	if maxSchemaAcross(s2) != 2 {
-		t.Fatalf("maxSchemaAcross = %d, want 2", maxSchemaAcross(s2))
-	}
-
 	// Append-only upgrade compatibility.
 	if !s2["orders"].CompatibleWith(1, s1["orders"]) {
 		t.Fatal("expected v2 orders to be compatible with v1 orders at schema 1")
@@ -117,49 +115,6 @@ func TestRegistrySchemasAndCompatibility(t *testing.T) {
 
 func TestLeaseHeartbeatSchemaValidationAndSizeLimit(t *testing.T) {
 	st := storetest.New(time.Now)
-	id := store.NewID()
-	bad := heartbeat{
-		Peer: Peer{
-			Node:      id,
-			Address:   "127.0.0.1:7000",
-			MaxSchema: 2,
-			Namespaces: map[string]NamespaceSchema{
-				"orders": {MaxSchema: 2, History: []string{"only-one"}},
-			},
-		},
-		Sequence:   1,
-		Transition: store.NewID(),
-	}
-	raw, err := json.Marshal(bad)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(id), raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readBeat(t.Context(), st, id); err == nil {
-		t.Fatal("expected malformed namespace history in heartbeat to be rejected")
-	}
-	emptyID := store.NewID()
-	badEmpty := heartbeat{
-		Peer: Peer{
-			Node: emptyID, Address: "127.0.0.1:7001", MaxSchema: 2,
-			Namespaces: map[string]NamespaceSchema{"orders": {MaxSchema: 2}},
-		},
-		Sequence: 1, Transition: store.NewID(),
-	}
-	raw, err = json.Marshal(badEmpty)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(emptyID), raw); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readBeat(t.Context(), st, emptyID); err == nil {
-		t.Fatal("expected empty namespace history in heartbeat to be rejected")
-	}
-
-	// Oversized heartbeat must fail fast before writing and on read.
 	huge := make(map[string]NamespaceSchema, 400)
 	for i := range 400 {
 		huge[fmt.Sprintf("namespace-%04d-with-extra-name", i)] = NamespaceSchema{
@@ -167,34 +122,60 @@ func TestLeaseHeartbeatSchemaValidationAndSizeLimit(t *testing.T) {
 			History:   []string{"0123456789abcdef", "fedcba9876543210"},
 		}
 	}
-	l := lease{
-		store: st,
-		ttl:   15 * time.Second,
-		self:  Peer{Address: "127.0.0.1:7000", Namespaces: huge},
+	for _, tc := range []struct {
+		name       string
+		namespaces map[string]NamespaceSchema
+		want       string
+	}{
+		{"short history", map[string]NamespaceSchema{"orders": {MaxSchema: 2, History: []string{"only-one"}}}, "invalid owner namespace schema"},
+		{"empty history", map[string]NamespaceSchema{"orders": {MaxSchema: 2}}, "invalid owner namespace schema"},
+		{"oversized", huge, "owner heartbeat exceeds 16 KiB limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rejectBeat(t, st, tc.namespaces, tc.want)
+		})
 	}
-	if err := l.start(t.Context()); err == nil {
-		t.Fatal("expected oversized heartbeat to fail lease.start")
-	}
-	l.node = store.NewID()
-	l.self.Node = l.node
-	if _, err := l.write(t.Context(), 1, "", false, false); err == nil {
-		t.Fatal("expected oversized heartbeat to fail renewal write")
-	}
-	readID := store.NewID()
-	rawHuge, err := json.Marshal(heartbeat{
-		Peer:     Peer{Node: readID, Address: "127.0.0.1:7000", MaxSchema: 2, Namespaces: huge},
+}
+
+func rejectBeat(t *testing.T, st store.Store, namespaces map[string]NamespaceSchema, want string) {
+	t.Helper()
+	id := store.NewID()
+	raw, err := json.Marshal(heartbeat{
+		Peer:     Peer{Node: id, Address: "127.0.0.1:7000", MaxSchema: 2, Namespaces: namespaces},
 		Sequence: 1, Transition: store.NewID(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rawHuge) <= maxHeartbeatBytes {
-		t.Fatalf("oversized heartbeat fixture is only %d bytes", len(rawHuge))
-	}
-	if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(readID), rawHuge); err != nil {
+	if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(id), raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readBeat(t.Context(), st, readID); err == nil {
-		t.Fatal("expected oversized owner heartbeat to be rejected on read")
+	if _, err := readBeat(t.Context(), st, id); err == nil || err.Error() != want {
+		t.Fatalf("readBeat error = %v, want %q", err, want)
+	}
+}
+
+func TestLeaseStartReservesHeartbeatSequenceGrowth(t *testing.T) {
+	peer := Peer{Address: "127.0.0.1:7000"}
+	raw, err := json.Marshal(heartbeat{Peer: peer, Sequence: math.MaxUint64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer.Binary = strings.Repeat("x", maxHeartbeatBytes-len(raw))
+
+	fits := lease{store: storetest.New(time.Now), ttl: 15 * time.Second, self: peer}
+	if err := fits.start(t.Context()); err != nil {
+		t.Fatalf("heartbeat at the limit with the largest sequence: %v", err)
+	}
+	fits.cancel()
+	<-fits.done
+
+	// Fits at sequence 1, but would outgrow the limit on a later renewal.
+	peer.Binary += "x"
+	grows := lease{store: storetest.New(time.Now), ttl: 15 * time.Second, self: peer}
+	if err := grows.start(t.Context()); err == nil {
+		grows.cancel()
+		<-grows.done
+		t.Fatal("expected heartbeat without room for sequence growth to fail lease.start")
 	}
 }

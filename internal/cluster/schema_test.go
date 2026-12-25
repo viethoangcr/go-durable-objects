@@ -2,7 +2,9 @@ package cluster
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -92,7 +94,7 @@ func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 		}
 	}
 
-	// Billing v1 must exclude pOnly (absent namespace) and pDiv (Wait: billingV1 is prefix of billingV2 so pDiv IS compatible for billing v1!).
+	// Billing v1 must exclude pOnly because it does not advertise the namespace.
 	pOnlyMap := map[store.ID]durable.Peer{idOnly: pOnly}
 	if p := preferredForActor(actor.Key{Namespace: "billing", ID: "b1"}, pOnlyMap, 1, r.schemas["billing"], store.ID{}, nil); p.Address != "" {
 		t.Fatalf("absent billing namespace should not select %s", p.Address)
@@ -113,21 +115,30 @@ func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 		t.Fatal("legacy peer with MaxSchema=1 must not serve schema 2")
 	}
 
-	// System rendezvous (_do_alarms / _do_gc) must still elect an owner even with Namespaces populated.
-	var alarmOwners, gcOwners int
-	for _, id := range []store.ID{idA, idB, idDiv, idOnly, idLegacy} {
-		if preferredAlarmSystem(actor.Key{Namespace: "_do_alarms", ID: "00"}, peers).Node == id {
-			alarmOwners++
-			if id == idOnly || id == idLegacy {
-				t.Fatalf("alarm shard elected peer missing an advertised namespace: %s", id)
+	// Every alarm shard must elect a peer that knows all advertised namespaces,
+	// falling back to the plain rendezvous when no peer does.
+	pBilling := durable.Peer{Node: store.ID{6}, Address: "i:7000", Namespaces: durable.RegistrySchemas(customReg(nil, billingV1))}
+	pDraining := pB
+	pDraining.Draining = true
+	for _, tc := range []struct {
+		name  string
+		peers map[store.ID]durable.Peer
+		want  []store.ID
+	}{
+		{"mixed", peers, []store.ID{idA, idB, idDiv}},
+		{"legacy only", legacyMap, []store.ID{idLegacy}},
+		{"no full coverage", map[store.ID]durable.Peer{idOnly: pOnly, pBilling.Node: pBilling}, []store.ID{idOnly, pBilling.Node}},
+		{"draining full coverage", map[store.ID]durable.Peer{idB: pDraining, idOnly: pOnly, idLegacy: pLegacy}, []store.ID{idOnly}},
+	} {
+		for shard := range 256 {
+			key := actor.Key{Namespace: "_do_alarms", ID: fmt.Sprintf("%02x", shard)}
+			if got := preferredAlarmSystem(key, tc.peers).Node; !slices.Contains(tc.want, got) {
+				t.Fatalf("%s: alarm shard %s elected %s, want one of %v", tc.name, key.ID, got, tc.want)
 			}
 		}
-		if preferredSystem(actor.Key{Namespace: "_do_gc", ID: "default"}, peers).Node == id {
-			gcOwners++
-		}
 	}
-	if alarmOwners != 1 || gcOwners != 1 {
-		t.Fatalf("expected exactly 1 alarm/gc owner, got alarm=%d gc=%d", alarmOwners, gcOwners)
+	if preferredSystem(actor.Key{Namespace: "_do_gc", ID: "default"}, peers).Address == "" {
+		t.Fatal("expected a GC owner")
 	}
 
 	// ForwardInvoke and ForwardStream must reject absent namespaces with FailedPrecondition/ActorMoved.

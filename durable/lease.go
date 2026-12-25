@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +20,6 @@ var (
 	// ErrFenced reports that this boot lost ownership or lease validity.
 	ErrFenced = errors.New("ownership lost")
 )
-
-var storeIDZero store.ID
 
 const maxHeartbeatBytes = 16 << 10
 
@@ -84,7 +83,8 @@ func (l *lease) start(ctx context.Context) error {
 			return errors.New("invalid namespace schema history")
 		}
 	}
-	if raw, err := json.Marshal(heartbeat{Peer: l.self, Sequence: 1, Transition: store.NewID()}); err != nil {
+	// Reserve room for sequence growth so a later renewal cannot exceed the limit.
+	if raw, err := json.Marshal(heartbeat{Peer: l.self, Sequence: math.MaxUint64, Transition: store.NewID()}); err != nil {
 		return err
 	} else if len(raw) > maxHeartbeatBytes {
 		return errors.New("heartbeat metadata exceeds 16 KiB limit")
@@ -113,21 +113,7 @@ func (l *lease) start(ctx context.Context) error {
 func (l *lease) write(ctx context.Context, seq uint64, version string, draining, stopped bool) (string, error) {
 	beat := heartbeat{Peer: l.self, Sequence: seq, Transition: store.NewID(), Stopped: stopped}
 	beat.Draining = draining
-	body, err := json.Marshal(beat)
-	if err != nil {
-		return "", err
-	}
-	if len(body) > maxHeartbeatBytes {
-		return "", errors.New("heartbeat metadata exceeds 16 KiB limit")
-	}
-	next, ok, err := store.PutIfSettled(ctx, l.store, store.NodeKey(l.node), body, version)
-	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", ErrFenced
-	}
-	return next, nil
+	return putJSON(ctx, l.store, store.NodeKey(l.node), beat, version)
 }
 
 type leaseUpdate struct {

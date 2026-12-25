@@ -562,10 +562,9 @@ def main():
 
         def wait_rollout():
             k("rollout", "status", "deployment/godo", "--timeout=240s", timeout=245)
-            def old_stopped():
-                beats = get_fixture_state(fixture_addr).get("nodes", {})
-                return all(beats.get(nid, {}).get("stopped") for nid in old_nodes)
-            common.wait_until(old_stopped, seconds=120)
+            common.wait_until(lambda: old_nodes <= {
+                nid for nid, beat in get_fixture_state(fixture_addr)["nodes"].items() if beat["stopped"]
+            }, seconds=120)
 
         res2 = runner.run_scenario(
             "s2_rolling_restart",

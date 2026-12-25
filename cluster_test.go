@@ -294,50 +294,49 @@ func TestClusterConfigValidation(t *testing.T) {
 	}
 }
 
+func clusterTestConfig(t *testing.T, fake *fakeAzureServer, tlsDir, binary string) Config {
+	t.Helper()
+	peerLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Config{
+		Storage: durable.Config{
+			Store: durable.AzureBlobConfig{
+				Endpoint:   fake.endpoint(),
+				Account:    "devstoreaccount1",
+				Container:  "cluster",
+				Prefix:     "v1/",
+				AccountKey: base64.StdEncoding.EncodeToString([]byte("secret-key-bytes")),
+			},
+			LeaseTTL: 15 * time.Second,
+			Format:   durable.FormatConfig{EnablePITR: true, EnableJournal: true, EnableInline: true},
+		},
+		Actor: actor.Options{Dir: t.TempDir()},
+		Cluster: ClusterOptions{
+			Enabled:       true,
+			AdvertiseAddr: peerLn.Addr().String(),
+			PeerListener:  peerLn,
+			PeerTLSDir:    tlsDir,
+			BinaryVersion: binary,
+		},
+		Server: ServerOptions{
+			HTTPAddr:        "127.0.0.1:0",
+			GRPCAddr:        "127.0.0.1:0",
+			ShutdownTimeout: 10 * time.Second,
+		},
+	}
+}
+
 func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	fake := newFakeAzureServer(t)
 	tlsDir := generateTestPeerTLS(t)
-	key := base64.StdEncoding.EncodeToString([]byte("secret-key-bytes"))
 
 	startNode := func(name, binary string, ordersVer, billingVer int, withAlarm bool, onLeaseLoss func()) *App {
 		t.Helper()
-		peerLn, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := Config{
-			Storage: durable.Config{
-				Store: durable.AzureBlobConfig{
-					Endpoint:   fake.endpoint(),
-					Account:    "devstoreaccount1",
-					Container:  "cluster",
-					Prefix:     "v1/",
-					AccountKey: key,
-				},
-				LeaseTTL: 15 * time.Second,
-				Format:   durable.FormatConfig{EnablePITR: true, EnableJournal: true, EnableInline: true},
-			},
-			Actor: actor.Options{
-				Dir: t.TempDir(),
-			},
-			Alarms: AlarmOptions{
-				Enabled: withAlarm,
-				Shards:  2,
-			},
-			Cluster: ClusterOptions{
-				Enabled:       true,
-				AdvertiseAddr: peerLn.Addr().String(),
-				PeerListener:  peerLn,
-				PeerTLSDir:    tlsDir,
-				BinaryVersion: binary,
-			},
-			Server: ServerOptions{
-				HTTPAddr:        "127.0.0.1:0",
-				GRPCAddr:        "127.0.0.1:0",
-				ShutdownTimeout: 10 * time.Second,
-				OnLeaseLoss:     onLeaseLoss,
-			},
-		}
+		cfg := clusterTestConfig(t, fake, tlsDir, binary)
+		cfg.Alarms = AlarmOptions{Enabled: withAlarm, Shards: 2}
+		cfg.Server.OnLeaseLoss = onLeaseLoss
 		app, err := New(cfg)
 		if err != nil {
 			t.Fatalf("%s New: %v", name, err)
@@ -510,7 +509,6 @@ func TestClusterLeaseLossCallbackWithoutExit(t *testing.T) {
 func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	fake := newFakeAzureServer(t)
 	tlsDir := generateTestPeerTLS(t)
-	key := base64.StdEncoding.EncodeToString([]byte("secret-key-bytes"))
 	var leaseLoss atomic.Bool
 	var apps []*App
 	t.Cleanup(func() {
@@ -523,30 +521,8 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 
 	startApp := func(name string) *App {
 		t.Helper()
-		peerLn, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := Config{
-			Storage: durable.Config{
-				Store: durable.AzureBlobConfig{
-					Endpoint: fake.endpoint(), Account: "devstoreaccount1",
-					Container: "cluster", Prefix: "v1/", AccountKey: key,
-				},
-				LeaseTTL: 15 * time.Second,
-				Format:   durable.FormatConfig{EnablePITR: true, EnableJournal: true, EnableInline: true},
-			},
-			Actor: actor.Options{Dir: t.TempDir()},
-			Cluster: ClusterOptions{
-				Enabled: true, AdvertiseAddr: peerLn.Addr().String(),
-				PeerListener: peerLn, PeerTLSDir: tlsDir, BinaryVersion: "v1",
-			},
-			Server: ServerOptions{
-				HTTPAddr: "127.0.0.1:0", GRPCAddr: "127.0.0.1:0",
-				ShutdownTimeout: 10 * time.Second,
-				OnLeaseLoss:     func() { leaseLoss.Store(true) },
-			},
-		}
+		cfg := clusterTestConfig(t, fake, tlsDir, "v1")
+		cfg.Server.OnLeaseLoss = func() { leaseLoss.Store(true) }
 		app, err := New(cfg)
 		if err != nil {
 			t.Fatalf("%s New: %v", name, err)
@@ -585,17 +561,9 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 
 	// Simulate Kubernetes SIGTERM: Run returns after draining cleanly.
 	runCtx, cancelRun := context.WithCancel(context.Background())
-	runErrCh := make(chan error, 1)
-	go func() { runErrCh <- owner.Run(runCtx) }()
-	time.Sleep(200 * time.Millisecond)
 	cancelRun()
-	select {
-	case runErr := <-runErrCh:
-		if runErr != nil {
-			t.Fatalf("Run after graceful shutdown = %v, want nil", runErr)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return after graceful shutdown")
+	if err := owner.Run(runCtx); err != nil {
+		t.Fatalf("Run after graceful shutdown = %v, want nil", err)
 	}
 	if leaseLoss.Load() {
 		t.Fatal("graceful shutdown invoked OnLeaseLoss")
@@ -605,13 +573,9 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	}
 
 	// The committed actor must hand off to a survivor and remain writable.
-	var survivor, replacement *App
-	for _, app := range []*App{r1, r2, r3} {
-		if app != owner {
-			if survivor == nil {
-				survivor = app
-			}
-		}
+	survivor := r1
+	if owner == r1 {
+		survivor = r2
 	}
 	deadline := time.Now().Add(8 * time.Second)
 	var ownerAfter store.ID
@@ -637,7 +601,7 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	}
 
 	// A replacement boot after the graceful termination joins and serves.
-	replacement = startApp("r4")
+	replacement := startApp("r4")
 	deadline = time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
 		got, err = replacement.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: actorID, Method: "get"})
