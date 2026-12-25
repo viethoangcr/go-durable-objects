@@ -108,6 +108,9 @@ clusters with signed Miniflare on the control plane:
   codes, tail latencies, and Prometheus counters, asserting exact-once writes,
   idempotent replays, and per-reader monotonicity across all ownership epochs.
 
+These modes also check client histories for
+[linearizability](#linearizability-checks).
+
 See the [architecture overview](../architecture.md) and
 [v1–v3 reference](../reference/evolution-v1-to-v3.md) for details.
 
@@ -127,6 +130,40 @@ subset of hints before recovery and checks 400 committed deliveries through
 the production scanner and simulated RPC. Kind exercises the actual transport;
 a frozen Docker worker is not an AZ outage. No production R2, SLA or failover
 bound is implied.
+
+## Linearizability checks
+
+`internal/testutil/linearizability` records what every client saw and uses
+[Porcupine](https://github.com/anishathalye/porcupine) to look for one order of
+operations, consistent with real time, that a sequential counter could have
+produced. This catches stale reads, split-brain writes and lost acknowledged
+writes that no single client can notice. Only tests import the package.
+
+| Outcome | Results | Meaning in the history |
+| --- | --- | --- |
+| OK | `200`, nil error | Took effect between call and return |
+| Rejected | `400`, `404`, `409`, `413`, `429` and their actor errors | No effect; `Router.Invoke` returns `503` instead if any earlier attempt of the call was ambiguous |
+| Unknown | Everything else: `408`, `500`, `503`, `504`, timeout, disconnect | May take effect at any time after the call, or never |
+
+Attempts sharing an actor and idempotency key are one mutation. It takes effect
+between the first attempt that was not rejected and the first success, or at any
+later time if none succeeded. Every success must return the original value.
+
+- `TestDistributedSimulation` records the seeded schedule, recovery and a final
+  phase in which six clients overlap on two actors through all three routers
+  during storage and wire faults and one owner takeover. History order comes
+  from a counter of calls and returns, not from virtual timestamps, which tie.
+  Client choices are seeded, but goroutines runnable at the same virtual instant
+  can interleave differently between runs.
+- The `failover`, `rolling`, `multi` and `mixed` kind modes record counter
+  requests with `scripts/kind/history.py` on one monotonic clock and check them
+  with `scripts/kind/checkhistory`, even when the test has already failed.
+  `multi` and `mixed` leave out actors that alarms or unrecorded peer calls
+  mutate.
+
+A violation fails with the path of an interactive HTML timeline,
+`linearizability-*.html` in `$TMPDIR` or `/tmp`. CI uploads it as an artifact.
+A search that exceeds one minute fails as undecided, never as a pass.
 
 ## Reproducible validation and cost benchmark suite
 

@@ -118,7 +118,7 @@ EOF
   if [[ $mode == agents ]]; then
     timeout 180 go build -o "$tmp/acp" ./examples/agents/cmd/acp
   else
-    timeout 180 go build -o "$tmp/probe" ./scripts/kind/probe
+    timeout 180 go build -o "$tmp/" ./scripts/kind/probe ./scripts/kind/checkhistory
   fi
   if [[ $mode == multi ]]; then
     CGO_ENABLED=0 timeout 180 go build -o "$tmp/balance" ./scripts/kind/balance
