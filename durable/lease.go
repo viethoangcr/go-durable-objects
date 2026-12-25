@@ -20,14 +20,17 @@ var (
 	ErrFenced = errors.New("ownership lost")
 )
 
+var storeIDZero store.ID
+
 // Peer describes one boot's routing, schema compatibility and drain state.
 type Peer struct {
-	Node      store.ID `json:"node"`
-	Address   string   `json:"address"`
-	MaxSchema uint32   `json:"max_schema_version"`
-	Binary    string   `json:"binary_version"`
-	Draining  bool     `json:"draining"`
-	Cordoned  bool     `json:"-"` // Discovery-only cold-placement exclusion.
+	Node       store.ID                   `json:"node"`
+	Address    string                     `json:"address"`
+	MaxSchema  uint32                     `json:"max_schema_version"`
+	Binary     string                     `json:"binary_version"`
+	Draining   bool                       `json:"draining"`
+	Cordoned   bool                       `json:"-"` // Discovery-only cold-placement exclusion.
+	Namespaces map[string]NamespaceSchema `json:"namespaces,omitempty"`
 }
 
 type heartbeat struct {
@@ -35,6 +38,18 @@ type heartbeat struct {
 	Stopped    bool     `json:"stopped"`
 	Sequence   uint64   `json:"write_seq"`
 	Transition store.ID `json:"transition_id"`
+}
+
+func (h heartbeat) equal(other heartbeat) bool {
+	return h.Peer.Equal(other.Peer) &&
+		h.Stopped == other.Stopped &&
+		h.Sequence == other.Sequence &&
+		h.Transition == other.Transition
+}
+
+func (h heartbeat) clone() heartbeat {
+	h.Peer = h.Peer.Clone()
+	return h
 }
 
 type observation struct {
@@ -59,8 +74,19 @@ type lease struct {
 }
 
 func (l *lease) start(ctx context.Context) error {
+	l.self = l.self.Clone()
 	l.node = store.NewID()
 	l.self.Node = l.node
+	for _, ns := range l.self.Namespaces {
+		if !ns.valid() {
+			return errors.New("invalid namespace schema history")
+		}
+	}
+	if raw, err := json.Marshal(heartbeat{Peer: l.self, Sequence: 1, Transition: store.NewID()}); err != nil {
+		return err
+	} else if len(raw) > 16<<10 {
+		return errors.New("heartbeat metadata exceeds 16 KiB limit")
+	}
 	l.update = make(chan leaseUpdate)
 	l.seen = make(map[store.ID]observation)
 	l.done = make(chan struct{})
@@ -151,6 +177,9 @@ func (l *lease) extend(start time.Time) {
 // watchdog must also watch Done and recheck this value on timer expiry.
 func (p *Publisher) LeaseDeadline() time.Time { return *p.lease.until.Load() }
 
+// LeaseTTL returns the configured node lease duration.
+func (p *Publisher) LeaseTTL() time.Duration { return p.lease.ttl }
+
 func (l *lease) keep(ctx context.Context, version string) {
 	fence := sync.OnceFunc(func() { close(l.done) })
 	defer fence()
@@ -234,6 +263,11 @@ func readBeat(ctx context.Context, st store.Store, owner store.ID) (heartbeat, e
 	if json.Unmarshal(body, &beat) != nil || beat.Node != owner || beat.Sequence == 0 || beat.Transition == (store.ID{}) {
 		return heartbeat{}, errors.New("invalid owner heartbeat")
 	}
+	for _, ns := range beat.Namespaces {
+		if !ns.valid() {
+			return heartbeat{}, errors.New("invalid owner namespace schema")
+		}
+	}
 	return beat, nil
 }
 
@@ -246,22 +280,22 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	o := l.seen[owner]
-	if o.beat != beat {
+	if !o.beat.equal(beat) {
 		// Eviction can delay a takeover, never accelerate one.
 		if len(l.seen) >= 4096 {
 			clear(l.seen)
 		}
-		l.seen[owner] = observation{beat, time.Now()}
-		return beat.Peer, ErrOwned
+		l.seen[owner] = observation{beat.clone(), time.Now()}
+		return beat.Peer.Clone(), ErrOwned
 	}
 	if start.Sub(o.since) < l.ttl {
-		return beat.Peer, ErrOwned
+		return beat.Peer.Clone(), ErrOwned
 	}
-	return beat.Peer, nil
+	return beat.Peer.Clone(), nil
 }
 
 // Self returns this boot's published peer record.
-func (p *Publisher) Self() Peer { return p.lease.self }
+func (p *Publisher) Self() Peer { return p.lease.self.Clone() }
 
 // Ready reports whether the lease has enough time left for new work.
 func (p *Publisher) Ready() bool {
@@ -307,6 +341,8 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 				return nil, err
 			}
 			peer = beat.Peer
+		} else {
+			peer = peer.Clone()
 		}
 		if peer.Address != "" {
 			peer.Draining = peer.Draining || notices[drainKey(id)]

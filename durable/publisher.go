@@ -105,7 +105,7 @@ func (c *Config) defaults() {
 
 // IsZero reports whether c has no storage backend or durable tuning configured.
 func (c Config) IsZero() bool {
-	return c.Store == nil && c.Peer == (Peer{}) && c.LeaseTTL == 0 &&
+	return c.Store == nil && c.Peer.IsZero() && c.LeaseTTL == 0 &&
 		c.Compaction == (CompactionConfig{}) && c.Format == (FormatConfig{}) &&
 		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{})
 }
