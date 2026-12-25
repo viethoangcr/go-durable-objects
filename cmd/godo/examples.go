@@ -14,12 +14,24 @@ import (
 )
 
 func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
+	return newDemoApp(cfg, "")
+}
+
+func newDemoApp(cfg godo.Config, counterSchema string) (*godo.App, error) {
 	cfg.Server.HTTPWrap = func(h http.Handler) http.Handler { return buildPublicMux(h) }
 	app, err := godo.New(cfg)
 	if err != nil {
 		return nil, err
 	}
 	reg := counter()
+	if counterSchema != "" && counterSchema != "1" {
+		if counterSchema != "2" {
+			return nil, fmt.Errorf("invalid COUNTER_SCHEMA")
+		}
+		def := reg["counter"]
+		def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN upgraded INTEGER NOT NULL DEFAULT 1")
+		reg["counter"] = def
+	}
 	if cfg.Alarms.Enabled {
 		enableAlarms(reg)
 	}

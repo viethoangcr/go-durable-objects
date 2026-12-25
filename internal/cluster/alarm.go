@@ -3,8 +3,10 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
@@ -19,7 +21,34 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := actor.Key{Namespace: "_do_alarms", ID: fmt.Sprintf("%02x", shard)}
-	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
+	return preferredAlarmSystem(key, r.peers).Node == r.pub.Self().Node
+}
+
+// preferredAlarmSystem chooses a shard scanner among advertised peers whose
+// namespace set is a superset of every other advertised peer's set. This keeps
+// alarm scanning on a replica that knows every namespace in a rolling upgrade
+// where older replicas advertise a smaller set, while legacy-only clusters keep
+// the original all-peer rendezvous. If no advertised peer has a superset set,
+// it falls back to the namespace-agnostic rendezvous rather than electing none.
+func preferredAlarmSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Peer {
+	all := make(map[string]bool)
+	for _, p := range peers {
+		if !p.Draining && p.Address != "" {
+			for ns := range p.Namespaces {
+				all[ns] = true
+			}
+		}
+	}
+	// A peer covers every advertised namespace exactly when its count matches
+	// the union's; ineligible peers are filtered by preferredSystem.
+	complete := maps.Clone(peers)
+	maps.DeleteFunc(complete, func(_ store.ID, p durable.Peer) bool {
+		return len(p.Namespaces) != len(all)
+	})
+	if p := preferredSystem(key, complete); p.Address != "" {
+		return p
+	}
+	return preferredSystem(key, peers)
 }
 
 // OwnsGC reports whether this pod is the rendezvous owner for periodic GC.
@@ -30,7 +59,7 @@ func (r *Router) OwnsGC() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := actor.Key{Namespace: "_do_gc", ID: "default"}
-	return preferred(key, r.peers, 0, store.ID{}).Node == r.pub.Self().Node
+	return preferredSystem(key, r.peers).Node == r.pub.Self().Node
 }
 
 func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) error {

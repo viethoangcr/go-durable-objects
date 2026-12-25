@@ -15,7 +15,10 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/version"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 )
 
 var (
@@ -45,13 +48,16 @@ type App struct {
 	pub         actor.Publisher
 	durablePub  *durable.Publisher
 	manager     *actor.Manager
+	router      *cluster.Router
 	api         actor.Server
 	httpHandler http.Handler
 	httpSrv     *http.Server
 	grpcSrv     *grpc.Server
+	peerSrv     *grpc.Server
 	healthSrv   *http.Server
 	httpAddr    string
 	grpcAddr    string
+	peerAddr    string
 	healthAddr  string
 	servers     sync.WaitGroup
 
@@ -139,6 +145,30 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			return fmt.Errorf("clean cache dir: %w", err)
 		}
 	}
+	var peerCreds credentials.TransportCredentials
+	storageCfg := a.cfg.Storage
+	if a.cfg.Cluster.Enabled {
+		if len(reg) == 0 {
+			return errors.New("cluster mode requires at least one registered namespace")
+		}
+		creds, credErr := cluster.Credentials(a.cfg.Cluster.PeerTLSDir)
+		if credErr != nil {
+			return fmt.Errorf("peer credentials: %w", credErr)
+		}
+		peerCreds = creds
+		schemas := durable.RegistrySchemas(reg)
+		binary := a.cfg.Cluster.BinaryVersion
+		if binary == "" {
+			binary = version.String()
+		}
+		storageCfg.Peer = durable.Peer{
+			Address:    a.cfg.Cluster.AdvertiseAddr,
+			MaxSchema:  maxSchema(schemas),
+			Binary:     binary,
+			Namespaces: schemas,
+		}
+	}
+
 	var pub actor.Publisher
 	var err error
 	if a.pubFactory != nil {
@@ -148,7 +178,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	} else {
 		startup, cancel := context.WithTimeout(ctx, a.cfg.Server.StartupTimeout)
 		defer cancel()
-		dp, openErr := durable.Open(startup, a.cfg.Storage)
+		dp, openErr := durable.Open(startup, storageCfg)
 		if openErr != nil {
 			return fmt.Errorf("storage startup: %w", openErr)
 		}
@@ -170,6 +200,24 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	closers = append(closers, mgr.Close)
 
 	api := actor.Server{Manager: mgr}
+	var router *cluster.Router
+	var alarmRouter durable.AlarmRouter
+	if a.cfg.Cluster.Enabled {
+		discoverCtx, cancel := context.WithTimeout(ctx, a.cfg.Cluster.DiscoveryTimeout)
+		defer cancel()
+		r, rErr := cluster.New(discoverCtx, dp, mgr, reg, peerCreds, dp.LeaseTTL())
+		if rErr != nil {
+			return fmt.Errorf("cluster discovery: %w", rErr)
+		}
+		cancel()
+		router = r
+		closers = append(closers, router.Close)
+		router.SetLocalFirstColdPlacement(a.cfg.Cluster.StickyLocalPlacement)
+		dp.SetGCOwner(router.OwnsGC)
+		api.Route = router.Invoke
+		api.RouteStream = router.Stream
+		alarmRouter = router
+	}
 	handler := api.HTTP()
 	if a.cfg.Server.HTTPWrap != nil {
 		handler = a.cfg.Server.HTTPWrap(handler)
@@ -187,6 +235,13 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			closers = append(closers, func() { _ = ln.Close() })
 		}
 		return ln, err
+	}
+	var peerLn net.Listener
+	if router != nil {
+		peerLn, err = bind(a.cfg.Cluster.PeerListener, a.cfg.Cluster.PeerAddr)
+		if err != nil {
+			return fmt.Errorf("listen peer: %w", err)
+		}
 	}
 	grpcLn, err := bind(a.cfg.Server.GRPCListener, a.cfg.Server.GRPCAddr)
 	if err != nil {
@@ -209,9 +264,20 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	a.pub = pub
 	a.durablePub = dp
 	a.manager = mgr
+	a.router = router
 	a.api = api
 	a.httpHandler = handler
 	a.started = true
+
+	if router != nil && peerLn != nil {
+		a.peerSrv = router.Server()
+		a.peerAddr = peerLn.Addr().String()
+		a.servers.Go(func() {
+			if err := a.peerSrv.Serve(peerLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				a.fail(fmt.Errorf("serve peer: %w", err))
+			}
+		})
+	}
 
 	if grpcLn != nil {
 		a.grpcSrv = api.GRPC()
@@ -248,11 +314,19 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		a.alarmCancel = cancel
 		go func() {
 			defer close(a.alarmDone)
-			dp.RunAlarms(alarmCtx, mgr, reg, nil)
+			dp.RunAlarms(alarmCtx, mgr, reg, alarmRouter)
 		}()
 	}
 
-	if done := doneChannel(pub); done != nil {
+	if dp != nil {
+		watchCtx, cancel := context.WithCancel(context.Background())
+		a.watchDone = make(chan struct{})
+		a.watchCancel = cancel
+		go func() {
+			defer close(a.watchDone)
+			a.watchLease(watchCtx, dp.Done(), dp.LeaseDeadline, dp.LeaseTTL())
+		}()
+	} else if done := doneChannel(pub); done != nil {
 		watchCtx, cancel := context.WithCancel(context.Background())
 		a.watchDone = make(chan struct{})
 		a.watchCancel = cancel
@@ -262,6 +336,9 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			case <-watchCtx.Done():
 			case <-done:
 				a.fail(durable.ErrFenced)
+				if fn := a.cfg.Server.OnLeaseLoss; fn != nil {
+					go fn()
+				}
 			}
 		}()
 	}
@@ -342,10 +419,11 @@ func (a *App) Wait(ctx context.Context) error {
 }
 
 // Invoke dispatches a direct in-process actor call without going through HTTP
-// or gRPC.
+// or gRPC. In cluster mode it routes through the cluster router to the owner.
 func (a *App) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 	a.mu.Lock()
 	mgr := a.manager
+	router := a.router
 	started := a.started
 	a.mu.Unlock()
 	if !started || mgr == nil {
@@ -353,6 +431,9 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, 
 	}
 	if a.shuttingDown.Load() || a.failure() != nil {
 		return nil, actor.ErrUnavailable
+	}
+	if router != nil {
+		return router.Invoke(ctx, req)
 	}
 	return mgr.Invoke(ctx, req)
 }
@@ -414,6 +495,13 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 }
 
+func (a *App) stopLeaseWatch() {
+	if a.watchCancel != nil {
+		a.watchCancel()
+		<-a.watchDone
+	}
+}
+
 func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	defer close(a.shutdownDone)
 	if startDone != nil {
@@ -423,9 +511,18 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		a.shutdownErr = ctx.Err()
 		return
 	}
-	if a.watchCancel != nil {
-		a.watchCancel()
-		<-a.watchDone
+	if a.router != nil && a.failure() == nil {
+		cordonCtx, cordonCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		a.router.Cordon(cordonCtx)
+		cordonCancel()
+		if a.cfg.Cluster.DrainCordonDelay > 0 {
+			timer := time.NewTimer(a.cfg.Cluster.DrainCordonDelay)
+			select {
+			case <-timer.C:
+			case <-a.failed:
+				timer.Stop()
+			}
+		}
 	}
 	if a.alarmCancel != nil {
 		a.alarmCancel()
@@ -437,10 +534,29 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	}
 	// This goroutine owns cleanup even if a waiter times out. Closing the
 	// publisher before DrainErr returns can interrupt admitted publications.
-	drainErr := a.manager.DrainErr(nil)
+	var drainErr error
+	if a.router != nil {
+		handoffCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Cluster.HandoffTimeout)
+		drainErr = a.router.DrainErr(handoffCtx)
+		// Stop the local lease watchdog before intentionally fencing the
+		// stopped heartbeat. AnnounceDrain(true) closes Publisher.Done();
+		// letting the still-active watcher observe that closure misreports
+		// a clean shutdown as lease loss and fires OnLeaseLoss.
+		a.stopLeaseWatch()
+		_ = a.durablePub.AnnounceDrain(handoffCtx, true)
+		cancel()
+		if a.peerSrv != nil {
+			a.peerSrv.Stop()
+		}
+		a.router.Close()
+		a.servers.Wait()
+	} else {
+		drainErr = a.manager.DrainErr(nil)
+	}
 	if drainErr != nil {
 		drainErr = fmt.Errorf("drain failed: %w", drainErr)
 	}
+	a.stopLeaseWatch()
 	if a.durablePub != nil {
 		a.durablePub.Close()
 	}

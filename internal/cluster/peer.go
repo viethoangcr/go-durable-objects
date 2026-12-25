@@ -229,6 +229,9 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 	if err != nil {
 		return nil, err
 	}
+	if !r.hasNamespace(req.GetNamespace()) {
+		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+	}
 	res, err := r.dispatch(ctx, req, epoch, false)
 	switch {
 	case err == nil:
@@ -260,7 +263,7 @@ func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Re
 			return err
 		}
 		owner, _, schema, err := r.pub.Owner(ctx, key)
-		if err != nil || owner != (store.ID{}) || epoch != 0 || schema > r.pub.Self().MaxSchema {
+		if err != nil || owner != (store.ID{}) || epoch != 0 || !r.supportsLocal(key.Namespace, schema) {
 			return status.Error(codes.FailedPrecondition, "ActorMoved")
 		}
 		return nil

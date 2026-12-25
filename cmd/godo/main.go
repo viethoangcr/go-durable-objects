@@ -1,4 +1,4 @@
-// Command godo serves example actors backed by R2 or volatile local storage.
+// Command godo serves example actors backed by R2, S3, Azure Blob or volatile local storage.
 package main
 
 import (
@@ -14,10 +14,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects"
-	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/cluster"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"github.com/viethoangcr/go-durable-objects/internal/version"
 )
 
@@ -48,6 +45,9 @@ func runApp(ctx context.Context, app *godo.App) error {
 	if err := app.Start(ctx); err != nil {
 		return err
 	}
+	if p := app.Peer(); p.Address != "" {
+		log.Printf("peer %s %s schema=%d", p.Node, p.Address, p.MaxSchema)
+	}
 	log.Printf("HTTP %s, gRPC %s", app.HTTPAddr(), app.GRPCAddr())
 	err := app.Run(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -58,7 +58,7 @@ func runApp(ctx context.Context, app *godo.App) error {
 }
 
 func serve(ctx context.Context, local, pod bool) error {
-	shutdown, err := telemetry.Configure(ctx)
+	shutdown, err := configureTelemetry(ctx)
 	if err != nil {
 		return err
 	}
@@ -78,73 +78,41 @@ func serve(ctx context.Context, local, pod bool) error {
 		log.Print("VOLATILE development server: all state lost on exit")
 		return runApp(ctx, app)
 	}
-	if !pod || os.Getenv("POD_IP") == "" {
-		appCfg, err := godo.ConfigFromEnv()
-		if err != nil {
-			return err
+	appCfg, err := godo.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	counterSchema := ""
+	if pod {
+		appCfg.Actor.Dir = "/data/godo-cache"
+		appCfg.Server.CleanOwnedCacheDir = true
+		appCfg.Server.HTTPAddr = ":8080"
+		appCfg.Server.GRPCAddr = ":9090"
+		appCfg.Server.HealthAddr = ":7000"
+	}
+	if pod && os.Getenv("POD_IP") != "" {
+		ip := os.Getenv("POD_IP")
+		if net.ParseIP(ip) == nil {
+			return fmt.Errorf("invalid POD_IP")
 		}
-		if pod {
-			appCfg.Actor.Dir = "/data/godo-cache"
-			appCfg.Server.CleanOwnedCacheDir = true
-			appCfg.Server.HTTPAddr = ":8080"
-			appCfg.Server.GRPCAddr = ":9090"
-			appCfg.Server.HealthAddr = ":7000"
+		counterSchema = os.Getenv("COUNTER_SCHEMA")
+		appCfg.Cluster.Enabled = true
+		appCfg.Cluster.AdvertiseAddr = net.JoinHostPort(ip, "7000")
+		appCfg.Cluster.PeerAddr = ":7000"
+		appCfg.Cluster.PeerTLSDir = "/peer"
+		appCfg.Cluster.BinaryVersion = "v2"
+		appCfg.Cluster.DrainCordonDelay = 15 * time.Second
+		appCfg.Server.HealthAddr = ":7001"
+		appCfg.Server.ShutdownTimeout = 50 * time.Second
+		appCfg.Server.OnLeaseLoss = func() {
+			if ctx.Err() == nil {
+				os.Exit(1)
+			}
 		}
-		app, err := newStandaloneApp(appCfg)
-		if err != nil {
-			return err
-		}
-		return runApp(ctx, app)
 	}
-	cfg, err := godo.ConfigFromEnv()
+	app, err := newDemoApp(appCfg, counterSchema)
 	if err != nil {
 		return err
 	}
-	rt, err := config.LoadRuntime()
-	if err != nil {
-		return err
-	}
-	opts := cfg.Actor
-	registry := counter()
-	if cfg.Alarms.Enabled {
-		enableAlarms(registry)
-	}
-	if err := applyWriteBehind(registry, cfg.WriteBehindWindows); err != nil {
-		return err
-	}
-	ip := os.Getenv("POD_IP")
-	if net.ParseIP(ip) == nil {
-		return fmt.Errorf("invalid POD_IP")
-	}
-	creds, err := cluster.Credentials("/peer")
-	if err != nil {
-		return err
-	}
-	def := registry["counter"]
-	switch os.Getenv("COUNTER_SCHEMA") {
-	case "1", "":
-	case "2":
-		def.Migrations = append(def.Migrations, "ALTER TABLE counter ADD COLUMN upgraded INTEGER NOT NULL DEFAULT 1")
-		registry["counter"] = def
-	default:
-		return fmt.Errorf("invalid COUNTER_SCHEMA")
-	}
-	// The release is independent of the enabled counter migration set.
-	cfg.Storage.Peer = durable.Peer{Address: net.JoinHostPort(ip, "7000"), MaxSchema: uint32(len(def.Migrations)), Binary: "v2"}
-	opts.Dir = "/data/godo-cache"
-	// A restarted container inherits the emptyDir, including speculative WALs.
-	if err := os.RemoveAll(opts.Dir); err != nil {
-		return err
-	}
-	startup, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	pub, err := durable.Open(startup, cfg.Storage)
-	if err != nil {
-		return fmt.Errorf("storage startup: %w", err)
-	}
-	cancel()
-	defer pub.Close()
-	return superviseLease(ctx, pub.Done(), pub.LeaseDeadline, cfg.Storage.LeaseTTL, func() error {
-		return listen(ctx, pub, opts, registry, creds, cfg.Storage.LeaseTTL, cfg.Diagnostics.PprofEnabled, rt.Cluster.StickyLocalPlacement)
-	})
+	return runApp(ctx, app)
 }

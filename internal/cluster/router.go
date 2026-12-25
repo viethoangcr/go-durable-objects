@@ -58,6 +58,7 @@ type Router struct {
 	pub                    directory
 	manager                *actor.Manager
 	registry               actor.Registry
+	schemas                map[string]durable.NamespaceSchema
 	creds                  credentials.TransportCredentials
 	draining               atomic.Bool
 	cordoned               atomic.Bool
@@ -84,7 +85,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	}
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
-		pub: p, manager: m, registry: registry, creds: creds, peers: peers,
+		pub: p, manager: m, registry: registry, schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
 		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
 		wrong: make(map[store.ID]bool), saturated: make(map[store.ID]time.Time),
@@ -188,28 +189,76 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Prefer a higher release on handoff only. Normal placement spreads load
-// across all capable nodes independently of map iteration order.
-func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
-	return preferredWhere(key, peers, schema, exclude, nil)
+func (r *Router) hasNamespace(ns string) bool {
+	if len(r.schemas) == 0 {
+		return true
+	}
+	_, ok := r.schemas[ns]
+	return ok
 }
 
-func preferredWhere(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID, eligible func(durable.Peer) bool) durable.Peer {
+func (r *Router) peerSupports(p durable.Peer, ns string, schema uint32) bool {
+	var expected durable.NamespaceSchema
+	if len(r.schemas) > 0 {
+		var ok bool
+		expected, ok = r.schemas[ns]
+		if !ok {
+			return false
+		}
+	}
+	return p.SupportsNamespace(ns, schema, expected)
+}
+
+func (r *Router) supportsLocal(ns string, schema uint32) bool {
+	if !r.hasNamespace(ns) {
+		return false
+	}
+	self := r.pub.Self()
+	if len(self.Namespaces) > 0 && len(r.schemas) > 0 {
+		return r.schemas[ns].MaxSchema >= schema
+	}
+	return self.SupportsNamespace(ns, schema, r.schemas[ns])
+}
+
+func preferredSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Peer {
 	var best durable.Peer
 	var score [32]byte
 	for id, p := range peers {
-		if p.Draining || p.Address == "" || p.MaxSchema < schema || id == exclude || eligible != nil && !eligible(p) {
+		if p.Draining || p.Address == "" {
+			continue
+		}
+		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
+		if best.Address == "" || bytes.Compare(h[:], score[:]) > 0 {
+			best, score = p, h
+		}
+	}
+	return best
+}
+
+// Prefer a higher release on handoff only. Normal placement spreads load
+// across all capable nodes independently of map iteration order.
+func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
+	return preferredForActor(key, peers, schema, durable.NamespaceSchema{}, exclude, nil)
+}
+
+func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, expected durable.NamespaceSchema, exclude store.ID, eligible func(durable.Peer) bool) durable.Peer {
+	var best durable.Peer
+	var score [32]byte
+	for id, p := range peers {
+		if p.Draining || p.Address == "" || !p.SupportsNamespace(key.Namespace, schema, expected) || id == exclude || eligible != nil && !eligible(p) {
 			continue
 		}
 		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
 		if best.Address != "" {
 			wins := bytes.Compare(h[:], score[:]) > 0
 			if exclude != (store.ID{}) {
+				pSchema, _ := p.SchemaFor(key.Namespace)
+				bestSchema, _ := best.SchemaFor(key.Namespace)
 				switch {
 				case p.Binary != best.Binary:
 					wins = p.Binary > best.Binary
-				case p.MaxSchema != best.MaxSchema:
-					wins = p.MaxSchema > best.MaxSchema
+				case pSchema != bestSchema:
+					wins = pSchema > bestSchema
 				}
 			}
 			if !wins {
@@ -248,7 +297,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 			}
 		}
 		if !expired {
-			if wrong || p.Draining || p.Address == "" || p.MaxSchema < schema {
+			if wrong || p.Draining || p.Address == "" || !r.peerSupports(p, key.Namespace, schema) {
 				return route{}, actor.ErrMoved
 			}
 			target := route{p, epoch, time.Now()}
@@ -293,13 +342,21 @@ func (r *Router) pickColdPeerLocked(key actor.Key, id store.ID, failed map[store
 		return true
 	}
 	if r.localFirst.Load() && self.Node != id {
-		if p := r.peers[self.Node]; p.Address != "" && !p.Draining && p.MaxSchema >= schema && eligible(p) {
+		if p := r.peers[self.Node]; p.Address != "" && !p.Draining && r.peerSupports(p, key.Namespace, schema) && eligible(p) {
 			return p, nil
 		}
 	}
 	// Exclude an expired owner without enabling the release preference used
 	// for handoffs.
-	peer := preferredWhere(key, r.peers, schema, store.ID{}, func(p durable.Peer) bool {
+	var expected durable.NamespaceSchema
+	if len(r.schemas) > 0 {
+		var ok bool
+		expected, ok = r.schemas[key.Namespace]
+		if !ok {
+			return durable.Peer{}, actor.ErrNotFound
+		}
+	}
+	peer := preferredForActor(key, r.peers, schema, expected, store.ID{}, func(p durable.Peer) bool {
 		return p.Node != id && eligible(p)
 	})
 	if peer.Address != "" {
@@ -525,7 +582,7 @@ func (r *Router) localEpoch(ctx context.Context, key actor.Key, epoch uint64) (u
 		return 0, err
 	}
 	self := r.pub.Self()
-	if schema > self.MaxSchema || epoch != 0 && (id != self.Node || current != epoch) {
+	if !r.supportsLocal(key.Namespace, schema) || epoch != 0 && (id != self.Node || current != epoch) {
 		return 0, actor.ErrMoved
 	}
 	// A cold placement may already have raced another claim. Pin a local
@@ -583,14 +640,30 @@ func (r *Router) DrainErr(ctx context.Context) error {
 func (r *Router) handoff(ctx context.Context, self durable.Peer, key actor.Key) {
 	call, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	reqSchema, _ := self.SchemaFor(key.Namespace)
+	if len(r.schemas) > 0 {
+		if local, ok := r.schemas[key.Namespace]; ok {
+			reqSchema = local.MaxSchema
+		}
+	}
+	expected := r.schemas[key.Namespace]
+	checkedCommitted := false
 	for call.Err() == nil {
 		now := time.Now()
 		r.mu.Lock()
-		target := preferredWhere(key, r.peers, self.MaxSchema, self.Node, func(p durable.Peer) bool {
+		target := preferredForActor(key, r.peers, reqSchema, expected, self.Node, func(p durable.Peer) bool {
 			return !p.Cordoned && !now.Before(r.saturated[p.Node])
 		})
 		r.mu.Unlock()
 		if target.Address == "" {
+			if !checkedCommitted {
+				checkedCommitted = true
+				owner, _, committedSchema, err := r.pub.Owner(call, key)
+				if err == nil && owner == (store.ID{}) && committedSchema < reqSchema {
+					reqSchema = committedSchema
+					continue
+				}
+			}
 			return
 		}
 		client, release, err := r.Borrow(target)

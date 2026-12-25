@@ -66,14 +66,15 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
   responses are intentional; do not weaken them for convenience.
 - Keep local volatile mode (`-local`, `actor.NewVolatile`) separate from
   durable R2 behavior. Durable-only features must reject local mode clearly.
-- Keep configuration structs (`internal/config.Runtime`, `actor.Options`, and
-  `durable.Config`) grouped into well-scoped 1-level subsystem structs (e.g.,
-  `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`, `AlarmRuntime`,
-  `DiagnosticsRuntime`; `actor.CacheOptions`, `AdmissionOptions`,
+- Keep configuration structs (`internal/config.Runtime`, `godo.Config`,
+  `actor.Options`, and `durable.Config`) grouped into well-scoped 1-level
+  subsystem structs (e.g., `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`,
+  `AlarmRuntime`, `DiagnosticsRuntime`; `godo.ClusterOptions`, `ServerOptions`,
+  `AlarmOptions`, `DiagnosticsOptions`; `actor.CacheOptions`, `AdmissionOptions`,
   `DurabilityOptions`, `EvictionConfig`; `durable.StoreConfig` (`R2Config`,
   `S3Config`, `AzureBlobConfig`), `CompactionConfig`, `FormatConfig`,
-  `AlarmConfig`, `ConcurrencyConfig`); do
-  **not** add unrelated flat fields directly onto top-level config structs.
+  `AlarmConfig`, `ConcurrencyConfig`); do **not** add unrelated flat fields
+  directly onto top-level config structs.
 - Never log credentials or secret environment values. Client ports are
   plaintext and unauthenticated; deploy behind trusted infrastructure.
 - Update docs and cross-links when moving files or changing public behavior.

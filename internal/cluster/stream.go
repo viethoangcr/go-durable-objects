@@ -32,7 +32,7 @@ func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) er
 		return status.Error(codes.FailedPrecondition, "InvalidHops")
 	}
 	err = r.manager.ServeStream(ctx, w, func(ctx context.Context, f *actor.Frame, local func(uint64) (actor.Endpoint, error)) (actor.Endpoint, error) {
-		if r.draining.Load() || !r.pub.Ready() {
+		if r.draining.Load() || !r.pub.Ready() || !r.hasNamespace(f.Namespace) {
 			return nil, actor.ErrMoved
 		}
 		pinned, err := r.localEpoch(ctx, actor.Key{Namespace: f.Namespace, ID: f.ActorId}, epoch)
