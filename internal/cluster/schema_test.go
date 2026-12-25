@@ -116,8 +116,11 @@ func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 	// System rendezvous (_do_alarms / _do_gc) must still elect an owner even with Namespaces populated.
 	var alarmOwners, gcOwners int
 	for _, id := range []store.ID{idA, idB, idDiv, idOnly, idLegacy} {
-		if preferredSystem(actor.Key{Namespace: "_do_alarms", ID: "00"}, peers).Node == id {
+		if preferredAlarmSystem(actor.Key{Namespace: "_do_alarms", ID: "00"}, peers).Node == id {
 			alarmOwners++
+			if id == idOnly || id == idLegacy {
+				t.Fatalf("alarm shard elected peer missing an advertised namespace: %s", id)
+			}
 		}
 		if preferredSystem(actor.Key{Namespace: "_do_gc", ID: "default"}, peers).Node == id {
 			gcOwners++

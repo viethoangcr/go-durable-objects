@@ -1,6 +1,6 @@
 //go:build unix
 
-package main
+package godo
 
 import (
 	"bufio"
@@ -11,20 +11,18 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/viethoangcr/go-durable-objects/durable"
 )
 
-func TestLeaseWatchdog(t *testing.T) {
+func TestAppLeaseWatchdog(t *testing.T) {
 	if mode := os.Getenv("GODO_TEST_WATCHDOG"); mode != "" {
-		watchdogChild(t, mode)
+		appWatchdogChild(t, mode)
 		return
 	}
-	for _, mode := range []string{"stalled", "cleanup", "paused", "scheduler", "drain", "return", "cancel"} {
+	for _, mode := range []string{"stalled", "cleanup", "paused", "scheduler", "drain"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLeaseWatchdog$")
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestAppLeaseWatchdog$")
 			cmd.Env = append(os.Environ(), "GODO_TEST_WATCHDOG="+mode, "GORACE=atexit_sleep_ms=0")
 			cmd.Stderr = os.Stderr
 			out, err := cmd.StdoutPipe()
@@ -50,7 +48,7 @@ func TestLeaseWatchdog(t *testing.T) {
 			err = cmd.Wait()
 			elapsed := time.Since(start)
 			want := 1
-			if mode == "drain" || mode == "cancel" {
+			if mode == "drain" {
 				want = 0
 			}
 			if cmd.ProcessState.ExitCode() != want || elapsed > 2*time.Second ||
@@ -62,39 +60,17 @@ func TestLeaseWatchdog(t *testing.T) {
 	}
 }
 
-func watchdogChild(t *testing.T, mode string) {
+func appWatchdogChild(t *testing.T, mode string) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	app := &App{
+		cfg:    Config{Server: ServerOptions{OnLeaseLoss: func() { os.Exit(1) }}},
+		failed: make(chan struct{}),
+	}
 	done := make(chan struct{})
 	armed := make(chan struct{})
 	start := time.Now()
 	ttl := 20 * time.Second
-	if mode == "return" || mode == "cancel" {
-		// Force listen to win the race with the watchdog, then block in
-		// outer cleanup just as a stalled telemetry shutdown would.
-		resume := make(chan struct{})
-		err := superviseLease(ctx, done, func() time.Time {
-			close(armed)
-			<-resume
-			return start.Add(15 * time.Second)
-		}, ttl, func() error {
-			<-armed
-			fmt.Println(mode)
-			if mode == "cancel" {
-				cancel()
-			}
-			close(done)
-			return durable.ErrFenced
-		})
-		close(resume)
-		if mode == "return" {
-			time.Sleep(time.Minute)
-		}
-		if err != durable.ErrFenced {
-			panic(err)
-		}
-		return
-	}
 	if mode == "scheduler" {
 		ttl = 200 * time.Millisecond
 	}
@@ -119,7 +95,7 @@ func watchdogChild(t *testing.T, mode string) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		watchLease(ctx, done, deadline, ttl)
+		app.watchLease(ctx, done, deadline, ttl)
 	}()
 	<-armed
 	if mode == "drain" {
@@ -129,17 +105,15 @@ func watchdogChild(t *testing.T, mode string) {
 		fmt.Println(mode)
 		return
 	}
-	defer func() {
-		fmt.Println(mode)
-		switch mode {
-		case "cleanup":
-			close(done)
-		case "paused", "scheduler":
-			if err := syscall.Kill(os.Getpid(), syscall.SIGSTOP); err != nil {
-				panic(err)
-			}
+	fmt.Println(mode)
+	switch mode {
+	case "cleanup":
+		close(done)
+	case "paused", "scheduler":
+		if err := syscall.Kill(os.Getpid(), syscall.SIGSTOP); err != nil {
+			panic(err)
 		}
-		// Simulate a non-cooperative shutdown hook.
-		time.Sleep(time.Minute)
-	}()
+	}
+	// Simulate a non-cooperative shutdown hook.
+	time.Sleep(time.Minute)
 }

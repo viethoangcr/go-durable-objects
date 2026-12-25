@@ -22,6 +22,8 @@ var (
 
 var storeIDZero store.ID
 
+const maxHeartbeatBytes = 16 << 10
+
 // Peer describes one boot's routing, schema compatibility and drain state.
 type Peer struct {
 	Node       store.ID                   `json:"node"`
@@ -84,7 +86,7 @@ func (l *lease) start(ctx context.Context) error {
 	}
 	if raw, err := json.Marshal(heartbeat{Peer: l.self, Sequence: 1, Transition: store.NewID()}); err != nil {
 		return err
-	} else if len(raw) > 16<<10 {
+	} else if len(raw) > maxHeartbeatBytes {
 		return errors.New("heartbeat metadata exceeds 16 KiB limit")
 	}
 	l.update = make(chan leaseUpdate)
@@ -111,7 +113,21 @@ func (l *lease) start(ctx context.Context) error {
 func (l *lease) write(ctx context.Context, seq uint64, version string, draining, stopped bool) (string, error) {
 	beat := heartbeat{Peer: l.self, Sequence: seq, Transition: store.NewID(), Stopped: stopped}
 	beat.Draining = draining
-	return putJSON(ctx, l.store, store.NodeKey(l.node), beat, version)
+	body, err := json.Marshal(beat)
+	if err != nil {
+		return "", err
+	}
+	if len(body) > maxHeartbeatBytes {
+		return "", errors.New("heartbeat metadata exceeds 16 KiB limit")
+	}
+	next, ok, err := store.PutIfSettled(ctx, l.store, store.NodeKey(l.node), body, version)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", ErrFenced
+	}
+	return next, nil
 }
 
 type leaseUpdate struct {
@@ -258,6 +274,9 @@ func readBeat(ctx context.Context, st store.Store, owner store.ID) (heartbeat, e
 	body, _, err := st.Get(ctx, store.NodeKey(owner))
 	if err != nil {
 		return heartbeat{}, err
+	}
+	if len(body) > maxHeartbeatBytes {
+		return heartbeat{}, errors.New("owner heartbeat exceeds 16 KiB limit")
 	}
 	var beat heartbeat
 	if json.Unmarshal(body, &beat) != nil || beat.Node != owner || beat.Sequence == 0 || beat.Transition == (store.ID{}) {

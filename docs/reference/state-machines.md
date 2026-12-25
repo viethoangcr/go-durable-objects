@@ -21,7 +21,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 
 | Layer | State machine | Key source files |
 | --- | --- | --- |
-| **1. Cluster** | [Node lease & graceful drain](#11-node-lease--graceful-drain) | `durable/lease.go`, `cmd/godo/server.go` |
+| **1. Cluster** | [Node lease & graceful drain](#11-node-lease--graceful-drain) | `durable/lease.go`, `cluster.go`, `godo.go` |
 | **1. Cluster** | [Owner takeover observation](#12-owner-takeover-observation) | `durable/lease.go` |
 | **1. Cluster** | [Router call attempt & retry](#13-router-call-attempt--retry) | `internal/cluster/router.go`, `internal/cluster/peer.go` |
 | **1. Cluster** | [Peer membership, route cache & connection pool](#14-peer-membership-route-cache--connection-pool) | `durable/lease.go`, `internal/cluster/router.go`, `internal/cluster/peer.go` |
@@ -71,8 +71,9 @@ stateDiagram-v2
 - **Deadlines:** Local hard fence is `start + TTL` (`start + TTL - 5s` in
   clustered mode), extended from each renewal's **start** time. A delayed
   success never revives an expired boot. `Ready()` requires `> 1s` left;
-  `Live()` requires `> 0s`. The process watchdog (`cmd/godo/server.go`) calls
-  `os.Exit(1)` on expiry or a scheduler pause `≥ 3×TTL`.
+  `Live()` requires `> 0s`. The App lease watchdog (`cluster.go`) fails the app
+  and invokes `OnLeaseLoss` on expiry or a scheduler pause `≥ 3×TTL`; the
+  `cmd/godo` server exits when that fires outside normal shutdown.
 - **Clustered failure guard:** A failed renewal with remaining time
   `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly.
 - **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.

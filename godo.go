@@ -531,6 +531,14 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	if a.router != nil {
 		handoffCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Cluster.HandoffTimeout)
 		drainErr = a.router.DrainErr(handoffCtx)
+		// Stop the local lease watchdog before intentionally fencing the
+		// stopped heartbeat. AnnounceDrain(true) closes Publisher.Done();
+		// letting the still-active watcher observe that closure misreports
+		// a clean shutdown as lease loss and fires OnLeaseLoss.
+		if a.watchCancel != nil {
+			a.watchCancel()
+			<-a.watchDone
+		}
 		_ = a.durablePub.AnnounceDrain(handoffCtx, true)
 		cancel()
 		if a.peerSrv != nil {

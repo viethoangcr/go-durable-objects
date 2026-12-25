@@ -27,13 +27,13 @@ func (s NamespaceSchema) Clone() NamespaceSchema {
 }
 
 func (s NamespaceSchema) valid() bool {
-	return len(s.History) == 0 || len(s.History) == int(s.MaxSchema)
+	return len(s.History) == int(s.MaxSchema)
 }
 
 // CompatibleWith reports whether s can serve requiredSchema without diverging
 // from expected's migration history.
 func (s NamespaceSchema) CompatibleWith(requiredSchema uint32, expected NamespaceSchema) bool {
-	if !s.valid() || s.MaxSchema < requiredSchema {
+	if !s.valid() || !expected.valid() || s.MaxSchema < requiredSchema {
 		return false
 	}
 	if len(s.History) > 0 && len(expected.History) > 0 {

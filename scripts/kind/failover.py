@@ -555,12 +555,17 @@ def main():
         print(f"Post-S1 metrics (surviving/new pods): ops={res1['post_metrics']['total_ops']} store={res1['post_metrics']['total_store']}")
 
         # Scenario 2: Rolling Restart (kubectl rollout restart deployment/godo)
+        old_nodes = set(nodes)
         def trigger_rollout():
             k("rollout", "restart", "deployment/godo")
             return "kubectl rollout restart deployment/godo"
 
         def wait_rollout():
             k("rollout", "status", "deployment/godo", "--timeout=240s", timeout=245)
+            def old_stopped():
+                beats = get_fixture_state(fixture_addr).get("nodes", {})
+                return all(beats.get(nid, {}).get("stopped") for nid in old_nodes)
+            common.wait_until(old_stopped, seconds=120)
 
         res2 = runner.run_scenario(
             "s2_rolling_restart",

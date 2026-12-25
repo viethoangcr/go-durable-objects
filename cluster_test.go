@@ -30,6 +30,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -298,7 +299,7 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	tlsDir := generateTestPeerTLS(t)
 	key := base64.StdEncoding.EncodeToString([]byte("secret-key-bytes"))
 
-	startNode := func(name, binary string, ordersVer, billingVer int, withAlarm bool) *App {
+	startNode := func(name, binary string, ordersVer, billingVer int, withAlarm bool, onLeaseLoss func()) *App {
 		t.Helper()
 		peerLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -334,6 +335,7 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 				HTTPAddr:        "127.0.0.1:0",
 				GRPCAddr:        "127.0.0.1:0",
 				ShutdownTimeout: 10 * time.Second,
+				OnLeaseLoss:     onLeaseLoss,
 			},
 		}
 		app, err := New(cfg)
@@ -357,9 +359,10 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 		return app
 	}
 
-	r1 := startNode("r1", "v1", 1, 1, true)
-	r2 := startNode("r2", "v2", 2, 1, true)
-	r3 := startNode("r3", "v2", 2, 2, true)
+	var r2LeaseLoss atomic.Bool
+	r1 := startNode("r1", "v1", 1, 1, true, nil)
+	r2 := startNode("r2", "v2", 2, 1, true, func() { r2LeaseLoss.Store(true) })
+	r3 := startNode("r3", "v2", 2, 2, true, nil)
 	stopApp := func(app *App) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -439,6 +442,14 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	if err := r2.Shutdown(shutCtx); err != nil {
 		t.Fatalf("r2 shutdown: %v", err)
 	}
+	waitCtx, waitCancel := context.WithTimeout(ctx, 2*time.Second)
+	if err := r2.Wait(waitCtx); err != nil {
+		t.Fatalf("r2 Wait after clean shutdown: %v", err)
+	}
+	waitCancel()
+	if r2LeaseLoss.Load() {
+		t.Fatal("clean shutdown invoked OnLeaseLoss")
+	}
 	for _, check := range []struct{ ns, id, want string }{
 		{"orders", "ord-1", "2"},
 		{"orders", "ord-2", "10"},
@@ -493,5 +504,177 @@ func TestClusterLeaseLossCallbackWithoutExit(t *testing.T) {
 	case <-callbackDone:
 	case <-waitCtx.Done():
 		t.Fatal("OnLeaseLoss callback was not invoked")
+	}
+}
+
+func TestClusterGracefulShutdownAndRestart(t *testing.T) {
+	fake := newFakeAzureServer(t)
+	tlsDir := generateTestPeerTLS(t)
+	key := base64.StdEncoding.EncodeToString([]byte("secret-key-bytes"))
+	var leaseLoss atomic.Bool
+	var apps []*App
+	t.Cleanup(func() {
+		for _, app := range apps {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = app.Shutdown(ctx)
+			cancel()
+		}
+	})
+
+	startApp := func(name string) *App {
+		t.Helper()
+		peerLn, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := Config{
+			Storage: durable.Config{
+				Store: durable.AzureBlobConfig{
+					Endpoint: fake.endpoint(), Account: "devstoreaccount1",
+					Container: "cluster", Prefix: "v1/", AccountKey: key,
+				},
+				LeaseTTL: 15 * time.Second,
+				Format:   durable.FormatConfig{EnablePITR: true, EnableJournal: true, EnableInline: true},
+			},
+			Actor: actor.Options{Dir: t.TempDir()},
+			Cluster: ClusterOptions{
+				Enabled: true, AdvertiseAddr: peerLn.Addr().String(),
+				PeerListener: peerLn, PeerTLSDir: tlsDir, BinaryVersion: "v1",
+			},
+			Server: ServerOptions{
+				HTTPAddr: "127.0.0.1:0", GRPCAddr: "127.0.0.1:0",
+				ShutdownTimeout: 10 * time.Second,
+				OnLeaseLoss:     func() { leaseLoss.Store(true) },
+			},
+		}
+		app, err := New(cfg)
+		if err != nil {
+			t.Fatalf("%s New: %v", name, err)
+		}
+		if err := app.Register("orders", customClusterDef("orders", 1, false)); err != nil {
+			t.Fatalf("%s Register: %v", name, err)
+		}
+		if err := app.Start(t.Context()); err != nil {
+			t.Fatalf("%s Start: %v", name, err)
+		}
+		apps = append(apps, app)
+		return app
+	}
+
+	r1 := startApp("r1")
+	r2 := startApp("r2")
+	r3 := startApp("r3")
+	time.Sleep(3 * time.Second) // one discovery interval at the 15s minimum TTL
+
+	const actorID = "graceful-restart"
+	resp, err := r1.Invoke(t.Context(), &actor.Request{
+		Namespace: "orders", ActorId: actorID, Method: "add", IdempotencyKey: "seed",
+	})
+	if err != nil || string(resp.GetPayload()) != "1" {
+		t.Fatalf("seed actor: resp=%q err=%v", resp.GetPayload(), err)
+	}
+	ownerID, epoch, _, err := r1.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
+	if err != nil || ownerID == (store.ID{}) {
+		t.Fatalf("resolve initial owner: id=%v epoch=%d err=%v", ownerID, epoch, err)
+	}
+	byID := map[store.ID]*App{r1.Peer().Node: r1, r2.Peer().Node: r2, r3.Peer().Node: r3}
+	owner := byID[ownerID]
+	if owner == nil {
+		t.Fatalf("initial owner %s is not a known boot", ownerID)
+	}
+
+	// Simulate Kubernetes SIGTERM: Run returns after draining cleanly.
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- owner.Run(runCtx) }()
+	time.Sleep(200 * time.Millisecond)
+	cancelRun()
+	select {
+	case runErr := <-runErrCh:
+		if runErr != nil {
+			t.Fatalf("Run after graceful shutdown = %v, want nil", runErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after graceful shutdown")
+	}
+	if leaseLoss.Load() {
+		t.Fatal("graceful shutdown invoked OnLeaseLoss")
+	}
+	if err := owner.Wait(context.Background()); err != nil {
+		t.Fatalf("Wait after graceful shutdown = %v, want nil", err)
+	}
+
+	// The committed actor must hand off to a survivor and remain writable.
+	var survivor, replacement *App
+	for _, app := range []*App{r1, r2, r3} {
+		if app != owner {
+			if survivor == nil {
+				survivor = app
+			}
+		}
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	var ownerAfter store.ID
+	for time.Now().Before(deadline) {
+		ownerAfter, _, _, _ = survivor.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
+		if ownerAfter != (store.ID{}) && ownerAfter != ownerID {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if ownerAfter == (store.ID{}) || ownerAfter == ownerID {
+		t.Fatalf("actor did not hand off after graceful shutdown: owner=%v old=%v", ownerAfter, ownerID)
+	}
+	got, err := survivor.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: actorID, Method: "get"})
+	if err != nil || string(got.GetPayload()) != "1" {
+		t.Fatalf("post-shutdown read: resp=%q err=%v", got.GetPayload(), err)
+	}
+	inc, err := survivor.Invoke(t.Context(), &actor.Request{
+		Namespace: "orders", ActorId: actorID, Method: "add", IdempotencyKey: "after-1",
+	})
+	if err != nil || string(inc.GetPayload()) != "2" {
+		t.Fatalf("post-shutdown write: resp=%q err=%v", inc.GetPayload(), err)
+	}
+
+	// A replacement boot after the graceful termination joins and serves.
+	replacement = startApp("r4")
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err = replacement.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: actorID, Method: "get"})
+		if err == nil && string(got.GetPayload()) == "2" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil || string(got.GetPayload()) != "2" {
+		t.Fatalf("replacement boot read after restart: resp=%q err=%v", got.GetPayload(), err)
+	}
+	inc, err = replacement.Invoke(t.Context(), &actor.Request{
+		Namespace: "orders", ActorId: actorID, Method: "add", IdempotencyKey: "after-2",
+	})
+	if err != nil || string(inc.GetPayload()) != "3" {
+		t.Fatalf("replacement boot write after restart: resp=%q err=%v", inc.GetPayload(), err)
+	}
+
+	// Remaining replicas must also shut down cleanly without lease-loss reports.
+	for _, app := range []*App{r1, r2, r3, replacement} {
+		if app == owner {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutErr := app.Shutdown(ctx)
+		cancel()
+		if shutErr != nil {
+			t.Fatalf("clean shutdown returned %v", shutErr)
+		}
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		waitErr := app.Wait(waitCtx)
+		waitCancel()
+		if waitErr != nil {
+			t.Fatalf("Wait after clean shutdown = %v, want nil", waitErr)
+		}
+	}
+	if leaseLoss.Load() {
+		t.Fatal("OnLeaseLoss fired during clean cluster shutdown")
 	}
 }
