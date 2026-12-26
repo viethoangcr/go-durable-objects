@@ -1,0 +1,64 @@
+# The public API. Point your Ingress or Gateway at this Service and nothing else.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: starter-app-upstream
+spec:
+  replicas: 2
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  selector:
+    matchLabels: {app: starter-app-upstream}
+  template:
+    metadata:
+      labels: {app: starter-app-upstream}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: upstream
+          image: starter-app-upstream
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - {name: GODO_URL, value: "http://starter-app:8080"}
+            - name: API_TOKENS
+              valueFrom:
+                secretKeyRef: {name: starter-app-api, key: API_TOKENS}
+          ports:
+            - {name: http, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5} # until load balancers stop sending requests
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: starter-app-upstream
+spec:
+  selector: {app: starter-app-upstream}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: starter-app-upstream
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: starter-app-upstream}

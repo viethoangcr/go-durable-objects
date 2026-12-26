@@ -18,9 +18,12 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
 - [ ] The version follows [compatibility](../reference/compatibility.md).
 - [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
-- [ ] `toolchain` in `go.work` matches the `Dockerfile` and
-  `examples/inventory/Dockerfile` and is the latest stable Go. The `go` directive in `go.mod` follows the
+- [ ] `toolchain` in `go.work` matches the `Dockerfile`,
+  `examples/inventory/Dockerfile` and `examples/starter/template/Dockerfile` and
+  is the latest stable Go. The `go` directive in `go.mod` follows the
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
+- [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
+  or for a candidate the version it leads to.
 
 ## Release
 
@@ -44,7 +47,8 @@ workflow again with the same version.
 - [ ] The version appears on
   [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 - [ ] After the first release, replace the commit-hash advice in
-  `examples/inventory/README.md`.
+  `examples/inventory/README.md` and the `replace` advice in
+  `docs/guides/starter.md`.
 
 ## Bad release
 

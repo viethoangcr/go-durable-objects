@@ -14,6 +14,7 @@ COPY examples/agents/ examples/agents/
 COPY examples/chat/ examples/chat/
 COPY examples/demo/ examples/demo/
 COPY examples/editor/ examples/editor/
+COPY examples/starter/ examples/starter/
 COPY internal/ internal/
 COPY proto/ proto/
 RUN export CGO_ENABLED=1 GOFLAGS="-trimpath '-ldflags=-X github.com/viethoangcr/go-durable-objects/internal/version.Version=${VERSION}'" && \

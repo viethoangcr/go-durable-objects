@@ -84,6 +84,7 @@ updates:
       - "/examples/chat-upstream"
       - "/examples/inventory"
       - "/examples/inventory-upstream"
+      - "/examples/starter/template"
       - "/scripts/r2"
     schedule:
       interval: weekly

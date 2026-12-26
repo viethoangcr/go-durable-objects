@@ -1,0 +1,76 @@
+--- a/cmd/upstream/main.go
++++ b/cmd/upstream/main.go
+@@ -94,6 +94,7 @@
+ 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
+ 	mux.HandleFunc("GET /counters/{id}", u.get)
+ 	mux.HandleFunc("POST /counters/{id}/add", u.add)
++	mux.HandleFunc("POST /counters/{id}/reset", u.reset)
+ 	return mux, nil
+ }
+ 
+@@ -128,6 +129,14 @@
+ 	u.call(w, r, client.Operation{Namespace: namespace, ActorID: actorID, Method: "add", Key: key, Payload: payload})
+ }
+ 
++func (u *upstream) reset(w http.ResponseWriter, r *http.Request) {
++	actorID, key, ok := u.authorize(w, r)
++	if !ok {
++		return
++	}
++	u.call(w, r, client.Operation{Namespace: namespace, ActorID: actorID, Method: "reset", Key: key})
++}
++
+ // authorize returns the actor and, for a mutation, the idempotency key. Sample
+ // only: verify a session or signed token from your identity provider instead.
+ func (u *upstream) authorize(w http.ResponseWriter, r *http.Request) (actorID, key string, ok bool) {
+--- a/internal/counter/counter.go
++++ b/internal/counter/counter.go
+@@ -23,6 +23,7 @@
+ 	`CREATE TABLE counter(value INTEGER NOT NULL);
+ 	 INSERT INTO counter VALUES(0)`,
+ 	`ALTER TABLE counter ADD COLUMN changes INTEGER NOT NULL DEFAULT 0`,
++	`ALTER TABLE counter ADD COLUMN resets INTEGER NOT NULL DEFAULT 0`,
+ }
+ 
+ type state struct {
+@@ -35,8 +36,9 @@
+ 	return actor.Definition{
+ 		Migrations: migrations,
+ 		Methods: map[string]actor.Method{
+-			"add": {RequireDurable: true, Handle: add},
+-			"get": {ReadOnly: true, Handle: get},
++			"add":   {RequireDurable: true, Handle: add},
++			"reset": {RequireDurable: true, Handle: reset},
++			"get":   {ReadOnly: true, Handle: get},
+ 		},
+ 	}
+ }
+@@ -56,6 +58,10 @@
+ 	return query(ctx, turn, "UPDATE counter SET value=value+?, changes=changes+1 RETURNING value, changes", in.Amount)
+ }
+ 
++func reset(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
++	return query(ctx, turn, "UPDATE counter SET value=0, changes=changes+1, resets=resets+1 RETURNING value, changes")
++}
++
+ func get(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+ 	return query(ctx, turn, "SELECT value, changes FROM counter")
+ }
+--- a/internal/counter/counter_test.go
++++ b/internal/counter/counter_test.go
+@@ -30,6 +30,14 @@
+ 	expect(t, h, request("get", "", ""), `{"value":3,"changes":1}`)
+ }
+ 
++func TestReset(t *testing.T) {
++	t.Parallel()
++	h := godotest.New(t, actor.Registry{Namespace: Definition()}, godotest.Options{})
++	expect(t, h, request("add", "add-1", `{"amount":3}`), `{"value":3,"changes":1}`)
++	expect(t, h, request("reset", "reset-1", ""), `{"value":0,"changes":2}`)
++	expect(t, h, request("reset", "reset-1", ""), `{"value":0,"changes":2}`)
++}
++
+ // Data written by the previous release must survive each new migration.
+ func TestMigrationKeepsState(t *testing.T) {
+ 	t.Parallel()
+Only in b: p.patch

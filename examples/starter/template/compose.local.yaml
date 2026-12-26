@@ -1,0 +1,28 @@
+# Adds a local S3 server, so no cloud account is needed. Its objects are lost with
+# its container. godo accepts plain HTTP storage only on loopback, so the server
+# shares the storage container's network and is reached through its alias.
+services:
+  storage:
+    image: adobe/s3mock:5.2.3@sha256:ab01a6946750f451ca215a47e91030695b260e4003b8a5a6201d25029b8fca92
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: local
+    networks:
+      backend:
+        aliases: [server]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO /dev/null http://127.0.0.1:9090/"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  server:
+    environment:
+      BUCKET_URL: s3://local/starter-app
+      AWS_ENDPOINT_URL_S3: http://127.0.0.1:9090
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    networks: !reset null
+    network_mode: service:storage
+    depends_on:
+      storage: {condition: service_healthy}

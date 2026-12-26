@@ -23,6 +23,19 @@ func main() {
 	pod := flag.Bool("pod", false, "serve on all interfaces; own /data/godo-cache on a private emptyDir")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	helpConfig := flag.Bool("help-config", false, "print all configuration environment variables with meaning and tuning guidance, then exit")
+	flag.Usage = printUsage
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "new":
+			fatalIf(runNew(os.Args[2:], os.Stdout))
+			return
+		case "dev":
+			fatalIf(runDev(ctx, os.Args[2:]))
+			return
+		}
+	}
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
@@ -32,9 +45,11 @@ func main() {
 		fmt.Print(config.FormatCatalog())
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := serve(ctx, *local, *pod); err != nil {
+	fatalIf(serve(ctx, *local, *pod))
+}
+
+func fatalIf(err error) {
+	if err != nil {
 		log.Fatal(err)
 	}
 }

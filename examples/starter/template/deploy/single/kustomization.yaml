@@ -1,0 +1,18 @@
+# One server: a deployment or node failure means a short outage. Do not raise its
+# count here; use deploy/multi.
+resources: [../backend, ../upstream]
+images:
+  - name: starter-app-server
+    newName: registry.example.com/starter-app-server
+    newTag: "1"
+  - name: starter-app-upstream
+    newName: registry.example.com/starter-app-upstream
+    newTag: "1"
+replicas:
+  - {name: starter-app, count: 1}
+  - {name: starter-app-upstream, count: 2}
+configMapGenerator:
+  - name: starter-app
+    literals:
+      # A prefix no other deployment uses. Changing it starts with empty data.
+      - BUCKET_URL=s3://my-bucket/starter-app

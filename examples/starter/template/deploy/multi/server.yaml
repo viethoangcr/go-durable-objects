@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: starter-app
+spec:
+  minReadySeconds: 25 # let the previous owner hand off before the next one stops
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    spec:
+      # 15s endpoint removal + up to 50s drain. Do not add a preStop sleep.
+      terminationGracePeriodSeconds: 100
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: starter-app}
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          nodeTaintsPolicy: Honor
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels: {app: starter-app}
+      containers:
+        - name: server
+          env:
+            - name: POD_IP # turns on clustering
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
+          ports:
+            - {name: peer, containerPort: 7000}
+          volumeMounts:
+            - {name: peer, mountPath: /peer, readOnly: true}
+      volumes:
+        - name: peer
+          secret: {secretName: starter-app-peer, defaultMode: 0440}
