@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/godotest"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -122,18 +123,16 @@ func TestContractMatchesDefinition(t *testing.T) {
 		t.Errorf("event tag = %q, want %q", got, stockTag)
 	}
 
-	m := open(t, actor.NewVolatile(16<<20), def)
+	h := open(t, def, godotest.Options{})
 	input := `{"quantity":1}`
 	padded := input + strings.Repeat(" ", maxInputBytes-len(input))
-	expect(t, m, "widget", "restock", "at-limit", padded, stock{Available: 1})
-	if _, err := call(t, m, "widget", "restock", "over-limit", padded+" "); err == nil {
-		t.Error("input over maxInputBytes was accepted")
-	}
+	expect(t, h, "widget", "restock", "at-limit", padded, stock{Available: 1})
+	h.WantError(t.Context(), request("widget", "restock", "over-limit", padded+" "), actor.ErrInvalid)
 }
 
 func TestContractFixtures(t *testing.T) {
 	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
-	web, client := serve(t, open(t, actor.NewVolatile(16<<20), inventory()))
+	web, client := serve(t, open(t, inventory(), godotest.Options{}).Manager)
 
 	// Both transports run each request in turn on their own actor.
 	for _, f := range fixtures.Requests {
@@ -210,13 +209,13 @@ func parseFrame(t *testing.T, raw []byte) *actor.Frame {
 
 func TestActorIDEncoding(t *testing.T) {
 	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
-	m := open(t, actor.NewVolatile(16<<20), inventory())
-	web, _ := serve(t, m)
+	h := open(t, inventory(), godotest.Options{})
+	web, _ := serve(t, h.Manager)
 	for _, f := range fixtures.PathSegments {
 		if code, _, body := post(t, web+"/v1/actors/inventory/"+f.Segment+"/restock", "restock-1", `{"quantity":4}`); code != http.StatusOK {
 			t.Fatalf("%s: %d %s", f.Segment, code, body)
 		}
-		expect(t, m, f.ID, "get", "", "", stock{Available: 4})
+		expect(t, h, f.ID, "get", "", "", stock{Available: 4})
 	}
 }
 
@@ -227,14 +226,14 @@ func TestOpaqueAndProvisionalReplies(t *testing.T) {
 	echo := func(_ context.Context, _ *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		return &actor.Response{Payload: req.GetPayload(), Metadata: map[string]string{"custom": "yes"}}, nil
 	}
-	web, client := serve(t, open(t, actor.NewVolatile(16<<20), actor.Definition{
+	web, client := serve(t, open(t, actor.Definition{
 		WriteBehindWindow: time.Second,
 		Streams:           &actor.StreamConfig{},
 		Methods: map[string]actor.Method{
 			"put":         {Handle: echo},
 			"put_durable": {RequireDurable: true, Handle: echo},
 		},
-	}))
+	}, godotest.Options{}).Manager)
 	want := string(fixtures.OpaquePayload)
 	for method, provisional := range map[string]string{"put": "true", "put_durable": ""} {
 		code, header, body := post(t, web+"/v1/actors/inventory/a/"+method, "http-"+method, want)

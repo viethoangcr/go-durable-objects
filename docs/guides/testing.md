@@ -1,5 +1,95 @@
 # Testing and verification
 
+## Test your own actors
+
+The `godotest` package runs the actor definition you ship: real SQLite turns
+over in-memory storage, with no network, cloud account or cleanup code. It adds
+no modules to your build.
+
+```go
+func TestRestock(t *testing.T) {
+	t.Parallel()
+	h := godotest.New(t, actor.Registry{"inventory": inventory()}, godotest.Options{})
+	res := h.MustInvoke(t.Context(), &actor.Request{
+		Namespace: "inventory", ActorId: "widget", Method: "restock",
+		IdempotencyKey: "restock-1", Payload: []byte(`{"quantity":10}`),
+	})
+	if got := string(res.GetPayload()); got != `{"available":10}` {
+		t.Fatalf("restock = %s", got)
+	}
+}
+```
+
+Each harness has its own store, directory and metrics registry, so tests can run
+in parallel. It drains itself when the test ends.
+
+| To test | Use |
+| --- | --- |
+| Errors, rollback, key conflicts | `WantError` |
+| Replay | `MustInvoke` twice with the same request |
+| A schema upgrade | One `NewStore` passed to two harnesses, closing the first |
+| Alarms | `NextAlarm` and `DeliverAlarm`, inside `testing/synctest` to skip the wait |
+| Stream events | `Subscribe`, then `WantEvent` |
+| A lost storage response | `LoseNextResponse`, then retry the same request |
+| Other publication faults, or cancellation mid-commit | `InterceptPublish` |
+| State kept outside SQLite by mistake | `Reactivate` |
+
+Handlers must not do external I/O. Pass a fake client to the alarm's prepare
+function or your outbox sender, both of which run outside the turn.
+
+The [inventory tests](../../examples/inventory/inventory_test.go) cover the
+minimal, table-driven error and upgrade cases. The
+[package tests](../../godotest/godotest_test.go) cover the rest.
+
+### Reactivation is not recovery
+
+| | Harness on `NewStore` | `durable.Open` on a `Bucket` |
+| --- | --- | --- |
+| State lives in | This test process | An S3 endpoint that outlives the publisher |
+| `Reactivate`, or a second harness | Reloads from memory | Restores from stored objects |
+| Leases, fencing, crash recovery | Not tested | Tested |
+| Speed | Milliseconds | Milliseconds, or 15 s when a lease must expire |
+
+`godotest.Store` supports alarms so that you can test them.
+`actor.NewVolatile` and `-local` still reject alarms and lose all state on exit.
+
+### Test durable recovery
+
+`godotest.NewBucket` is an in-memory S3 endpoint for the production publisher.
+Any credentials work, so tests never need real ones:
+
+```go
+server := httptest.NewServer(godotest.NewBucket())
+t.Cleanup(server.Close)
+pub, err := durable.Open(t.Context(), durable.Config{
+	Store: durable.S3Config{
+		Endpoint: server.URL, Region: "us-east-1", Bucket: "test", Prefix: "inventory/v1/",
+		AccessKeyID: "test", SecretAccessKey: "test",
+	},
+	LeaseTTL:      15 * time.Second,
+	Observability: actor.ObservabilityOptions{MetricsRegisterer: prometheus.NewRegistry()},
+})
+if err != nil {
+	t.Fatal(err)
+}
+t.Cleanup(pub.Close) // runs after the harness drains
+h := godotest.New(t, registry, godotest.Options{Publisher: pub})
+```
+
+Copy the cases you need from
+[`durable_test.go`](../../godotest/durable_test.go):
+
+- **Drain and migration:** close a harness during a turn, then open the bucket
+  with an upgraded definition.
+- **Crash recovery:** kill a child process after its commit and recover in the
+  parent. The new owner must wait out the 15-second lease, so `-short` skips it.
+- **Fencing:** partition an owner, let another take over, then reconnect the
+  first. `-short` skips this too.
+- **Alarms:** run the production scanner, `Publisher.RunAlarms`.
+
+`Bucket` accepts any signature and has no latency. Run the suites below to check
+a real S3 implementation, and the kind suites for multi-replica routing.
+
 ## Test suites
 
 The Go protobuf plugins and linters are pinned as Go tools in `tools/go.mod`.
@@ -19,7 +109,7 @@ PRs labeled `full-ci` run the full kind matrix. Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override
 with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
 packages (root, `actor/`, `cmd/`, `durable/`, and `internal/`). Tests in
-`examples/`, `scripts/`, and generated `proto/` files still run, but their
+`examples/`, `godotest/`, `scripts/`, and generated `proto/` files still run, but their
 statements do not affect the coverage score. Fuzz targets cover bucket
 configuration, actor key parsing, cursor gaps and stream frame JSON:
 
