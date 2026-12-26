@@ -1,6 +1,7 @@
 package godo
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -13,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
@@ -28,6 +30,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -328,15 +331,42 @@ func clusterTestConfig(t *testing.T, fake *fakeAzureServer, tlsDir, binary strin
 	}
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	fake := newFakeAzureServer(t)
 	tlsDir := generateTestPeerTLS(t)
+	// Forwarded calls, proxied streams and alarms carry no client credentials,
+	// so they work only if peer traffic stays separate from client auth.
+	auth := actor.AuthOptions{Authenticate: func(_ context.Context, c actor.Credentials) (actor.Identity, error) {
+		if c.Header.Get("Authorization") != "client" {
+			return actor.Identity{}, actor.ErrUnauthenticated
+		}
+		return actor.Identity{Service: "client"}, nil
+	}}
 
 	startNode := func(name, binary string, ordersVer, billingVer int, withAlarm bool, onLeaseLoss func()) *App {
 		t.Helper()
 		cfg := clusterTestConfig(t, fake, tlsDir, binary)
 		cfg.Alarms = AlarmOptions{Enabled: withAlarm, Shards: 2}
 		cfg.Server.OnLeaseLoss = onLeaseLoss
+		cfg.Auth = auth
+		cfg.Diagnostics.MetricsRegisterer = prometheus.NewRegistry()
 		app, err := New(cfg)
 		if err != nil {
 			t.Fatalf("%s New: %v", name, err)
@@ -397,7 +427,7 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	}
 
 	// WebSocket stream replay through replica r1 for orders/ord-1.
-	ws, _, err := websocket.DefaultDialer.Dial("ws://"+r1.HTTPAddr()+"/v1/actors/orders/ord-1/ws", nil)
+	ws, _, err := websocket.DefaultDialer.Dial("ws://"+r1.HTTPAddr()+"/v1/actors/orders/ord-1/ws", http.Header{"Authorization": {"client"}})
 	if err != nil {
 		t.Fatalf("ws dial: %v", err)
 	}
@@ -510,6 +540,7 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	fake := newFakeAzureServer(t)
 	tlsDir := generateTestPeerTLS(t)
 	var leaseLoss atomic.Bool
+	var logs lockedBuffer
 	var apps []*App
 	t.Cleanup(func() {
 		for _, app := range apps {
@@ -523,6 +554,7 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 		t.Helper()
 		cfg := clusterTestConfig(t, fake, tlsDir, "v1")
 		cfg.Server.OnLeaseLoss = func() { leaseLoss.Store(true) }
+		cfg.Diagnostics.Logger = slog.New(slog.NewTextHandler(&logs, nil)).With("runtime", name)
 		app, err := New(cfg)
 		if err != nil {
 			t.Fatalf("%s New: %v", name, err)
@@ -570,6 +602,10 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	}
 	if err := owner.Wait(context.Background()); err != nil {
 		t.Fatalf("Wait after graceful shutdown = %v, want nil", err)
+	}
+
+	if out := logs.String(); !strings.Contains(out, "from="+ownerID.String()) {
+		t.Errorf("handoff missed the configured logger: %q", out)
 	}
 
 	// The committed actor must hand off to a survivor and remain writable.

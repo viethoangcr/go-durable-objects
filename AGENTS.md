@@ -88,7 +88,11 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
   `AlarmConfig`, `ConcurrencyConfig`); do **not** add unrelated flat fields
   directly onto top-level config structs.
 - Never log credentials or secret environment values. Client ports are
-  plaintext and unauthenticated; deploy behind trusted infrastructure.
+  plaintext and unauthenticated by default; deploy behind trusted infrastructure
+  or set `godo.Config.Auth` and `ServerOptions.ClientTLS`.
+- Library packages log, count and trace through the runtime's
+  `internal/telemetry.Telemetry`, never through `log`, `promauto` or OTel globals.
+  Keep metric labels to fixed sets.
 - Update docs and cross-links when moving files or changing public behavior.
   Keep `README.md` readable and move long operational detail into `docs/`.
 

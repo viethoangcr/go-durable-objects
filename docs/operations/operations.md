@@ -126,6 +126,11 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   `lease.renew`, `stream`, `alarm.scan`, `alarm.repair`, `alarm.dispatch`
   and `alarm`. These are internal attempts. Compare logical successes and
   stream replay cursors with an external ledger.
+- `godo_rejections_total` counts work refused before a turn. `reason` is
+  `overloaded` for admission limits, or `unauthenticated`, `forbidden`,
+  `rate_limited` or `auth_unavailable` for
+  [authorization hooks](../guides/transports-and-auth.md#authorize-callers).
+- `godo_idempotent_replays_total` counts retries answered from a stored result.
 - On rising `godo_pending_bytes`, overload or stream loss, inspect
   `godo_streams`, `process_resident_memory_bytes`, `process_open_fds`,
   container restarts, disk usage and R2 throttling. Back off with jitter,

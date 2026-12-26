@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -119,7 +118,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 						defer s.mu.Unlock()
 						if s.due() {
 							if err := s.compact(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
-								log.Printf("snapshot: %v", err)
+								p.tel.Log().Warn("snapshot failed", "error", err)
 							}
 						}
 					})
@@ -141,7 +140,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 					continue
 				}
 				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
-					log.Printf("retention: %v", err)
+					p.tel.Log().Warn("retention failed", "error", err)
 				}
 			}
 		}
@@ -232,7 +231,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
 func (s *session) compact(ctx context.Context) (err error) {
-	ctx, done := telemetry.Start(ctx, "compact")
+	ctx, done := s.p.tel.Start(ctx, "compact")
 	defer func() { done(err) }()
 	if s.compacting != nil || s.image == nil || s.closed || s.released || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded

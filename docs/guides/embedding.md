@@ -70,8 +70,8 @@ in `_do_requests` inside the same SQLite transaction.
 
 Custom Go services can embed the single-node server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
-`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
-`Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
+`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
 
 ```go
 app, err := godo.New(godo.LocalConfig())
@@ -104,8 +104,10 @@ return app.Run(ctx)
   for the final result before exiting the process or reusing the cache directory
   or storage resources. This also applies when `Run` returns
   `context.DeadlineExceeded`.
-- **Tracing:** The app uses the process-wide OpenTelemetry tracer provider and
-  propagator. Configure both in the host; the app never replaces them.
+- **Transports, authorization and observability:** Mount the app on your own
+  HTTP or gRPC server, authorize callers before admission, and supply your own
+  logger, metrics registry and tracer. See
+  [transports and authorization](transports-and-auth.md).
 - **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
   listener error or lease loss, or returns when shutdown completes. Canceling
   `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when

@@ -96,7 +96,8 @@ before reconnecting. A socket is not an exactly-once delivery guarantee.
 Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
 `Pong` together to customize auto-response types. `Manager.GetStreams(key,
 tag)` snapshots owner-local tags and attachments. Treat all supplied tags
-and bytes as untrusted routing data, never authorization. See
+and bytes as untrusted routing data, never authorization; check them in an
+[`Authorize` hook](transports-and-auth.md#authorize-callers). See
 [`chatroom()`](../../examples/demo/demo.go) for `Turn.EmitBroadcast(ctx, tag, kind,
 payload)`. Check its error and return it from the mutation. The event, its
 sequence, application SQL and idempotency record share one transaction.

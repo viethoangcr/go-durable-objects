@@ -4,11 +4,11 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"math/rand/v2"
 	"sync"
@@ -18,6 +18,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -58,6 +59,7 @@ type Router struct {
 	pub                    directory
 	manager                *actor.Manager
 	registry               actor.Registry
+	tel                    *telemetry.Telemetry
 	schemas                map[string]durable.NamespaceSchema
 	creds                  credentials.TransportCredentials
 	draining               atomic.Bool
@@ -78,14 +80,14 @@ type Router struct {
 	done                   chan struct{}
 }
 
-func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) (*Router, error) {
+func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration, tel *telemetry.Telemetry) (*Router, error) {
 	peers, err := p.Discover(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
-		pub: p, manager: m, registry: registry, schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
+		pub: p, manager: m, registry: registry, tel: cmp.Or(tel, telemetry.Detached()), schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
 		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
 		wrong: make(map[store.ID]bool), saturated: make(map[store.ID]time.Time),
@@ -162,7 +164,7 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 		next, err := r.pub.Discover(round, old)
 		cancel()
 		if err != nil {
-			log.Printf("discovery: %v", err)
+			r.tel.Log().Warn("peer discovery failed", "error", err)
 			continue
 		}
 		r.mu.Lock()
@@ -610,7 +612,7 @@ func (r *Router) Cordon(ctx context.Context) {
 	}
 	if publisher, ok := r.pub.(interface{ AnnounceCordon(context.Context) error }); ok {
 		if err := publisher.AnnounceCordon(ctx); err != nil {
-			log.Printf("announce cordon: %v", err)
+			r.tel.Log().Warn("announce cordon failed", "error", err)
 		}
 	}
 }
@@ -621,7 +623,7 @@ func (r *Router) BeginDrain(ctx context.Context) {
 	}
 	r.cordoned.Store(true)
 	if err := r.pub.AnnounceDrain(ctx, false); err != nil {
-		log.Printf("announce drain: %v", err)
+		r.tel.Log().Warn("announce drain failed", "error", err)
 	}
 }
 
@@ -668,13 +670,17 @@ func (r *Router) handoff(ctx context.Context, self durable.Peer, key actor.Key) 
 		}
 		client, release, err := r.Borrow(target)
 		if err != nil {
-			log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
+			r.tel.Log().Warn("handoff failed", "from", self.Node, "to", target.Node, "error", err)
 			return
 		}
 		var trailers metadata.MD
-		_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID}, grpc.Trailer(&trailers))
+		_, err = client.Handoff(r.outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID}, grpc.Trailer(&trailers))
 		release()
-		log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
+		if err != nil {
+			r.tel.Log().Warn("handoff failed", "from", self.Node, "to", target.Node, "error", err)
+		} else {
+			r.tel.Log().Info("handoff complete", "from", self.Node, "to", target.Node)
+		}
 		st := status.Convert(err)
 		if st.Code() != codes.FailedPrecondition {
 			return

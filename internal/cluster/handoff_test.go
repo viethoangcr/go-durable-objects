@@ -50,7 +50,7 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		defer m.Close()
 		defer close(pub.fail)
 		d := &staleDirectory{testDirectory: testDirectory{current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1}}}
-		r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+		r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -204,11 +204,16 @@ func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path strin
 		return actor.Head{}, errStoreRequired
 	}
 	ctx = telemetry.WithPurpose(ctx, "export")
+	tel, err := telemetry.New(telemetry.Options(cfg.Observability))
+	if err != nil {
+		return actor.Head{}, err
+	}
 	data, err := cfg.Store.openStore()
 	if err != nil {
 		return actor.Head{}, err
 	}
-	p := Publisher{data: data, prefix: cfg.Store.storePrefix(), restores: make(chan struct{}, 1), clockError: r2ClockError}
+	data.SetTelemetry(tel)
+	p := Publisher{data: data, tel: tel, prefix: cfg.Store.storePrefix(), restores: make(chan struct{}, 1), clockError: r2ClockError}
 	return p.export(ctx, key, at, path, time.Now())
 }
 

@@ -141,7 +141,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 	var pods [3]replica
 	boot := func(i int, schema uint32) {
 		control := &stalled{Store: mem, renew: make(chan struct{})}
-		p, err := startPeer(ctx, data, control, "v1/", 15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema})
+		p, err := startPeer(ctx, data, control, "v1/", 15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

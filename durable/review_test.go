@@ -257,7 +257,7 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 			return storetest.Apply
 		},
 	}
-	p, err := startPeer(ctx, faults, faults, "v1/", 15*time.Second, Peer{})
+	p, err := startPeer(ctx, faults, faults, "v1/", 15*time.Second, Peer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 
 func openJournalTestPublisher(t *testing.T, ctx context.Context, mem *storetest.Memory, journal, inline bool, shards int) *Publisher {
 	t.Helper()
-	p, err := startPeer(ctx, mem, mem, "v1/", 15*time.Second, Peer{})
+	p, err := startPeer(ctx, mem, mem, "v1/", 15*time.Second, Peer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

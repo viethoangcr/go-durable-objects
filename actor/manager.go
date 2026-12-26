@@ -23,6 +23,7 @@ type Manager struct {
 	registry     Registry
 	pub          Publisher
 	opts         Options
+	tel          *telemetry.Telemetry
 	loading      context.Context
 	stopLoading  context.CancelFunc
 	fenced       <-chan struct{}
@@ -121,6 +122,10 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 			return nil, err
 		}
 	}
+	tel, err := telemetry.New(telemetry.Options(opts.Observability))
+	if err != nil {
+		return nil, err
+	}
 	loading, cancel := context.WithCancel(context.Background())
 	cap := eviction.Capacity{
 		MaxActors:      opts.Cache.MaxActors,
@@ -151,7 +156,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 			warmingCap = maxRestores
 		}
 	}
-	m := &Manager{registry: registry, pub: pub, opts: opts, actors: make(map[Key]*instance),
+	m := &Manager{registry: registry, pub: pub, opts: opts, tel: tel, actors: make(map[Key]*instance),
 		lastKnownSize: make(map[Key]int64),
 		evictSeed:     maphash.MakeSeed(),
 		evictPolicy:   pol,
@@ -232,7 +237,11 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
-	return m.invoke(ctx, key, req, method, epoch, stream)
+	res, err := m.invoke(ctx, key, req, method, epoch, stream)
+	if errors.Is(err, ErrOverloaded) {
+		m.tel.Rejections.WithLabelValues("overloaded").Inc()
+	}
+	return res, err
 }
 
 // Warm restores a released actor through normal admission without invoking
@@ -407,10 +416,10 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		}
 		a.admitted = true
 		m.actors[key] = a
-		telemetry.ResidentActors.Set(float64(len(m.actors)))
+		m.tel.ResidentActors.Set(float64(len(m.actors)))
 		m.evictPolicy.OnAdmit(&a.evictEntry, now)
 		coldAdmit = true
-		telemetry.ActorReopens.WithLabelValues("from_cold").Inc()
+		m.tel.ActorReopens.WithLabelValues("from_cold").Inc()
 		m.wg.Add(1)
 		go a.run()
 	} else if c.warm {
@@ -456,7 +465,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	a.calls[c] = size
 	a.bytes += size
 	m.bytes += size
-	telemetry.Pending.Add(float64(size))
+	m.tel.Pending.Add(float64(size))
 	a.inbox <- c
 	return nil
 }
@@ -472,7 +481,7 @@ func (a *instance) reserve(c *call, n int) bool {
 	}
 	a.bytes += n
 	a.m.bytes += n
-	telemetry.Pending.Add(float64(n))
+	a.m.tel.Pending.Add(float64(n))
 	return true
 }
 
@@ -482,7 +491,7 @@ func (a *instance) releaseLocked(c *call, keep int) {
 	a.calls[c] = keep
 	a.bytes -= n
 	a.m.bytes -= n
-	telemetry.Pending.Sub(float64(n))
+	a.m.tel.Pending.Sub(float64(n))
 }
 
 func (a *instance) reply(c *call, r result) {
@@ -505,7 +514,7 @@ func (a *instance) replyProvisional(c *call, r result, retain int) {
 	if retain > 0 {
 		a.bytes += retain
 		a.m.bytes += retain
-		telemetry.Pending.Add(float64(retain))
+		a.m.tel.Pending.Add(float64(retain))
 	}
 	now := a.m.evictionNow()
 	a.last = now
@@ -521,7 +530,7 @@ func (a *instance) releaseRetained(n int) {
 	a.m.mu.Lock()
 	a.bytes -= n
 	a.m.bytes -= n
-	telemetry.Pending.Sub(float64(n))
+	a.m.tel.Pending.Sub(float64(n))
 	a.m.mu.Unlock()
 }
 
@@ -538,7 +547,7 @@ func (a *instance) finish(failure error) {
 	m.mu.Lock()
 	now := m.evictionNow()
 	delete(m.actors, a.key)
-	telemetry.ResidentActors.Set(float64(len(m.actors)))
+	m.tel.ResidentActors.Set(float64(len(m.actors)))
 	if a.admitted {
 		m.evictPolicy.OnEvictT2(&a.evictEntry, now)
 		a.admitted = false
@@ -550,7 +559,7 @@ func (a *instance) finish(failure error) {
 	m.actualDisk -= a.actualDisk
 	a.actualDisk = 0
 	m.bytes -= a.bytes
-	telemetry.Pending.Sub(float64(a.bytes))
+	m.tel.Pending.Sub(float64(a.bytes))
 	m.mu.Unlock()
 	a.releaseWarmSlot()
 	a.releaseColdSlot()

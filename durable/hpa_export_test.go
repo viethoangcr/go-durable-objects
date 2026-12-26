@@ -30,7 +30,7 @@ func IsolateTestZstd() func() {
 // StartTestPeer creates a distributed Publisher backed by custom data and
 // control stores for multi-pod cluster simulations in durable_test.
 func StartTestPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer, enableJournal bool) (*Publisher, error) {
-	p, err := startPeer(ctx, data, control, prefix, ttl, peer)
+	p, err := startPeer(ctx, data, control, prefix, ttl, peer, nil)
 	if err != nil {
 		return nil, err
 	}

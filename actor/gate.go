@@ -42,7 +42,7 @@ type localValidator interface {
 	ValidateLocal(expected Head) error
 }
 
-func (b *batch) publish(ctx context.Context, s Session) (err error) {
+func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session) (err error) {
 	name := "publish"
 	if len(b.files) == 0 {
 		name = "validate"
@@ -50,7 +50,7 @@ func (b *batch) publish(ctx context.Context, s Session) (err error) {
 	if len(b.results) > 0 {
 		ctx = trace.ContextWithSpanContext(ctx, trace.SpanContextFromContext(b.results[0].call.ctx))
 	}
-	ctx, done := telemetry.Start(ctx, name)
+	ctx, done := tel.Start(ctx, name)
 	defer func() { done(err) }()
 	ctx, cancel := context.WithDeadline(ctx, b.deadline)
 	defer cancel()
@@ -135,11 +135,11 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				flight.release = true
 			}
 			if len(flight.files) > 0 {
-				telemetry.JournalGroupSize.Observe(float64(len(flight.files)))
+				a.m.tel.JournalGroupSize.Observe(float64(len(flight.files)))
 			}
 			publishing = make(chan error, 1)
 			go func(b *batch, done chan<- error) {
-				err := b.publish(ctx, session)
+				err := b.publish(ctx, a.m.tel, session)
 				if err == nil && !a.m.live() {
 					err = ErrUnavailable
 				}
@@ -195,7 +195,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if err != nil {
 					return ErrUnavailable
 				}
-				telemetry.ActorReopens.WithLabelValues("from_warm").Inc()
+				a.m.tel.ActorReopens.WithLabelValues("from_warm").Inc()
 				if err := db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
 					if errors.Is(err, ErrOverloaded) {
 						return ErrOverloaded

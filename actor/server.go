@@ -8,10 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -24,18 +21,39 @@ type Server struct {
 	Manager     *Manager
 	Route       func(context.Context, *Request) (*Response, error)
 	RouteStream StreamRoute
+	// Auth authenticates and authorizes HTTP, WebSocket and gRPC clients before
+	// admission. The zero value accepts every caller.
+	Auth AuthOptions
+	// RequestTimeout caps unary HTTP and gRPC calls in addition to any deadline
+	// the client sends. Zero adds no cap.
+	RequestTimeout time.Duration
 }
+
+// GRPCOptions returns the message size limits for a caller-owned gRPC server.
+func (s Server) GRPCOptions() []grpc.ServerOption {
+	n := s.Manager.opts.Admission.MaxBytes
+	return []grpc.ServerOption{grpc.MaxRecvMsgSize(n), grpc.MaxSendMsgSize(n)}
+}
+
+// RegisterGRPC adds ActorService to a caller-owned gRPC server before it serves.
+// Build that server with GRPCOptions to keep the configured size limits.
+func (s Server) RegisterGRPC(r grpc.ServiceRegistrar) { actorv1.RegisterActorServiceServer(r, s) }
 
 // GRPC returns a gRPC server with ActorService registered and size limits set.
 func (s Server) GRPC() *grpc.Server {
-	rpc := grpc.NewServer(grpc.MaxRecvMsgSize(s.Manager.opts.Admission.MaxBytes), grpc.MaxSendMsgSize(s.Manager.opts.Admission.MaxBytes))
-	actorv1.RegisterActorServiceServer(rpc, s)
+	rpc := grpc.NewServer(s.GRPCOptions()...)
+	s.RegisterGRPC(rpc)
 	return rpc
 }
 
 func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err error) {
-	ctx, done := telemetry.Start(ctx, "invoke")
+	ctx, done := s.Manager.tel.Start(ctx, "invoke")
 	defer func() { done(err) }()
+	if s.RequestTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.RequestTimeout)
+		defer cancel()
+	}
 	if s.Route != nil {
 		return s.Route(ctx, req)
 	}
@@ -44,7 +62,15 @@ func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err erro
 
 // Invoke implements the unary ActorService.Invoke RPC.
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	r, err := s.invoke(telemetry.Incoming(ctx), req)
+	call, err := s.authenticate(s.Manager.tel.Incoming(ctx), grpcCredentials(ctx))
+	if err == nil {
+		err = s.authorize(call, Operation{Transport: TransportGRPC, Action: ActionInvoke,
+			Namespace: req.GetNamespace(), ActorID: req.GetActorId(), Method: req.GetMethod()})
+	}
+	var r *Response
+	if err == nil {
+		r, err = s.invoke(call, req)
+	}
 	if err == nil {
 		return r, nil
 	}
@@ -64,7 +90,20 @@ func (s Server) HTTP() http.Handler {
 }
 
 func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	ctx := s.Manager.tel.Extract(r.Context(), r.Header)
+	req := &Request{
+		Namespace: r.PathValue("namespace"), ActorId: r.PathValue("actor_id"), Method: r.PathValue("method"),
+		IdempotencyKey: r.Header.Get("Idempotency-Key"),
+	}
+	ctx, err := s.authenticate(ctx, httpCredentials(r))
+	if err == nil {
+		err = s.authorize(ctx, Operation{Transport: TransportHTTP, Action: ActionInvoke,
+			Namespace: req.Namespace, ActorID: req.ActorId, Method: req.Method})
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
 		ms, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || ms == 0 {
@@ -75,7 +114,7 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
 		defer cancel()
 	}
-	payload, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.Admission.MaxBytes)))
+	req.Payload, err = io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.Admission.MaxBytes)))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -85,16 +124,9 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	response, err := s.invoke(ctx, &Request{
-		Namespace: r.PathValue("namespace"), ActorId: r.PathValue("actor_id"), Method: r.PathValue("method"),
-		Payload: payload, IdempotencyKey: r.Header.Get("Idempotency-Key"),
-	})
+	response, err := s.invoke(ctx, req)
 	if err != nil {
-		_, code, message := classify(err)
-		if code == http.StatusTooManyRequests {
-			w.Header().Set("X-Actor-Overloaded", "true")
-		}
-		http.Error(w, message, code)
+		writeError(w, err)
 		return
 	}
 	if response.GetMetadata()["provisional"] == "true" {
@@ -104,8 +136,20 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write(response.Payload)
 }
 
+func writeError(w http.ResponseWriter, err error) {
+	_, code, message := classify(err)
+	if code == http.StatusTooManyRequests {
+		w.Header().Set("X-Actor-Overloaded", "true")
+	}
+	http.Error(w, message, code)
+}
+
 func classify(err error) (codes.Code, int, string) {
 	switch {
+	case errors.Is(err, ErrUnauthenticated):
+		return codes.Unauthenticated, http.StatusUnauthorized, ErrUnauthenticated.Error()
+	case errors.Is(err, ErrForbidden):
+		return codes.PermissionDenied, http.StatusForbidden, ErrForbidden.Error()
 	case errors.Is(err, ErrInvalid):
 		return codes.InvalidArgument, http.StatusBadRequest, ErrInvalid.Error()
 	case errors.Is(err, ErrNotFound):

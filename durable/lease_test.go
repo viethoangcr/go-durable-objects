@@ -30,7 +30,7 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
 	a := node(t, mem, 20*time.Second)
-	b, err := startPeer(ctx, mem, mem, "v1/", 20*time.Second, Peer{Address: "peer", MaxSchema: 1})
+	b, err := startPeer(ctx, mem, mem, "v1/", 20*time.Second, Peer{Address: "peer", MaxSchema: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestAmbiguousHeartbeatGuardLoss(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				mem := storetest.New(time.Now)
-				p, err := startPeer(t.Context(), mem, lostHeartbeat{mem, mode == "missing"}, "v1/", time.Minute, Peer{Address: "peer"})
+				p, err := startPeer(t.Context(), mem, lostHeartbeat{mem, mode == "missing"}, "v1/", time.Minute, Peer{Address: "peer"}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -148,7 +148,7 @@ func TestDistributedLeaseFence(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				mem := storetest.New(func() time.Time { return time.Unix(0, 0) })
 				control := &stalled{Store: mem}
-				p, err := startPeer(t.Context(), mem, control, "v1/", tc.ttl, Peer{Address: "peer"})
+				p, err := startPeer(t.Context(), mem, control, "v1/", tc.ttl, Peer{Address: "peer"}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

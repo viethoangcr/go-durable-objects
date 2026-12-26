@@ -43,6 +43,15 @@ func (s *socket) Send(f *Frame) error {
 }
 
 func (s Server) websocket(w http.ResponseWriter, r *http.Request) {
+	key := Key{r.PathValue("namespace"), r.PathValue("actor_id")}
+	ctx, err := s.authenticate(r.Context(), httpCredentials(r))
+	if err == nil {
+		err = s.authorize(ctx, Operation{Transport: TransportWebSocket, Action: ActionConnect, Namespace: key.Namespace, ActorID: key.ID})
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	var upgrade websocket.Upgrader // same-origin check by default
 	c, err := upgrade.Upgrade(w, r, nil)
 	if err != nil {
@@ -50,10 +59,11 @@ func (s Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.Close()
 	c.SetReadLimit(2 * maxFrame)
-	wire := &socket{c, Key{r.PathValue("namespace"), r.PathValue("actor_id")}, true}
-	err = s.Manager.ServeStream(r.Context(), wire, s.RouteStream)
+	wire := &socket{c, key, true}
+	err = s.serveStream(ctx, wire, TransportWebSocket, key)
 	code := websocket.CloseServiceRestart
-	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) {
+	if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrConflict) ||
+		errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
 		code = websocket.ClosePolicyViolation
 	} else if errors.Is(err, ErrOverloaded) {
 		code = websocket.CloseTryAgainLater
