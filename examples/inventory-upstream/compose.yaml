@@ -1,0 +1,47 @@
+# Only the upstream is published. The backend is reachable from this network and
+# is the only service that receives storage credentials.
+name: inventory
+services:
+  inventory:
+    build: ../inventory
+    environment:
+      BUCKET_URL: ${BUCKET_URL:?set it to s3://bucket/prefix or r2://bucket/prefix}
+      LEASE_TTL_S: "20"
+      # Passed through from the shell when set. See docs/guides/storage.md.
+      AWS_REGION:
+      AWS_ENDPOINT_URL_S3:
+      AWS_ACCESS_KEY_ID:
+      AWS_SECRET_ACCESS_KEY:
+      AWS_SESSION_TOKEN:
+      R2_ENDPOINT:
+      R2_ACCESS_KEY_ID:
+      R2_SECRET_ACCESS_KEY:
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7000 && printf 'GET /ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 2s
+      start_period: 60s
+    restart: unless-stopped # the process exits when it loses its storage lease
+    stop_grace_period: 60s # drain admitted requests and release ownership
+
+  upstream:
+    build: .
+    environment:
+      GODO_URL: http://inventory:8080
+      # Development only. Replace the sample identities before exposing this.
+      DEV_IDENTITIES: '{"dev-alice":{"user":"alice","tenants":{"acme":["widget"]}}}'
+    networks: [backend]
+    ports: ["127.0.0.1:${UPSTREAM_PORT:-8081}:8081"]
+    depends_on:
+      inventory:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 2s
+      start_period: 10s
+    restart: unless-stopped
+
+networks:
+  backend:
