@@ -82,6 +82,8 @@ updates:
     directories:
       - "/"
       - "/examples/chat-upstream"
+      - "/examples/inventory"
+      - "/examples/inventory-upstream"
       - "/scripts/r2"
     schedule:
       interval: weekly

@@ -36,8 +36,8 @@ Stages:
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
-  node          Node client, chat-upstream and inventory contract tests
-  integration   S3Mock and Azurite testcontainers suites (./scripts/test-integration.sh)
+  node          Node client, chat-upstream, inventory contract and upstream tests
+  integration   S3Mock and Azurite testcontainers suites, and the inventory Compose test
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
   kind-multi    3-worker kind distributed suite
@@ -169,10 +169,12 @@ run_stage() {
       node --test client/ts/godo.test.ts client/ts/runtime.test.ts
       node --test examples/chat-upstream/server.test.ts
       node --test examples/inventory/contract/contract.test.mjs
+      node --test examples/inventory-upstream/server.test.ts
       node --test scripts/r2/netem.test.mjs
       ;;
     integration)
       ./scripts/test-integration.sh
+      ./scripts/test-inventory-compose.sh
       ;;
     r2)
       ./scripts/test-r2.sh

@@ -7,10 +7,12 @@ and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
 | --- | --- |
 | [`inventory.go`](inventory.go) | Migrations and methods |
 | [`main.go`](main.go) | Flags and namespace registration |
+| [`Dockerfile`](Dockerfile) | Image built from this module alone |
 | [`inventory_test.go`](inventory_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
 | [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
 | [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`client_test.go`](client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |
+| [`testbucket/`](testbucket) | In-memory S3 server for tests that restart the service |
 
 ## Start a module
 
@@ -19,7 +21,7 @@ compiled in, so a build without CGO fails.
 
 ```sh
 mkdir inventory && cd inventory
-# Copy the .go files and contract/ from this directory, then:
+# Copy the .go files, contract/ and testbucket/ from this directory, then:
 go mod init example.com/inventory
 go get github.com/viethoangcr/go-durable-objects@<version>
 go mod tidy
@@ -41,7 +43,9 @@ Repeat the `order-1` request: it returns the same reservation and takes no more
 stock. `-local` loses all state on exit. For durable state, drop the flag and
 set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
 [storage](../../docs/guides/storage.md). Run one replica: `godo.App` is
-single-node. The listener has no authentication, so keep it private.
+single-node. The listener has no authentication, so keep it private and put a
+service such as the [Node upstream](../inventory-upstream/README.md) in front of it.
+That guide also covers the image, a Compose deployment and adding an operation.
 
 ## Upgrade
 

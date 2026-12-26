@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 fail() { echo "consumer: $*" >&2; exit 1; }
 
-cp -r examples/inventory/*.go examples/inventory/contract "$tmp/"
+cp -R examples/inventory/*.go examples/inventory/contract "$tmp/"
 cd "$tmp"
 export GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1
 
