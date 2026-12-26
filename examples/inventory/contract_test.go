@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -116,18 +117,25 @@ func TestContractMatchesDefinition(t *testing.T) {
 		}
 	}
 	if got := contract.Operations["inventory.reserve"].MaxInputBytes; got != maxInputBytes {
-		t.Errorf("maxInputBytes = %d, want %d", got, maxInputBytes)
+		t.Errorf("reserve maxInputBytes = %d, want %d", got, maxInputBytes)
+	}
+	if got := contract.Operations["inventory.get"].MaxInputBytes; got != 0 {
+		t.Errorf("get maxInputBytes = %d, want 0", got)
 	}
 	if got := contract.Events[stockChanged].Tag; got != stockTag {
 		t.Errorf("event tag = %q, want %q", got, stockTag)
 	}
 
 	m := open(t, actor.NewVolatile(16<<20), def)
+	expect(t, m, "widget", "restock", "seed", `{"quantity":2}`, stock{Available: 2})
 	input := `{"quantity":1}`
 	padded := input + strings.Repeat(" ", maxInputBytes-len(input))
-	expect(t, m, "widget", "restock", "at-limit", padded, stock{Available: 1})
-	if _, err := call(t, m, "widget", "restock", "over-limit", padded+" "); err == nil {
-		t.Error("input over maxInputBytes was accepted")
+	expect(t, m, "widget", "reserve", "at-limit", padded, stock{Outcome: outcomeReserved, Available: 1, ReservationID: 1})
+	if _, err := call(t, m, "widget", "reserve", "over-limit", padded+" "); !errors.Is(err, actor.ErrInvalid) {
+		t.Errorf("reserve over maxInputBytes: got %v, want ErrInvalid", err)
+	}
+	if _, err := call(t, m, "widget", "get", "", "x"); !errors.Is(err, actor.ErrInvalid) {
+		t.Errorf("get with non-empty input: got %v, want ErrInvalid", err)
 	}
 }
 
@@ -140,6 +148,9 @@ func TestContractFixtures(t *testing.T) {
 		code, header, body := post(t, web+"/v1/actors/inventory/http/"+f.Method, f.Key, f.Payload)
 		if code != f.Status || f.Result != "" && body != f.Result || header.Get("X-Actor-Provisional") != "" {
 			t.Errorf("HTTP %s: %d %q, want %d %q", f.Name, code, body, f.Status, f.Result)
+		}
+		if code == http.StatusOK && header.Get("Content-Type") != "application/octet-stream" {
+			t.Errorf("HTTP %s Content-Type = %q, want application/octet-stream", f.Name, header.Get("Content-Type"))
 		}
 		res, err := client.Invoke(t.Context(), &actor.Request{
 			Namespace: "inventory", ActorId: fixtures.ActorID, Method: f.Method, IdempotencyKey: f.Key, Payload: []byte(f.Payload),

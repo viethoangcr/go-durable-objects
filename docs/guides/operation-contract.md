@@ -60,7 +60,10 @@ after a restock. A new attempt is a new operation with a new key.
 
 Use an error only for a malformed request. Its text is replaced by a generic
 message, so callers cannot tell two rolled-back reasons apart, and a 500 looks
-like a server fault.
+like a server fault. A rolled-back error also leaves the key unrecorded in
+`_do_requests` and ends a stream `invoke` (`1008` / `InvalidArgument` for
+`ErrInvalid`, `1012` / `Unavailable` for unclassified errors), whereas a
+committed `outcome` returns a normal `result` frame without closing the stream.
 
 ## Calling it
 
@@ -117,7 +120,9 @@ frame. `payload` is base64 and 64-bit integers are decimal strings:
 ```
 
 gRPC `Stream` carries the same frames; put `namespace` and `actor_id` in the
-first one. Do not rely on the order of results relative to events. See
+first one. Protobuf JSON omits zero-valued fields, so a fresh actor with no
+events omits `headSeq` on `subscribed` (treat a missing `headSeq` as `0`). Do
+not rely on the order of results relative to events. See
 [resumable streams](streams.md) for every frame type.
 
 ### What each transport carries

@@ -103,7 +103,10 @@ func emitStock(ctx context.Context, turn *actor.Turn, s stock) error {
 	return err
 }
 
-func get(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+func get(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+	if len(req.GetPayload()) > 0 {
+		return nil, actor.ErrInvalid
+	}
 	var s stock
 	if err := turn.SQL.QueryRowContext(ctx, "SELECT available FROM stock").Scan(&s.Available); err != nil {
 		return nil, err
