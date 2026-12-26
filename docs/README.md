@@ -34,6 +34,9 @@ reflects the current implementation or an active proposal.
 
 ## Guides
 
+- **[Starter Application](guides/starter.md)** — `godo new` and `godo dev`: a
+  complete service for your own repository with images, Compose and Kubernetes
+  manifests, rollout, recovery and an export drill.
 - **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
   run a custom actor service from your own Go module; version pinning and upgrades.
 - **[First deployment](../examples/inventory-upstream/README.md)** — The same
