@@ -11,6 +11,9 @@ service without reading its Go code. The worked example is the
 | [`contract_test.go`](../../examples/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`contract.test.mjs`](../../examples/inventory/contract/contract.test.mjs) | Runs the same fixtures from Node over HTTP and WebSocket |
 
+The [client helpers](clients.md) implement the retry and cursor rules below for Go and
+TypeScript.
+
 Copy the format for your own service. It is a plain file, not a registry or a
 discovery service.
 
@@ -235,8 +238,9 @@ for the life of a connection, or hands it to the client that applies the events.
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
   bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload, and 1008
-  is a rejected request that needs a fix first. A handler failure also ends the
-  stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
+  is a rejected request that needs a fix first, unless it arrives after `subscribed`:
+  then the credentials expired or a frame was refused, so reconnect with fresh
+  ones. A handler failure also ends the stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
   the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and
   frames do not carry the generation. A cursor above the new head is rejected
@@ -248,7 +252,8 @@ for the life of a connection, or hands it to the client that applies the events.
   subscriber behind by 64 frames or 256 KiB.
 - `stock.changed` is optional. A caller without a stream uses `inventory.get`.
 
-[`actor.Cursor`](../../actor/events.go) implements these rules in Go.
+[`actor.Cursor`](../../actor/events.go) implements these rules in Go for code that
+already embeds `godo`. The [clients](clients.md) need no CGO.
 
 ## Changing the contract
 

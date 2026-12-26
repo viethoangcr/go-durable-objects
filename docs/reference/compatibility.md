@@ -6,7 +6,8 @@ What a service that imports `godo` can rely on.
 
 | Package | Status |
 | --- | --- |
-| `go-durable-objects` (`godo`), `actor`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
+| `go-durable-objects` (`godo`), `actor`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
+| [`client/ts/godo.ts`](../../client/ts/godo.ts) | Source to copy at a release tag. Same version rules, but not checked by the release workflow |
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*` | Private |
 
@@ -46,6 +47,8 @@ changes, so run your own tests too.
 
 Go 1.27 or newer, `CGO_ENABLED=1` and a C compiler. CI and the published image
 cover `linux/amd64` only; other platforms are untested.
+
+The `client` and `proto/actor/v1` packages also build with `CGO_ENABLED=0`.
 
 ### Minimum Go version
 

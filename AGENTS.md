@@ -6,7 +6,7 @@ HTTP, gRPC and WebSocket APIs and object-storage persistence
 
 ## Modules
 
-- `/` is the published library: `godo`, `actor`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`.
+- `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`.
 - `cmd/godo/`, `examples/`, `integration/` and `tools/` each have their own `go.mod`. They depend on the root; the root must **never** require them, including in tests.
 - `go.work` joins all but `tools` for development. `./...` stops at module boundaries, so name each module (`./... ./cmd/godo/... ./examples/...`) and add a new one to `go.work`, `scripts/verify.sh`, `scripts/coverage.sh`, `scripts/run-validation.sh` and `.github/dependabot.yml`.
 - After changing a dependency, run `GOWORK=off go mod tidy` in every module.
@@ -16,6 +16,7 @@ HTTP, gRPC and WebSocket APIs and object-storage persistence
 
 - `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission, and pluggable idle-actor eviction (see `actor/AGENTS.md`).
 - `internal/eviction/` — pluggable two-tier eviction policies (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`/`adaptive`), dimension-routed pressure controller, and 8-scenario simulation suite.
+- `client/` — public HTTP and WebSocket client for upstream services; must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`. `client/ts/godo.ts` is the TypeScript equivalent: keep one dependency-free file with the same rules.
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `godotest/` — public test harness for actor definitions; uses only root-module dependencies.
 - `cmd/godo/` — server and bundled examples entrypoint.
@@ -44,6 +45,7 @@ CGO_ENABLED=1 ./scripts/verify.sh        # format, tidy, proto, vet, linters, fu
 ./scripts/proto.sh                       # regenerate protobuf Go files
 shellcheck scripts/*.sh                  # shell lint
 actionlint                               # workflow lint (if installed)
+node --test client/ts/*.test.ts            # TypeScript client (needs Node 24, Go and a C compiler)
 CGO_ENABLED=1 go test -short -race ./... # fast race run of the root module (5 DST seeds vs 50 in full/CI)
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
@@ -62,7 +64,7 @@ Go tools are pinned with the `tool` directive in `tools/go.mod` (protobuf
 plugins, staticcheck, revive and govulncheck). From the root, run them with
 `GOWORK=off go tool -modfile=tools/go.mod <name>`.
 Staticcheck checks all packages; revive checks exported and package comments
-on `actor`, `durable`, `godotest`, `examples` and `cmd` using `revive.toml`.
+on `actor`, `client`, `durable`, `godotest`, `examples` and `cmd` using `revive.toml`.
 
 ## Invariants
 
