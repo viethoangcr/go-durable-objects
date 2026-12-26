@@ -149,8 +149,12 @@ effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory alternative. The
 [`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
 actors without a network or cloud account.
+API documentation is on
+[pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely
-on and what each version number promises.
+on and what each version number promises. To change versions, follow
+[upgrading](docs/guides/upgrading.md), which also covers
+[troubleshooting](docs/guides/upgrading.md#troubleshooting).
 
 ## Development
 
@@ -170,6 +174,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
   legacy and PITR formats.
 * `./scripts/test-consumer.sh` builds, tests and runs the inventory example as
   an independent Go module.
+* `./scripts/test-upgrade.sh` upgrades an independent module from the previous
+  release and moves its live state and callers to the new one.
 * `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node
   upstream with Docker Compose.
 * `./scripts/test-starter.sh module|compose|kind` generates the starter application
@@ -204,6 +210,8 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Architecture overview](docs/architecture.md)
 * [Implicit state machines](docs/reference/state-machines.md)
 * [Configuration & environment variables](docs/reference/configuration.md)
+* [Compatibility](docs/reference/compatibility.md) and [upgrading](docs/guides/upgrading.md)
+* [Readiness for v1.0.0](docs/reference/v1-readiness.md)
 * [Setup, configuration & eviction tuning guide](docs/guides/tuning.md)
 * [3-pod `s3_same_region` optimization & profiling report](docs/reference/performance-benchmarks.md)
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
