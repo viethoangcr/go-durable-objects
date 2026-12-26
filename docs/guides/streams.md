@@ -62,6 +62,8 @@ on the **first frame only**. A gRPC client may half-close after subscribing.
 
 ### Reconnect
 
+The [Go and TypeScript clients](clients.md#follow-events) do this over WebSocket.
+
 Keep one stream per active room and gateway replica. On EOF, transport loss,
 `Unavailable`, WebSocket 1012 (restart) or 1006 (abrupt loss), reconnect to
 any ready pod with capped exponential backoff and jitter. Back off on overload
