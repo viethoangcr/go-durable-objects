@@ -136,7 +136,8 @@ strong reads, atomically publishes a batch against the expected head, and
 restores only committed history on activation. Use `durable.Open` as in
 [this example](../../durable/example_test.go), watch `Publisher.Done()`, and
 close the manager before the publisher. `actor.NewVolatile` provides an
-in-memory alternative for local testing.
+in-memory alternative for local runs. In tests, use the
+[`godotest` harness](testing.md#test-your-own-actors).
 
 See the [architecture overview](../architecture.md),
 [implicit state machines](../reference/state-machines.md), and

@@ -139,7 +139,9 @@ Start with the [inventory quick start](examples/inventory/README.md), a small
 service in its own Go module with custom migrations, methods and tests. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
-object storage; `actor.NewVolatile` is the in-memory testing alternative.
+object storage; `actor.NewVolatile` is the in-memory alternative. The
+[`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
+actors without a network or cloud account.
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely
 on and what each version number promises.
 
