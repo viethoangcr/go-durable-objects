@@ -9,7 +9,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -22,7 +21,7 @@ const (
 )
 
 func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) error {
-	ctx := telemetry.Incoming(w.Context())
+	ctx := r.tel.Incoming(w.Context())
 	epoch, err := r.admit(ctx)
 	if err != nil {
 		return err
@@ -163,7 +162,7 @@ func (r *Router) proxy(ctx context.Context, first *actor.Frame, target route) (a
 	if timeout <= 0 {
 		timeout = defaultStreamHandshakeTimeout
 	}
-	ctx, cancel := context.WithCancel(outgoing(ctx, target))
+	ctx, cancel := context.WithCancel(r.outgoing(ctx, target))
 	ctx = metadata.AppendToOutgoingContext(ctx, hopsHeader, "1")
 	timer := time.AfterFunc(timeout, cancel)
 	stream, err := client.ForwardStream(ctx)

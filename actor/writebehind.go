@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 func markProvisional(r *result) {
@@ -40,7 +39,7 @@ func (w *wbState) enabled() bool { return w.window > 0 }
 func (w *wbState) clearDirty() {
 	if w.a.dirty.CompareAndSwap(true, false) {
 		w.a.dirtySince.Store(0)
-		telemetry.WriteBehindDirty.Dec()
+		w.a.m.tel.WriteBehindDirty.Dec()
 		w.a.m.dirtyActors.Add(-1)
 	}
 	w.deadline = time.Time{}
@@ -104,7 +103,7 @@ func (w *wbState) recordMutation(pending *batch, dataLen int, flush <-chan time.
 		w.deadline = now.Add(w.window)
 		w.a.dirtySince.Store(now.UnixNano())
 		w.a.m.dirtyActors.Add(1)
-		telemetry.WriteBehindDirty.Inc()
+		w.a.m.tel.WriteBehindDirty.Inc()
 		flush = w.flushTimer(w.deadline)
 	}
 	if minDL := w.deadline.Add(10 * time.Second); minDL.After(pending.deadline) {

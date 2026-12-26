@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"github.com/viethoangcr/go-durable-objects/internal/version"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -50,6 +52,7 @@ type App struct {
 	manager     *actor.Manager
 	router      *cluster.Router
 	api         actor.Server
+	tel         *telemetry.Telemetry
 	httpHandler http.Handler
 	httpSrv     *http.Server
 	grpcSrv     *grpc.Server
@@ -145,6 +148,10 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			return fmt.Errorf("clean cache dir: %w", err)
 		}
 	}
+	tel, err := telemetry.New(telemetry.Options(a.cfg.Diagnostics.observability()))
+	if err != nil {
+		return fmt.Errorf("register metrics: %w", err)
+	}
 	var peerCreds credentials.TransportCredentials
 	storageCfg := a.cfg.Storage
 	if a.cfg.Cluster.Enabled {
@@ -170,7 +177,6 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	}
 
 	var pub actor.Publisher
-	var err error
 	if a.pubFactory != nil {
 		pub, err = a.pubFactory(ctx)
 	} else if a.cfg.Volatile {
@@ -199,13 +205,13 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	}
 	closers = append(closers, mgr.Close)
 
-	api := actor.Server{Manager: mgr}
+	api := actor.Server{Manager: mgr, Auth: a.cfg.Auth, RequestTimeout: a.cfg.Server.RequestTimeout}
 	var router *cluster.Router
 	var alarmRouter durable.AlarmRouter
 	if a.cfg.Cluster.Enabled {
 		discoverCtx, cancel := context.WithTimeout(ctx, a.cfg.Cluster.DiscoveryTimeout)
 		defer cancel()
-		r, rErr := cluster.New(discoverCtx, dp, mgr, reg, peerCreds, dp.LeaseTTL())
+		r, rErr := cluster.New(discoverCtx, dp, mgr, reg, peerCreds, dp.LeaseTTL(), tel)
 		if rErr != nil {
 			return fmt.Errorf("cluster discovery: %w", rErr)
 		}
@@ -266,6 +272,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	a.manager = mgr
 	a.router = router
 	a.api = api
+	a.tel = tel
 	a.httpHandler = handler
 	a.started = true
 
@@ -280,7 +287,12 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	}
 
 	if grpcLn != nil {
-		a.grpcSrv = api.GRPC()
+		opts := append(slices.Clone(a.cfg.Server.GRPCOptions), api.GRPCOptions()...)
+		if a.cfg.Server.ClientTLS != nil {
+			opts = append(opts, grpc.Creds(credentials.NewTLS(a.cfg.Server.ClientTLS)))
+		}
+		a.grpcSrv = grpc.NewServer(opts...)
+		api.RegisterGRPC(a.grpcSrv)
 		a.grpcAddr = grpcLn.Addr().String()
 		a.servers.Go(func() {
 			if err := a.grpcSrv.Serve(grpcLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
@@ -292,8 +304,10 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	if httpLn != nil {
 		a.httpSrv = &http.Server{
 			Handler:      handler,
+			TLSConfig:    a.cfg.Server.ClientTLS.Clone(),
 			ReadTimeout:  a.cfg.Server.ReadTimeout,
 			WriteTimeout: a.cfg.Server.WriteTimeout,
+			ErrorLog:     slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
 		}
 		a.httpAddr = httpLn.Addr().String()
 		a.servers.Go(func() { a.serveHTTP(a.httpSrv, httpLn, "HTTP") })
@@ -303,6 +317,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		a.healthSrv = &http.Server{
 			Handler:           a.healthMux(),
 			ReadHeaderTimeout: 2 * time.Second,
+			ErrorLog:          slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
 		}
 		a.healthAddr = healthLn.Addr().String()
 		a.servers.Go(func() { a.serveHTTP(a.healthSrv, healthLn, "health") })
@@ -420,10 +435,12 @@ func (a *App) Wait(ctx context.Context) error {
 
 // Invoke dispatches a direct in-process actor call without going through HTTP
 // or gRPC. In cluster mode it routes through the cluster router to the owner.
-func (a *App) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+// The caller is trusted: Config.Auth does not apply.
+func (a *App) Invoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
 	a.mu.Lock()
 	mgr := a.manager
 	router := a.router
+	tel := a.tel
 	started := a.started
 	a.mu.Unlock()
 	if !started || mgr == nil {
@@ -432,6 +449,8 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, 
 	if a.shuttingDown.Load() || a.failure() != nil {
 		return nil, actor.ErrUnavailable
 	}
+	ctx, done := tel.Start(ctx, "invoke")
+	defer func() { done(err) }()
 	if router != nil {
 		return router.Invoke(ctx, req)
 	}
@@ -444,6 +463,30 @@ func (a *App) HTTPHandler() http.Handler {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.httpHandler
+}
+
+// GRPCOptions returns the configured message size limits for a caller-owned gRPC
+// server. It returns ErrNotStarted before Start succeeds.
+func (a *App) GRPCOptions() ([]grpc.ServerOption, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.started {
+		return nil, ErrNotStarted
+	}
+	return a.api.GRPCOptions(), nil
+}
+
+// RegisterGRPC adds ActorService to a caller-owned gRPC server before it
+// serves. The caller stops that server, after Shutdown has drained the streams.
+// It returns ErrNotStarted before Start succeeds.
+func (a *App) RegisterGRPC(r grpc.ServiceRegistrar) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.started {
+		return ErrNotStarted
+	}
+	a.api.RegisterGRPC(r)
+	return nil
 }
 
 // Ready reports whether the App is started, has no fatal error, is not shutting

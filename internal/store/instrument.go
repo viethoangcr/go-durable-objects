@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ type Counts struct {
 type InstrumentedStore struct {
 	provider string
 	inner    Store
+	tel      *telemetry.Telemetry
 
 	gets, puts, lists, deletes uint64
 	bytesRead, bytesWritten    uint64
@@ -36,7 +38,13 @@ func Instrumented(provider string, s Store) *InstrumentedStore {
 	if provider == "" {
 		provider = "unknown"
 	}
-	return &InstrumentedStore{provider: provider, inner: s}
+	return &InstrumentedStore{provider: provider, inner: s, tel: telemetry.Detached()}
+}
+
+// SetTelemetry selects the runtime that receives metrics. Call it before the
+// store is used.
+func (s *InstrumentedStore) SetTelemetry(t *telemetry.Telemetry) {
+	s.tel = cmp.Or(t, telemetry.Detached())
 }
 
 // Unwrap returns the underlying Store.
@@ -59,11 +67,11 @@ func (s *InstrumentedStore) record(ctx context.Context, op string, start time.Ti
 		outcome = outcomeOf(err)
 	}
 	purpose := telemetry.Purpose(ctx)
-	telemetry.StoreRequests.WithLabelValues(s.provider, op, purpose, outcome).Inc()
-	telemetry.StoreDuration.WithLabelValues(s.provider, op, outcome).Observe(time.Since(start).Seconds())
+	s.tel.StoreRequests.WithLabelValues(s.provider, op, purpose, outcome).Inc()
+	s.tel.StoreDuration.WithLabelValues(s.provider, op, outcome).Observe(time.Since(start).Seconds())
 	if src, ok := s.inner.(ClockSkewSource); ok {
 		if skew, ok := src.ClockSkew(); ok {
-			telemetry.ClockSkew.Set(skew.Seconds())
+			s.tel.ClockSkew.Set(skew.Seconds())
 		}
 	}
 }
@@ -93,7 +101,7 @@ func (s *InstrumentedStore) Get(ctx context.Context, key string) ([]byte, string
 	if err == nil {
 		n := uint64(len(body))
 		atomic.AddUint64(&s.bytesRead, n)
-		telemetry.StoreBytes.WithLabelValues(s.provider, "read", telemetry.Purpose(ctx)).Add(float64(n))
+		s.tel.StoreBytes.WithLabelValues(s.provider, "read", telemetry.Purpose(ctx)).Add(float64(n))
 	}
 	s.record(ctx, "get", start, err, "")
 	return body, v, err
@@ -129,7 +137,7 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	if n > 0 {
 		u := uint64(n)
 		atomic.AddUint64(&r.s.bytesRead, u)
-		telemetry.StoreBytes.WithLabelValues(r.s.provider, "read", r.purpose).Add(float64(u))
+		r.s.tel.StoreBytes.WithLabelValues(r.s.provider, "read", r.purpose).Add(float64(u))
 	}
 	return n, err
 }
@@ -140,7 +148,7 @@ func (s *InstrumentedStore) PutIfAbsent(ctx context.Context, key string, body []
 	atomic.AddUint64(&s.puts, 1)
 	n := uint64(len(body))
 	atomic.AddUint64(&s.bytesWritten, n)
-	telemetry.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
+	s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
 	v, ok, err := s.inner.PutIfAbsent(ctx, key, body)
 	outcome := ""
 	if err == nil && !ok {
@@ -156,7 +164,7 @@ func (s *InstrumentedStore) PutIfMatch(ctx context.Context, key string, body []b
 	atomic.AddUint64(&s.puts, 1)
 	n := uint64(len(body))
 	atomic.AddUint64(&s.bytesWritten, n)
-	telemetry.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
+	s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
 	v, ok, err := s.inner.PutIfMatch(ctx, key, body, version)
 	outcome := ""
 	if err == nil && !ok {
@@ -179,7 +187,7 @@ func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io
 	atomic.AddUint64(&s.puts, 1)
 	if size > 0 {
 		atomic.AddUint64(&s.bytesWritten, uint64(size))
-		telemetry.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
+		s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
 	}
 	applied, err := st.PutSnapshot(ctx, key, body, size)
 	outcome := ""

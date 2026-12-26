@@ -6,7 +6,6 @@ import (
 	"io"
 	"time"
 
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -72,7 +71,7 @@ func validFrame(f *Frame) bool {
 // ServeStream bounds admission before the first frame, including proxy-only
 // streams and clients that never finish the handshake.
 func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRoute) (err error) {
-	parent, done := telemetry.Start(parent, "stream")
+	parent, done := m.tel.Start(parent, "stream")
 	defer func() { done(err) }()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -84,11 +83,12 @@ func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRou
 	}
 	if len(m.streams) >= m.opts.Admission.MaxStreams {
 		m.mu.Unlock()
+		m.tel.Rejections.WithLabelValues("overloaded").Inc()
 		return ErrOverloaded
 	}
 	m.streams[slot] = struct{}{}
-	telemetry.Streams.Inc()
-	defer telemetry.Streams.Dec()
+	m.tel.Streams.Inc()
+	defer m.tel.Streams.Dec()
 	m.wg.Add(1)
 	m.mu.Unlock()
 	defer func() {
@@ -128,8 +128,13 @@ func (m *Manager) ServeStream(parent context.Context, wire Wire, route StreamRou
 
 func firstFrame(ctx context.Context, wire Wire) (*Frame, error) {
 	first := make(chan *Frame, 1)
+	refused := make(chan error, 1)
 	go func() {
 		f, err := wire.Recv()
+		if denied, ok := errors.AsType[*accessError](err); ok {
+			refused <- denied
+			return
+		}
 		if err != nil {
 			f = nil
 		}
@@ -140,6 +145,8 @@ func firstFrame(ctx context.Context, wire Wire) (*Frame, error) {
 		return nil, ErrUnavailable
 	case <-time.After(10 * time.Second):
 		return nil, ErrInvalid
+	case err := <-refused:
+		return nil, err
 	case f := <-first:
 		if !validFrame(f) || f.Type != "subscribe" {
 			return nil, ErrInvalid
@@ -155,6 +162,10 @@ func (m *Manager) bridge(ctx context.Context, cancel context.CancelFunc, wire Wi
 			msg, err := wire.Recv()
 			if errors.Is(err, io.EOF) {
 				return // gRPC half-close: keep the subscription readable
+			}
+			if denied, ok := errors.AsType[*accessError](err); ok {
+				result <- denied
+				return
 			}
 			if err != nil || !validFrame(msg) || msg.Namespace != "" || msg.ActorId != "" ||
 				msg.AfterSeq != 0 || len(msg.Tags) != 0 || msg.Type == "subscribe" {
@@ -227,7 +238,8 @@ func (m *Manager) DrainStreams(ctx context.Context, window time.Duration) {
 // StreamStatus maps a stream error to its public gRPC status.
 func StreamStatus(err error) error {
 	switch {
-	case errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict), errors.Is(err, ErrOverloaded):
+	case errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict), errors.Is(err, ErrOverloaded),
+		errors.Is(err, ErrUnauthenticated), errors.Is(err, ErrForbidden):
 		code, _, message := classify(err)
 		return status.Error(code, message)
 	default:
@@ -237,5 +249,9 @@ func StreamStatus(err error) error {
 
 // Stream serves the bidirectional ActorService.Stream RPC.
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
-	return StreamStatus(s.Manager.ServeStream(telemetry.Incoming(w.Context()), w, s.RouteStream))
+	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), func() Credentials { return grpcCredentials(w.Context()) })
+	if err != nil {
+		return StreamStatus(err)
+	}
+	return StreamStatus(s.serveStream(ctx, w, TransportGRPCStream, Key{}))
 }

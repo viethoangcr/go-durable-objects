@@ -200,6 +200,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Kubernetes deployment](docs/guides/kubernetes.md)
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)
+* [Transports, authorization and observability](docs/guides/transports-and-auth.md)
 * [Testing and verification](docs/guides/testing.md)
 * [Idle-actor eviction policies & selection guide](docs/rfcs/eviction-policies-comparison.md)
 * [Engineering playbooks](docs/playbooks/review-checklist.md)

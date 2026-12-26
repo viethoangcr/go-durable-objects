@@ -1,16 +1,22 @@
 package godo
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/grpc"
 )
 
 const (
@@ -93,7 +99,17 @@ type ServerOptions struct {
 	// HTTPWrap optionally wraps the actor HTTP handler (for custom routes or
 	// middleware) before serving.
 	HTTPWrap func(http.Handler) http.Handler
+	// GRPCOptions adds interceptors and other options to the managed gRPC
+	// server. The actor size limits and ClientTLS take precedence.
+	GRPCOptions []grpc.ServerOption
+	// ClientTLS serves the managed HTTP and gRPC listeners over TLS. It must
+	// provide a certificate; set ClientAuth and ClientCAs to require client
+	// certificates. The health and peer listeners do not use it.
+	ClientTLS *tls.Config
 
+	// RequestTimeout caps unary client calls over HTTP and gRPC, including the
+	// Auth hooks, on managed and caller-owned servers. Zero adds no cap to the client's own deadline.
+	RequestTimeout time.Duration
 	// ReadTimeout bounds HTTP request header/body reads (default 10s).
 	ReadTimeout time.Duration
 	// WriteTimeout bounds HTTP response writes (default 35s).
@@ -114,11 +130,32 @@ type ServerOptions struct {
 	OnLeaseLoss func()
 }
 
-// DiagnosticsOptions toggles runtime profiling. Traces use the process-wide
-// OpenTelemetry provider and propagator, which the host configures.
+// DiagnosticsOptions configures profiling, logging, metrics and tracing. Nil
+// fields use the process-wide defaults, which the App never replaces.
 type DiagnosticsOptions struct {
 	// PprofEnabled exposes /debug/pprof/ handlers on the health listener.
 	PprofEnabled bool
+	// Logger receives background failures. It defaults to slog.Default.
+	Logger *slog.Logger
+	// MetricsRegisterer defaults to prometheus.DefaultRegisterer. Give each App
+	// in a process its own registry or a wrapper with a distinct runtime label;
+	// Apps sharing one add up counters and overwrite each other's gauges.
+	MetricsRegisterer prometheus.Registerer
+	// MetricsGatherer backs /metrics on the health listener. It defaults to
+	// MetricsRegisterer when that is also a Gatherer, such as a
+	// *prometheus.Registry, and to prometheus.DefaultGatherer when both are nil.
+	MetricsGatherer prometheus.Gatherer
+	// TracerProvider defaults to the global OpenTelemetry provider.
+	TracerProvider trace.TracerProvider
+	// Propagator defaults to the global OpenTelemetry propagator.
+	Propagator propagation.TextMapPropagator
+}
+
+func (d DiagnosticsOptions) observability() actor.ObservabilityOptions {
+	return actor.ObservabilityOptions{
+		Logger: d.Logger, MetricsRegisterer: d.MetricsRegisterer,
+		TracerProvider: d.TracerProvider, Propagator: d.Propagator,
+	}
 }
 
 // Config configures a single-node godo [App]. Fields are grouped by subsystem
@@ -141,7 +178,12 @@ type Config struct {
 	Cluster ClusterOptions
 	// Server configures HTTP, gRPC, health listeners, and drain timeouts.
 	Server ServerOptions
-	// Diagnostics configures profiling.
+	// Auth authenticates and authorizes HTTP, WebSocket and gRPC clients on
+	// managed listeners, HTTPHandler and RegisterGRPC. The zero value accepts
+	// every caller. App.Invoke, peer mTLS and alarm delivery do not use it.
+	Auth actor.AuthOptions
+	// Diagnostics configures profiling, logging, metrics and tracing. Set these
+	// here rather than on Actor.Observability or Storage.Observability.
 	Diagnostics DiagnosticsOptions
 	// WriteBehindWindows enables opt-in provisional write-behind replies per
 	// namespace. Leave empty for strictly synchronous durable commits.
@@ -328,11 +370,23 @@ func (c Config) Validate() error {
 	if err := c.Actor.Validate(); err != nil {
 		return err
 	}
+	if none := (actor.ObservabilityOptions{}); c.Actor.Observability != none || c.Storage.Observability != none {
+		return errors.New("configure observability through Config.Diagnostics")
+	}
+	if c.Server.HealthAddr != "" || c.Server.HealthListener != nil {
+		_, gathers := c.Diagnostics.MetricsRegisterer.(prometheus.Gatherer)
+		if c.Diagnostics.MetricsRegisterer != nil && c.Diagnostics.MetricsGatherer == nil && !gathers {
+			return errors.New("health listener requires Diagnostics.MetricsGatherer for this MetricsRegisterer")
+		}
+	}
+	if t := c.Server.ClientTLS; t != nil && len(t.Certificates) == 0 && t.GetCertificate == nil && t.GetConfigForClient == nil {
+		return errors.New("Server.ClientTLS requires a certificate")
+	}
 	if c.Alarms.Shards < 0 || c.Alarms.Shards > 16 {
 		return errors.New("alarm shards must be in [1, 16]")
 	}
 	if c.Server.ReadTimeout < 0 || c.Server.WriteTimeout < 0 || c.Server.ShutdownTimeout < 0 ||
-		c.Server.StreamDrainWindow < 0 || c.Server.StartupTimeout < 0 {
+		c.Server.StreamDrainWindow < 0 || c.Server.RequestTimeout < 0 || c.Server.StartupTimeout < 0 {
 		return errors.New("server timeouts cannot be negative")
 	}
 	if c.Cluster.DrainCordonDelay < 0 || c.Cluster.HandoffTimeout < 0 || c.Cluster.DiscoveryTimeout < 0 {
@@ -380,6 +434,9 @@ func (c *Config) applyDefaults() {
 	if c.Server.StartupTimeout == 0 {
 		c.Server.StartupTimeout = defaultStartupTimeout
 	}
+	c.Server.ClientTLS = c.Server.ClientTLS.Clone()
+	c.Actor.Observability = c.Diagnostics.observability()
+	c.Storage.Observability = c.Diagnostics.observability()
 	if c.Alarms.Shards > 0 {
 		c.Storage.Alarms.Shards = c.Alarms.Shards
 	}

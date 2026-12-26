@@ -649,7 +649,7 @@ func (c *hpaCluster) addPod(ctx context.Context, name string) *hpaPod {
 		pub.Close()
 		c.t.Fatalf("NewManager %s: %v", name, err)
 	}
-	router, err := cluster.New(ctx, pub, mgr, reg, insecure.NewCredentials(), c.cfg.ttl)
+	router, err := cluster.New(ctx, pub, mgr, reg, insecure.NewCredentials(), c.cfg.ttl, nil)
 	if err != nil {
 		mgr.Close()
 		pub.Close()

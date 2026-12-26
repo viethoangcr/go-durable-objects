@@ -98,7 +98,7 @@ func TestDiscoveryOmissionDrainsActiveConnection(t *testing.T) {
 		panic("unexpected local dispatch")
 	}}
 	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
-	r, err := New(ctx, d, nil, reg, insecure.NewCredentials(), 120*time.Millisecond)
+	r, err := New(ctx, d, nil, reg, insecure.NewCredentials(), 120*time.Millisecond, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestForwardingPolicy(t *testing.T) {
 			}
 			add := actor.Method{Retryable: tc.retryable, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) { panic("local dispatch") }}
 			reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
-			r, err := New(t.Context(), d, nil, reg, insecure.NewCredentials(), time.Minute)
+			r, err := New(t.Context(), d, nil, reg, insecure.NewCredentials(), time.Minute, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -269,7 +269,7 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 	if err := m.Warm(ctx, actor.Key{Namespace: "counter", ID: "a"}); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := New(ctx, localDirectory{d}, m, reg, insecure.NewCredentials(), time.Minute)
+	owner, err := New(ctx, localDirectory{d}, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 	}))
 	defer server.Stop()
 	go server.Serve(l)
-	proxy, err := New(ctx, d, m, reg, insecure.NewCredentials(), time.Minute)
+	proxy, err := New(ctx, d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestStoppedColdPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestResolveInvalidatesDepartedPeerRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -496,7 +496,7 @@ func TestProxyStreamHandshakeTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

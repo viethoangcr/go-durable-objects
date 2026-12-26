@@ -673,7 +673,7 @@ func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, erro
 	if _, err := s.p.readSegment(sctx, s.key, m.Generation, sr); err != nil {
 		return segRef{}, err
 	}
-	telemetry.JournalSealEntries.Observe(float64(len(entries)))
+	s.p.tel.JournalSealEntries.Observe(float64(len(entries)))
 	return sr, nil
 }
 
