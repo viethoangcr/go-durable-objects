@@ -218,8 +218,8 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		turn.SQL = tx
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
-		if errors.Is(err, ErrMoved) {
-			return ErrUnavailable // admission errors must never originate in user code
+		if errors.Is(err, ErrMoved) || errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
+			return ErrUnavailable // admission and auth errors must never originate in user code
 		}
 		if turn.aborted {
 			if c.method.alarmHint != "" {

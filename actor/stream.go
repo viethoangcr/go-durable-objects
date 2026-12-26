@@ -249,7 +249,7 @@ func StreamStatus(err error) error {
 
 // Stream serves the bidirectional ActorService.Stream RPC.
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
-	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), grpcCredentials(w.Context()))
+	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), func() Credentials { return grpcCredentials(w.Context()) })
 	if err != nil {
 		return StreamStatus(err)
 	}

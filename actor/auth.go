@@ -120,10 +120,12 @@ type AuthOptions struct {
 
 func (o AuthOptions) enabled() bool { return o.Authenticate != nil || o.Authorize != nil }
 
-func (s Server) authenticate(ctx context.Context, c Credentials) (_ context.Context, err error) {
+func (s Server) authenticate(ctx context.Context, creds func() Credentials) (_ context.Context, err error) {
 	defer s.denyPanic("Authenticate", ErrUnauthenticated, &err)
 	if s.Auth.Authenticate != nil {
-		id, err := s.Auth.Authenticate(ctx, c)
+		authCtx, cancel := s.withTimeout(ctx)
+		defer cancel()
+		id, err := s.Auth.Authenticate(authCtx, creds())
 		if err != nil {
 			return ctx, s.refuse(err, ErrUnauthenticated)
 		}
@@ -154,7 +156,9 @@ func (s Server) authorize(ctx context.Context, op Operation) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := s.Auth.Authorize(ctx, id, op); err != nil {
+	authCtx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := s.Auth.Authorize(authCtx, id, op); err != nil {
 		return s.refuse(err, ErrForbidden)
 	}
 	return nil
@@ -203,7 +207,9 @@ func grpcCredentials(ctx context.Context) Credentials {
 		}
 	}
 	if p, ok := peer.FromContext(ctx); ok {
-		c.RemoteAddr = p.Addr.String()
+		if p.Addr != nil {
+			c.RemoteAddr = p.Addr.String()
+		}
 		if info, ok := p.AuthInfo.(credentials.TLSInfo); ok {
 			c.TLS = &info.State
 		}
@@ -250,6 +256,13 @@ func (w *authorizedWire) Recv() (*Frame, error) {
 	}
 	if err := w.server.authorize(w.ctx, op); err != nil {
 		return nil, &accessError{err}
+	}
+	if f.Type == "subscribe" && len(f.Attachment) > 0 {
+		attachOp := op
+		attachOp.Action = ActionAttach
+		if err := w.server.authorize(w.ctx, attachOp); err != nil {
+			return nil, &accessError{err}
+		}
 	}
 	return f, nil
 }

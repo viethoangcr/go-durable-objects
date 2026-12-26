@@ -23,16 +23,18 @@ clustering still needs its peer listener.
 - Mount after `Start` succeeds. `HTTPHandler` returns nil before that, and
   `http.ServeMux` panics on a nil handler. To build the mux earlier, call
   `app.HTTPHandler()` inside your handler on each request and answer 503 when it
-  is nil. After `Shutdown` begins, the mounted handler answers 503 itself.
+  is nil. Active streams stop immediately when `Shutdown` begins; once drain
+  closes actor admission, the mounted handler answers 503 itself.
 - `GRPCOptions` and `RegisterGRPC` return `godo.ErrNotStarted` before `Start`,
   and gRPC requires registration before the server starts serving.
 - HTTP bodies are always capped at `Actor.Admission.MaxBytes`. gRPC enforces its
   message cap in the server, so pass `app.GRPCOptions()` to a server you own.
 - `ServerOptions.RequestTimeout` caps unary HTTP and gRPC calls on managed and
-  caller-owned servers, including time spent in the auth hooks. It never extends a
-  client's shorter deadline. A mutation that times out may still commit; retry it
-  with the same key and bytes. It cannot interrupt a stalled HTTP body, so also
-  set `ReadTimeout` on an `http.Server` you own. Streams have no overall cap.
+  caller-owned servers, as well as auth hook calls on unary and stream
+  transports. It never extends a client's shorter deadline. A mutation that
+  times out may still commit; retry it with the same key and bytes. It cannot
+  interrupt a stalled HTTP body, so also set `ReadTimeout` on an `http.Server`
+  you own. Open streams themselves have no overall cap.
 - On shutdown, call `app.Shutdown` first to drain turns and streams, then stop
   the servers you own.
 - `actor.Server` offers the same handlers, `Auth` and `RequestTimeout` to code
