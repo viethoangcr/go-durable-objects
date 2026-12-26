@@ -130,7 +130,7 @@ first one. Do not rely on the order of results relative to events. See
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
-| Trace context | Request headers | gRPC call metadata | Connection only |
+| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: **not carried** |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
 
 Put anything the handler needs in the payload so it works on every transport.
@@ -235,7 +235,9 @@ for the life of a connection, or hands it to the client that applies the events.
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
   bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload, and 1008
-  is a rejected request that needs a fix first.
+  is a rejected request that needs a fix first. A handler failure also ends the
+  stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
+  the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and
   frames do not carry the generation. A cursor above the new head is rejected
   with 1008, but a lower one is accepted and silently skips events. Whoever
