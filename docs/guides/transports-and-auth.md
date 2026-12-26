@@ -109,7 +109,8 @@ Stream frames map to `subscribe` (with `Tag` and `Tags`), `invoke`, `attach`,
 | `actor.ErrUnavailable` (verifier down) | 503 | Unary `Aborted`, stream `Unavailable` | Close 1012 |
 
 One refused frame ends its stream. Clients see a fixed message, never the hook's
-error text. Hooks run concurrently on the request path: cache keys, keep them
+error text. A panicking hook denies the operation like any other error, and the
+runtime logs the panic's type and stack. Hooks run concurrently on the request path: cache keys, keep them
 fast, honor `ctx` and return its error when it ends.
 
 ### Identity sources

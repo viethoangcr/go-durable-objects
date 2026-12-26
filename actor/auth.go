@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"google.golang.org/grpc/credentials"
@@ -104,7 +105,8 @@ type Operation struct {
 //
 // Return an error matching ErrUnauthenticated, ErrForbidden, ErrOverloaded
 // (rate limited) or ErrUnavailable (verifier down) to select the client status.
-// Clients never see the error text.
+// Clients never see the error text. A hook that panics denies the operation as
+// if it had returned any other error.
 type AuthOptions struct {
 	// Authenticate verifies credentials once per unary call or stream. Any other
 	// error is reported as ErrUnauthenticated. When nil, the identity must come
@@ -118,7 +120,8 @@ type AuthOptions struct {
 
 func (o AuthOptions) enabled() bool { return o.Authenticate != nil || o.Authorize != nil }
 
-func (s Server) authenticate(ctx context.Context, c Credentials) (context.Context, error) {
+func (s Server) authenticate(ctx context.Context, c Credentials) (_ context.Context, err error) {
+	defer s.denyPanic("Authenticate", ErrUnauthenticated, &err)
 	if s.Auth.Authenticate != nil {
 		id, err := s.Auth.Authenticate(ctx, c)
 		if err != nil {
@@ -142,7 +145,8 @@ func (s Server) identity(ctx context.Context) (Identity, error) {
 	return id, nil
 }
 
-func (s Server) authorize(ctx context.Context, op Operation) error {
+func (s Server) authorize(ctx context.Context, op Operation) (err error) {
+	defer s.denyPanic("Authorize", ErrForbidden, &err)
 	if s.Auth.Authorize == nil {
 		return nil
 	}
@@ -154,6 +158,17 @@ func (s Server) authorize(ctx context.Context, op Operation) error {
 		return s.refuse(err, ErrForbidden)
 	}
 	return nil
+}
+
+// denyPanic must be deferred directly. Stream frames are authorized outside the
+// transport's handler goroutine, where a panic would stop the process.
+func (s Server) denyPanic(hook string, denial error, err *error) {
+	if v := recover(); v != nil {
+		// The panic value may hold credentials, so log only its type.
+		s.Manager.tel.Log().Error("auth hook panicked", "hook", hook,
+			"panic_type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))
+		*err = s.refuse(denial, denial)
+	}
 }
 
 // refuse counts a hook failure and maps unknown errors to fallback.

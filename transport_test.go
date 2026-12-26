@@ -404,6 +404,113 @@ func TestAuthCoversEveryClientTransport(t *testing.T) {
 	}
 }
 
+func TestPanickingAuthHookDeniesStream(t *testing.T) {
+	const secret = "hook-secret"
+	for _, tc := range []struct {
+		name      string
+		panicOn   actor.Action // empty panics in Authenticate
+		hook      string
+		handshake int
+		grpc      codes.Code
+	}{
+		{"authenticate", "", "Authenticate", 401, codes.Unauthenticated},
+		{"first frame", actor.ActionSubscribe, "Authorize", 101, codes.PermissionDenied},
+		{"later frame", actor.ActionInvoke, "Authorize", 101, codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var turns atomic.Int64
+			var healthy atomic.Bool
+			logged := make(logLines, 16)
+			reg := prometheus.NewRegistry()
+			app := startApp(t, godo.Config{
+				Diagnostics: godo.DiagnosticsOptions{MetricsRegisterer: reg, Logger: slog.New(slog.NewTextHandler(logged, nil))},
+				Auth: actor.AuthOptions{
+					Authenticate: func(context.Context, actor.Credentials) (actor.Identity, error) {
+						if tc.panicOn == "" && !healthy.Load() {
+							panic(secret)
+						}
+						return actor.Identity{Service: "checkout"}, nil
+					},
+					Authorize: func(_ context.Context, _ actor.Identity, op actor.Operation) error {
+						if op.Action == tc.panicOn && !healthy.Load() {
+							panic(secret)
+						}
+						return nil
+					},
+				},
+			}, ordersDef(&turns))
+			web, conn := serveCaller(t, app)
+			checkLog := func() {
+				t.Helper()
+				for {
+					select {
+					case line := <-logged:
+						if strings.Contains(line, secret) {
+							t.Fatalf("log exposes the panic value: %s", line)
+						}
+						if strings.Contains(line, "auth hook panicked") && strings.Contains(line, "hook="+tc.hook) {
+							return
+						}
+					default:
+						t.Fatal("panic was not logged")
+					}
+				}
+			}
+
+			c, res, err := websocket.DefaultDialer.DialContext(t.Context(),
+				"ws"+strings.TrimPrefix(web.URL, "http")+"/v1/actors/orders/1/ws", nil)
+			if res == nil || res.StatusCode != tc.handshake {
+				t.Fatalf("upgrade: %v %v", res, err)
+			}
+			if err == nil {
+				defer c.Close()
+				for _, f := range []map[string]any{{"type": "subscribe"}, {"type": "invoke", "method": "add", "idempotencyKey": "ws"}} {
+					if err := c.WriteJSON(f); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for err == nil {
+					_, _, err = c.ReadMessage()
+				}
+				if !websocket.IsCloseError(err, websocket.ClosePolicyViolation) {
+					t.Fatalf("websocket close: %v", err)
+				}
+			}
+			checkLog()
+
+			s, err := actorv1.NewActorServiceClient(conn).Stream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Send fails once the server refuses; Recv then reports the status.
+			_ = s.Send(&actor.Frame{Type: "subscribe", Namespace: "orders", ActorId: "1"})
+			_ = s.Send(&actor.Frame{Type: "invoke", Method: "add", IdempotencyKey: "rpc"})
+			for err == nil {
+				_, err = s.Recv()
+			}
+			if status.Code(err) != tc.grpc {
+				t.Fatalf("gRPC stream: %v", err)
+			}
+			checkLog()
+
+			if n := turns.Load(); n != 0 {
+				t.Fatalf("refused operations ran %d turns", n)
+			}
+			reason := "forbidden"
+			if tc.panicOn == "" {
+				reason = "unauthenticated"
+			}
+			if n := metric(t, reg, "godo_rejections_total", "reason="+reason); n != 2 {
+				t.Fatalf("%s rejections = %v", reason, n)
+			}
+			healthy.Store(true)
+			if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/1/add", "", "k"); code != 200 {
+				t.Fatalf("call after panics: %d", code)
+			}
+		})
+	}
+}
+
 func TestExpiredIdentityEndsStream(t *testing.T) {
 	var turns atomic.Int64
 	expires := time.Now().Add(300 * time.Millisecond)
