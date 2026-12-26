@@ -14,8 +14,9 @@
     { "name": "retry replays the original result", "operation": "inventory.reserve", "method": "reserve", "key": "order-1", "payload": "{\"quantity\":3}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"reserved\",\"available\":7,\"reservation_id\":1}" },
     { "name": "same JSON value with different bytes conflicts", "operation": "inventory.reserve", "method": "reserve", "key": "order-1", "payload": "{\"quantity\": 3}", "status": 409, "grpcCode": "AlreadyExists" },
     { "name": "out of stock is a committed result", "operation": "inventory.reserve", "method": "reserve", "key": "order-2", "payload": "{\"quantity\":8}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"out_of_stock\",\"available\":7}" },
+    { "name": "retry replays out of stock", "operation": "inventory.reserve", "method": "reserve", "key": "order-2", "payload": "{\"quantity\":8}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"out_of_stock\",\"available\":7}" },
     { "name": "unknown input field is ignored", "operation": "inventory.reserve", "method": "reserve", "key": "order-3", "payload": "{\"quantity\":1,\"note\":\"added later\"}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"reserved\",\"available\":6,\"reservation_id\":2}" },
-    { "name": "invalid quantity", "operation": "inventory.reserve", "method": "reserve", "key": "order-4", "payload": "{\"quantity\":0}", "status": 400, "grpcCode": "InvalidArgument" },
+    { "name": "invalid quantity", "operation": "inventory.reserve", "method": "reserve", "key": "order-4", "payload": "{\"quantity\":0}", "invalidInput": true, "status": 400, "grpcCode": "InvalidArgument" },
     { "name": "missing key", "operation": "inventory.reserve", "method": "reserve", "payload": "{\"quantity\":1}", "status": 400, "grpcCode": "InvalidArgument" },
     { "name": "unknown method", "method": "reserve_v2", "key": "order-5", "payload": "{\"quantity\":1}", "status": 404, "grpcCode": "NotFound" },
     { "name": "get", "operation": "inventory.get", "method": "get", "status": 200, "grpcCode": "OK", "result": "{\"available\":6}" }

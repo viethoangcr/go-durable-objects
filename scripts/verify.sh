@@ -16,13 +16,13 @@ nested=(cmd/godo examples integration)
 each() {
   local dir
   for dir in . "${nested[@]}"; do
-    (cd "$dir" && GOWORK=off GOFLAGS=-tags=integration "$@")
+    (cd "$dir" && GOWORK=off "$@")
   done
 }
 tool() { go tool -modfile="$root/tools/go.mod" "$@"; }
 
 if [[ $stage == vuln ]]; then
-  each tool govulncheck -test ./...
+  each tool govulncheck -tags=integration -test ./...
   exit
 fi
 
@@ -41,16 +41,19 @@ if [[ $stage != test ]]; then
     exit 1
   fi
   ./scripts/proto.sh --check
-  each go vet ./...
-  each tool staticcheck ./...
+  each go vet -tags=integration ./...
+  each tool staticcheck -tags=integration ./...
   revive=(go tool -modfile="$root/tools/go.mod" revive -config "$root/revive.toml")
   GOWORK=off "${revive[@]}" . ./actor/... ./durable/... ./cmd/...
-  for dir in "${nested[@]}"; do
+  for dir in cmd/godo examples; do
     (cd "$dir" && GOWORK=off "${revive[@]}" ./...)
   done
 fi
 
 if [[ $stage != lint ]]; then
   ./scripts/coverage.sh
-  each go build -o /dev/null ./...
+  for dir in . cmd/godo examples; do
+    (cd "$dir" && GOWORK=off go build -o /dev/null ./...)
+  done
+  (cd integration && GOWORK=off go test -tags=integration -c -o /dev/null .)
 fi
