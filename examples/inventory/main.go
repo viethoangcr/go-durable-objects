@@ -17,15 +17,16 @@ import (
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
 	addr := flag.String("http", "127.0.0.1:8080", "HTTP listen address")
+	health := flag.String("health", "", "address for /ready and /metrics; empty disables them")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *local, *addr); err != nil {
+	if err := run(ctx, *local, *addr, *health); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, local bool, addr string) error {
+func run(ctx context.Context, local bool, addr, health string) error {
 	load := godo.ConfigFromEnv
 	if local {
 		load = godo.LocalConfigFromEnv
@@ -36,6 +37,7 @@ func run(ctx context.Context, local bool, addr string) error {
 	}
 	cfg.Server.HTTPAddr = addr
 	cfg.Server.GRPCAddr = "" // HTTP only
+	cfg.Server.HealthAddr = health
 	app, err := godo.New(cfg)
 	if err != nil {
 		return err

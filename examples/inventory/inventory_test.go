@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -124,6 +126,49 @@ func TestMigrationKeepsState(t *testing.T) {
 	h = open(t, inventory(), godotest.Options{Publisher: store})
 	expect(t, h, "widget", "reserve", "order-1", `{"quantity":4}`, stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
+}
+
+// A new operation needs a migration, a handler and an entry in Methods. The
+// README shows the matching upstream route.
+func TestAddOperation(t *testing.T) {
+	t.Parallel()
+	store := godotest.NewStore()
+	h := open(t, inventory(), godotest.Options{Publisher: store})
+	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
+	expect(t, h, "widget", "reserve", "order-1", `{"quantity":4}`, stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
+	h.Close()
+
+	def := inventory()
+	def.Migrations = append(slices.Clone(migrations), `ALTER TABLE reservations ADD COLUMN released INTEGER NOT NULL DEFAULT 0`)
+	def.Methods["release"] = actor.Method{RequireDurable: true, Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		var in struct {
+			ReservationID int64 `json:"reservation_id"`
+		}
+		if err := json.Unmarshal(req.GetPayload(), &in); err != nil || in.ReservationID < 1 {
+			return nil, actor.ErrInvalid
+		}
+		var quantity int64
+		err := turn.SQL.QueryRowContext(ctx, "UPDATE reservations SET released=1 WHERE id=? AND released=0 RETURNING quantity", in.ReservationID).Scan(&quantity)
+		if errors.Is(err, sql.ErrNoRows) {
+			return reply(stock{Outcome: "not_reserved"})
+		}
+		if err != nil {
+			return nil, err
+		}
+		s := stock{Outcome: "released"}
+		if err := turn.SQL.QueryRowContext(ctx, "UPDATE stock SET available=available+? RETURNING available", quantity).Scan(&s.Available); err != nil {
+			return nil, err
+		}
+		if err := emitStock(ctx, turn, stock{Available: s.Available}); err != nil {
+			return nil, err
+		}
+		return reply(s)
+	}}
+	h = open(t, def, godotest.Options{Publisher: store})
+	released := stock{Outcome: "released", Available: 10}
+	expect(t, h, "widget", "release", "release-1", `{"reservation_id":1}`, released)
+	expect(t, h, "widget", "release", "release-1", `{"reservation_id":1}`, released)
+	expect(t, h, "widget", "release", "release-2", `{"reservation_id":1}`, stock{Outcome: "not_reserved"})
 }
 
 func TestStockEvents(t *testing.T) {

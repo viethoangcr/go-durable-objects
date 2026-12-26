@@ -18,8 +18,8 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
 - [ ] The version follows [compatibility](../reference/compatibility.md).
 - [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
-- [ ] `toolchain` in `go.work` matches the `Dockerfile` and is the latest stable
-  Go. The `go` directive in `go.mod` follows the
+- [ ] `toolchain` in `go.work` matches the `Dockerfile` and
+  `examples/inventory/Dockerfile` and is the latest stable Go. The `go` directive in `go.mod` follows the
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 
 ## Release

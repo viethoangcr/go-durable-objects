@@ -79,6 +79,7 @@ jobs:
       - run: node --test client/ts/godo.test.ts client/ts/runtime.test.ts
       - run: node --test examples/chat-upstream/server.test.ts
       - run: node --test examples/inventory/contract/contract.test.mjs
+      - run: node --test examples/inventory-upstream/server.test.ts
       - run: node --test scripts/r2/netem.test.mjs
       - run: ./scripts/test-r2.sh
 
@@ -116,7 +117,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CGO_ENABLED: '1'
     steps:
@@ -128,6 +129,7 @@ jobs:
           go-version-file: go.work
           cache-dependency-path: "**/go.sum"
       - run: ./scripts/test-integration.sh
+      - run: ./scripts/test-inventory-compose.sh
 
   kind-smoke:
     name: kind-smoke
