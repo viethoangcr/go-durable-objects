@@ -1,8 +1,16 @@
 # Agent guide
 
-This repository is a single Go module implementing `godo`, a SQLite-backed
-durable actor runtime with HTTP, gRPC and WebSocket APIs and object-storage
-persistence (Cloudflare R2, Amazon S3, Azure Blob).
+This repository implements `godo`, a SQLite-backed durable actor runtime with
+HTTP, gRPC and WebSocket APIs and object-storage persistence
+(Cloudflare R2, Amazon S3, Azure Blob).
+
+## Modules
+
+- `/` is the published library: `godo`, `actor`, `durable`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`.
+- `cmd/godo/`, `examples/`, `integration/` and `tools/` each have their own `go.mod`. They depend on the root; the root must **never** require them, including in tests.
+- `go.work` joins all but `tools` for development. `./...` stops at module boundaries, so name each module (`./... ./cmd/godo/... ./examples/...`) and add a new one to `go.work`, `scripts/verify.sh`, `scripts/coverage.sh`, `scripts/run-validation.sh` and `.github/dependabot.yml`.
+- After changing a dependency, run `GOWORK=off go mod tidy` in every module.
+- The root `go` directive is the library's minimum, `1.(N-1).0` for latest stable Go `1.N`. Raise it only in a minor release (see `docs/reference/compatibility.md`). `toolchain` in `go.work` and the `Dockerfile` set the build version.
 
 ## Layout
 
@@ -11,8 +19,10 @@ persistence (Cloudflare R2, Amazon S3, Azure Blob).
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
-- `examples/` — Beacon chat, Folio editor, ACP agents, Node upstream and embedded inventory examples.
+- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream and embedded inventory examples.
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
+- `integration/` — testcontainers S3Mock and Azurite suites (`integration` build tag).
+- `tools/` — pinned linters, `govulncheck` and protobuf plugins.
 - `internal/` — private packages: cluster routing, centralized config, SQLite, LTX, R2/S3/Azure store adapters (`internal/store/AGENTS.md`), telemetry, version and test-only helpers (`testutil/`).
 - `proto/actor/v1/` — protobuf contract and generated Go files.
 - `docs/` — canonical index (`docs/README.md`), architecture (`docs/architecture.md`), `guides/`, `operations/`, `playbooks/`, `rfcs/`, and `reference/`.
@@ -28,12 +38,12 @@ Run from the repository root. Native SQLite requires CGO and a C compiler.
 CGO_ENABLED=1 ./scripts/verify.sh        # format, tidy, proto, vet, linters, full coverage, build
 ./scripts/verify.sh lint                 # static checks only (CI lint job)
 ./scripts/verify.sh test                 # race coverage and build only (CI test job)
+./scripts/verify.sh vuln                 # vulnerability scan (needs network)
 ./scripts/coverage.sh                    # race tests + 60% statement coverage baseline
 ./scripts/proto.sh                       # regenerate protobuf Go files
-go tool govulncheck ./...                # vulnerability scan (needs network)
 shellcheck scripts/*.sh                  # shell lint
 actionlint                               # workflow lint (if installed)
-CGO_ENABLED=1 go test -short -race ./... # fast race run (5 DST seeds vs 50 in full/CI)
+CGO_ENABLED=1 go test -short -race ./... # fast race run of the root module (5 DST seeds vs 50 in full/CI)
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
 
@@ -43,11 +53,13 @@ Optional environment-dependent suites are documented in `docs/guides/testing.md`
 live beside their packages and can be run with
 `go test -fuzz=FuzzParseBucket ./internal/config`.
 
-Pull requests run lint, race tests, integration and `kind-single`. Pushes to
-`main`, manual runs and PRs labeled `full-ci` run the complete kind matrix.
+Pull requests run lint, race tests, the root module on the minimum and latest
+Go, integration and `kind-single`. Pushes to `main`, manual runs and PRs labeled
+`full-ci` run the complete kind matrix.
 
-Go tools are pinned with the `tool` directive in `go.mod` (protobuf plugins,
-staticcheck, revive and govulncheck). They run through `go tool <name>`.
+Go tools are pinned with the `tool` directive in `tools/go.mod` (protobuf
+plugins, staticcheck, revive and govulncheck). From the root, run them with
+`GOWORK=off go tool -modfile=tools/go.mod <name>`.
 Staticcheck checks all packages; revive checks exported and package comments
 on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
 
@@ -99,5 +111,5 @@ Use Conventional Commits format for PR titles (enforced by `.github/workflows/pr
    for bug fixes.
 3. Update exported comments when changing the public API.
 4. Run `CGO_ENABLED=1 ./scripts/verify.sh` and the relevant integration suite.
-5. For release changes, keep `.github/workflows/release.yml`, the `Dockerfile`
+5. For release changes, keep `.github/workflows/release.yml`, `go.work`, the `Dockerfile`
    and `internal/version` consistent.

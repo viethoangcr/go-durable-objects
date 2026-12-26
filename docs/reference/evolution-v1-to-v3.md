@@ -70,7 +70,7 @@ Traditional stateless microservices push all mutable state into a central databa
 
 ### 2.2 High-Level `godo` System Architecture
 
-`godo` is structured as a single Go module:
+`godo` is structured as a library module plus separate application, integration and tool modules (see [compatibility](compatibility.md#modules)):
 
 | Package / Binary | Responsibility |
 | --- | --- |

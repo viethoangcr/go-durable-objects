@@ -14,7 +14,7 @@ number='(0|[1-9][0-9]*)'
 [[ $version =~ ^v$number\.$number\.$number(-rc\.$number)?$ ]] || fail "invalid version $version"
 patch=${BASH_REMATCH[3]}
 
-report=$(go run golang.org/x/exp/cmd/gorelease@v0.0.0-20261221221335-b60be12c2001 -version="$version") ||
+report=$(GOWORK=off go run golang.org/x/exp/cmd/gorelease@v0.0.0-20261221221335-b60be12c2001 -version="$version") ||
   { echo "$report"; fail "gorelease rejected $version"; }
 echo "$report"
 

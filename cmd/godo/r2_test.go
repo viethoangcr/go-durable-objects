@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/demo"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -43,8 +44,8 @@ func TestSignedR2(t *testing.T) {
 	}
 	storeCfg.SecretAccessKey = "local-only-proof-secret"
 	cfg.Store = storeCfg
-	reg := counter()
-	enableAlarms(reg)
+	reg := demo.Registry()
+	demo.EnableAlarms(reg)
 	open := func() (*durable.Publisher, *actor.Manager) {
 		t.Helper()
 		pub, err := durable.Open(ctx, cfg)

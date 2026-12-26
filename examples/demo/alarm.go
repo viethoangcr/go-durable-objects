@@ -1,4 +1,4 @@
-package main
+package demo
 
 import (
 	"context"
@@ -10,9 +10,10 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
 
-// A counter can defer one increment until both the alarm and an optional
-// minimum count are reached. The condition is part of the scheduling turn.
-func enableAlarms(registry actor.Registry) {
+// EnableAlarms lets a counter defer one increment until both the alarm and an
+// optional minimum count are reached. The condition is part of the scheduling
+// turn.
+func EnableAlarms(registry actor.Registry) {
 	def := registry["counter"]
 	def.Methods["set_alarm"] = actor.Method{Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		var input struct {

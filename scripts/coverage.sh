@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 min=${COVERAGE_MIN:-60}
 packages=("$@")
 if (( ${#packages[@]} == 0 )); then
-  packages=(./...)
+  # ./... stops at module boundaries; go.work resolves the nested modules.
+  packages=(./... ./cmd/godo/... ./examples/...)
 fi
 
 profile=$(mktemp)
@@ -16,7 +17,7 @@ go test -race -count=1 -covermode=atomic -coverprofile="$profile" "${packages[@]
 # Count only service runtime packages: root, actor, cmd, durable, internal.
 # Tests in examples, scripts and generated proto still run but do not affect
 # the coverage score.
-module=$(go list -m)
+module=$(GOWORK=off go list -m)
 awk -v prefix="$module/" '
   NR == 1 { print; next }
   {

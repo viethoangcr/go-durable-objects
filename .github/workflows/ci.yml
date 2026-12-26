@@ -26,7 +26,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
       - name: Install protoc
         working-directory: ${{ runner.temp }}
         run: |
@@ -43,7 +44,7 @@ jobs:
           "$RUNNER_TEMP/actionlint"
       - run: ./scripts/verify.sh lint
       - name: Vulnerability scan
-        run: go tool govulncheck ./...
+        run: ./scripts/verify.sh vuln
 
   test:
     runs-on: ubuntu-latest
@@ -57,7 +58,8 @@ jobs:
           fetch-depth: 0 # compile the prior storage implementation for rollback
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
       - run: ./scripts/verify.sh test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -78,6 +80,38 @@ jobs:
       - run: node --test scripts/r2/netem.test.mjs
       - run: ./scripts/test-r2.sh
 
+  library:
+    name: library (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: floor
+            go-version-file: go.mod
+          - name: stable
+            go-version: stable
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
+          check-latest: true
+      - name: Test the root module as consumers build it
+        env:
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+        run: |
+          go version
+          go vet ./...
+          go test -short -race ./...
+
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -89,7 +123,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
       - run: ./scripts/test-integration.sh
 
   kind-smoke:
@@ -141,7 +176,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: matrix.mode != 'single'
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
       - name: Install browser driver
         if: matrix.mode == 'chat' || matrix.mode == 'editor'
         run: |

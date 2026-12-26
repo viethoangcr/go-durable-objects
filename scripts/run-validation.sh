@@ -133,7 +133,7 @@ run_stage() {
   case "$stage" in
     lint)
       CGO_ENABLED=1 ./scripts/verify.sh lint
-      go tool govulncheck ./...
+      ./scripts/verify.sh vuln
       bash -n scripts/*.sh
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
@@ -160,7 +160,7 @@ run_stage() {
       CGO_ENABLED=1 ./scripts/verify.sh test
       ;;
     unit-short)
-      CGO_ENABLED=1 go test -short -race ./...
+      CGO_ENABLED=1 go test -short -race ./... ./cmd/godo/... ./examples/...
       ;;
     rollback)
       ./scripts/test-rollback.sh
