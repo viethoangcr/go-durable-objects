@@ -24,8 +24,8 @@ type Server struct {
 	// Auth authenticates and authorizes HTTP, WebSocket and gRPC clients before
 	// admission. The zero value accepts every caller.
 	Auth AuthOptions
-	// RequestTimeout caps unary HTTP and gRPC calls in addition to any deadline
-	// the client sends. Zero adds no cap.
+	// RequestTimeout caps unary HTTP and gRPC calls, including the Auth hooks, in
+	// addition to any deadline the client sends. Zero adds no cap.
 	RequestTimeout time.Duration
 }
 
@@ -49,20 +49,24 @@ func (s Server) GRPC() *grpc.Server {
 func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err error) {
 	ctx, done := s.Manager.tel.Start(ctx, "invoke")
 	defer func() { done(err) }()
-	if s.RequestTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, s.RequestTimeout)
-		defer cancel()
-	}
 	if s.Route != nil {
 		return s.Route(ctx, req)
 	}
 	return s.Manager.Invoke(ctx, req)
 }
 
+func (s Server) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.RequestTimeout > 0 {
+		return context.WithTimeout(ctx, s.RequestTimeout)
+	}
+	return ctx, func() {}
+}
+
 // Invoke implements the unary ActorService.Invoke RPC.
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	call, err := s.authenticate(s.Manager.tel.Incoming(ctx), grpcCredentials(ctx))
+	call, cancel := s.withTimeout(s.Manager.tel.Incoming(ctx))
+	defer cancel()
+	call, err := s.authenticate(call, grpcCredentials(ctx))
 	if err == nil {
 		err = s.authorize(call, Operation{Transport: TransportGRPC, Action: ActionInvoke,
 			Namespace: req.GetNamespace(), ActorID: req.GetActorId(), Method: req.GetMethod()})
@@ -90,7 +94,18 @@ func (s Server) HTTP() http.Handler {
 }
 
 func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx := s.Manager.tel.Extract(r.Context(), r.Header)
+	ctx, cancel := s.withTimeout(s.Manager.tel.Extract(r.Context(), r.Header))
+	defer cancel()
+	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
+		ms, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || ms == 0 {
+			http.Error(w, "invalid timeout", http.StatusBadRequest)
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
+		defer cancel()
+	}
 	req := &Request{
 		Namespace: r.PathValue("namespace"), ActorId: r.PathValue("actor_id"), Method: r.PathValue("method"),
 		IdempotencyKey: r.Header.Get("Idempotency-Key"),
@@ -103,16 +118,6 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, err)
 		return
-	}
-	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
-		ms, err := strconv.ParseUint(raw, 10, 32)
-		if err != nil || ms == 0 {
-			http.Error(w, "invalid timeout", http.StatusBadRequest)
-			return
-		}
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(ms)*time.Millisecond)
-		defer cancel()
 	}
 	req.Payload, err = io.ReadAll(http.MaxBytesReader(w, r.Body, int64(s.Manager.opts.Admission.MaxBytes)))
 	if err != nil {

@@ -107,8 +107,8 @@ type ServerOptions struct {
 	// certificates. The health and peer listeners do not use it.
 	ClientTLS *tls.Config
 
-	// RequestTimeout caps unary client calls over HTTP and gRPC, on managed and
-	// caller-owned servers. Zero adds no cap to the client's own deadline.
+	// RequestTimeout caps unary client calls over HTTP and gRPC, including the
+	// Auth hooks, on managed and caller-owned servers. Zero adds no cap to the client's own deadline.
 	RequestTimeout time.Duration
 	// ReadTimeout bounds HTTP request header/body reads (default 10s).
 	ReadTimeout time.Duration

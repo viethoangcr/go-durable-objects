@@ -107,6 +107,61 @@ func serveCaller(t *testing.T, app *godo.App, opts ...grpc.ServerOption) (*httpt
 	return web, conn
 }
 
+// A slow verifier must not outlive the server's or the client's deadline.
+func TestDeadlineCoversAuthHooks(t *testing.T) {
+	stall := func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+			return nil
+		}
+	}
+	for name, auth := range map[string]actor.AuthOptions{
+		"authenticate": {Authenticate: func(ctx context.Context, _ actor.Credentials) (actor.Identity, error) {
+			return actor.Identity{Service: "checkout"}, stall(ctx)
+		}},
+		"authorize": {
+			Authenticate: func(context.Context, actor.Credentials) (actor.Identity, error) {
+				return actor.Identity{Service: "checkout"}, nil
+			},
+			Authorize: func(ctx context.Context, _ actor.Identity, _ actor.Operation) error { return stall(ctx) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var turns atomic.Int64
+			capped := startApp(t, godo.Config{Auth: auth, Server: godo.ServerOptions{RequestTimeout: 50 * time.Millisecond}}, ordersDef(&turns))
+			web, conn := serveCaller(t, capped)
+			if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/1/add", "", "k"); code != http.StatusGatewayTimeout {
+				t.Errorf("HTTP: %d", code)
+			}
+			_, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "1", Method: "add", IdempotencyKey: "rpc"})
+			if status.Code(err) != codes.DeadlineExceeded {
+				t.Errorf("gRPC: %v", err)
+			}
+
+			uncapped, _ := serveCaller(t, startApp(t, godo.Config{Auth: auth}, ordersDef(&turns)))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, uncapped.URL+"/v1/actors/orders/1/add", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Request-Timeout-Ms", "50")
+			req.Header.Set("Idempotency-Key", "k")
+			res, err := uncapped.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusGatewayTimeout {
+				t.Errorf("client deadline: %d", res.StatusCode)
+			}
+			if n := turns.Load(); n != 0 {
+				t.Errorf("ran %d turns", n)
+			}
+		})
+	}
+}
+
 func post(t *testing.T, client *http.Client, url, token, key string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader("{}"))
@@ -395,6 +450,16 @@ func TestAuthFailsClosedWithoutIdentity(t *testing.T) {
 	}
 }
 
+type logLines chan string
+
+func (l logLines) Write(p []byte) (int, error) {
+	select {
+	case l <- string(p):
+	default:
+	}
+	return len(p), nil
+}
+
 func TestClientTLSExposesVerifiedCertificate(t *testing.T) {
 	// Borrow httptest's certificate for both sides.
 	source := httptest.NewTLSServer(http.NotFoundHandler())
@@ -403,7 +468,9 @@ func TestClientTLSExposesVerifiedCertificate(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(source.Certificate())
 	var turns atomic.Int64
+	logged := make(logLines, 16)
 	app := startApp(t, godo.Config{
+		Diagnostics: godo.DiagnosticsOptions{Logger: slog.New(slog.NewTextHandler(logged, nil))},
 		Server: godo.ServerOptions{
 			HTTPAddr: "127.0.0.1:0", GRPCAddr: "127.0.0.1:0", HealthAddr: "127.0.0.1:0",
 			ClientTLS: &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert},
@@ -428,6 +495,19 @@ func TestClientTLSExposesVerifiedCertificate(t *testing.T) {
 	defer conn.Close()
 	if _, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "1", Method: "add", IdempotencyKey: "rpc"}); err != nil {
 		t.Fatal(err)
+	}
+	untrusting := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: x509.NewCertPool()}}}
+	if res, err := untrusting.Get("https://" + app.HTTPAddr()); err == nil {
+		res.Body.Close()
+		t.Fatal("untrusted server accepted")
+	}
+	select {
+	case line := <-logged:
+		if !strings.Contains(line, "TLS handshake error") {
+			t.Errorf("logged %q", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("HTTP server error missed the configured logger")
 	}
 	// Diagnostics stay on their own plaintext listener without client auth.
 	res, err := http.Get("http://" + app.HealthAddr() + "/ready")

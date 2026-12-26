@@ -3,7 +3,8 @@
 By default the client ports are plaintext and accept every caller. This guide
 covers mounting `godo` on servers you own, authorizing callers before any turn
 runs, and sending logs, metrics and traces to your own sinks. The compiled
-[example](../../example_test.go) shows an HTTP mux and a gRPC server together.
+[example](../../example_transports_test.go) mounts an HTTP mux and a gRPC server
+with unary and stream interceptors.
 
 ## Choose a transport
 
@@ -19,14 +20,19 @@ clustering still needs its peer listener.
 | Your gRPC server | `grpc.NewServer` with `app.GRPCOptions()`, then `app.RegisterGRPC(server)` | Your `grpc.Server` |
 | In process | `app.Invoke(ctx, req)` | The caller |
 
-- `HTTPHandler` returns 503 while the app is stopped, so you can mount it early.
-  `GRPCOptions` and `RegisterGRPC` return `godo.ErrNotStarted` before `Start`,
+- Mount after `Start` succeeds. `HTTPHandler` returns nil before that, and
+  `http.ServeMux` panics on a nil handler. To build the mux earlier, call
+  `app.HTTPHandler()` inside your handler on each request and answer 503 when it
+  is nil. After `Shutdown` begins, the mounted handler answers 503 itself.
+- `GRPCOptions` and `RegisterGRPC` return `godo.ErrNotStarted` before `Start`,
   and gRPC requires registration before the server starts serving.
 - HTTP bodies are always capped at `Actor.Admission.MaxBytes`. gRPC enforces its
   message cap in the server, so pass `app.GRPCOptions()` to a server you own.
 - `ServerOptions.RequestTimeout` caps unary HTTP and gRPC calls on managed and
-  caller-owned servers. It never extends a client's shorter deadline. A
-  mutation that times out may still commit; retry it with the same key and bytes.
+  caller-owned servers, including time spent in the auth hooks. It never extends a
+  client's shorter deadline. A mutation that times out may still commit; retry it
+  with the same key and bytes. It cannot interrupt a stalled HTTP body, so also
+  set `ReadTimeout` on an `http.Server` you own. Streams have no overall cap.
 - On shutdown, call `app.Shutdown` first to drain turns and streams, then stop
   the servers you own.
 - `actor.Server` offers the same handlers, `Auth` and `RequestTimeout` to code
@@ -100,11 +106,11 @@ Stream frames map to `subscribe` (with `Tag` and `Tags`), `invoke`, `attach`,
 | `actor.ErrUnauthenticated`, or any other `Authenticate` error | 401 | `Unauthenticated` | Close 1008 |
 | `actor.ErrForbidden`, or any other `Authorize` error | 403 | `PermissionDenied` | Close 1008 |
 | `actor.ErrOverloaded` (rate limited) | 429 | `ResourceExhausted` | Close 1013 |
-| `actor.ErrUnavailable` (verifier down) | 503 | `Unavailable` | Close 1012 |
+| `actor.ErrUnavailable` (verifier down) | 503 | Unary `Aborted`, stream `Unavailable` | Close 1012 |
 
 One refused frame ends its stream. Clients see a fixed message, never the hook's
 error text. Hooks run concurrently on the request path: cache keys, keep them
-fast and honor `ctx`.
+fast, honor `ctx` and return its error when it ends.
 
 ### Identity sources
 
@@ -118,8 +124,10 @@ fast and honor `ctx`.
 - **mTLS:** read `Credentials.TLS.VerifiedChains`, which is set only when the
   listener verified the certificate, and map its SAN to a service.
 - **Your middleware or interceptor:** verify there, attach the result with
-  `actor.WithIdentity` and set only `Authorize`. A gRPC stream interceptor must
-  wrap the `ServerStream` so that `Context` returns the new context.
+  `actor.WithIdentity` and set only `Authorize`. On gRPC, install both a unary and
+  a stream interceptor. The stream one must wrap the `ServerStream` so that
+  `Context` returns the new context, as in the
+  [example](../../example_transports_test.go).
 
 ### Service-to-service rules
 
@@ -151,7 +159,7 @@ the app never replaces a global.
 
 | Field | Default |
 |---|---|
-| `Logger` | `slog.Default()` |
+| `Logger`, also used by the managed HTTP and health servers | `slog.Default()` |
 | `MetricsRegisterer` | `prometheus.DefaultRegisterer` |
 | `MetricsGatherer`, served at `/metrics` | The registerer if it can gather, else the default gatherer |
 | `TracerProvider`, `Propagator` | The OpenTelemetry globals |

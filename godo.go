@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -306,6 +307,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 			TLSConfig:    a.cfg.Server.ClientTLS.Clone(),
 			ReadTimeout:  a.cfg.Server.ReadTimeout,
 			WriteTimeout: a.cfg.Server.WriteTimeout,
+			ErrorLog:     slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
 		}
 		a.httpAddr = httpLn.Addr().String()
 		a.servers.Go(func() { a.serveHTTP(a.httpSrv, httpLn, "HTTP") })
@@ -315,6 +317,7 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		a.healthSrv = &http.Server{
 			Handler:           a.healthMux(),
 			ReadHeaderTimeout: 2 * time.Second,
+			ErrorLog:          slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
 		}
 		a.healthAddr = healthLn.Addr().String()
 		a.servers.Go(func() { a.serveHTTP(a.healthSrv, healthLn, "health") })
