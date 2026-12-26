@@ -1,6 +1,6 @@
 //go:build integration
 
-package main
+package integration
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/demo"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -104,8 +105,8 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 				LeaseTTL: 20 * time.Second,
 				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
 			}
-			reg := counter()
-			enableAlarms(reg)
+			reg := demo.Registry()
+			demo.EnableAlarms(reg)
 			var pub *durable.Publisher
 			var manager *actor.Manager
 			open := func() {

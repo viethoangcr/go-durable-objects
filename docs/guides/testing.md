@@ -2,26 +2,26 @@
 
 ## Test suites
 
-The Go protobuf plugins and linters are pinned as Go tools in `go.mod`.
+The Go protobuf plugins and linters are pinned as Go tools in `tools/go.mod`.
 Generate with `./scripts/proto.sh` after editing the contract.
-`./scripts/verify.sh` checks generated files, formatting, module tidiness,
-vet, staticcheck, revive exported-comment rules, race tests with a 60%
-statement coverage baseline, and the build.
+`./scripts/verify.sh` covers every Go module. It checks generated files,
+formatting, module tidiness, vet, staticcheck, revive exported-comment rules,
+race tests with a 60% statement coverage baseline, and the build.
 
 ## Static checks, coverage and fuzzing
 
-CI runs `shellcheck scripts/*.sh`, `actionlint`, and
-`go tool govulncheck ./...` in addition to `./scripts/verify.sh`. The script
-accepts `lint` or `test` to run one stage for parallel jobs. Pull requests run
-lint, test, integration and `kind-single`; pushes to `main`, manual runs and
-PRs labeled `full-ci` run the full kind matrix. Run
-`./scripts/coverage.sh` directly to create a race coverage report and enforce
-the baseline (override with `COVERAGE_MIN=...`). The coverage percentage
-counts only service runtime packages (root, `actor/`, `cmd/`, `durable/`, and
-`internal/`). Tests in `examples/`, `scripts/`, and generated `proto/` files
-still run, but their statements do not affect the coverage score. Fuzz
-targets cover bucket configuration, actor key parsing, cursor gaps and stream
-frame JSON:
+CI runs `shellcheck scripts/*.sh`, `actionlint`, and `./scripts/verify.sh vuln`
+(govulncheck) in addition to `./scripts/verify.sh`. The script accepts `lint`
+or `test` to run one stage for parallel jobs. The `library` job tests the root
+module alone on the minimum and the latest stable Go. Pull requests run lint,
+test, library, integration and `kind-single`; pushes to `main`, manual runs and
+PRs labeled `full-ci` run the full kind matrix. Run `./scripts/coverage.sh`
+directly to create a race coverage report and enforce the baseline (override
+with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
+packages (root, `actor/`, `cmd/`, `durable/`, and `internal/`). Tests in
+`examples/`, `scripts/`, and generated `proto/` files still run, but their
+statements do not affect the coverage score. Fuzz targets cover bucket
+configuration, actor key parsing, cursor gaps and stream frame JSON:
 
 ```sh
 go test -fuzz=FuzzParseBucket ./internal/config
@@ -40,10 +40,11 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   ungraceful owner-loss takeover on Azurite), alarms, streams, export and
   deletion.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
-  clean module with `GOWORK=off`, then tests, builds and runs it. It also checks
-  the Go and CGO requirements and that example-only packages stay out of the
-  build. Without an argument it uses the checkout; with a tag or commit it
-  downloads the published module.
+  clean module with `GOWORK=off`, then tests, builds and runs it. It also
+  checks the Go and CGO requirements, prints the module count, and checks that
+  example packages stay out of the build and that example, integration and tool
+  modules stay out of the module graph. Without an argument it uses the
+  checkout; with a tag or commit it downloads the published module.
 * `./scripts/test-rollback.sh` also needs the legacy pre-PITR baseline commit
   in local Git history. It builds that version to seed a bucket and reopen it
   after a canary.

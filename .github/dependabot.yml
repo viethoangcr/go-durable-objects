@@ -1,7 +1,12 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: "/"
+    directories: # one group spans all modules, because they share requirements
+      - "/"
+      - "/cmd/godo"
+      - "/examples"
+      - "/integration"
+      - "/tools"
     schedule:
       interval: weekly
       day: monday
@@ -26,6 +31,14 @@ updates:
           - patch
         exclude-patterns:
           - "google.golang.org/protobuf"
+          - "google.golang.org/grpc*"
+      protobuf:
+        group-by: dependency-name
+        patterns:
+          - "google.golang.org/protobuf"
+      grpc:
+        group-by: dependency-name
+        patterns:
           - "google.golang.org/grpc*"
 
   - package-ecosystem: npm

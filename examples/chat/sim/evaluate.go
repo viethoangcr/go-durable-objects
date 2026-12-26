@@ -538,7 +538,7 @@ func Evaluate(w *Workload, spec ClusterSpec) EvalReport {
 			fmt.Sprintf("%.1f batches/s (~42ms PUT)", maxBatchesPerSec),
 			fmt.Sprintf("%.1f msg/s peak", maxObservedFirehoseRPS),
 			maxObservedFirehoseRPS/math.Max(1.0, maxBatchesPerSec),
-			"cmd/godo/examples.go:57",
+			"examples/demo/demo.go:33",
 			fmt.Sprintf("%d firehose channel(s) rely on group-commit batching to keep up with S3 PUT RTT", saturatedFirehose),
 		)
 	}

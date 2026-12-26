@@ -1,0 +1,11 @@
+go 1.27.0
+
+// The toolchain that builds CI and releases. go.mod holds the library's floor.
+toolchain go1.27.5
+
+use (
+	.
+	./cmd/godo
+	./examples
+	./integration
+)

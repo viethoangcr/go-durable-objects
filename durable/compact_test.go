@@ -237,6 +237,8 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 type slowSnapshot struct {
 	*storetest.Memory
 	started chan struct{}
+	delay   time.Duration
+	release <-chan struct{}
 }
 
 func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeeker, size int64) (bool, error) {
@@ -244,16 +246,34 @@ func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeek
 	case s.started <- struct{}{}:
 	default:
 	}
+	wait := s.delay
+	if wait == 0 {
+		wait = 500 * time.Millisecond
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false, ctx.Err()
-	case <-time.After(500 * time.Millisecond):
-		return s.Memory.PutSnapshot(ctx, key, r, size)
+	case <-timer.C:
 	}
+	if s.release != nil {
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-s.release:
+		}
+	}
+	return s.Memory.PutSnapshot(ctx, key, r, size)
 }
 
 func TestReadLeadingLegacyGroup(t *testing.T) {
-	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 2)}
+	const pendingAge = time.Second
+	st := slowSnapshot{
+		Memory:  storetest.New(time.Now),
+		started: make(chan struct{}, 2),
+		delay:   pendingAge + 200*time.Millisecond,
+	}
 	p := node(t, st, 20*time.Second)
 	p.legacyWrites = true
 	first := manager(t, p, 1)
@@ -277,7 +297,7 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 		return read(ctx, tx, req)
 	}
 	reg[testKey.Namespace].Methods["get"] = get
-	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, Admission: actor.AdmissionOptions{MaxPendingAge: 200 * time.Millisecond}})
+	m, err := actor.NewManager(reg, q, actor.Options{Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, Admission: actor.AdmissionOptions{MaxPendingAge: pendingAge}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,10 +327,19 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 }
 
 func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
-	st := slowSnapshot{storetest.New(time.Now), make(chan struct{}, 1)}
+	const pendingAge = time.Second
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	st := slowSnapshot{
+		Memory:  storetest.New(time.Now),
+		started: make(chan struct{}, 1),
+		delay:   pendingAge + 200*time.Millisecond,
+		release: release,
+	}
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
-	opts := actor.Options{Admission: actor.AdmissionOptions{MaxPendingAge: 200 * time.Millisecond}}
+	opts := actor.Options{Admission: actor.AdmissionOptions{MaxPendingAge: pendingAge}}
 	first := manager(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
@@ -347,6 +376,7 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 			t.Fatal("head advanced or session churned", during)
 		}
 	}
+	unblock()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
