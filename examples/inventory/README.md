@@ -56,8 +56,8 @@ go mod tidy
 CGO_ENABLED=1 go test -race ./...
 ```
 
-Read the release notes first; APIs can change between v0 minor versions
-([compatibility](../../docs/reference/compatibility.md)). To
+Read [upgrading](../../docs/guides/upgrading.md) and the release notes first; APIs can
+change between v0 minor versions. To
 change your own schema, append a migration and never edit a deployed one. Older
 builds cannot open an actor once a newer migration has been committed to it.
 

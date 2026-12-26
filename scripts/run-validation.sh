@@ -36,6 +36,7 @@ Stages:
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
+  upgrade       Upgrade a consumer from the previous release (./scripts/test-upgrade.sh)
   node          Node client, chat-upstream, inventory contract and upstream tests
   starter       Generate, build, test and restart the starter application
   integration   S3Mock and Azurite testcontainers suites, and the Compose tests
@@ -90,10 +91,10 @@ done
 if $list_only; then
   echo "Suites:"
   echo "  fast  : lint-fast,unit-short"
-  echo "  quick : lint,unit,rollback,node,starter,integration,r2"
+  echo "  quick : lint,unit,rollback,upgrade,node,starter,integration,r2"
   echo "  kind  : kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo "  bench : bench"
-  echo "  all   : lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench"
+  echo "  all   : lint,unit,rollback,upgrade,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo
   python3 -B -m scripts.bench.runner --config "$config_path" --list
   exit 0
@@ -119,10 +120,10 @@ fi
 if [[ -z $stages_csv ]]; then
   case "$suite" in
     fast)  stages_csv="lint-fast,unit-short" ;;
-    quick) stages_csv="lint,unit,rollback,node,starter,integration,r2" ;;
+    quick) stages_csv="lint,unit,rollback,upgrade,node,starter,integration,r2" ;;
     kind)  stages_csv="kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     bench) stages_csv="bench" ;;
-    all)   stages_csv="lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
+    all)   stages_csv="lint,unit,rollback,upgrade,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     *) echo "Unknown suite: $suite" >&2; exit 2 ;;
   esac
 fi
@@ -166,6 +167,9 @@ run_stage() {
       ;;
     rollback)
       ./scripts/test-rollback.sh
+      ;;
+    upgrade)
+      ./scripts/test-upgrade.sh
       ;;
     node)
       node --test client/ts/godo.test.ts client/ts/runtime.test.ts
