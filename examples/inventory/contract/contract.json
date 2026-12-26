@@ -1,0 +1,81 @@
+{
+  "contract": "inventory",
+  "version": "1.0",
+  "namespace": "inventory",
+  "actorId": {
+    "template": "{tenant}:{item}",
+    "partPattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+    "pathEncoding": "UTF-8, percent-encoded as one path segment"
+  },
+  "operations": {
+    "inventory.reserve": {
+      "method": "reserve",
+      "access": "write",
+      "idempotencyKey": "required",
+      "durableReply": true,
+      "contentEncoding": "application/json; charset=utf-8",
+      "maxInputBytes": 1024,
+      "maxResultBytes": 1024,
+      "input": {
+        "type": "object",
+        "required": ["quantity"],
+        "properties": {
+          "quantity": { "type": "integer", "minimum": 1, "maximum": 1000000 }
+        }
+      },
+      "result": {
+        "type": "object",
+        "required": ["outcome", "available"],
+        "properties": {
+          "outcome": { "type": "string", "enum": ["reserved", "out_of_stock"] },
+          "available": { "type": "integer", "minimum": 0 },
+          "reservation_id": { "type": "integer", "minimum": 1 }
+        }
+      },
+      "domainRejections": {
+        "out_of_stock": "Committed result: the same key replays it, even after a restock. No stock is taken and no event is emitted. Use a new key for a new attempt."
+      }
+    },
+    "inventory.get": {
+      "method": "get",
+      "access": "read",
+      "idempotencyKey": "unused",
+      "durableReply": false,
+      "contentEncoding": "application/json; charset=utf-8",
+      "maxInputBytes": 0,
+      "maxResultBytes": 1024,
+      "input": null,
+      "result": {
+        "type": "object",
+        "required": ["available"],
+        "properties": {
+          "available": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "domainRejections": {}
+    }
+  },
+  "events": {
+    "stock.changed": {
+      "optional": true,
+      "tag": "stock",
+      "contentEncoding": "application/json; charset=utf-8",
+      "maxPayloadBytes": 1024,
+      "payload": {
+        "type": "object",
+        "required": ["available"],
+        "properties": {
+          "available": { "type": "integer", "minimum": 0 },
+          "reservation_id": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  },
+  "compatibility": {
+    "unknownFields": "ignore",
+    "unknownEventTypes": "skip, then advance the cursor",
+    "unknownOutcome": "not confirmed; do not retry under a new key",
+    "additive": ["optional input field", "optional result or event field", "new method", "new event type"],
+    "breaking": ["remove, rename or retype a field", "new required input field", "new outcome value", "tighter limit", "different actor ID, tag or content encoding"]
+  }
+}
