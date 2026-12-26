@@ -48,7 +48,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CGO_ENABLED: '1'
     steps:
@@ -72,6 +72,7 @@ jobs:
       - run: python3 -I -B scripts/kind/test_failover.py
       - run: python3 -B -m unittest discover -s scripts/bench -v
       - run: ./scripts/test-consumer.sh
+      - run: ./scripts/test-upgrade.sh
       - run: ./scripts/test-starter.sh
       - run: ./scripts/test-rollback.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

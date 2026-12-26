@@ -5,17 +5,22 @@ workflow, never by pushing a tag. A tag publishes the Go module and the module
 proxy keeps it permanently, so the workflow creates it only after these pass:
 
 1. **check**: the version is valid for the API changes, the tag is unused, CI is
-   green on the commit, there are no known vulnerabilities, and the consumer
-   test passes against the commit.
+   green on the commit, there are no known vulnerabilities, and the consumer,
+   upgrade and starter tests pass against the commit without replacements.
 2. **image**: the image is built, reports its version, and is signed.
 3. **publish**: the tag and GitHub release are created.
-4. **verify**: the consumer test passes against the tag, and the image can be
-   pulled without credentials. It first waits up to 35 minutes, because the Go proxy and
+4. **verify**: the consumer and starter tests pass against the tag, the image can be
+   pulled without credentials, and `./scripts/verify-release.sh` finds the same
+   version, commit and digest in the tag, both programs' `-version`, the provenance,
+   the signature and the release notes. It first waits up to 35 minutes, because the Go proxy and
    checksum database can lag behind a new tag.
 
 ## Before
 
 - [ ] The version follows [compatibility](../reference/compatibility.md).
+- [ ] The [migration guide](../guides/upgrading.md#migration-guide) covers every
+  breaking or deprecated API and changed default.
+- [ ] `previous` in `scripts/test-upgrade.sh` is the latest release.
 - [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
 - [ ] `toolchain` in `go.work` matches the `Dockerfile`,
@@ -24,6 +29,9 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 - [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
   or for a candidate the version it leads to.
+- [ ] For v1.0.0, [readiness](../reference/v1-readiness.md) has no open blocker.
+
+`./scripts/check-release.sh <version>` checks the version and the pins.
 
 ## Release
 
@@ -41,7 +49,8 @@ workflow again with the same version.
 
 - [ ] All four jobs pass. On the first release the image package may be private:
   make it public in the package settings, then rerun `verify`.
-- [ ] Edit the generated notes to call out breaking changes, new or renamed
+- [ ] Edit the generated notes, keeping the image digest, to link the migration guide and
+  call out breaking changes, new or renamed
   environment variables, a raised minimum Go version, and storage or rollback
   limits.
 - [ ] The version appears on

@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Generate the starter application with "godo new" outside this repository, then
 # build, test and run it like a downstream team would.
-#   module   tests, an added operation, durable restart, export and manifests
+#   module   tests, an added operation, durable restart, export and manifests.
+#            Pass a commit to resolve the library without a replacement, or a
+#            release tag to also generate the application with its image
 #   compose  both images on a local S3 server (needs Docker)
 #   kind     one server, a cluster, recovery and a rolling upgrade (needs Docker, kind)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=${1:-module}
-case "$mode" in
-  module|compose|kind) ;;
-  *) echo "usage: $0 [module|compose|kind]" >&2; exit 2 ;;
+version=${2:-}
+case "$mode:$version" in
+  module:*|compose:|kind:) ;;
+  *) echo "usage: $0 [module [version]|compose|kind]" >&2; exit 2 ;;
 esac
 
 module=github.com/viethoangcr/go-durable-objects
@@ -69,10 +72,21 @@ if [[ $mode == module ]]; then CGO_ENABLED=1 go build -o "$tmp/testbucket" ./exa
 
 export GOWORK=off
 cd "$tmp"
-./godo new orders -module example.com/team/orders >/dev/null
+generate=(./godo)
+if [[ $version == v* ]]; then
+  generate=(docker run --rm -u "$(id -u):$(id -g)" -v "$tmp:/work" -w /work "ghcr.io/viethoangcr/go-durable-objects:${version#v}")
+fi
+"${generate[@]}" new orders -module example.com/team/orders >/dev/null
 if ./godo new orders 2>/dev/null; then fail "godo new replaced an existing application"; fi
 cd "$app"
-go mod edit -replace="$module=$root" # this checkout is not published
+case "$version" in
+  '') go mod edit -replace="$module=$root" ;; # this checkout is not published
+  v*-rc.* | [!v]*) # the template requires the release a candidate leads to
+    go mod edit -droprequire="$module"
+    go get "$module@$version"
+    ;;
+  *) grep -qx "require $module $version" go.mod || fail "the image does not pin $version" ;;
+esac
 go mod tidy
 
 if [[ $mode != module ]]; then
@@ -177,7 +191,7 @@ print(db.execute("PRAGMA integrity_check").fetchone()[0], *db.execute("SELECT va
       fail "the $variant upstream has storage settings"
     fi
   done
-  echo "starter: module ok"
+  echo "starter: module ok (${version:-local checkout})"
   exit
 fi
 

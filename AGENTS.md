@@ -51,7 +51,7 @@ CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
 
 Optional environment-dependent suites are documented in `docs/guides/testing.md`:
-`./scripts/test-integration.sh`, `./scripts/test-inventory-compose.sh`, `./scripts/test-starter.sh <mode>`, `./scripts/test-r2.sh`, `./scripts/test-consumer.sh`,
+`./scripts/test-integration.sh`, `./scripts/test-inventory-compose.sh`, `./scripts/test-starter.sh <mode>`, `./scripts/test-r2.sh`, `./scripts/test-consumer.sh`, `./scripts/test-upgrade.sh`,
 `./scripts/test-rollback.sh` and `./scripts/test-kind.sh <mode>`. Fuzz targets
 live beside their packages and can be run with
 `go test -fuzz=FuzzParseBucket ./internal/config`.
@@ -118,5 +118,6 @@ Use Conventional Commits format for PR titles (enforced by `.github/workflows/pr
    for bug fixes.
 3. Update exported comments when changing the public API.
 4. Run `CGO_ENABLED=1 ./scripts/verify.sh` and the relevant integration suite.
-5. For release changes, keep `.github/workflows/release.yml`, `go.work`, the `Dockerfile`,
+5. For breaking or deprecated public APIs, update the migration guide in `docs/guides/upgrading.md`.
+6. For release changes, keep `.github/workflows/release.yml`, `go.work`, the `Dockerfile`,
    `examples/inventory/Dockerfile`, `examples/starter/template/{Dockerfile,go.mod.tmpl}` and `internal/version` consistent.

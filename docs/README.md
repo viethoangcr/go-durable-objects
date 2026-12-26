@@ -16,8 +16,12 @@ reflects the current implementation or an active proposal.
 - **[Configuration & Environment Variables](reference/configuration.md)** —
   Canonical reference for every operator and runtime env var grouped by
   `internal/config` subsystem.
-- **[Compatibility](reference/compatibility.md)** — Supported packages, version
-  promises, platforms and storage upgrades for services that import `godo`.
+- **[Compatibility](reference/compatibility.md)** — Supported packages, platforms and
+  version promises, and how protocol, schema, peer and storage versions mix.
+- **[Readiness for v1.0.0](reference/v1-readiness.md)** — Recorded evidence and
+  remaining limitations.
+- **[Go API reference](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects)** —
+  Package documentation on pkg.go.dev.
 - **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
   Self-contained technical reference covering Litestream/`superfly/ltx`,
   `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
@@ -37,6 +41,8 @@ reflects the current implementation or an active proposal.
 - **[Starter Application](guides/starter.md)** — `godo new` and `godo dev`: a
   complete service for your own repository with images, Compose and Kubernetes
   manifests, rollout, recovery and an export drill.
+- **[Upgrading](guides/upgrading.md)** — Steps, migration guide and troubleshooting
+  for moving a service to a newer release.
 - **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
   run a custom actor service from your own Go module; version pinning and upgrades.
 - **[First deployment](../examples/inventory-upstream/README.md)** — The same

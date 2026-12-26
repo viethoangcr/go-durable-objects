@@ -23,7 +23,7 @@ jobs:
   check:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
@@ -48,6 +48,8 @@ jobs:
           [[ $passed -gt 0 ]] || { echo "::error::CI has not passed on $GITHUB_SHA"; exit 1; }
       - run: ./scripts/verify.sh vuln
       - run: ./scripts/test-consumer.sh "$GITHUB_SHA"
+      - run: ./scripts/test-upgrade.sh "$GITHUB_SHA"
+      - run: ./scripts/test-starter.sh module "$GITHUB_SHA"
 
   image:
     needs: check
@@ -116,7 +118,7 @@ jobs:
   verify:
     needs: publish
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -136,3 +138,9 @@ jobs:
       - run: ./scripts/test-consumer.sh "$VERSION"
       - name: Pull the image without credentials
         run: '[[ $(docker run --rm "$IMAGE:${VERSION#v}" -version) == "$VERSION" ]]'
+      - run: ./scripts/test-starter.sh module "$VERSION"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Check the tag, image, provenance and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/verify-release.sh "$VERSION"
