@@ -5,7 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/godo/go.mod cmd/godo/go.sum cmd/godo/
 COPY examples/go.mod examples/go.sum examples/
-RUN go -C cmd/godo mod download
+RUN go mod download && go -C cmd/godo mod download
 COPY *.go ./
 COPY actor/ actor/
 COPY cmd/ cmd/
