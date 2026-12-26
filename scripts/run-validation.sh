@@ -37,11 +37,13 @@ Stages:
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
   node          Node client, chat-upstream, inventory contract and upstream tests
-  integration   S3Mock and Azurite testcontainers suites, and the inventory Compose test
+  starter       Generate, build, test and restart the starter application
+  integration   S3Mock and Azurite testcontainers suites, and the Compose tests
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
   kind-multi    3-worker kind distributed suite
   kind-rolling  Rolling upgrade/rollback against pinned #14 commit
+  kind-starter  Starter application: recovery, clustering and rolling upgrade
   bench         Parameterized 3-worker kind benchmark + baseline comparison
 EOF
 }
@@ -88,10 +90,10 @@ done
 if $list_only; then
   echo "Suites:"
   echo "  fast  : lint-fast,unit-short"
-  echo "  quick : lint,unit,rollback,node,integration,r2"
-  echo "  kind  : kind-single,kind-multi,kind-rolling,bench"
+  echo "  quick : lint,unit,rollback,node,starter,integration,r2"
+  echo "  kind  : kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo "  bench : bench"
-  echo "  all   : lint,unit,rollback,node,integration,r2,kind-single,kind-multi,kind-rolling,bench"
+  echo "  all   : lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo
   python3 -B -m scripts.bench.runner --config "$config_path" --list
   exit 0
@@ -117,10 +119,10 @@ fi
 if [[ -z $stages_csv ]]; then
   case "$suite" in
     fast)  stages_csv="lint-fast,unit-short" ;;
-    quick) stages_csv="lint,unit,rollback,node,integration,r2" ;;
-    kind)  stages_csv="kind-single,kind-multi,kind-rolling,bench" ;;
+    quick) stages_csv="lint,unit,rollback,node,starter,integration,r2" ;;
+    kind)  stages_csv="kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     bench) stages_csv="bench" ;;
-    all)   stages_csv="lint,unit,rollback,node,integration,r2,kind-single,kind-multi,kind-rolling,bench" ;;
+    all)   stages_csv="lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     *) echo "Unknown suite: $suite" >&2; exit 2 ;;
   esac
 fi
@@ -175,6 +177,10 @@ run_stage() {
     integration)
       ./scripts/test-integration.sh
       ./scripts/test-inventory-compose.sh
+      ./scripts/test-starter.sh compose
+      ;;
+    starter)
+      ./scripts/test-starter.sh
       ;;
     r2)
       ./scripts/test-r2.sh
@@ -187,6 +193,9 @@ run_stage() {
       ;;
     kind-rolling)
       ./scripts/test-kind.sh rolling
+      ;;
+    kind-starter)
+      ./scripts/test-kind.sh starter
       ;;
     bench)
       env_args=("BENCH_OUT=$out_dir")

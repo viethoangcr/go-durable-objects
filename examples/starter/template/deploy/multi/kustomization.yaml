@@ -1,0 +1,19 @@
+# Clustered servers that take over from each other.
+resources: [../backend, ../upstream, cluster.yaml]
+patches:
+  - path: server.yaml
+images:
+  - name: starter-app-server
+    newName: registry.example.com/starter-app-server
+    newTag: "1"
+  - name: starter-app-upstream
+    newName: registry.example.com/starter-app-upstream
+    newTag: "1"
+replicas:
+  - {name: starter-app, count: 3}
+  - {name: starter-app-upstream, count: 2}
+configMapGenerator:
+  - name: starter-app
+    literals:
+      # A prefix no other deployment uses. Changing it starts with empty data.
+      - BUCKET_URL=s3://my-bucket/starter-app

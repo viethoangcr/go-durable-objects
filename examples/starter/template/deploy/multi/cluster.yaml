@@ -1,0 +1,23 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: starter-app
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app: starter-app}
+---
+# Servers reach each other over mTLS. This adds to the starter-app policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: starter-app-peers
+spec:
+  podSelector:
+    matchLabels: {app: starter-app}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 7000}]
+      from:
+        - podSelector:
+            matchLabels: {app: starter-app}

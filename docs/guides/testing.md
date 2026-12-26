@@ -149,6 +149,16 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   example packages stay out of the build and that example, integration and tool
   modules stay out of the module graph. Without an argument it uses the
   checkout; with a tag or commit it downloads the published module.
+* `./scripts/test-starter.sh [module|compose|kind]` runs `godo new` in a temporary
+  directory with `GOWORK=off` and tests the result as a downstream team would.
+  `module` (default) runs its tests, adds the operation in
+  `scripts/starter/add-operation.patch`, restarts the durable server on an in-memory
+  S3 server, exports an actor offline, and checks the Compose files and rendered
+  manifests; it needs `patch`, Python 3, kubectl and Docker Compose. `compose` runs both
+  images on S3Mock. `kind` has the same needs as the
+  [distributed suites](#distributed-verification): it deploys one server, replaces
+  it, moves to a cluster, and upgrades both services while writing through the
+  upstream.
 * `./scripts/test-rollback.sh` also needs the legacy pre-PITR baseline commit
   in local Git history. It builds that version to seed a bucket and reopen it
   after a canary.

@@ -2,7 +2,8 @@
 
 For rollout order, alarms, telemetry and incident response, see
 [operations](../operations/operations.md). For the reproducible kind test suites, see
-[testing](testing.md).
+[testing](testing.md). These manifests run the bundled examples; to deploy your own
+image, start from the [starter application](starter.md).
 
 ## Single replica on Kubernetes
 
