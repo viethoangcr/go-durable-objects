@@ -8,6 +8,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/viethoangcr/go-durable-objects v0.0.0
 	google.golang.org/grpc v1.86.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -61,7 +62,6 @@ require (
 	golang.org/x/tools v0.54.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261214173527-5f09e1c32006 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261214173527-5f09e1c32006 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 )
 
 replace github.com/viethoangcr/go-durable-objects => ..

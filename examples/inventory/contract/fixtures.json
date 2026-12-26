@@ -1,0 +1,60 @@
+{
+  "contract": "inventory",
+  "version": "1.0",
+  "actorId": "acme:widget",
+  "pathSegments": [
+    { "id": "acme:widget", "segment": "acme%3Awidget" },
+    { "id": "acme/blue widget", "segment": "acme%2Fblue%20widget" },
+    { "id": "100% café?#", "segment": "100%25%20caf%C3%A9%3F%23" }
+  ],
+  "opaquePayloadBase64": "AAH//sMoCg0ie30=",
+  "requests": [
+    { "name": "seed stock (operator method, outside the contract)", "method": "restock", "key": "restock-1", "payload": "{\"quantity\":10}", "status": 200, "grpcCode": "OK", "result": "{\"available\":10}" },
+    { "name": "reserve", "operation": "inventory.reserve", "method": "reserve", "key": "order-1", "payload": "{\"quantity\":3}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"reserved\",\"available\":7,\"reservation_id\":1}" },
+    { "name": "retry replays the original result", "operation": "inventory.reserve", "method": "reserve", "key": "order-1", "payload": "{\"quantity\":3}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"reserved\",\"available\":7,\"reservation_id\":1}" },
+    { "name": "same JSON value with different bytes conflicts", "operation": "inventory.reserve", "method": "reserve", "key": "order-1", "payload": "{\"quantity\": 3}", "status": 409, "grpcCode": "AlreadyExists" },
+    { "name": "out of stock is a committed result", "operation": "inventory.reserve", "method": "reserve", "key": "order-2", "payload": "{\"quantity\":8}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"out_of_stock\",\"available\":7}" },
+    { "name": "retry replays out of stock", "operation": "inventory.reserve", "method": "reserve", "key": "order-2", "payload": "{\"quantity\":8}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"out_of_stock\",\"available\":7}" },
+    { "name": "unknown input field is ignored", "operation": "inventory.reserve", "method": "reserve", "key": "order-3", "payload": "{\"quantity\":1,\"note\":\"added later\"}", "status": 200, "grpcCode": "OK", "result": "{\"outcome\":\"reserved\",\"available\":6,\"reservation_id\":2}" },
+    { "name": "invalid quantity", "operation": "inventory.reserve", "method": "reserve", "key": "order-4", "payload": "{\"quantity\":0}", "invalidInput": true, "status": 400, "grpcCode": "InvalidArgument" },
+    { "name": "missing key", "operation": "inventory.reserve", "method": "reserve", "payload": "{\"quantity\":1}", "status": 400, "grpcCode": "InvalidArgument" },
+    { "name": "unknown method", "method": "reserve_v2", "key": "order-5", "payload": "{\"quantity\":1}", "status": 404, "grpcCode": "NotFound" },
+    { "name": "get", "operation": "inventory.get", "method": "get", "status": 200, "grpcCode": "OK", "result": "{\"available\":6}" }
+  ],
+  "streams": [
+    {
+      "name": "replay, then reserve on the stream",
+      "send": [
+        { "type": "subscribe", "tag": "stock", "afterSeq": "0" },
+        { "type": "invoke", "method": "reserve", "idempotencyKey": "order-6", "payload": "eyJxdWFudGl0eSI6Mn0=" }
+      ],
+      "receive": [
+        { "type": "subscribed", "tag": "stock", "headSeq": "3" },
+        { "type": "stock.changed", "tag": "stock", "seq": "1", "payload": "eyJhdmFpbGFibGUiOjEwfQ==" },
+        { "type": "stock.changed", "tag": "stock", "seq": "2", "payload": "eyJhdmFpbGFibGUiOjcsInJlc2VydmF0aW9uX2lkIjoxfQ==" },
+        { "type": "stock.changed", "tag": "stock", "seq": "3", "payload": "eyJhdmFpbGFibGUiOjYsInJlc2VydmF0aW9uX2lkIjoyfQ==" },
+        { "type": "stock.changed", "tag": "stock", "seq": "4", "payload": "eyJhdmFpbGFibGUiOjQsInJlc2VydmF0aW9uX2lkIjozfQ==" },
+        { "type": "result", "idempotencyKey": "order-6", "payload": "eyJvdXRjb21lIjoicmVzZXJ2ZWQiLCJhdmFpbGFibGUiOjQsInJlc2VydmF0aW9uX2lkIjozfQ==" }
+      ]
+    },
+    {
+      "name": "reconnect from the applied cursor and retry the lost result",
+      "send": [
+        { "type": "subscribe", "tag": "stock", "afterSeq": "3" },
+        { "type": "invoke", "method": "reserve", "idempotencyKey": "order-6", "payload": "eyJxdWFudGl0eSI6Mn0=" }
+      ],
+      "receive": [
+        { "type": "subscribed", "tag": "stock", "headSeq": "4" },
+        { "type": "stock.changed", "tag": "stock", "seq": "4", "payload": "eyJhdmFpbGFibGUiOjQsInJlc2VydmF0aW9uX2lkIjozfQ==" },
+        { "type": "result", "idempotencyKey": "order-6", "payload": "eyJvdXRjb21lIjoicmVzZXJ2ZWQiLCJhdmFpbGFibGUiOjQsInJlc2VydmF0aW9uX2lkIjozfQ==" }
+      ]
+    },
+    {
+      "name": "cursor above the head is rejected",
+      "send": [{ "type": "subscribe", "tag": "stock", "afterSeq": "99" }],
+      "receive": [],
+      "closeCode": 1008,
+      "grpcCode": "InvalidArgument"
+    }
+  ]
+}

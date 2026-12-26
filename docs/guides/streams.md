@@ -29,6 +29,9 @@ key and bytes returns the same result without another event.
 
 ## Contract
 
+For an application-level example with shared fixtures and cursor rules, see the
+[operation contract](operation-contract.md).
+
 Both transports use [StreamMessage](../../proto/actor/v1/actor.proto). WebSocket
 uses protobuf JSON: bytes are base64, 64-bit integers are decimal strings,
 and zero values may be omitted. The URL supplies the namespace and ID;

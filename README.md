@@ -196,6 +196,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
 * [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
 * [Resumable streams](docs/guides/streams.md)
+* [Operation contract for upstream callers](docs/guides/operation-contract.md)
 * [Kubernetes deployment](docs/guides/kubernetes.md)
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)
