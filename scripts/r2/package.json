@@ -2,6 +2,6 @@
   "name": "local-r2-proof",
   "private": true,
   "dependencies": {
-    "miniflare": "5.20261208.1"
+    "miniflare": "5.20261216.0"
   }
 }
