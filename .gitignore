@@ -1,6 +1,7 @@
 # Go build artifacts and coverage
 /godo
 /doctl
+/go.work.sum
 *.out
 coverage.txt
 
