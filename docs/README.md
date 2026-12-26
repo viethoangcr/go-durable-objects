@@ -44,6 +44,8 @@ reflects the current implementation or an active proposal.
 - **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
   shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
   calls, retries, cursors, and breaking-change rollout.
+- **[Clients](guides/clients.md)** — Go and TypeScript helpers for safe retries and
+  resumable streams, following many actors, and the plain HTTP and gRPC equivalents.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.

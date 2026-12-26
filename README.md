@@ -83,6 +83,9 @@ without applying the increment twice.
   [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
   rules.
 
+The [client helpers](docs/guides/clients.md) for Go and TypeScript handle retries,
+unknown outcomes and stream cursors. The Go package needs no CGO.
+
 Mutations require a key that is unique within the actor. Reusing a key for a
 different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
 outcome with the identical request and key. Admission overload returns HTTP

@@ -1,0 +1,12 @@
+{
+  "name": "godo-client",
+  "private": true,
+  "type": "module",
+  "exports": "./godo.ts",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test godo.test.ts runtime.test.ts"
+  }
+}
