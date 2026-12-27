@@ -18,10 +18,9 @@ versions, follow [upgrading](../guides/upgrading.md). API documentation is on
   protocol, needs no CGO, and may be newer or older than the server.
 - **Other languages**: no supported client. The protocol rules below cover any
   client you write; the samples in [clients](../guides/clients.md) are not an API.
-- **Starter** (`godo new`): the files belong to you once generated, and later
-  releases never change them. The template and the command's output are not an
-  API. Upgrades of your service go through `go get`; compare with a freshly
-  generated copy to pick up template fixes.
+- **[Starter](../guides/starter.md)**: a folder to copy, not an API. Later releases
+  never change your copy. Upgrade your service with `go get`, and compare your
+  files with the template at the new tag to pick up its fixes.
 
 ## Modules
 
@@ -39,8 +38,8 @@ your module graph.
 
 The nested modules find each other through local `replace` directives, so
 `go install .../cmd/godo@version` does not work. Use the image or build from a
-checkout. To start a service from the
-[template](../guides/starter.md), run `godo new`.
+checkout. To start a service, copy the
+[starter application](../guides/starter.md).
 
 ## Versions
 

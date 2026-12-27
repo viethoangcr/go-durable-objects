@@ -36,8 +36,8 @@ reflects the current implementation or an active proposal.
 
 ## Guides
 
-- **[Starter Application](guides/starter.md)** — `godo new` and `godo dev`: a
-  complete service for your own repository with images, Compose and Kubernetes
+- **[Starter Application](guides/starter.md)** — A complete
+  service to copy into your own repository with images, Compose and Kubernetes
   manifests, rollout, recovery and an export drill.
 - **[Upgrading](guides/upgrading.md)** — Steps, migration guide and troubleshooting
   for moving a service to a newer release.
@@ -54,8 +54,8 @@ reflects the current implementation or an active proposal.
 - **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
   shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
   calls, retries, cursors, and breaking-change rollout.
-- **[Clients](guides/clients.md)** — Go and TypeScript helpers for safe retries and
-  resumable streams, following many actors, and the plain HTTP and gRPC equivalents.
+- **[Clients](guides/clients.md)** — The Go client for safe retries and resumable
+  streams, and a checklist with TypeScript and Python examples for writing your own.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.

@@ -83,8 +83,12 @@ without applying the increment twice.
   [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
   rules.
 
-The [client helpers](docs/guides/clients.md) for Go and TypeScript handle retries,
-unknown outcomes and stream cursors. The Go package needs no CGO.
+The [Go client](docs/guides/clients.md) handles retries, unknown outcomes and stream
+cursors, and needs no CGO. The same guide shows how to write one in other languages.
+
+The `godo` command accepts every caller on plaintext ports, so keep it behind
+trusted infrastructure. Services that embed `godo` can add TLS and
+[authorization hooks](docs/guides/transports-and-auth.md).
 
 Mutations require a key that is unique within the actor. Reusing a key for a
 different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
@@ -138,8 +142,8 @@ retry bounds and repair behavior.
 
 ## Embedding
 
-`godo new my-app` creates a complete service for your own repository, and `godo dev`
-runs it with volatile state: see the [starter application](docs/guides/starter.md).
+To start a service in your own repository, copy the
+[starter application](docs/guides/starter.md).
 
 To learn the parts, read the [inventory quick start](examples/inventory/README.md), a small
 service in its own Go module with custom migrations, methods and tests, then put a
@@ -149,6 +153,10 @@ effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory alternative. The
 [`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
 actors without a network or cloud account.
+[Transports, authorization and observability](docs/guides/transports-and-auth.md)
+shows how to mount it on your own HTTP and gRPC servers, authorize callers and
+use your own logger, metrics and tracer; a
+[runnable example](example_transports_test.go) covers both servers.
 API documentation is on
 [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely

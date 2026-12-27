@@ -16,12 +16,12 @@ HTTP, gRPC and WebSocket APIs and object-storage persistence
 
 - `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission, and pluggable idle-actor eviction (see `actor/AGENTS.md`).
 - `internal/eviction/` — pluggable two-tier eviction policies (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`/`adaptive`), dimension-routed pressure controller, and 8-scenario simulation suite.
-- `client/` — public HTTP and WebSocket client for upstream services; must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`. `client/ts/godo.ts` is the TypeScript equivalent: keep one dependency-free file with the same rules.
+- `client/` — public HTTP and WebSocket client for upstream services; must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`. It is the only supported client: other languages follow `docs/guides/clients.md`.
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `godotest/` — public test harness for actor definitions; uses only root-module dependencies.
-- `cmd/godo/` — server and bundled examples entrypoint, `godo new` and `godo dev`.
+- `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
-- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, and the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the `godo new` template (`starter/template/`).
+- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, and the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the starter application to copy (`starter/template/`).
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
 - `integration/` — testcontainers S3Mock and Azurite suites (`integration` build tag).
 - `tools/` — pinned linters, `govulncheck` and protobuf plugins.
@@ -45,7 +45,6 @@ CGO_ENABLED=1 ./scripts/verify.sh        # format, tidy, proto, vet, linters, fu
 ./scripts/proto.sh                       # regenerate protobuf Go files
 shellcheck scripts/*.sh                  # shell lint
 actionlint                               # workflow lint (if installed)
-node --test client/ts/*.test.ts            # TypeScript client (needs Node 24, Go and a C compiler)
 CGO_ENABLED=1 go test -short -race ./... # fast race run of the root module (5 DST seeds vs 50 in full/CI)
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
@@ -86,7 +85,7 @@ on `actor`, `client`, `durable`, `godotest`, `examples` and `cmd` using `revive.
   subsystem structs (e.g., `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`,
   `AlarmRuntime`, `DiagnosticsRuntime`; `godo.ClusterOptions`, `ServerOptions`,
   `AlarmOptions`, `DiagnosticsOptions`; `actor.CacheOptions`, `AdmissionOptions`,
-  `DurabilityOptions`, `EvictionConfig`; `durable.StoreConfig` (`R2Config`,
+  `DurabilityOptions`, `EvictionConfig`, `ObservabilityOptions`, `AuthOptions`; `durable.StoreConfig` (`R2Config`,
   `S3Config`, `AzureBlobConfig`), `CompactionConfig`, `FormatConfig`,
   `AlarmConfig`, `ConcurrencyConfig`); do **not** add unrelated flat fields
   directly onto top-level config structs.

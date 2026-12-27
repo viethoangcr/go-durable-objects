@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -42,7 +43,9 @@ func Instrumented(provider string, s Store) *InstrumentedStore {
 
 // SetTelemetry selects the runtime that receives metrics. Call it before the
 // store is used.
-func (s *InstrumentedStore) SetTelemetry(t *telemetry.Telemetry) { s.tel = t }
+func (s *InstrumentedStore) SetTelemetry(t *telemetry.Telemetry) {
+	s.tel = cmp.Or(t, telemetry.Detached())
+}
 
 // Unwrap returns the underlying Store.
 func (s *InstrumentedStore) Unwrap() Store { return s.inner }

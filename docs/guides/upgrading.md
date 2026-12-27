@@ -54,7 +54,8 @@ Store: durable.S3Config{Region: region, Bucket: bucket, Prefix: prefix},
 source from a checkout. `go install .../cmd/godo@version` no longer works.
 
 New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
-`Config.Auth`, client TLS, per-app logging, metrics and tracing, and `godo new`.
+`Config.Auth`, client TLS, per-app logging, metrics and tracing, and the
+[starter application](starter.md) to copy.
 
 ## Troubleshooting
 

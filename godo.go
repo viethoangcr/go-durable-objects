@@ -440,6 +440,7 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (_ *actor.Response
 	a.mu.Lock()
 	mgr := a.manager
 	router := a.router
+	tel := a.tel
 	started := a.started
 	a.mu.Unlock()
 	if !started || mgr == nil {
@@ -448,7 +449,7 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (_ *actor.Response
 	if a.shuttingDown.Load() || a.failure() != nil {
 		return nil, actor.ErrUnavailable
 	}
-	ctx, done := a.tel.Start(ctx, "invoke")
+	ctx, done := tel.Start(ctx, "invoke")
 	defer func() { done(err) }()
 	if router != nil {
 		return router.Invoke(ctx, req)

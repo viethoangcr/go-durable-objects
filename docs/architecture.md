@@ -22,14 +22,17 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 
 | Package / Path | Responsibility | Key Files |
 | --- | --- | --- |
-| `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms. | `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
+| `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms, HTTP/gRPC/WebSocket handlers and client auth hooks. | `server.go`, `auth.go`, `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
+| `client/` | CGO-free HTTP and WebSocket client for upstream services: retries with the same key and bytes, unknown outcomes, resumable streams. | `client.go`, `errors.go`, `stream.go` |
 | `durable/` | Object-storage publisher: node leases, peer discovery, v1/v2 publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish_v1.go`, `publish_v2.go`, `restore_v1.go`, `restore_v2.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `lease.go`, `scanner.go` |
+| `godotest/` | Public test harness: real turns over an in-memory store, stream and alarm helpers, fault hooks, and an in-memory S3 endpoint for durable recovery tests. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |
 | `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), pressure-aware cold placement, singleflight owner lookup, mTLS peer forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
 | `internal/config/` | Centralized env var parsing, strict `0`/`1` booleans, `-local` rejection, and shared R2/S3/Azure credential loading. | `config.go`, `runtime.go` |
 | `internal/eviction/` | Dimension-routed pressure controller (EWMA + hysteresis) and 8 pluggable Tier-1/Tier-2 eviction policies (`static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `s3fifo`, `wtinylfu`, `sieve`, `gdsf`, `hyperbolic`). | `pressure.go`, `policy.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go`, `gdsf.go`, `queues.go` |
 | `internal/sqlite/` | CGO SQLite wrapper (`WAL`, `wal_autocheckpoint=0`, `MaxOpenConns=1`) + pure-Go `-shm`/`-wal` frame tail capture. | `db.go`, `wal.go` |
 | `internal/ltxlog/` | Rolling XOR page checksums, LZ4 LTX v3 encoding (`superfly/ltx`), bounds-checked restore. | `tracker.go`, `restore.go` |
 | `internal/store/` | Strict conditional `Store` interface, `PutIfSettled`, Prometheus instrumentation, provider factory (`r2`, `s3store`, `azblob`), and `storetest` fakes. | `store.go`, `settle.go`, `keys.go`, `instrument.go`, `factory/`, `storetest/` |
+| `internal/telemetry/` | Per-runtime logger, Prometheus collectors and OpenTelemetry tracing; nil settings fall back to the process defaults. | `telemetry.go`, `grpc.go` |
 | `cmd/godo/` & `cmd/doctl/` | Server entrypoint (HTTP `:8080`, gRPC `:9090`, peer mTLS `:7000`, metrics/pprof `:7001`) and offline read-only export CLI. | `cmd/godo/main.go`, `cmd/godo/server.go`, `cmd/godo/examples.go`, `cmd/doctl/main.go` |
 
 `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate Go modules
@@ -40,7 +43,9 @@ that depend on the root library module, never the reverse. See
 
 ```mermaid
 flowchart TB
-    Client["Client (HTTP / gRPC / WS)"] --> Router["internal/cluster.Router<br/>30s route cache + mTLS"]
+    Client["Client (HTTP / gRPC / WS)"] --> Server["actor.Server<br/>optional auth hooks"]
+    InProcess["App.Invoke (trusted)"] --> Router
+    Server --> Router["internal/cluster.Router<br/>30s route cache + mTLS"]
     Router -->|"local or peer forward"| Manager["actor.Manager<br/>admission + eviction + disk cache"]
     Manager --> Loop["actor.instance.loop<br/>serialized SQLite turn + output gate"]
     Loop --> SQLite["internal/sqlite<br/>WAL commit + pure-Go tail capture"]
@@ -49,6 +54,10 @@ flowchart TB
     Pub --> Store["internal/store<br/>R2 / AWS S3 / Azure Blob"]
     Doctl["cmd/doctl<br/>offline read-only"] -.-> Store
 ```
+
+The first replica authorizes the client; forwarded calls rely on peer mTLS. A
+standalone app has no router and calls the manager directly. See
+[transports and authorization](guides/transports-and-auth.md).
 
 ## 4. Lock Ordering & Concurrency Rules
 

@@ -158,7 +158,7 @@ func (d DiagnosticsOptions) observability() actor.ObservabilityOptions {
 	}
 }
 
-// Config configures a single-node godo [App]. Fields are grouped by subsystem
+// Config configures a godo [App]. Fields are grouped by subsystem
 // and explicit values always override defaults.
 type Config struct {
 	// Volatile loses all state on exit and rejects durable-only configuration.

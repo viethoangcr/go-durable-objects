@@ -10,7 +10,8 @@ A first deployment has two services:
 | State | Object storage | None; run any number of replicas |
 
 It has no npm dependencies and calls the backend with plain `fetch` and
-`WebSocket`. The [client helpers](../../docs/guides/clients.md) are optional.
+`WebSocket`, following the checklist in
+[write your own client](../../docs/guides/clients.md#write-your-own-client).
 
 | File | What you change |
 | --- | --- |

@@ -42,10 +42,14 @@ curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
 Repeat the `order-1` request: it returns the same reservation and takes no more
 stock. `-local` loses all state on exit. For durable state, drop the flag and
 set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
-[storage](../../docs/guides/storage.md). Run one replica: `godo.App` is
-single-node. The listener has no authentication, so keep it private and put a
-service such as the [Node upstream](../inventory-upstream/README.md) in front of it.
-That guide also covers the image, a Compose deployment and adding an operation.
+[storage](../../docs/guides/storage.md). Run one replica: this example does not
+set [`Config.Cluster`](../../docs/guides/embedding.md#reusable-application-lifecycle-root-package-godo).
+It also sets no `Config.Auth`, so keep the listener private or add
+[TLS and authorization](../../docs/guides/transports-and-auth.md).
+
+To serve users, put a service such as the
+[Node upstream](../inventory-upstream/README.md) in front of it. That guide also
+covers the image, a Compose deployment and adding an operation.
 
 ## Upgrade
 
