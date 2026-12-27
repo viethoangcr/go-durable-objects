@@ -84,15 +84,18 @@ heartbeats.
 
 ## Offline export and retention
 
-**Roll out readers first.** Leave `PITR_ENABLED` unset or `0` while any
-pre-PITR legacy binary can serve the prefix. This preserves legacy encoding and
-its 65,536 batch limit. Once all readers support the format, set `PITR_ENABLED=1`
-(`durable.Config.Format.EnablePITR` for embedders). Set it on fresh clusters too.
-Existing legacy histories upgrade atomically with the next committed write,
-including any required replacement snapshot. Reads, maintenance and exact
-retries alone do not upgrade them. New actors created with PITR enabled use
-the new format from their baseline. Disabling the gate does not downgrade
-converted histories: those actors require compatible readers thereafter.
+**Roll out readers first.** With the default v2 journal (`JOURNAL_ENABLED=1`),
+batches already carry PITR timestamps, `.ack` receipts, and the compaction
+barrier; `PITR_ENABLED` only opts legacy/v1 writes (`JOURNAL_ENABLED=0`) into
+that format. Leave `JOURNAL_ENABLED` unset or `0` while any pre-v2 legacy binary
+can serve the prefix, which preserves legacy encoding and its 65,536 batch
+limit. Once all readers support the format, set `JOURNAL_ENABLED=1` (and
+`PITR_ENABLED=1` if keeping v1 writes). Existing legacy histories upgrade
+atomically with the next committed write, including any required replacement
+snapshot. Reads, maintenance and exact retries alone do not upgrade them. New
+actors created with the format enabled use it from their baseline. Disabling
+the gate does not downgrade converted histories: those actors require compatible
+readers thereafter.
 
 Use the same bucket settings and read credentials, even with all pods stopped:
 
@@ -134,8 +137,9 @@ change fails the export.
   cutoff to allow for a fast clock. These guarantees assume that
   bound; ownership, CAS and exact TXID matching are independent of UTC.
 * `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
-  check whether the encoded tail reaches both 128 KiB and the ratio times
-  the snapshot size. Compaction streams a private, folded LTX page image,
+  check whether the tail has at least 32 delta/segment objects (default v2
+  journal) or reaches `max(1 MiB, ratio × snapshot size)` (v2 default; legacy
+  v1 uses `128 KiB` with no object trigger). Compaction streams a private, folded LTX page image,
   reads back the new snapshot and index and moves the snapshot pointer by
   manifest CAS. A new tail can commit during upload. No compaction input is
   discovered by LIST or taken from the live SQLite file.
@@ -160,7 +164,8 @@ These are admission budgets, not RSS limits. The durable server allows up to
 64 simultaneous publications (`MAX_CONCURRENT_UPLOADS`) and 32 restores per
 publisher by default (`durable.Config` zero values remain 16 and 4). Batches
 are limited to 16 MiB, compacted snapshots to
-1,152 MiB including framing and index, metadata objects to 16 KiB, and
+1,152 MiB including framing and index, metadata objects to 16 KiB
+(`leader.json` 128 KiB), and
 SQLite to 1 GiB per actor. Recovery streams each signed R2 object through the
 LTX decoder into a temporary file, checking its hash and intermediate position
 before advancing. The final file is hard-linked in place only at the exact head.

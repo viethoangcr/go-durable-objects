@@ -24,13 +24,18 @@ and a keyed write, read and identical retry through each ingress. Verify
 worker spread, certificate expiry and space for a rolling surge before
 draining a pod. Monitor the replacement through activation and stream replay.
 
-1. Deploy compatible readers everywhere first. `PITR_ENABLED` and
-   `ALARMS_ENABLED` default off and are independent. Set each to `1` in
-   the Deployment environment and roll all pods before using the feature.
-   For a fresh prefix enable both from boot. Do not route schedules while
-   some pods lack the handler or scanner. Disabling alarms pauses delivery;
-   pending work survives. Old binaries reject manifests containing alarm
-   references or upgraded PITR history. Roll back only to compatible readers.
+1. Deploy compatible readers everywhere first. New clusters use the v2 journal
+   by default (`JOURNAL_ENABLED=1`), which carries PITR timestamps and `.ack`
+   receipts; `PITR_ENABLED` only opts legacy v1 writes (`JOURNAL_ENABLED=0`)
+   into that format. Keep `JOURNAL_ENABLED=0` (and `PITR_ENABLED=0`) while any
+   pre-v2/pre-PITR binary can serve the prefix; once all readers support v2,
+   enable `JOURNAL_ENABLED=1` (and `PITR_ENABLED=1` if keeping v1 writes) and
+   roll all pods before relying on the history. `ALARMS_ENABLED` defaults off;
+   set it to `1` and roll all pods before routing schedules. For a fresh prefix
+   enable both from boot. Do not route schedules while some pods lack the
+   handler or scanner. Disabling alarms pauses delivery; pending work survives.
+   Old binaries reject manifests containing alarm references or upgraded PITR
+   history. Roll back only to compatible readers.
 2. Keep counter schema at `1` until the migration is intentional. Keep
    compatible owners for all committed schemas. New mutations, **including
    alarm completion and retry turns**, can migrate SQLite. Roll back a
@@ -101,8 +106,10 @@ shard owner routes `TriggerAlarm` to the actor owner via the authenticated
 control connection. The owner validates identity, epoch, generation, exact
 hint and SQLite due time. A standalone instance scans all shards.
 
-The shard-zero owner also walks `meta/do/` at startup and every minute,
-independent of the index and cache. Each pass costs a GET per manifest and
+The shard-zero owner also walks `meta/do/` at startup and every
+`ALARM_REPAIR_INTERVAL_S` (default `3600s` in the server; the library's
+zero-value `durable.Config` defaults to one minute), over the registered alarm
+namespace prefixes when configured, independent of the index and cache. Each pass costs a GET per manifest and
 one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
 cost before enabling alarms at high cardinality. Long walks, outages, clock
 error, saturation and lease takeover can delay delivery. Monitor actual

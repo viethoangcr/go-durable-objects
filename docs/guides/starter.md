@@ -39,8 +39,8 @@ Kubernetes, rollout, recovery and the export drill.
 CGO_ENABLED=1 go run ./cmd/server -local
 ```
 
-**All state is lost when it stops**, and it refuses to start when storage settings
-are present.
+**All state is lost when it stops**, and it refuses to start when `BUCKET_URL` or
+another durable-only environment variable is set.
 
 ## Change the template
 

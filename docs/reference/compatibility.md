@@ -12,9 +12,10 @@ What a service that imports `godo` can rely on.
 
 ## Modules
 
-The repository holds several Go modules. Only the root is published; the others
-depend on it and it never depends on them, so their requirements stay out of
-your module graph.
+The repository holds several Go modules. Only the root is published.
+`cmd/godo`, `examples` and `integration` depend on it and the root never
+depends on them, so their requirements stay out of your module graph. `tools`
+is an independent tooling module that does not depend on the root.
 
 | Module | Contents |
 | --- | --- |
@@ -24,9 +25,9 @@ your module graph.
 | `/integration` | testcontainers suites |
 | `/tools` | Linters, `govulncheck` and protobuf plugins |
 
-The nested modules find each other through local `replace` directives, so
-`go install .../cmd/godo@version` does not work. Use the image or build from a
-checkout. To start a service, copy the
+`cmd/godo`, `examples` and `integration` use local `replace` directives for the
+root, so `go install .../cmd/godo@version` does not work. Use the image or build
+from a checkout. To start a service, copy the
 [starter application](../guides/starter.md).
 
 ## Versions

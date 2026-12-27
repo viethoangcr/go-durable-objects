@@ -157,8 +157,8 @@ stateDiagram-v2
 - **Retry policy:** `ErrMoved` retries for any method; `ErrUnavailable` retries
   only when `Method.Retryable` is true; `ErrOverloaded` never retries. Backoff
   is `250ms × 2^attempt` plus jitter. `ResourceExhausted` without the
-  `overloaded` trailer returns a transport-limit error immediately without
-  retry or route deletion.
+  `overloaded` trailer returns `ErrUnavailable` immediately (from the peer
+  transport-limit error) without retry or route deletion.
 - **Cold placement:** Rendezvous hashing selects a compatible eligible peer by
   default. `STICKY_LOCAL_PLACEMENT=1` prefers the receiving pod if eligible.
   A definite cold rejection (`epoch == 0`) caused by cordon, drain, or
@@ -520,7 +520,8 @@ stateDiagram-v2
 - Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
   at the first future timestamp and deletes an unreferenced hint only when its
   body no longer matches the manifest's `Transition`. `RepairAlarms` runs on
-  shard 0 at startup and every minute.
+  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (server default `3600s`;
+  library zero-value default `1m`).
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -585,7 +586,7 @@ stateDiagram-v2
     Evicted --> [*]
 ```
 
-**SIEVE (`sieve`, and Tier-1 of all non-static policies)**
+**SIEVE (`sieve`, and SIEVE-based Tier 1 for `s3fifo`, `wtinylfu`, `cost_s3fifo`, `cost_wtinylfu`)**
 
 ```mermaid
 stateDiagram-v2
@@ -601,9 +602,11 @@ stateDiagram-v2
   `cost_s3fifo` and `cost_wtinylfu` sample eligible entries by cost density and
   bypass queue ordering (so `MainM` with `freq > 0` or `Protected` can be
   evicted directly), falling back to the queue scan if needed.
-- **SIEVE Tier 1 / Tier 2:** Tier 1 and Tier 2 keep separate `visited` bits.
-  Warm reopen resets `visitedT1` and re-pushes at the front; Tier 2 prefers
-  already-`WarmDormant` (`!Open`) entries before `Hot` ones.
+- **SIEVE Tier 1 / Tier 2:** For SIEVE-based policies, Tier 1 and Tier 2 keep
+  separate `visited` bits. Warm reopen resets `visitedT1` and re-pushes at the
+  front; Tier 2 prefers already-`WarmDormant` (`!Open`) entries before `Hot` ones.
+  `gdsf` and `hyperbolic` use policy-native sampled scoring over the entry ring
+  instead of SIEVE queues.
 
 ---
 
