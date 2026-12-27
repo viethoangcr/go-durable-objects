@@ -46,5 +46,5 @@ another durable-only environment variable is set.
 
 It is part of the `examples` module, so `./scripts/verify.sh` compiles, lints and
 tests it in place. `go.mod.tmpl` has that suffix because a `go.mod`
-would make the template a separate module that needs a published release. `./scripts/test-starter.sh [module|compose|kind]`
+would make the template a separate module that needs a published release. `./scripts/test-starter.sh`
 checks a copy made with the commands above; see [testing](testing.md#static-checks-coverage-and-fuzzing).
