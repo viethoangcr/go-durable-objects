@@ -57,7 +57,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 		defer ticker.Stop()
 		for {
 			if p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
-				call, done := telemetry.Start(ctx, name)
+				call, done := p.tel.Start(ctx, name)
 				done(work(call))
 			}
 			select {
@@ -133,7 +133,7 @@ func (s *alarmScanner) scan(ctx context.Context) error {
 			defer func() { <-s.slots }()
 			call, cancel := context.WithTimeout(ctx, 16*time.Minute)
 			defer cancel()
-			call, done := telemetry.Start(call, "alarm.dispatch")
+			call, done := s.pub.tel.Start(call, "alarm.dispatch")
 			done(s.dispatch(call, key, hint))
 		})
 		return nil

@@ -65,6 +65,7 @@ type lease struct {
 	ttl    time.Duration
 	node   store.ID
 	self   Peer
+	tel    *telemetry.Telemetry
 	update chan leaseUpdate
 
 	until  atomic.Pointer[time.Time] // hard deadline; never wait on discovery or renewal I/O
@@ -206,7 +207,7 @@ func (l *lease) keep(ctx context.Context, version string) {
 			return
 		}
 		round, cancel := context.WithDeadline(ctx, start.Add(min(until.Sub(start), timeout)))
-		round, done := telemetry.Start(round, "lease.renew")
+		round, done := l.tel.Start(round, "lease.renew")
 		round = telemetry.WithPurpose(round, "lease")
 		next, err := l.write(round, seq, version, draining, u.stop)
 		left := time.Until(*until)

@@ -6,7 +6,7 @@ What a service that imports `godo` can rely on.
 
 | Package | Status |
 | --- | --- |
-| `go-durable-objects` (`godo`), `actor`, `durable`, `proto/actor/v1` | Public API, covered by the version rules below |
+| `go-durable-objects` (`godo`), `actor`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*` | Private |
 
@@ -26,7 +26,8 @@ your module graph.
 
 The nested modules find each other through local `replace` directives, so
 `go install .../cmd/godo@version` does not work. Use the image or build from a
-checkout.
+checkout. To start a service, copy the
+[starter application](../guides/starter.md).
 
 ## Versions
 
@@ -46,6 +47,8 @@ changes, so run your own tests too.
 
 Go 1.27 or newer, `CGO_ENABLED=1` and a C compiler. CI and the published image
 cover `linux/amd64` only; other platforms are untested.
+
+The `client` and `proto/actor/v1` packages also build with `CGO_ENABLED=0`.
 
 ### Minimum Go version
 

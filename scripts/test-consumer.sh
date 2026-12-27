@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 fail() { echo "consumer: $*" >&2; exit 1; }
 
-cp -r examples/inventory/*.go examples/inventory/contract "$tmp/"
+cp -R examples/inventory/*.go examples/inventory/contract "$tmp/"
 cd "$tmp"
 export GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1
 
@@ -48,7 +48,7 @@ fi
 echo "consumer: $(wc -l <<<"$modules") modules in go list -m all"
 
 go vet ./...
-go test -race -count=1 ./...
+go test -race -count=1 ./... "$module/godotest"
 go build -o inventory .
 
 extra=$(go list -deps ./... | grep -E "^($module/(cmd|examples|scripts)|github.com/(coder/acp-go-sdk|modelcontextprotocol|testcontainers))(/|$)" || true)

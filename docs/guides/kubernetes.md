@@ -2,7 +2,8 @@
 
 For rollout order, alarms, telemetry and incident response, see
 [operations](../operations/operations.md). For the reproducible kind test suites, see
-[testing](testing.md).
+[testing](testing.md). These manifests run the bundled examples; to deploy your own
+image, start from the [starter application](starter.md).
 
 ## Single replica on Kubernetes
 
@@ -136,7 +137,9 @@ stream slots on high-throughput or stream-heavy clusters.
     `x-actor-key: <namespace>/<actor_id>` on every request and upgrade. For
     clients that cannot set headers, configure the proxy to extract only the
     namespace and actor ID from the path; hashing the full URI includes the
-    method or `/ws` and breaks stickiness.
+    method or `/ws` and breaks stickiness. All callers of an actor must send the
+    same bytes: percent-encode the namespace and actor ID as the
+    [Go client](clients.md#plan-capacity) does.
   * **gRPC (`:9090`):** because `namespace` and `actor_id` live inside the
     protobuf frames rather than HTTP/2 headers, clients should attach the
     advisory metadata header `x-actor-key: <namespace>/<actor_id>` on `Invoke`

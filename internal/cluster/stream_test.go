@@ -55,7 +55,7 @@ func TestShardedLiveStreams(t *testing.T) {
 	pb.RegisterInternalActorServiceServer(server, socketPeer{})
 	go server.Serve(l)
 	p := durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 2}
-	r, err := New(ctx, testDirectory{current: p}, nil, nil, insecure.NewCredentials(), time.Minute)
+	r, err := New(ctx, testDirectory{current: p}, nil, nil, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestShardedLiveStreams(t *testing.T) {
 
 func TestStreamPoolBoundsDetachedConnections(t *testing.T) {
 	d := testDirectory{current: durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:7000"}}
-	r, err := New(t.Context(), d, nil, nil, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), d, nil, nil, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 		t.Fatal(err)
 	}
 	newRouter := func(dir directory, m *actor.Manager) *Router {
-		r, err := New(ctx, dir, m, reg, insecure.NewCredentials(), time.Minute)
+		r, err := New(ctx, dir, m, reg, insecure.NewCredentials(), time.Minute, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

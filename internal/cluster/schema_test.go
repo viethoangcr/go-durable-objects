@@ -80,7 +80,7 @@ func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 
 	peers := map[store.ID]durable.Peer{idA: pA, idB: pB, idDiv: pDiv, idOnly: pOnly, idLegacy: pLegacy}
 	dir := &schemaDir{self: pB, peers: peers}
-	r, err := New(t.Context(), dir, nil, regB, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), dir, nil, regB, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mOnly.Close()
-	rOnly, err := New(t.Context(), onlyDir, mOnly, regOnlyOrders, insecure.NewCredentials(), time.Minute)
+	rOnly, err := New(t.Context(), onlyDir, mOnly, regOnlyOrders, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestNamespaceRollbackHandoff(t *testing.T) {
 
 	key := actor.Key{Namespace: "orders", ID: "o1"}
 	dir := &schemaDir{self: pV2, peers: map[store.ID]durable.Peer{idV1: pV1, idV2: pV2}, owner: store.ID{}, schema: 1}
-	r, err := New(t.Context(), dir, nil, regV2, insecure.NewCredentials(), time.Minute)
+	r, err := New(t.Context(), dir, nil, regV2, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

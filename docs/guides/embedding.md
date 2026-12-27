@@ -1,7 +1,8 @@
 # Embedding godo
 
 Start with the [inventory quick start](../../examples/inventory/README.md), a
-complete service in its own Go module.
+complete service in its own Go module, or generate one with deployment files from the
+[starter application](starter.md).
 
 A namespace provides ordered SQL migrations, named handlers, and optional
 stream, alarm, write-behind, and idempotency settings. Keep the registry
@@ -40,7 +41,9 @@ in `_do_requests` inside the same SQLite transaction.
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
   (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
   Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
-  (`actor.ErrOverloaded`); back off with jitter. The
+  (`actor.ErrOverloaded`); back off with jitter. `actor.ErrUnauthenticated`
+  (401) and `actor.ErrForbidden` (403) are for
+  [auth hooks](transports-and-auth.md#authorize-callers), not handlers. The
   [operation contract](operation-contract.md#retries) has the full retry table.
 
 ## Optional namespace & runtime features
@@ -68,10 +71,11 @@ in `_do_requests` inside the same SQLite transaction.
 
 ## Reusable application lifecycle (root package `godo`)
 
-Custom Go services can embed the single-node server lifecycle directly via the
+Custom Go services can embed the server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
-`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
-`Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
+`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling
+`actor.NewManager` and wiring listeners by hand:
 
 ```go
 app, err := godo.New(godo.LocalConfig())
@@ -104,8 +108,10 @@ return app.Run(ctx)
   for the final result before exiting the process or reusing the cache directory
   or storage resources. This also applies when `Run` returns
   `context.DeadlineExceeded`.
-- **Tracing:** The app uses the process-wide OpenTelemetry tracer provider and
-  propagator. Configure both in the host; the app never replaces them.
+- **Transports, authorization and observability:** Mount the app on your own
+  HTTP or gRPC server, authorize callers before admission, and supply your own
+  logger, metrics registry and tracer. See
+  [transports and authorization](transports-and-auth.md).
 - **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
   listener error or lease loss, or returns when shutdown completes. Canceling
   `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when
@@ -134,7 +140,8 @@ strong reads, atomically publishes a batch against the expected head, and
 restores only committed history on activation. Use `durable.Open` as in
 [this example](../../durable/example_test.go), watch `Publisher.Done()`, and
 close the manager before the publisher. `actor.NewVolatile` provides an
-in-memory alternative for local testing.
+in-memory alternative for local runs. In tests, use the
+[`godotest` harness](testing.md#test-your-own-actors).
 
 See the [architecture overview](../architecture.md),
 [implicit state machines](../reference/state-machines.md), and

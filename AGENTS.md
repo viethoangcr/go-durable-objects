@@ -4,9 +4,11 @@
 
 ## Modules
 
-- `/` is the published library; `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate modules. The root must **never** require them, including in tests.
+- `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`. `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate modules; the root must **never** require them, including in tests.
 - `./...` stops at module boundaries: name each module, and add new modules to `go.work`, `scripts/verify.sh`, `scripts/coverage.sh`, `scripts/run-validation.sh` and `.github/dependabot.yml`.
 - After changing a dependency, run `GOWORK=off go mod tidy` in every module.
+- `client/` must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`; it is the only supported client (other languages follow `docs/guides/clients.md`).
+- `godotest/` uses only root-module dependencies.
 
 ## Commands
 
@@ -29,7 +31,8 @@ Other suites are in `docs/guides/testing.md`. Go tools are pinned in `tools/go.m
 - Preserve manifest CAS, lease fencing, generation boundaries, recovery chains and PITR retention rules. Ambiguous outcomes and lost responses are intentional.
 - Keep local volatile mode (`-local`, `actor.NewVolatile`) separate; durable-only features must reject it clearly.
 - Config structs (`internal/config.Runtime`, `godo.Config`, `actor.Options`, `durable.Config`) use 1-level subsystem structs; never add unrelated flat top-level fields.
-- Never log credentials or secret environment values.
+- Never log credentials or secret environment values. Client ports are plaintext and unauthenticated by default; deploy behind trusted infrastructure or set `godo.Config.Auth` and `ServerOptions.ClientTLS`.
+- Log, count and trace through `internal/telemetry.Telemetry`, never `log`, `promauto` or OTel globals; keep metric labels to fixed sets.
 - Update docs and cross-links when moving files or changing public behavior.
 - Package guides: `actor/AGENTS.md`, `durable/AGENTS.md`, `internal/store/AGENTS.md`.
 
@@ -39,4 +42,4 @@ Conventional Commits: `<type>(<scope>): <summary>`. Types: `feat`, `fix`, `refac
 
 ## Checklist
 
-Add focused tests for behavior changes and regression tests for bug fixes; update exported comments; run `./scripts/verify.sh` and the relevant integration suite; keep `.github/workflows/release.yml`, `go.work`, `Dockerfile` and `internal/version` consistent on releases.
+Add focused tests for behavior changes and regression tests for bug fixes; update exported comments; run `./scripts/verify.sh` and the relevant integration suite; keep `.github/workflows/release.yml`, `go.work`, `Dockerfile`, `examples/inventory/Dockerfile`, `examples/starter/template/{Dockerfile,go.mod.tmpl}` and `internal/version` consistent on releases.

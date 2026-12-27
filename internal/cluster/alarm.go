@@ -8,7 +8,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -81,7 +80,7 @@ func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) 
 		return err
 	}
 	defer release()
-	_, err = client.TriggerAlarm(outgoing(ctx, target), &pb.AlarmRequest{Namespace: key.Namespace, ActorId: key.ID, Hint: hint})
+	_, err = client.TriggerAlarm(r.outgoing(ctx, target), &pb.AlarmRequest{Namespace: key.Namespace, ActorId: key.ID, Hint: hint})
 	return err
 }
 
@@ -99,9 +98,9 @@ func (r *Router) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest) (*actor
 		return nil, err
 	}
 	key := actor.Key{Namespace: req.Namespace, ID: req.ActorId}
-	if err := r.deliverAlarm(telemetry.Incoming(ctx), key, epoch, req.Hint); err != nil {
+	if err := r.deliverAlarm(r.tel.Incoming(ctx), key, epoch, req.Hint); err != nil {
 		return nil, status.Error(codes.Aborted, "alarm not confirmed")
 	}
-	telemetry.Alarms.WithLabelValues("peer").Inc()
+	r.tel.Alarms.WithLabelValues("peer").Inc()
 	return &actor.Response{}, nil
 }

@@ -32,7 +32,7 @@ func (p *Publisher) cleanHints(ctx context.Context) {
 			return
 		case key := <-p.retiredHints:
 			if err := st.DeleteImmutable(ctx, key); err != nil {
-				telemetry.Alarms.WithLabelValues("cleanup_error").Inc()
+				p.tel.Alarms.WithLabelValues("cleanup_error").Inc()
 			}
 		}
 	}
@@ -121,7 +121,7 @@ func (p *Publisher) repairAlarm(ctx context.Context, k store.ActorKey) error {
 	}
 	_, created, err := store.PutIfSettled(ctx, p.data, key, []byte(m.Transition.String()), "")
 	if created {
-		telemetry.Alarms.WithLabelValues("repaired").Inc()
+		p.tel.Alarms.WithLabelValues("repaired").Inc()
 	}
 	return err
 }

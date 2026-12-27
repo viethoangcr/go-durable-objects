@@ -9,6 +9,11 @@ Run `godo -help-config` to print the live catalog (sourced from
 `internal/config/catalog.go`) with every environment variable's default, valid
 range, operational meaning, and tuning guidance.
 
+Client authorization, TLS on the client ports, `RequestTimeout`, and a custom
+logger, metrics registry or tracer have no environment variables. Set them in Go
+through `godo.Config`; see
+[transports and authorization](../guides/transports-and-auth.md).
+
 > **Volatile `-local` mode:** Starting `cmd/godo -local` uses an in-memory
 > publisher and rejects every durable-only environment variable listed below.
 
