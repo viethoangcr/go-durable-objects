@@ -87,9 +87,10 @@ heartbeats.
 **Roll out readers first.** With the default v2 journal (`JOURNAL_ENABLED=1`),
 batches already carry PITR timestamps, `.ack` receipts, and the compaction
 barrier; `PITR_ENABLED` only opts legacy/v1 writes (`JOURNAL_ENABLED=0`) into
-that format. Leave `JOURNAL_ENABLED` unset or `0` while any pre-v2 legacy binary
-can serve the prefix, which preserves legacy encoding and its 65,536 batch
-limit. Once all readers support the format, set `JOURNAL_ENABLED=1` (and
+that format. While any pre-v2 legacy binary can serve the prefix, set
+`JOURNAL_ENABLED=0` explicitly (leaving it unset turns the v2 journal on) and
+keep `PITR_ENABLED=0`, which preserves legacy encoding and its 65,536 batch
+limit. Once all readers support the format, set `JOURNAL_ENABLED=1` (or
 `PITR_ENABLED=1` if keeping v1 writes). Existing legacy histories upgrade
 atomically with the next committed write, including any required replacement
 snapshot. Reads, maintenance and exact retries alone do not upgrade them. New
