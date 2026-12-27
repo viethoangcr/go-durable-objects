@@ -1,20 +1,15 @@
 # Clients
 
-Helpers for services that call `godo` actors. Both follow the
-[operation contract](operation-contract.md) and are tested with its fixtures.
+The Go package [`client`](../../client) calls `godo` actors over HTTP and follows their
+events over WebSocket. It needs no CGO, SQLite or storage SDK, and follows the
+[operation contract](operation-contract.md).
 
-| Client | Get it | Needs |
-| --- | --- | --- |
-| Go: [`client`](../../client) | `go get github.com/viethoangcr/go-durable-objects` | No CGO, SQLite or storage SDK |
-| TypeScript: [`client/ts/godo.ts`](../../client/ts/godo.ts) | Copy the file at a release tag | Node 24, no packages |
+It is the only supported client. In other languages,
+[write your own](#write-your-own-client): the API is ordinary HTTP. Go callers can also
+use [gRPC](#grpc-from-go).
 
-Copy the TypeScript file into your sources: Node does not strip types from files
-under `node_modules`. A `file:` dependency on a checkout also works, because npm
-links it.
-
-Neither helper chooses payload encodings, actor IDs or keys, authorizes users,
-or stores pending operations. Keep those in your service. They are optional:
-see [without a helper](#without-a-helper) and [gRPC](#grpc-from-go).
+The client does not choose payload encodings, actor IDs or keys, authorize users, or
+store pending operations. Keep those in your service.
 
 ## Call an actor
 
@@ -33,49 +28,35 @@ if errors.Is(err, client.ErrUnknownOutcome) {
 }
 ```
 
-```ts
-const client = new Client({ baseUrl: "http://inventory:8080" });
-const op = {
-  namespace: "inventory", actorId: "acme:widget", method: "reserve",
-  key: "order-1", payload: '{"quantity":3}',
-};
-try {
-  const { payload, provisional } = await client.call(op, { signal });
-} catch (err) {
-  if (err instanceof GodoError && err.unknown) await keepForLater(op);
-  else throw err;
-}
-```
-
 - **Reuse one client** per service. It is safe for concurrent use and reuses
   connections.
 - **A mutation needs a key.** Without one the call fails before sending. Set
-  `ReadOnly` / `readOnly` for a read. The client never creates or replaces a key.
+  `ReadOnly` for a read. The client never creates or replaces a key.
 - **Every attempt sends the same bytes.** To survive a restart, store the whole
   operation before the first call and call it again unchanged.
 - **Unknown is not failed.** The unknown flag stays set even if a later attempt
   gets another error, such as 429 or 409. Call the same operation again to settle
   it; a new key can apply it twice.
-- **Check provisional** before confirming a business outcome. See
+- **Check `Provisional`** before confirming a business outcome. See
   [provisional results](operation-contract.md#provisional-results).
 
 ### Errors
 
-| Result | Go (`errors.Is`) | TypeScript (`code`) | Retried | Unknown |
-| --- | --- | --- | --- | --- |
-| 400, or refused locally | `ErrInvalid` | `invalid` | No | No |
-| 401 / 403 | `ErrUnauthenticated` / `ErrForbidden` | `unauthenticated` / `forbidden` | No | No |
-| 404 | `ErrNotFound` | `not_found` | No | No |
-| 409 | `ErrConflict` | `conflict` | No | No |
-| 413 | `ErrTooLarge` | `too_large` | No | No |
-| 429 | `ErrOverloaded` | `overloaded` | Yes | No |
-| 500 | `ErrHandlerFailed` | `handler_failed` | No | No |
-| 502, 503, lost connection | `ErrUnavailable` | `unavailable` | Yes | Yes |
-| 408, 504, attempt timeout | `context.DeadlineExceeded` | `timeout` | Yes | Yes |
-| Your cancellation while sending | `context.Canceled` | `canceled` | No | Yes |
-| Result over the client's limit | `ErrTooLarge` | `too_large` | No | Yes |
-| Any other status, including redirects | `ErrUnavailable` | `unavailable` | No | Yes |
-| The headers hook failed | your error | `headers_failed` | No | No |
+| Result | `errors.Is` | Retried | Unknown |
+| --- | --- | --- | --- |
+| 400, or refused locally | `ErrInvalid` | No | No |
+| 401 / 403 | `ErrUnauthenticated` / `ErrForbidden` | No | No |
+| 404 | `ErrNotFound` | No | No |
+| 409 | `ErrConflict` | No | No |
+| 413 | `ErrTooLarge` | No | No |
+| 429 | `ErrOverloaded` | Yes | No |
+| 500 | `ErrHandlerFailed` | No | No |
+| 502, 503, lost connection | `ErrUnavailable` | Yes | Yes |
+| 408, 504, attempt timeout | `context.DeadlineExceeded` | Yes | Yes |
+| Your cancellation while sending | `context.Canceled` | No | Yes |
+| Result over the client's limit | `ErrTooLarge` | No | Yes |
+| Any other status, including redirects | `ErrUnavailable` | No | Yes |
+| The headers hook failed | your error | No | No |
 
 The last column describes one attempt of a mutation. Reads are never unknown.
 
@@ -89,20 +70,18 @@ The last column describes one attempt of a mutation. Reads are never unknown.
 | Attempts | limited by the budget only |
 
 Each attempt sends `X-Request-Timeout-Ms` with 90% of its remaining time, so the
-server's answer can arrive first. In TypeScript, pass a deadline with
-`AbortSignal.timeout`, which ends the call as `canceled`, or set `budgetMs`.
-Do not wrap the client in another retry loop: attempts multiply under overload.
+server's answer can arrive first. Do not wrap the client in another retry loop:
+attempts multiply under overload.
 
 ### Authentication, tracing and TLS
 
-`Headers` (Go) and `headers` (TypeScript) run before every attempt and every
-stream connection, so a rotated token is picked up. Identify the calling service
-here; user authorization stays in your code. See
-[transports and auth](transports-and-auth.md).
+`Headers` runs before every attempt and every stream connection, so a rotated token is
+picked up. Identify the calling service here; user authorization stays in your code.
+See [transports and auth](transports-and-auth.md).
 
-**Go** injects the W3C trace context from `ctx` with the global OpenTelemetry
-propagator, or `Config.Propagator`. For client spans and metrics, wrap the
-transport:
+The client injects the W3C trace context from `ctx` with the global OpenTelemetry
+propagator, or `Config.Propagator`. The runtime reads it from calls, not from a
+WebSocket upgrade. For client spans and metrics, wrap the transport:
 
 ```go
 client.Config{
@@ -111,22 +90,6 @@ client.Config{
     WrapTransport: func(rt http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(rt) },
 }
 ```
-
-**TypeScript** has no OpenTelemetry dependency; inject in the hook:
-
-```ts
-new Client({
-  baseUrl,
-  headers: async (signal) => {
-    const headers = { Authorization: `Bearer ${await serviceToken(signal)}` };
-    propagation.inject(context.active(), headers); // from @opentelemetry/api
-    return headers;
-  },
-});
-```
-
-`fetch` and `webSocketOptions` accept a custom fetch and a TLS `dispatcher`. The
-runtime does not read trace headers from a WebSocket upgrade, only from calls.
 
 ## Follow events
 
@@ -153,71 +116,30 @@ for {
 }
 ```
 
-```ts
-const subscription = client.subscribe({
-  namespace: "inventory", actorId: "acme:widget", tag: "stock",
-  afterSeq: cursor, // bigint
-  reconnect: true,
-  signal,
-});
-for (;;) {
-  const event = await subscription.next();
-  await applyAndSaveCursor(event);
-  subscription.ack(event.seq);
-}
-```
-
 - **Acknowledge after applying.** `Next` returns the same event until then, and a
   reconnect resumes from the acknowledged cursor. Store the cursor with the
   applied change if it must survive a restart. Delivery is at least once across
   restarts.
 - **Reconnecting is opt-in.** Without it, the first disconnect ends the stream.
   With it, disconnects, overload and gaps are retried with backoff until you
-  cancel; `OnDisconnect` / `onDisconnect` reports each one. A refused
-  subscription or credential ends the stream.
+  cancel; `OnDisconnect` reports each one. A refused subscription or credential ends
+  the stream. When accepted credentials expire, it reconnects with fresh headers.
 - **Duplicates** are dropped. A **gap** reconnects from the last contiguous event.
-- **A new generation** ends the stream with `ErrGenerationChanged` /
-  `generation_changed` when the timeline is shorter than what was already seen.
-  Reload the state and subscribe from zero. If the new timeline has already
-  passed the old one, no client can tell: whoever deletes an actor
-  [must notify consumers](operation-contract.md#events-and-cursors).
+- **A new generation** ends the stream with `ErrGenerationChanged` when the timeline is
+  shorter than what was already seen. Reload the state and subscribe from zero. If
+  the new timeline has already passed the old one, no client can tell: whoever
+  deletes an actor [must notify consumers](operation-contract.md#events-and-cursors).
 - **Buffers are bounded** to 1024 events and 256 KiB of payload. A full buffer
   closes the connection and resumes once you have drained it, so a slow consumer
   loses nothing and holds no server resources.
-- **Ephemeral messages** are separate: `Ephemeral()` in Go, a channel that drops
-  messages when 64 are waiting, and `onEphemeral` in TypeScript. They have no
-  sequence and are never replayed. `Broadcast` / `broadcast` sends one, without
-  retry.
+- **Ephemeral messages are ignored.** To send or receive them, use the
+  [stream protocol](streams.md) directly.
 - **Mutations go through `Call`**, which reports their status, deadline and
   provisional marker. A stream cannot.
 
-Both detect a silent connection after 45 seconds. Go uses WebSocket pings. Node
-cannot send those, so TypeScript sends `ping` frames; set `pingType` if the
-service changed its ping type, or `heartbeatMs: 0` if its `Authorize` hook refuses
-pings.
-
-A runtime `Authorize` hook sees each `subscribe`. When credentials expire, the
-server closes the stream and the client reconnects with fresh headers.
-
-### Follow many actors from TypeScript
-
-```ts
-const manager = new SubscriptionManager(client, { maxSubscriptions: 1000, signal });
-for (const actorId of actorIds) {
-  void consume(manager.subscribe({ namespace: "inventory", actorId, tag: "stock", afterSeq: cursors.get(actorId) }));
-}
-await manager.close(); // on shutdown: disconnects all and waits
-```
-
-Each subscription keeps its own connection, cursor and buffer. They share a
-limit on connections being opened at once (`maxConnecting`, default 16) and one
-backoff when the service reports overload. They reconnect by default. A
-subscription leaves the manager when it ends; above `maxSubscriptions`,
-`subscribe` throws `overloaded`. Close one with `subscription.close()`. In Go,
-call `Subscribe` once per actor.
-
-After `close`, finish the event you are applying and acknowledge it; then read
-`cursor`.
+To follow several actors, call `Subscribe` once for each. A silent connection is
+detected after 45 seconds. After `Close`, finish the event you are applying and
+acknowledge it; then read `Cursor`.
 
 ### Plan capacity
 
@@ -231,13 +153,14 @@ costs a file descriptor on both sides.
   one slot there and one on the owner. Without sticky routing, plan for two
   slots per stream. Optional
   [sticky routing](kubernetes.md#optional-actor-sticky-routing-rest--grpc) avoids
-  most of that: set `StickyRouting` / `stickyRouting` to send the actor key,
-  percent-encoded, to a proxy that hashes it.
+  most of that: set `StickyRouting` to send the actor key to a proxy that hashes it.
+  The client percent-encodes everything except letters, digits and `-_.~`; other
+  callers must send the same bytes.
 - **Memory.** The server queues up to 256 KiB per stream, plus one replay page and
   transport buffers. 1000 slow streams can hold about 250 MiB. The client buffers
-  up to 256 KiB more for each; lower `bufferBytes` when following thousands.
+  up to 256 KiB more for each.
 - **Overload.** At the limit the server closes with 1013 (gRPC
-  `ResourceExhausted`). The clients back off and keep trying, so sustained
+  `ResourceExhausted`). The client backs off and keeps trying, so sustained
   `overloaded` reports mean you need more replicas or a higher limit, not faster
   retries.
 
@@ -246,12 +169,12 @@ Example: 3000 followed actors across 3 replicas without sticky routing need up t
 or more.
 
 **Open question:** following several actors over one connection would need a new
-wire protocol. The manager only shares client-side work. Open a proto issue if
+wire protocol. Open a proto issue if
 per-connection limits prove too low in practice.
 
-## Without a helper
+## Write your own client
 
-The helpers use ordinary HTTP. Any language can call an actor:
+Any language can call an actor:
 
 ```sh
 curl -i -X POST http://127.0.0.1:8080/v1/actors/inventory/acme%3Awidget/reserve \
@@ -259,10 +182,128 @@ curl -i -X POST http://127.0.0.1:8080/v1/actors/inventory/acme%3Awidget/reserve 
   --data-binary '{"quantity":3}'
 ```
 
-Run the same command again after a timeout or a lost reply: the same key and
-bytes return the original result. Follow the
-[retry](operation-contract.md#retries) and
-[cursor](operation-contract.md#events-and-cursors) rules.
+A client needs little code, but a mistake can apply a change twice or report a saved
+change as failed. Check that yours:
+
+1. **Escapes** the namespace, actor ID and method, each as one path segment.
+   Refuse `.` and `..` as IDs, because URL libraries collapse them.
+2. **Encodes the payload once** and sends the same bytes and key on every attempt.
+   It never creates a key.
+3. **Retries** only lost replies, timeouts and 408, 429, 502, 503 and 504, with random
+   backoff inside one total budget. It does not follow redirects.
+4. **Reports unknown outcomes.** After a lost reply, a timeout, or any status other than
+   200, 400, 401, 403, 404, 409, 413, 429 and 500, the change may exist. A later refusal
+   does not settle that.
+5. **Exposes `X-Actor-Provisional: true`**, unless every method it calls is durable.
+6. **Follows the [cursor rules](operation-contract.md#events-and-cursors)** if it reads
+   events: advance only after applying, skip duplicates, reconnect on a gap.
+
+Test it with the [shared fixtures](../../examples/inventory/contract/fixtures.json).
+They do not cover lost replies, so also drop a committed response and check that the
+retry returns the original result.
+
+These examples implement rules 1 to 5 without dependencies, for IDs your service has
+already validated. They are samples to copy, not supported packages.
+
+### TypeScript
+
+```ts
+const RETRIED = new Set([0, 408, 429, 502, 503, 504]); // 0: no reply
+const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500]);
+
+export class GodoError extends Error {
+  readonly status: number;
+  readonly unknown: boolean; // the change may exist: retry later, same key and bytes
+  constructor(status: number, unknown: boolean) {
+    super(`godo: status ${status}${unknown ? ", outcome unknown" : ""}`);
+    this.status = status;
+    this.unknown = unknown;
+  }
+}
+
+export async function mutate(
+  baseUrl: string, namespace: string, actorId: string, method: string,
+  key: string, payload: string, budgetMs = 10_000,
+) {
+  const path = [namespace, actorId, method].map(encodeURIComponent).join("/");
+  const ends = performance.now() + budgetMs;
+  let unknown = false;
+  for (let attempt = 1; ; attempt++) {
+    const ms = Math.ceil(Math.max(1, Math.min(5_000, ends - performance.now())));
+    let status = 0;
+    try {
+      const res = await fetch(`${baseUrl}/v1/actors/${path}`, {
+        method: "POST",
+        headers: { "Idempotency-Key": key, "X-Request-Timeout-Ms": String(Math.ceil(ms * 0.9)) },
+        body: payload,
+        redirect: "manual",
+        signal: AbortSignal.timeout(ms),
+      });
+      const result = await res.text(); // a cut-off result is a lost reply
+      status = res.status;
+      if (status === 200) return { result, provisional: res.headers.get("X-Actor-Provisional") === "true" };
+    } catch {
+      // lost reply or timeout: status stays 0
+    }
+    unknown ||= !NOT_APPLIED.has(status);
+    const wait = Math.random() * Math.min(2_000, 100 * 2 ** attempt);
+    if (!RETRIED.has(status) || performance.now() + wait >= ends) throw new GodoError(status, unknown);
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+}
+```
+
+Two complete Node services use this pattern:
+[`inventory-upstream`](../../examples/inventory-upstream/README.md) adds authorization and
+resumable events, and [`chat-upstream`](../../examples/chat-upstream/README.md) relays a
+WebSocket.
+
+### Python
+
+```python
+import http.client
+import random
+import time
+from urllib.parse import quote
+
+RETRIED = {0, 408, 429, 502, 503, 504}  # 0: no reply
+NOT_APPLIED = {400, 401, 403, 404, 409, 413, 429, 500}
+
+
+class GodoError(Exception):
+    def __init__(self, status, unknown):
+        super().__init__(f"godo: status {status}" + (", outcome unknown" if unknown else ""))
+        self.status = status
+        self.unknown = unknown  # the change may exist: retry later, same key and bytes
+
+
+def mutate(host, namespace, actor_id, method, key, payload: bytes, budget=10.0):
+    path = "/v1/actors/" + "/".join(quote(s, safe="") for s in (namespace, actor_id, method))
+    ends = time.monotonic() + budget
+    unknown, attempt = False, 0
+    while True:
+        attempt += 1
+        timeout = max(0.001, min(5.0, ends - time.monotonic()))
+        headers = {"Idempotency-Key": key, "X-Request-Timeout-Ms": str(max(1, int(timeout * 900)))}
+        status = 0
+        conn = http.client.HTTPConnection(host, timeout=timeout)
+        try:
+            conn.request("POST", path, payload, headers)
+            res = conn.getresponse()
+            result = res.read()  # a cut-off result is a lost reply
+            status = res.status
+            if status == 200:
+                return result, res.getheader("X-Actor-Provisional") == "true"
+        except (OSError, http.client.HTTPException):
+            pass  # lost reply or timeout: status stays 0
+        finally:
+            conn.close()
+        unknown = unknown or status not in NOT_APPLIED
+        wait = random.uniform(0, min(2.0, 0.1 * 2**attempt))
+        if status not in RETRIED or time.monotonic() + wait >= ends:
+            raise GodoError(status, unknown)
+        time.sleep(wait)
+```
 
 ## gRPC from Go
 
@@ -272,7 +313,7 @@ gRPC takes the raw actor ID, and credentials, tracing and connection reuse come
 from standard dial options and interceptors.
 
 [`client/example_test.go`](../../client/example_test.go) has a compiled retry loop
-and stream loop to copy. The behavior matches the helpers with these mappings:
+and stream loop to copy. The behavior matches the client with these mappings:
 
 | Rule | gRPC |
 | --- | --- |

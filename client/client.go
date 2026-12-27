@@ -299,9 +299,14 @@ func (c *Client) url(segments ...string) (string, error) {
 	return b.String(), nil
 }
 
+// escape encodes all but RFC 3986 unreserved characters, the only form that
+// callers in every language can match when a proxy hashes the routing key.
 func escape(segment string) string {
-	return strings.ReplaceAll(url.PathEscape(segment), ":", "%3A")
+	return pathReserved.Replace(url.PathEscape(segment))
 }
+
+// pathReserved covers what url.PathEscape leaves as is.
+var pathReserved = strings.NewReplacer(":", "%3A", "@", "%40", "&", "%26", "=", "%3D", "+", "%2B", "$", "%24")
 
 // validKey rejects keys that HTTP would change or refuse.
 func validKey(key string) bool {

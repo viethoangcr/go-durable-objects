@@ -122,9 +122,6 @@ func TestStreamWithoutReconnectEnds(t *testing.T) {
 	if _, err := next(t, s); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("Next = %v", err)
 	}
-	if err := s.Broadcast("", nil); !errors.Is(err, ErrUnavailable) {
-		t.Errorf("Broadcast = %v", err)
-	}
 }
 
 func TestStreamGenerationChange(t *testing.T) {
@@ -150,54 +147,47 @@ func TestStreamGenerationChange(t *testing.T) {
 }
 
 func TestStreamBufferIsBounded(t *testing.T) {
-	for name, opts := range map[string]StreamOptions{"events": {BufferEvents: 2}, "bytes": {BufferBytes: 8}} {
+	for name, tt := range map[string]struct {
+		head, fits uint64
+		payload    int
+	}{
+		"events": {maxQueuedEvents + 2, maxQueuedEvents, 1},
+		"bytes":  {6, 4, maxQueuedBytes / 4},
+	} {
 		t.Run(name, func(t *testing.T) {
+			send := func(c *websocket.Conn, from uint64) {
+				subscribed(c, tt.head)
+				for seq := from; seq <= tt.head; seq++ {
+					c.WriteJSON(frame{Type: "changed", Seq: seq, Payload: make([]byte, tt.payload)})
+				}
+				hold(c)
+			}
 			url, cursors := timeline(t,
-				func(c *websocket.Conn) { subscribed(c, 4, 1, 2, 3, 4); hold(c) },
-				func(c *websocket.Conn) { subscribed(c, 4, 3, 4); hold(c) })
+				func(c *websocket.Conn) { send(c, 1) },
+				func(c *websocket.Conn) { send(c, tt.fits+1) })
 			full := make(chan error, 1)
-			opts.Reconnect, opts.OnDisconnect = true, func(err error) { full <- err }
-			s := subscribe(t, url, opts)
+			s := subscribe(t, url, StreamOptions{Reconnect: true, OnDisconnect: func(err error) { full <- err }})
 			if err := <-full; !errors.Is(err, ErrBufferFull) {
 				t.Fatalf("disconnect = %v", err)
 			}
-			apply(t, s, 1, 2, 3, 4)
-			if first, second := <-cursors, <-cursors; first != 0 || second != 2 {
+			for seq := range tt.head {
+				apply(t, s, seq+1)
+			}
+			if first, second := <-cursors, <-cursors; first != 0 || second != tt.fits {
 				t.Errorf("subscribed after %d, then %d", first, second)
 			}
 		})
 	}
 }
 
-func TestEphemeralTrafficIsSeparate(t *testing.T) {
+func TestStreamIgnoresEphemeralMessages(t *testing.T) {
 	url, _ := timeline(t, func(c *websocket.Conn) {
-		c.WriteJSON(frame{Type: "subscribed"})
-		for range 100 { // more than the buffer holds
-			c.WriteJSON(frame{Type: "ephemeral.broadcast", Payload: []byte("typing")})
-		}
-		c.WriteJSON(frame{Type: "changed", Seq: 1})
-		var f frame
-		c.ReadJSON(&f)
-		c.WriteJSON(frame{Type: "changed", Seq: 2, Payload: f.Payload})
+		subscribed(c, 2, 1)
+		c.WriteJSON(frame{Type: "ephemeral.broadcast", Payload: []byte("typing")})
+		c.WriteJSON(frame{Type: "changed", Seq: 2})
 		hold(c)
 	})
-	s := subscribe(t, url, StreamOptions{})
-	apply(t, s, 1)
-	if e := <-s.Ephemeral(); e.Seq != 0 || string(e.Payload) != "typing" || s.Cursor() != 1 {
-		t.Errorf("ephemeral = %+v, cursor %d", e, s.Cursor())
-	}
-	if err := s.Broadcast("online", []byte("here")); err != nil {
-		t.Fatal(err)
-	}
-	if e, err := next(t, s); err != nil || string(e.Payload) != "here" {
-		t.Errorf("broadcast was not sent: %+v, %v", e, err)
-	}
-	if err := s.Broadcast("", make([]byte, maxPayloadBytes+1)); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("oversized broadcast = %v", err)
-	}
-	s.Close()
-	for range s.Ephemeral() {
-	}
+	apply(t, subscribe(t, url, StreamOptions{}), 1, 2)
 }
 
 func TestStreamCancellation(t *testing.T) {

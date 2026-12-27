@@ -144,6 +144,9 @@ func firstFrame(ctx context.Context, wire Wire) (*Frame, error) {
 	case <-ctx.Done():
 		return nil, ErrUnavailable
 	case <-time.After(10 * time.Second):
+		if w, ok := wire.(*authorizedWire); ok && w.received.Load() {
+			return nil, ErrUnavailable // the hook is slow, not the client
+		}
 		return nil, ErrInvalid
 	case err := <-refused:
 		return nil, err
@@ -249,7 +252,7 @@ func StreamStatus(err error) error {
 
 // Stream serves the bidirectional ActorService.Stream RPC.
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
-	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), grpcCredentials(w.Context()))
+	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), func() Credentials { return grpcCredentials(w.Context()) })
 	if err != nil {
 		return StreamStatus(err)
 	}
