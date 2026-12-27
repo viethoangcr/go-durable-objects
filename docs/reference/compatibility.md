@@ -6,8 +6,7 @@ What a service that imports `godo` can rely on.
 
 | Package | Status |
 | --- | --- |
-| `go-durable-objects` (`godo`), `actor`, `actor/typed`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
-| [`client/ts/godo.ts`](../../client/ts/godo.ts) | Source to copy at a release tag. Same version rules, but not checked by the release workflow |
+| `go-durable-objects` (`godo`), `actor`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*` | Private |
 

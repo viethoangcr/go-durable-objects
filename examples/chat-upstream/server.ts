@@ -4,15 +4,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { Client, type GodoError } from "../../client/ts/godo.ts";
-import { ChatroomActor } from "./chatroom.ts";
 import { acceptWebSocket, type WebSocketPeer } from "./ws.ts";
 
 const DEFAULT_GODO_URL = "http://127.0.0.1:8080";
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8081;
 const CHAT_DIR = fileURLToPath(new URL("../chat/", import.meta.url));
-const FATAL_CODES = new Set(["invalid", "not_found", "conflict", "too_large"]);
+const RETRY_STATUSES = new Set([429, 502, 503, 504]);
+const FATAL_STATUSES = new Set([400, 404, 409, 413]);
 const MIME: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -68,11 +67,6 @@ export function createUpstreamServer(config: Partial<UpstreamConfig> = {}): Serv
     backoffMs: 100,
     ...config,
   };
-  const client = new Client({
-    baseUrl: cfg.godoUrl,
-    // Beacon gives up on a send after 30 seconds and resends it on reconnect.
-    retry: { maxAttempts: cfg.retries + 1, baseDelayMs: cfg.backoffMs, budgetMs: 30_000, attemptTimeoutMs: 15_000 },
-  });
   const server = createServer((req, res) => {
     void handleHTTP(req, res, cfg).catch((err) => {
       console.error("chat-upstream request failed", err);
@@ -89,13 +83,12 @@ export function createUpstreamServer(config: Partial<UpstreamConfig> = {}): Serv
     }
     const match = /^\/v1\/actors\/chatroom\/([^/]+)\/ws$/.exec(pathname);
     if (!match) return rejectUpgrade(socket, 404, "Not Found");
-    let room: string;
     try {
-      room = decodeURIComponent(match[1]);
+      if (!decodeURIComponent(match[1])) return rejectUpgrade(socket, 400, "Bad Request");
     } catch {
       return rejectUpgrade(socket, 400, "Bad Request");
     }
-    bridge(req, socket, head, new ChatroomActor(client, room));
+    bridge(req, socket, head, match[1], cfg);
   });
   return server;
 }
@@ -165,7 +158,7 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: 
   res.end(req.method === "HEAD" ? undefined : data);
 }
 
-function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: ChatroomActor) {
+function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, roomSegment: string, cfg: UpstreamConfig) {
   let peer: WebSocketPeer | null = null;
   let upstream: WebSocket | null = null;
   let upstreamOpen = false;
@@ -204,21 +197,24 @@ function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: Chatro
     const controller = new AbortController();
     controllers.add(controller);
     try {
-      // The browser owns the key, so its resend after a disconnect is a retry.
-      const payload = await room.sendMessage(body, frame.idempotencyKey, controller.signal);
-      peer?.send(
-        JSON.stringify({
-          type: "result",
-          idempotencyKey: frame.idempotencyKey,
-          payload: payload.toString("base64"),
-        }),
-      );
-    } catch (err) {
-      if (stopped) return;
-      const { code, status } = err as GodoError;
-      const suffix = status ? ` (${status})` : "";
-      if (FATAL_CODES.has(code)) stop(1008, `godo rejected the request${suffix}`);
-      else stop(1013, `godo unavailable${suffix}`);
+      const response = await callGodo(cfg, roomSegment, frame.idempotencyKey, body, controller.signal);
+      if (stopped || controller.signal.aborted) return;
+      if (response.status === 200) {
+        const result = Buffer.from(await response.arrayBuffer());
+        if (stopped || controller.signal.aborted) return;
+        peer?.send(
+          JSON.stringify({
+            type: "result",
+            idempotencyKey: frame.idempotencyKey,
+            payload: result.toString("base64"),
+          }),
+        );
+        return;
+      }
+      if (FATAL_STATUSES.has(response.status)) stop(1008, `godo rejected the request (${response.status})`);
+      else stop(1013, `godo unavailable (${response.status})`);
+    } catch {
+      if (!stopped && !controller.signal.aborted) stop(1013, "godo unavailable");
     } finally {
       controllers.delete(controller);
     }
@@ -262,26 +258,41 @@ function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: Chatro
   });
   if (!peer) return;
 
-  room.openSocket().then(relay, () => stop(1013, "godo connection failed"));
-
-  function relay(ws: WebSocket) {
-    upstream = ws;
-    if (stopped) return ws.close(1000);
-    ws.addEventListener("open", () => {
-      if (stopped) return ws.close(1000);
-      upstreamOpen = true;
-      for (const frame of queued.splice(0)) ws.send(frame);
-    });
-    ws.addEventListener("message", (event) => {
-      if (!stopped && typeof event.data === "string") peer?.send(event.data);
-    });
-    ws.addEventListener("close", (event) => {
-      if (!stopped) stop(normalizeCloseCode(event.code), event.reason);
-    });
-    ws.addEventListener("error", () => {
-      // A close event follows and reports the failure to the browser.
-    });
+  const upstreamURL = new URL(`/v1/actors/chatroom/${roomSegment}/ws`, cfg.godoUrl);
+  upstreamURL.protocol = upstreamURL.protocol === "https:" ? "wss:" : "ws:";
+  try {
+    upstream = new WebSocket(upstreamURL.href);
+  } catch {
+    stop(1013, "godo connection failed");
+    return;
   }
+
+  upstream.addEventListener("open", () => {
+    if (stopped) {
+      upstream?.close(1000);
+      return;
+    }
+    upstreamOpen = true;
+    for (const frame of queued.splice(0)) {
+      try {
+        upstream?.send(frame);
+      } catch {
+        stop(1013, "godo unavailable");
+        return;
+      }
+    }
+  });
+  upstream.addEventListener("message", (event) => {
+    if (stopped) return;
+    if (typeof event.data === "string") peer?.send(event.data);
+  });
+  upstream.addEventListener("close", (event) => {
+    if (stopped) return;
+    stop(normalizeCloseCode(event.code), event.reason);
+  });
+  upstream.addEventListener("error", () => {
+    // A close event follows and reports the failure to the browser.
+  });
 }
 
 function normalizeCloseCode(code: number): number {
@@ -290,6 +301,51 @@ function normalizeCloseCode(code: number): number {
   }
   if (code >= 3000 && code <= 4999) return code;
   return 1011;
+}
+
+async function callGodo(
+  cfg: UpstreamConfig,
+  roomSegment: string,
+  idempotencyKey: string,
+  body: Buffer,
+  signal: AbortSignal,
+): Promise<Response> {
+  const url = new URL(`/v1/actors/chatroom/${roomSegment}/send_message`, cfg.godoUrl);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Idempotency-Key": idempotencyKey,
+        },
+        body,
+        signal,
+      });
+      if (!RETRY_STATUSES.has(response.status) || attempt >= cfg.retries) return response;
+      await response.arrayBuffer().catch(() => {});
+    } catch (err) {
+      if (signal.aborted || attempt >= cfg.retries) throw err;
+    }
+    // Ambiguous failures may have committed; retry with the same key and body.
+    const delay = Math.min(2000, cfg.backoffMs * 2 ** attempt);
+    await sleep(delay * (0.5 + Math.random() * 0.5), signal);
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
 }
 
 const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

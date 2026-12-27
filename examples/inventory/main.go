@@ -40,7 +40,7 @@ func run(ctx context.Context, local bool, addr string) error {
 	if err != nil {
 		return err
 	}
-	if err := app.Register(inventoryNamespace, inventory()); err != nil {
+	if err := app.Register("inventory", inventory()); err != nil {
 		return err
 	}
 	if err := app.Start(ctx); err != nil {

@@ -8,16 +8,12 @@ proxied over one godo WebSocket per browser connection, while `invoke
 send_message` is decoded and sent to godo's HTTP API with the same
 `Idempotency-Key` and payload bytes.
 
-[`chatroom.ts`](chatroom.ts) is a typed facade for the `chatroom` actor. It makes
-all calls and connections through the shared
-[TypeScript client](../../client/ts/godo.ts).
-Transient failures (`408`, `429`, `502`, `503`, `504` and network errors) are
-retried for up to 30 seconds with exponential backoff and the identical request,
-so an ambiguous commit can be replayed safely. The browser owns the cursor, so
-the service relays stream frames instead of reconnecting for it. Exhausted
-retries close the browser socket with `1013` so Beacon reconnects and resends its
-pending message; fatal rejections (`400`, `404`, `409`, `413`) close with `1008`.
-The service has no npm dependencies, is stateless, and can run multiple replicas.
+Transient failures (`429`, `502`, `503`, `504` and network errors) are retried
+with exponential backoff and the identical request so an ambiguous commit can
+be replayed safely. Exhausted retries close the browser socket with `1013` so
+Beacon reconnects and resends its pending message; fatal rejections (`400`,
+`404`, `409`, `413`) close with `1008`. The service has no npm dependencies,
+is stateless, and can run multiple replicas.
 
 ## Run locally
 

@@ -255,9 +255,8 @@ func TestConnectionReuse(t *testing.T) {
 	}
 }
 
-// client/ts/godo.test.ts expects the same key: a proxy that hashes it must send
-// callers in both languages to one replica.
-func TestRoutingKeyMatchesTypeScript(t *testing.T) {
+// docs/guides/clients.md tells callers in other languages to send the same key.
+func TestRoutingKeyEncoding(t *testing.T) {
 	var key, path string
 	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		key, path = r.Header.Get("x-actor-key"), r.URL.EscapedPath()

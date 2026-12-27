@@ -133,10 +133,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `node --test examples/inventory/contract/contract.test.mjs` requires Node 24,
   Go and a C compiler. It runs the [operation contract](operation-contract.md)
   fixtures against the real inventory service.
-* `node --test client/ts/godo.test.ts client/ts/runtime.test.ts` runs the
-  [TypeScript client](clients.md) against a scripted backend, then against the real
-  inventory service with the shared fixtures and connection faults. The Go client
-  has the same cases in `client/` and `examples/inventory/client_test.go`.
+* The [Go client](clients.md) runs against a scripted backend in `client/`, and against
+  the real inventory service with the shared fixtures and connection faults in
+  `examples/inventory/client_test.go`.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
   clean module with `GOWORK=off`, then tests, builds and runs it. It also
   checks the Go and CGO requirements, prints the module count, and checks that

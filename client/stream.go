@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,20 +14,22 @@ import (
 )
 
 const (
-	maxFrameBytes   = 128 << 10
-	maxPayloadBytes = 16 << 10
-	pingInterval    = 15 * time.Second
-	silenceLimit    = 45 * time.Second // also covers the server's 30s open limit
-	writeTimeout    = 10 * time.Second
+	maxFrameBytes = 128 << 10
+	pingInterval  = 15 * time.Second
+	silenceLimit  = 45 * time.Second // also covers the server's 30s open limit
+	writeTimeout  = 10 * time.Second
+
+	// Events that are not acknowledged yet.
+	maxQueuedEvents = 1024
+	maxQueuedBytes  = 256 << 10 // of payload
 )
 
 // StreamOptions selects one actor timeline.
 type StreamOptions struct {
 	Namespace string
 	ActorID   string
-	// Tag is the durable timeline. Tags adds ephemeral audiences.
-	Tag        string
-	Tags       []string
+	Tag       string // durable timeline
+	// Attachment is stored with the connection on the server.
 	Attachment []byte
 	// AfterSeq is the last durable event already applied. It belongs to one actor
 	// generation.
@@ -39,13 +40,9 @@ type StreamOptions struct {
 	// OnDisconnect, if set, observes each failure before a reconnect. It runs on
 	// the connection goroutine and must not block.
 	OnDisconnect func(error)
-	// BufferEvents and BufferBytes bound events that are not acknowledged yet.
-	// Zero means 1024 events and 256 KiB of payload.
-	BufferEvents int
-	BufferBytes  int
 }
 
-// Event is a durable event, or an ephemeral message when Seq is zero.
+// Event is a durable event.
 type Event struct {
 	Seq     uint64
 	Type    string
@@ -54,32 +51,29 @@ type Event struct {
 }
 
 type frame struct {
-	Type       string   `json:"type"`
-	Tag        string   `json:"tag,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	Payload    []byte   `json:"payload,omitempty"`
-	Attachment []byte   `json:"attachment,omitempty"`
-	AfterSeq   uint64   `json:"afterSeq,omitempty,string"`
-	Seq        uint64   `json:"seq,omitempty,string"`
-	HeadSeq    uint64   `json:"headSeq,omitempty,string"`
+	Type       string `json:"type"`
+	Tag        string `json:"tag,omitempty"`
+	Payload    []byte `json:"payload,omitempty"`
+	Attachment []byte `json:"attachment,omitempty"`
+	AfterSeq   uint64 `json:"afterSeq,omitempty,string"`
+	Seq        uint64 `json:"seq,omitempty,string"`
+	HeadSeq    uint64 `json:"headSeq,omitempty,string"`
 }
 
-// Stream follows one timeline. Call Next and Ack from one goroutine.
+// Stream follows one timeline. Call Next and Ack from one goroutine. Messages
+// without a sequence are ignored.
 type Stream struct {
-	client    *Client
-	opts      StreamOptions
-	url       string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	done      chan struct{}
-	changed   chan struct{} // an event was queued
-	drained   chan struct{} // the queue became empty
-	ephemeral chan Event
-	writing   sync.Mutex
+	client  *Client
+	opts    StreamOptions
+	url     string
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	changed chan struct{} // an event was queued
+	drained chan struct{} // the queue became empty
 
 	mu     sync.Mutex
-	conn   *websocket.Conn // nil unless subscribed
-	queue  []Event         // cursor+1 through tail
+	queue  []Event // cursor+1 through tail
 	bytes  int
 	cursor uint64
 	tail   uint64
@@ -95,24 +89,18 @@ func (c *Client) Subscribe(ctx context.Context, opts StreamOptions) (*Stream, er
 	if err != nil {
 		return nil, err
 	}
-	if opts.BufferEvents < 0 || opts.BufferBytes < 0 {
-		return nil, invalid("buffer limits must not be negative")
-	}
-	setDefault(&opts.BufferEvents, 1024)
-	setDefault(&opts.BufferBytes, 256<<10)
-	opts.Tags, opts.Attachment = slices.Clone(opts.Tags), bytes.Clone(opts.Attachment)
+	opts.Attachment = bytes.Clone(opts.Attachment)
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Stream{
 		client: c, opts: opts, url: "ws" + strings.TrimPrefix(target, "http"), ctx: ctx, cancel: cancel,
 		done: make(chan struct{}), changed: make(chan struct{}, 1), drained: make(chan struct{}, 1),
-		ephemeral: make(chan Event, 64), cursor: opts.AfterSeq, tail: opts.AfterSeq, head: opts.AfterSeq,
+		cursor: opts.AfterSeq, tail: opts.AfterSeq, head: opts.AfterSeq,
 	}
 	go func() {
 		err := s.run()
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()
-		close(s.ephemeral)
 		close(s.done)
 	}()
 	return s, nil
@@ -179,29 +167,6 @@ func (s *Stream) Head() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return max(s.head, s.tail)
-}
-
-// Ephemeral returns messages that have no sequence and are never replayed. It
-// holds 64 messages, drops new ones when full and closes with the stream.
-func (s *Stream) Ephemeral() <-chan Event { return s.ephemeral }
-
-// Broadcast sends one ephemeral message to streams of this actor that match tag,
-// including this one; an empty tag matches all. It is never retried and fails
-// with ErrUnavailable while disconnected.
-func (s *Stream) Broadcast(tag string, payload []byte) error {
-	if len(payload) > maxPayloadBytes {
-		return &Error{Kind: ErrTooLarge}
-	}
-	s.mu.Lock()
-	conn := s.conn
-	s.mu.Unlock()
-	if conn == nil {
-		return &Error{Kind: ErrUnavailable}
-	}
-	if err := s.write(conn, frame{Type: "ephemeral.broadcast", Tag: tag, Payload: payload}); err != nil {
-		return &Error{Kind: ErrUnavailable, Cause: err}
-	}
-	return nil
 }
 
 // Close disconnects and waits for the connection to end. Cursor and Ack still
@@ -284,13 +249,8 @@ func (s *Stream) session() *Error {
 	})()
 
 	s.mu.Lock()
-	s.conn, s.head = conn, first.HeadSeq
+	s.head = first.HeadSeq
 	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		s.conn = nil
-		s.mu.Unlock()
-	}()
 	stop := make(chan struct{})
 	defer close(stop)
 	go keepAlive(conn, stop)
@@ -298,16 +258,12 @@ func (s *Stream) session() *Error {
 		f, err := read(conn)
 		if err != nil {
 			// The subscription was accepted, so a policy close here means expired
-			// credentials or a refused broadcast. A new connection can succeed.
+			// credentials. A new connection can succeed.
 			err.retry = true
 			return err
 		}
 		if f.Seq == 0 {
-			select {
-			case s.ephemeral <- f.event():
-			default:
-			}
-			continue
+			continue // ephemeral
 		}
 		if err := s.receive(f); err != nil {
 			return err
@@ -324,10 +280,10 @@ func (s *Stream) receive(f frame) *Error {
 	if f.Seq != s.tail+1 {
 		return &Error{Kind: ErrGap, retry: true}
 	}
-	if len(s.queue) >= s.opts.BufferEvents || len(s.queue) > 0 && s.bytes+len(f.Payload) > s.opts.BufferBytes {
+	if len(s.queue) >= maxQueuedEvents || len(s.queue) > 0 && s.bytes+len(f.Payload) > maxQueuedBytes {
 		return &Error{Kind: ErrBufferFull, retry: true}
 	}
-	s.queue = append(s.queue, f.event())
+	s.queue = append(s.queue, Event{Seq: f.Seq, Type: f.Type, Tag: f.Tag, Payload: f.Payload})
 	s.bytes += len(f.Payload)
 	s.tail = f.Seq
 	notify(s.changed)
@@ -351,7 +307,8 @@ func (s *Stream) open(after uint64) (*websocket.Conn, frame, *Error) {
 	conn.SetReadLimit(maxFrameBytes)
 	conn.SetReadDeadline(time.Now().Add(silenceLimit))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(silenceLimit)) })
-	err = s.write(conn, frame{Type: "subscribe", Tag: s.opts.Tag, Tags: s.opts.Tags, Attachment: s.opts.Attachment, AfterSeq: after})
+	conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	err = conn.WriteJSON(frame{Type: "subscribe", Tag: s.opts.Tag, Attachment: s.opts.Attachment, AfterSeq: after})
 	if err != nil {
 		conn.Close()
 		return nil, frame{}, &Error{Kind: ErrUnavailable, Cause: err, retry: true}
@@ -377,13 +334,6 @@ func (s *Stream) regressed(head uint64) bool {
 	}
 	conn.Close()
 	return first.HeadSeq < head
-}
-
-func (s *Stream) write(conn *websocket.Conn, f frame) error {
-	s.writing.Lock()
-	defer s.writing.Unlock()
-	conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	return conn.WriteJSON(f)
 }
 
 func read(conn *websocket.Conn) (frame, *Error) {
@@ -426,10 +376,6 @@ func keepAlive(conn *websocket.Conn, stop <-chan struct{}) {
 			conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(writeTimeout))
 		}
 	}
-}
-
-func (f frame) event() Event {
-	return Event{Seq: f.Seq, Type: f.Type, Tag: f.Tag, Payload: f.Payload}
 }
 
 func notify(ch chan struct{}) {

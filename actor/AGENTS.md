@@ -16,7 +16,6 @@ disk cache, resumable streams, and alarms.
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 - `auth.go` — Client `AuthOptions` hooks, identities, per-frame stream authorization, and denial metrics.
-- `typed/` — Typed `Query` / `Mutation` specs over `Method`, and `ClientInvoker` over `client/`.
 
 ## Invariants
 

@@ -299,8 +299,8 @@ func (c *Client) url(segments ...string) (string, error) {
 	return b.String(), nil
 }
 
-// escape encodes all but RFC 3986 unreserved characters. The TypeScript client
-// must encode the same way, because proxies hash the result for sticky routing.
+// escape encodes all but RFC 3986 unreserved characters, the only form that
+// callers in every language can match when a proxy hashes the routing key.
 func escape(segment string) string {
 	return pathReserved.Replace(url.PathEscape(segment))
 }
