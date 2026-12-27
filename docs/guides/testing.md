@@ -149,13 +149,14 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   example packages stay out of the build and that example, integration and tool
   modules stay out of the module graph. Without an argument it uses the
   checkout; with a tag or commit it downloads the published module.
-* `./scripts/test-starter.sh [module|compose|kind]` copies the starter to a
+* `./scripts/test-starter.sh [module [version]|compose|kind]` copies the starter to a
   temporary directory with the commands in the [guide](starter.md#create-it), sets
   `GOWORK=off`, and tests the result as a downstream team would.
   `module` (default) runs its tests, adds the operation in
   `scripts/starter/add-operation.patch`, restarts the durable server on an in-memory
   S3 server, exports an actor offline, and checks the Compose files and rendered
-  manifests; it needs `patch`, Python 3, kubectl and Docker Compose. `compose` runs both
+  manifests; it needs `patch`, Python 3, kubectl and Docker Compose. With a tag or commit
+  it downloads the library instead of replacing it. `compose` runs both
   images on S3Mock. `kind` has the same needs as the
   [distributed suites](#distributed-verification): it deploys one server, replaces
   it, moves to a cluster, and upgrades both services while writing through the
@@ -295,7 +296,7 @@ and compare benchmark metrics against the checked-in baseline in
 ```sh
 ./scripts/run-validation.sh --list                     # show suites, stages, modes, scenarios, params
 ./scripts/run-validation.sh --suite fast               # <15s offline lint + -short -race (5 DST seeds)
-./scripts/run-validation.sh --suite quick              # lint, unit, rollback, node, integration, r2
+./scripts/run-validation.sh --suite quick              # lint, unit, rollback, node, starter, integration, r2
 ./scripts/run-validation.sh --suite bench              # 3-worker kind benchmark + baseline comparison
 ./scripts/run-validation.sh --suite bench \
   --modes optimized,optimized_batched \

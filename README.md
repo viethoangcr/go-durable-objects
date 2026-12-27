@@ -157,8 +157,12 @@ actors without a network or cloud account.
 shows how to mount it on your own HTTP and gRPC servers, authorize callers and
 use your own logger, metrics and tracer; a
 [runnable example](example_transports_test.go) covers both servers.
+API documentation is on
+[pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely
-on and what each version number promises.
+on and what each version number promises. To change versions, follow
+[upgrading](docs/guides/upgrading.md), which also covers
+[troubleshooting](docs/guides/upgrading.md#troubleshooting).
 
 ## Development
 
@@ -212,6 +216,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Architecture overview](docs/architecture.md)
 * [Implicit state machines](docs/reference/state-machines.md)
 * [Configuration & environment variables](docs/reference/configuration.md)
+* [Compatibility](docs/reference/compatibility.md) and [upgrading](docs/guides/upgrading.md)
 * [Setup, configuration & eviction tuning guide](docs/guides/tuning.md)
 * [3-pod `s3_same_region` optimization & profiling report](docs/reference/performance-benchmarks.md)
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)

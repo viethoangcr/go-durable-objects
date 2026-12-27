@@ -111,4 +111,6 @@ go mod tidy
 CGO_ENABLED=1 go test -race ./...
 ```
 
-Read the release notes first. They say which storage changes limit a rollback.
+Read [upgrading](https://github.com/viethoangcr/go-durable-objects/blob/main/docs/guides/upgrading.md)
+and the release notes first. They say what to change and which storage changes limit
+a rollback.

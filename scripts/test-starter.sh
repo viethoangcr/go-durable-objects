@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Copy the starter application out of this repository as the guide says, then
 # build, test and run it like a downstream team would.
-#   module   tests, an added operation, durable restart, export and manifests
+#   module   tests, an added operation, durable restart, export and manifests.
+#            Pass a commit or release tag to resolve the library without a replacement
 #   compose  both images on a local S3 server (needs Docker)
 #   kind     one server, a cluster, recovery and a rolling upgrade (needs Docker, kind)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=${1:-module}
-case "$mode" in
-  module|compose|kind) ;;
-  *) echo "usage: $0 [module|compose|kind]" >&2; exit 2 ;;
+version=${2:-}
+case "$mode:$version" in
+  module:*|compose:|kind:) ;;
+  *) echo "usage: $0 [module [version]|compose|kind]" >&2; exit 2 ;;
 esac
 
 module=github.com/viethoangcr/go-durable-objects
@@ -67,14 +69,21 @@ expect() {
 if [[ $mode == module ]]; then CGO_ENABLED=1 go build -o "$tmp/testbucket" ./examples/inventory/testbucket; fi
 
 export GOWORK=off
-# Run the documented commands. This checkout is not published, so tidy later.
+# Run the documented commands. Tidy after choosing the library version.
 steps=$(sed -n '/^cp -R examples\/starter\/template/,/^go mod tidy$/p' docs/guides/starter.md |
   sed -e '/^go mod tidy$/d' -e "s#\.\./my-app#$app#g" -e 's#my-app#orders#g')
 [[ $steps == *go.mod.tmpl* ]] || fail "the starter guide has no copy commands"
 bash -euo pipefail -c "$steps"
 cd "$app"
 if grep -rnE 'starter-app|examples/starter/template' .; then fail "a template name is left"; fi
-go mod edit -replace="$module=$root"
+case "$version" in
+  '') go mod edit -replace="$module=$root" ;; # this checkout is not published
+  v*-rc.* | [!v]*) # the template requires the release a candidate leads to
+    go mod edit -droprequire="$module"
+    go get "$module@$version"
+    ;;
+  *) grep -qx "require $module $version" go.mod || fail "the template does not require $version" ;;
+esac
 go mod tidy
 
 if [[ $mode != module ]]; then
@@ -179,7 +188,7 @@ print(db.execute("PRAGMA integrity_check").fetchone()[0], *db.execute("SELECT va
       fail "the $variant upstream has storage settings"
     fi
   done
-  echo "starter: module ok"
+  echo "starter: module ok (${version:-local checkout})"
   exit
 fi
 
