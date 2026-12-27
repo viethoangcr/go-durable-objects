@@ -154,7 +154,9 @@ function escapeSegment(segment: string): string {
   if (typeof segment !== "string" || segment === "" || segment === "." || segment === ".." || !segment.isWellFormed()) {
     throw invalid(`${JSON.stringify(segment)} cannot be a namespace, actor ID or method`);
   }
-  return encodeURIComponent(segment);
+  // Encode all but RFC 3986 unreserved characters. The Go client must encode the
+  // same way, because proxies hash the result for sticky routing.
+  return encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {

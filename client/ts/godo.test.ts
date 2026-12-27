@@ -129,6 +129,17 @@ test("retries keep the key and bytes and refresh the headers", async (t) => {
   });
 });
 
+// client/client_test.go expects the same key: a proxy that hashes it must send
+// callers in both languages to one replica.
+test("the routing key matches the Go client", async (t) => {
+  const godo = await backend(t, [reply(200)]);
+  const client = new Client({ baseUrl: godo.url, stickyRouting: true });
+  await client.call({ namespace: "a b", actorId: "Az09-_.~!'()*@+=$&,;:/é", method: "get", readOnly: true });
+  const want = "a%20b/Az09-_.~%21%27%28%29%2A%40%2B%3D%24%26%2C%3B%3A%2F%C3%A9";
+  assert.equal(godo.requests[0].headers["x-actor-key"], want);
+  assert.equal(godo.requests[0].url, `/v1/actors/${want}/get`);
+});
+
 test("each failure is typed and keeps an unknown outcome", async (t) => {
   const cases: [string, Handler[], ErrorCode, boolean, number][] = [
     ["invalid", [reply(400)], "invalid", false, 1],

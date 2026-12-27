@@ -234,8 +234,9 @@ costs a file descriptor on both sides.
   one slot there and one on the owner. Without sticky routing, plan for two
   slots per stream. Optional
   [sticky routing](kubernetes.md#optional-actor-sticky-routing-rest--grpc) avoids
-  most of that: set `StickyRouting` / `stickyRouting` to send the actor key,
-  percent-encoded, to a proxy that hashes it.
+  most of that: set `StickyRouting` / `stickyRouting` to send the actor key to a
+  proxy that hashes it. Both clients percent-encode everything except letters,
+  digits and `-_.~`; other callers must encode it the same way.
 - **Memory.** The server queues up to 256 KiB per stream, plus one replay page and
   transport buffers. 1000 slow streams can hold about 250 MiB. The client buffers
   up to 256 KiB more for each; lower `bufferBytes` when following thousands.
