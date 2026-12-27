@@ -96,6 +96,10 @@ func testLeaseBoundedReads(t *testing.T) {
 }
 
 func TestWriteBehindCleanReadFastAndCloseDBNotWedged(t *testing.T) {
+	synctest.Test(t, testWriteBehindCleanRead)
+}
+
+func testWriteBehindCleanRead(t *testing.T) {
 	sess := &localCheckSession{}
 	reg := Registry{
 		"wb": {
@@ -120,13 +124,14 @@ func TestWriteBehindCleanReadFastAndCloseDBNotWedged(t *testing.T) {
 	}
 	defer m.Close()
 
-	// H2: clean read on write-behind actor must return immediately, not wait 2s.
+	// H2: clean read on write-behind actor must not wait for any timer. The fake
+	// clock ignores how long the cold activation takes on a busy machine.
 	start := time.Now()
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "get"}); err != nil {
 		t.Fatalf("clean read: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
-		t.Fatalf("clean read stalled for %v (expected <500ms)", elapsed)
+	if elapsed := time.Since(start); elapsed != 0 {
+		t.Fatalf("clean read waited for a timer: %v", elapsed)
 	}
 	// Warm schema migration (0->1) before testing provisional write-behind dirtiness.
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "wb", ActorId: "clean", Method: "inc", IdempotencyKey: "k0"}); err != nil {
