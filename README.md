@@ -142,7 +142,10 @@ retry bounds and repair behavior.
 
 ## Embedding
 
-Start with the [inventory quick start](examples/inventory/README.md), a small
+To start a service in your own repository, copy the
+[starter application](docs/guides/starter.md).
+
+To learn the parts, read the [inventory quick start](examples/inventory/README.md), a small
 service in its own Go module with custom migrations, methods and tests, then put a
 [stateless Node upstream](examples/inventory-upstream/README.md) in front of it. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
@@ -177,6 +180,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
   an independent Go module.
 * `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node
   upstream with Docker Compose.
+* `./scripts/test-starter.sh module|compose|kind` copies the starter application out
+  of the repository and tests it there.
 * `./scripts/test-rollback.sh` verifies reopening a bucket after a canary.
 * `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
   failure suites without cloud credentials.

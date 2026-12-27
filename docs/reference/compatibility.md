@@ -26,7 +26,8 @@ your module graph.
 
 The nested modules find each other through local `replace` directives, so
 `go install .../cmd/godo@version` does not work. Use the image or build from a
-checkout.
+checkout. To start a service, copy the
+[starter application](../guides/starter.md).
 
 ## Versions
 
