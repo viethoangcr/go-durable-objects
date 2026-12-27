@@ -1,13 +1,14 @@
 # Inventory: embed godo in your own module
 
-A small service that keeps stock per item. It uses only the public `godo`, `actor`
-and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
+A small service that keeps stock per item. It uses only the public `godo`, `actor`,
+`actor/typed`, `client` and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
 
 | File | What you change |
 | --- | --- |
-| [`inventory.go`](inventory.go) | Migrations and methods |
+| [`inventory.go`](inventory.go) | Migrations, [typed](../../docs/guides/typed-actors.md) method specs and handlers |
 | [`main.go`](main.go) | Flags and namespace registration |
 | [`inventory_test.go`](inventory_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
+| [`inventory_typed_test.go`](inventory_typed_test.go) | Calls the typed specs in process and over HTTP |
 | [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
 | [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`client_test.go`](client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |

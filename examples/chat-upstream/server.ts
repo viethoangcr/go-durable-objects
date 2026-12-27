@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Client, type GodoError } from "../../client/ts/godo.ts";
+import { ChatroomActor } from "./chatroom.ts";
 import { acceptWebSocket, type WebSocketPeer } from "./ws.ts";
 
 const DEFAULT_GODO_URL = "http://127.0.0.1:8080";
@@ -94,7 +95,7 @@ export function createUpstreamServer(config: Partial<UpstreamConfig> = {}): Serv
     } catch {
       return rejectUpgrade(socket, 400, "Bad Request");
     }
-    bridge(req, socket, head, room, client);
+    bridge(req, socket, head, new ChatroomActor(client, room));
   });
   return server;
 }
@@ -164,8 +165,7 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: 
   res.end(req.method === "HEAD" ? undefined : data);
 }
 
-function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: string, client: Client) {
-  const target = { namespace: "chatroom", actorId: room };
+function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: ChatroomActor) {
   let peer: WebSocketPeer | null = null;
   let upstream: WebSocket | null = null;
   let upstreamOpen = false;
@@ -205,15 +205,12 @@ function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: string
     controllers.add(controller);
     try {
       // The browser owns the key, so its resend after a disconnect is a retry.
-      const result = await client.call(
-        { ...target, method: "send_message", key: frame.idempotencyKey, payload: body },
-        { signal: controller.signal },
-      );
+      const payload = await room.sendMessage(body, frame.idempotencyKey, controller.signal);
       peer?.send(
         JSON.stringify({
           type: "result",
           idempotencyKey: frame.idempotencyKey,
-          payload: result.payload.toString("base64"),
+          payload: payload.toString("base64"),
         }),
       );
     } catch (err) {
@@ -265,7 +262,7 @@ function bridge(req: IncomingMessage, socket: Duplex, head: Buffer, room: string
   });
   if (!peer) return;
 
-  client.openSocket(target).then(relay, () => stop(1013, "godo connection failed"));
+  room.openSocket().then(relay, () => stop(1013, "godo connection failed"));
 
   function relay(ws: WebSocket) {
     upstream = ws;

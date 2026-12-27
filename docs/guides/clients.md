@@ -8,6 +8,9 @@ Helpers for services that call `godo` actors. Both follow the
 | Go: [`client`](../../client) | `go get github.com/viethoangcr/go-durable-objects` | No CGO, SQLite or storage SDK |
 | TypeScript: [`client/ts/godo.ts`](../../client/ts/godo.ts) | Copy the file at a release tag | Node 24, no packages |
 
+To declare methods once with compile-time types, and call them from Go or a
+TypeScript facade over these clients, see [typed actors](typed-actors.md).
+
 Copy the TypeScript file into your sources: Node does not strip types from files
 under `node_modules`. A `file:` dependency on a checkout also works, because npm
 links it.

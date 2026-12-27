@@ -126,8 +126,11 @@ func TestContractMatchesDefinition(t *testing.T) {
 	h := open(t, def, godotest.Options{})
 	input := `{"quantity":1}`
 	padded := input + strings.Repeat(" ", maxInputBytes-len(input))
-	expect(t, h, "widget", "restock", "at-limit", padded, stock{Available: 1})
+	expect(t, h, "widget", "restock", "at-limit", padded, Stock{Available: 1})
 	h.WantError(t.Context(), request("widget", "restock", "over-limit", padded+" "), actor.ErrInvalid)
+	expect(t, h, "widget", "reserve", "at-limit-reserve", padded, Stock{Outcome: outcomeReserved, ReservationID: 1})
+	h.WantError(t.Context(), request("widget", "reserve", "over-limit-reserve", padded+" "), actor.ErrInvalid)
+	h.WantError(t.Context(), request("widget", "get", "", "{}"), actor.ErrInvalid)
 }
 
 func TestContractFixtures(t *testing.T) {
@@ -215,7 +218,7 @@ func TestActorIDEncoding(t *testing.T) {
 		if code, _, body := post(t, web+"/v1/actors/inventory/"+f.Segment+"/restock", "restock-1", `{"quantity":4}`); code != http.StatusOK {
 			t.Fatalf("%s: %d %s", f.Segment, code, body)
 		}
-		expect(t, h, f.ID, "get", "", "", stock{Available: 4})
+		expect(t, h, f.ID, "get", "", "", Stock{Available: 4})
 	}
 }
 

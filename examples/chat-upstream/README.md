@@ -8,7 +8,9 @@ proxied over one godo WebSocket per browser connection, while `invoke
 send_message` is decoded and sent to godo's HTTP API with the same
 `Idempotency-Key` and payload bytes.
 
-Calls and connections go through the shared [TypeScript client](../../client/ts/godo.ts).
+[`chatroom.ts`](chatroom.ts) is a typed facade for the `chatroom` actor. It makes
+all calls and connections through the shared
+[TypeScript client](../../client/ts/godo.ts).
 Transient failures (`408`, `429`, `502`, `503`, `504` and network errors) are
 retried for up to 30 seconds with exponential backoff and the identical request,
 so an ambiguous commit can be replayed safely. The browser owns the cursor, so

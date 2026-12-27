@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { Client, type GodoError } from "../../client/ts/godo.ts";
+import { ChatroomActor } from "./chatroom.ts";
 import { createUpstreamServer } from "./server.ts";
 import { acceptWebSocket, type WebSocketPeer } from "./ws.ts";
 
 interface RecordedRequest {
+  url: string | undefined;
   key: string | undefined;
   body: string;
 }
@@ -40,6 +43,7 @@ async function startFakeGodo(statuses: number[] = []): Promise<FakeGodo> {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
       requests.push({
+        url: req.url,
         key: req.headers["idempotency-key"] as string | undefined,
         body: Buffer.concat(chunks).toString("base64"),
       });
@@ -220,6 +224,52 @@ test("closes with 1013 when retryable godo failures are exhausted", async () => 
     );
     assert.equal(await closed, 1013);
     assert.equal(godo.requests.length, 3);
+  } finally {
+    client.ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await closeServer(upstream);
+    await closeServer(godo.server);
+  }
+});
+
+test("ChatroomActor sends raw bytes to its room and keeps GodoError", async () => {
+  const godo = await startFakeGodo([200, 409]);
+  try {
+    const room = new ChatroomActor(new Client({ baseUrl: godo.url }), "a/b");
+    const payload = Buffer.from([0, 255]);
+    assert.deepEqual(await room.sendMessage(payload, "k1"), Buffer.from("1"));
+    assert.deepEqual(godo.requests, [
+      { url: "/v1/actors/chatroom/a%2Fb/send_message", key: "k1", body: payload.toString("base64") },
+    ]);
+    await assert.rejects(room.sendMessage(payload, "k1"), (err: GodoError) => err.code === "conflict" && err.status === 409);
+    await assert.rejects(room.sendMessage(payload, "k2", AbortSignal.abort()), (err: GodoError) => err.code === "canceled");
+    assert.equal(godo.requests.length, 2);
+  } finally {
+    await closeServer(godo.server);
+  }
+});
+
+test("closes with 1008 without calling godo when the key is unsafe", async () => {
+  const godo = await startFakeGodo();
+  const upstream = createUpstreamServer({ godoUrl: godo.url, retries: 2, backoffMs: 1 });
+  await listen(upstream);
+  const client = await openClient(`${urlOf(upstream).replace("http:", "ws:")}/v1/actors/chatroom/harbor/ws`);
+  try {
+    client.ws.send(JSON.stringify({ type: "subscribe", afterSeq: "0" }));
+    await waitFor(() => client.messages.length >= 2);
+    const closed = new Promise<number>((resolve) => {
+      client.ws.addEventListener("close", (event) => resolve(event.code));
+    });
+    client.ws.send(
+      JSON.stringify({
+        type: "invoke",
+        method: "send_message",
+        idempotencyKey: " padded",
+        payload: Buffer.from("{}").toString("base64"),
+      }),
+    );
+    assert.equal(await closed, 1008);
+    assert.equal(godo.requests.length, 0);
   } finally {
     client.ws.close();
     await new Promise((resolve) => setTimeout(resolve, 50));

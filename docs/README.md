@@ -46,6 +46,8 @@ reflects the current implementation or an active proposal.
   calls, retries, cursors, and breaking-change rollout.
 - **[Clients](guides/clients.md)** — Go and TypeScript helpers for safe retries and
   resumable streams, following many actors, and the plain HTTP and gRPC equivalents.
+- **[Typed Actors](guides/typed-actors.md)** — Compile-time method contracts with
+  `actor/typed`, shared by Go handlers and callers, and TypeScript facades.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.
