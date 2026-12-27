@@ -96,6 +96,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	inbox := a.inbox
 	failure := ErrUnavailable
 	var pending, flight *batch
+	var syncWaiters []*call
 	var held chan *call
 	var flush <-chan time.Time
 	var earlyFlush bool
@@ -148,6 +149,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if err == nil {
 					for _, d := range b.results {
 						for _, event := range d.events {
+							a.hub.broadcast(event)
+						}
+						for _, event := range d.ephemeralEvents {
 							a.hub.broadcast(event)
 						}
 					}
@@ -211,6 +215,23 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				a.reply(c, result{err: err})
 				continue
 			}
+			// Explicit write-behind sync barrier: flush dirty buffered commits
+			// without executing a handler or running an unnecessary Validate GET.
+			if c.method.syncOnly {
+				if !a.m.live() {
+					return ErrUnavailable
+				}
+				if pending != nil {
+					pending.leaseBounded = false
+					pending.results = append(pending.results, delivery{c, result{response: &Response{}}})
+					flush = nil
+				} else if publishing != nil {
+					syncWaiters = append(syncWaiters, c)
+				} else {
+					a.reply(c, result{response: &Response{}})
+				}
+				continue
+			}
 			// Between groups, perform required maintenance before starting
 			// the pending clock or making any speculative SQLite changes.
 			if maint != nil && pending == nil && flight == nil && !c.method.ReadOnly {
@@ -231,7 +252,8 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			if wb.checkDeadline(time.Now()) {
 				flush = nil
 			}
-			allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
+			reqDurable := c.method.RequireDurable || c.requireDurable
+			allowLeaseBounded := c.method.ReadOnly && !reqDurable && c.method.alarmHint == "" &&
 				(c.method.LeaseBoundedRead || a.m.opts.Durability.LeaseBoundedReads)
 			// Zero-wait synchronous fast path for clean lease-bounded reads:
 			// avoid GroupWindow timer wait and per-read goroutine/channel spawn.
@@ -251,12 +273,17 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if !a.m.live() {
 					return ErrUnavailable
 				}
+				if r.err == nil {
+					for _, event := range r.ephemeralEvents {
+						a.hub.broadcast(event)
+					}
+				}
 				a.reply(c, r)
 				continue
 			}
 			if pending == nil {
 				deadline := wb.extendBatchDeadline(time.Now().Add(a.m.opts.Admission.MaxPendingAge), c)
-				if (!wb.enabled() || c.method.RequireDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {
+				if (!wb.enabled() || reqDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {
 					flush = time.After(a.m.opts.GroupWindow)
 				}
 				pending = &batch{base: head, deadline: deadline, leaseBounded: allowLeaseBounded}
@@ -304,15 +331,24 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				pending.dataBytes += len(data)
 			}
 			head, pending.next = next, next
+			if r.requireDurable {
+				pending.leaseBounded = false
+			}
 			// Opt-in write-behind: reply provisionally with 0 object-store RTTs when
-			// safe (no migrations, alarms, stream events, AfterCommit, or RequireDurable).
+			// safe (no migrations, alarms, durable stream events, AfterCommit, or RequireDurable).
 			canProvisional := wb.canProvisional(c, pending, next, r)
 			if canProvisional && !c.method.ReadOnly {
 				flush = wb.recordMutation(pending, len(data), flush)
+				for _, event := range r.ephemeralEvents {
+					a.hub.broadcast(event)
+				}
 				markProvisional(&r)
 				a.replyProvisional(c, r, len(data))
 				// Do not retain caller delivery after already replying provisionally.
 			} else if canProvisional && c.method.ReadOnly && a.dirty.Load() {
+				for _, event := range r.ephemeralEvents {
+					a.hub.broadcast(event)
+				}
 				markProvisional(&r)
 				a.reply(c, r)
 			} else {
@@ -355,6 +391,10 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			for _, d := range flight.results {
 				a.reply(d.call, d.result)
 			}
+			for _, waiter := range syncWaiters {
+				a.reply(waiter, result{response: &Response{}})
+			}
+			syncWaiters = nil
 			if err != nil {
 				return ErrUnavailable
 			}

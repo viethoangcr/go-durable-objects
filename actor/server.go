@@ -44,7 +44,11 @@ func (s Server) invoke(ctx context.Context, req *Request) (_ *Response, err erro
 
 // Invoke implements the unary ActorService.Invoke RPC.
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	r, err := s.invoke(telemetry.Incoming(ctx), req)
+	inCtx := telemetry.Incoming(ctx)
+	if vals := metadata.ValueFromIncomingContext(ctx, "x-actor-sync"); len(vals) > 0 && (vals[0] == "true" || vals[0] == "1") {
+		inCtx = WithRequireDurable(inCtx)
+	}
+	r, err := s.invoke(inCtx, req)
 	if err == nil {
 		return r, nil
 	}
@@ -65,6 +69,9 @@ func (s Server) HTTP() http.Handler {
 
 func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+	if syncHdr := r.Header.Get("X-Actor-Sync"); syncHdr == "true" || syncHdr == "1" {
+		ctx = WithRequireDurable(ctx)
+	}
 	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
 		ms, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || ms == 0 {

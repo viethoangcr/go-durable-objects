@@ -7,13 +7,14 @@ and offline `doctl export`.
 
 ## File Map
 
-- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`, `SetGCOwner`, `AlarmShards`.
+- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`AcquireEphemeral`/`claim`, `Validate`/`ValidateLocal`, `Close`, `SetGCOwner`, `AlarmShards`.
 - `history.go` — Shared `reference`, `manifest.valid()`, `validSegment`, `parent`, `openBatch`, `reader`, `stageParallel`, `committed`.
 - `publish_v1.go`, `publish_v2.go` — v1 external-link publication and v2 inline binary journal + `.seg` seal + debounced `.ack`.
 - `restore_v1.go`, `restore_v2.go` — v1 `.json`-chain restore and v2 inline/`.seg` restore with full `ParentHash` verification.
 - `journal.go` — Binary-framed manifest v2 & `"GSEG"` `.seg` encoder/decoder, `validJournal()`, zstd compression.
 - `compact.go` — Folded compaction image (`s.image`), background maintenance loop, snapshot staging & CAS sharing.
-- `retention.go`, `export.go`, `confirmation.go` — 7-day PITR cutoff, GC `collect`/`floor`, `snapshotLink`, offline `Export`.
+- `retention.go`, `export.go`, `confirmation.go` — 7-day PITR cutoff, GC `collect`/`floor` (including 15m `meta/handoff/` orphan sweep), `snapshotLink`, offline `Export`.
+- `handoff.go`, `schema.go` — Temporary single-use ephemeral handoff blobs (`PutEphemeralHandoff`/`TakeEphemeralHandoff`/`DeleteEphemeralHandoff`) and per-namespace schema + `Ephemeral`/`Rendezvous` compatibility advertisements (`RegistrySchemas`, `Peer.SupportsNamespace`).
 - `lease.go`, `alarm.go`, `scanner.go` — Node lease renewal, `Discover`, alarm hint scan/repair/cleanup.
 
 ## Invariants

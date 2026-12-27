@@ -348,6 +348,35 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	return p.acquire(ctx, key, path, maxSchema, "")
 }
 
+// AcquireEphemeral claims exclusive lease ownership of an ephemeral actor in
+// leader.json without restoring or caching LTX history. Callers must call
+// Session.Close on eviction or drain to release ownership cleanly.
+func (p *Publisher) AcquireEphemeral(ctx context.Context, key actor.Key, maxSchema uint32) (actor.Session, error) {
+	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
+	if err != nil {
+		return nil, err
+	}
+	if _, busy := p.active.LoadOrStore(k, true); busy {
+		return nil, errors.Join(actor.ErrMoved, ErrOwned)
+	}
+	s, err := p.claim(ctx, k, maxSchema, "")
+	if s == nil {
+		p.active.Delete(k)
+		if errors.Is(err, ErrOwned) || errors.Is(err, ErrFenced) {
+			err = errors.Join(actor.ErrMoved, err)
+		}
+		return nil, classify(err)
+	}
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		defer cancel()
+		s.Close(cleanup)
+		return nil, classify(err)
+	}
+	p.active.Store(k, s)
+	return s, nil
+}
+
 // AcquireAlarm claims an actor for the alarm identified by hint.
 func (p *Publisher) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
 	if hint == "" {

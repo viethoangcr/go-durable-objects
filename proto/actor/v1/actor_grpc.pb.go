@@ -157,6 +157,7 @@ const (
 	InternalActorService_ForwardStream_FullMethodName = "/actor.v1.InternalActorService/ForwardStream"
 	InternalActorService_Handoff_FullMethodName       = "/actor.v1.InternalActorService/Handoff"
 	InternalActorService_TriggerAlarm_FullMethodName  = "/actor.v1.InternalActorService/TriggerAlarm"
+	InternalActorService_Sync_FullMethodName          = "/actor.v1.InternalActorService/Sync"
 )
 
 // InternalActorServiceClient is the client API for InternalActorService service.
@@ -169,6 +170,7 @@ type InternalActorServiceClient interface {
 	ForwardStream(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[StreamMessage, StreamMessage], error)
 	Handoff(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
 	TriggerAlarm(ctx context.Context, in *AlarmRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
+	Sync(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error)
 }
 
 type internalActorServiceClient struct {
@@ -222,6 +224,16 @@ func (c *internalActorServiceClient) TriggerAlarm(ctx context.Context, in *Alarm
 	return out, nil
 }
 
+func (c *internalActorServiceClient) Sync(ctx context.Context, in *HandoffRequest, opts ...grpc.CallOption) (*InvokeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(InvokeResponse)
+	err := c.cc.Invoke(ctx, InternalActorService_Sync_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // InternalActorServiceServer is the server API for InternalActorService service.
 // All implementations must embed UnimplementedInternalActorServiceServer
 // for forward compatibility.
@@ -232,6 +244,7 @@ type InternalActorServiceServer interface {
 	ForwardStream(grpc.BidiStreamingServer[StreamMessage, StreamMessage]) error
 	Handoff(context.Context, *HandoffRequest) (*InvokeResponse, error)
 	TriggerAlarm(context.Context, *AlarmRequest) (*InvokeResponse, error)
+	Sync(context.Context, *HandoffRequest) (*InvokeResponse, error)
 	mustEmbedUnimplementedInternalActorServiceServer()
 }
 
@@ -253,6 +266,9 @@ func (UnimplementedInternalActorServiceServer) Handoff(context.Context, *Handoff
 }
 func (UnimplementedInternalActorServiceServer) TriggerAlarm(context.Context, *AlarmRequest) (*InvokeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TriggerAlarm not implemented")
+}
+func (UnimplementedInternalActorServiceServer) Sync(context.Context, *HandoffRequest) (*InvokeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method Sync not implemented")
 }
 func (UnimplementedInternalActorServiceServer) mustEmbedUnimplementedInternalActorServiceServer() {}
 func (UnimplementedInternalActorServiceServer) testEmbeddedByValue()                              {}
@@ -336,6 +352,24 @@ func _InternalActorService_TriggerAlarm_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _InternalActorService_Sync_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HandoffRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InternalActorServiceServer).Sync(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: InternalActorService_Sync_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InternalActorServiceServer).Sync(ctx, req.(*HandoffRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // InternalActorService_ServiceDesc is the grpc.ServiceDesc for InternalActorService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -354,6 +388,10 @@ var InternalActorService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TriggerAlarm",
 			Handler:    _InternalActorService_TriggerAlarm_Handler,
+		},
+		{
+			MethodName: "Sync",
+			Handler:    _InternalActorService_Sync_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

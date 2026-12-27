@@ -70,7 +70,16 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 		}
 		return nil
 	})
-	return errors.Join(failure, err)
+	handoffErr := st.Walk(ctx, "meta/handoff/", func(item store.ObjectMeta) error {
+		if _, _, ok := store.ParseHandoffKey(item.Key); !ok {
+			return nil
+		}
+		if !item.LastModified.IsZero() && now.Sub(item.LastModified) > handoffOrphanTTL {
+			return st.DeleteImmutable(ctx, item.Key)
+		}
+		return nil
+	})
+	return errors.Join(failure, err, handoffErr)
 }
 
 func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cutoff time.Time) (uint64, error) {

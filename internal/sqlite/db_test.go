@@ -345,3 +345,40 @@ func BenchmarkHotWrites(b *testing.B) {
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "turns/s")
 	checkInt(b, db, "SELECT n FROM counter", b.N)
 }
+
+func TestOpenLocalAndCloseLocal(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ephem.sqlite")
+	db, err := OpenLocal(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !db.Pos().IsZero() {
+		t.Fatalf("expected zero Pos on local DB, got %v", db.Pos())
+	}
+	if _, err := db.Turn(ctx, io.Discard, exec(ctx, "CREATE TABLE items(id INTEGER PRIMARY KEY, v TEXT); INSERT INTO items VALUES(1, 'hello')")); err != nil {
+		t.Fatalf("local turn: %v", err)
+	}
+	// Read authorizer must still reject writes on Read.
+	if _, err := db.Read(ctx, exec(ctx, "INSERT INTO items VALUES(2, 'bad')")); err == nil {
+		t.Fatal("expected write inside Read to be denied")
+	}
+	if err := db.CloseLocal(); err != nil {
+		t.Fatalf("CloseLocal: %v", err)
+	}
+	// Reopening the checkpointed file must preserve committed rows.
+	reopened, err := OpenLocal(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen OpenLocal: %v", err)
+	}
+	defer reopened.Discard()
+	var got string
+	if _, err := reopened.Read(ctx, func(tx Tx) error {
+		return tx.QueryRowContext(ctx, "SELECT v FROM items WHERE id=1").Scan(&got)
+	}); err != nil {
+		t.Fatalf("read after reopen: %v", err)
+	}
+	if got != "hello" {
+		t.Fatalf("got %q, want hello", got)
+	}
+}

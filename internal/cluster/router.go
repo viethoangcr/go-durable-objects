@@ -49,6 +49,12 @@ type ownerFlight struct {
 	err    error
 }
 
+type ephemeralHandoffStore interface {
+	PutEphemeralHandoff(ctx context.Context, key actor.Key, data []byte) (string, error)
+	TakeEphemeralHandoff(ctx context.Context, key actor.Key, handoffKey string) ([]byte, error)
+	DeleteEphemeralHandoff(ctx context.Context, handoffKey string)
+}
+
 type Router struct {
 	pb.UnimplementedInternalActorServiceServer
 	// Borrow and Jitter are replaceable before first use for deterministic
@@ -66,6 +72,7 @@ type Router struct {
 	mu                     sync.Mutex
 	peers                  map[store.ID]durable.Peer
 	routes                 map[actor.Key]route
+	handedOff              map[actor.Key]durable.Peer
 	ownerCalls             map[actor.Key]*ownerFlight
 	conns                  map[store.ID]*peerConn
 	streams                map[store.ID]*streamPool
@@ -86,8 +93,9 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
 		pub: p, manager: m, registry: registry, schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
-		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
-		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
+		routes: make(map[actor.Key]route), handedOff: make(map[actor.Key]durable.Peer),
+		ownerCalls: make(map[actor.Key]*ownerFlight),
+		conns:      make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
 		wrong: make(map[store.ID]bool), saturated: make(map[store.ID]time.Time),
 		saturatedTTL: defaultSaturatedTTL, cancel: cancel, done: make(chan struct{}),
 	}
@@ -127,6 +135,11 @@ func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.Cli
 			if _, ok := next[rt.peer.Node]; !ok {
 				delete(r.routes, key)
 			}
+		}
+	}
+	for key, peer := range r.handedOff {
+		if _, ok := next[peer.Node]; !ok {
+			delete(r.handedOff, key)
 		}
 	}
 	return idle
@@ -195,6 +208,22 @@ func (r *Router) hasNamespace(ns string) bool {
 	}
 	_, ok := r.schemas[ns]
 	return ok
+}
+
+func (r *Router) isEphemeral(ns string) bool {
+	return r.registry[ns].Ephemeral
+}
+
+func (r *Router) isRendezvousEphemeral(ns string) bool {
+	def := r.registry[ns]
+	return def.Ephemeral && def.RendezvousRouting
+}
+
+func (r *Router) handedOffPeer(key actor.Key) (durable.Peer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.handedOff[key]
+	return p, ok
 }
 
 func (r *Router) peerSupports(p durable.Peer, ns string, schema uint32) bool {
@@ -271,6 +300,9 @@ func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema ui
 }
 
 func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[store.ID]bool) (route, error) {
+	if r.isRendezvousEphemeral(key.Namespace) {
+		return r.resolveEphemeral(key, failed)
+	}
 	r.mu.Lock()
 	cached, ok := r.routes[key]
 	cachedPeer, present := r.peers[cached.peer.Node]
@@ -324,6 +356,60 @@ func (r *Router) SetLocalFirstColdPlacement(enabled bool) {
 
 func (r *Router) selfSaturated() bool {
 	return r.manager != nil && r.manager.Saturated()
+}
+
+func (r *Router) resolveEphemeral(key actor.Key, failed map[store.ID]bool) (route, error) {
+	self := r.pub.Self()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if target, ok := r.handedOff[key]; ok && !failed[target.Node] && !r.wrong[target.Node] {
+		return route{peer: target}, nil
+	}
+	// While cordoned (before AnnounceDrain), keep serving already-resident
+	// ephemeral actors locally until Transfer-Before-Drain hands them off.
+	if r.cordoned.Load() && !r.draining.Load() && !failed[self.Node] && r.manager != nil && r.manager.HasResident(key) {
+		if p := r.peers[self.Node]; p.Address != "" {
+			return route{peer: p}, nil
+		}
+		return route{peer: self}, nil
+	}
+	peer, err := r.pickEphemeralPeerLocked(key, failed, time.Now())
+	return route{peer: peer}, err
+}
+
+func (r *Router) pickEphemeralPeerLocked(key actor.Key, failed map[store.ID]bool, now time.Time) (durable.Peer, error) {
+	self := r.pub.Self()
+	selfCordoned := r.cordoned.Load() || r.draining.Load()
+	selfSaturated := r.selfSaturated()
+	saturated := false
+	eligible := func(peer durable.Peer) bool {
+		if failed[peer.Node] || peer.Cordoned || peer.Node == self.Node && selfCordoned {
+			return false
+		}
+		if now.Before(r.saturated[peer.Node]) || peer.Node == self.Node && selfSaturated {
+			saturated = true
+			return false
+		}
+		return true
+	}
+	var expected durable.NamespaceSchema
+	if len(r.schemas) > 0 {
+		var ok bool
+		expected, ok = r.schemas[key.Namespace]
+		if !ok {
+			return durable.Peer{}, actor.ErrNotFound
+		}
+	}
+	// Pure deterministic Rendezvous hashing without localFirst so every replica
+	// agrees on a single owner for ephemeral keys without storage lookups.
+	peer := preferredForActor(key, r.peers, 0, expected, store.ID{}, eligible)
+	if peer.Address != "" {
+		return peer, nil
+	}
+	if saturated {
+		return durable.Peer{}, actor.ErrOverloaded
+	}
+	return durable.Peer{}, actor.ErrUnavailable
 }
 
 func (r *Router) pickColdPeerLocked(key actor.Key, id store.ID, failed map[store.ID]bool, schema uint32, now time.Time) (durable.Peer, error) {
@@ -403,20 +489,33 @@ func (r *Router) spilloverAllowed(ctx context.Context, spillovers int) bool {
 	return spillovers < len(r.peers) && ctx.Err() == nil
 }
 
-func (r *Router) rejectsLocalCold(epoch uint64) bool {
-	return epoch == 0 && (r.cordoned.Load() || r.draining.Load() || r.selfSaturated())
+func (r *Router) rejectsLocalCold(key actor.Key, epoch uint64) bool {
+	if epoch != 0 {
+		return false
+	}
+	if r.draining.Load() {
+		return true
+	}
+	if r.isRendezvousEphemeral(key.Namespace) && r.manager != nil && r.manager.HasResident(key) {
+		return false
+	}
+	return r.cordoned.Load() || r.selfSaturated()
 }
 
 func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
-	method := r.registry[key.Namespace].Methods[req.GetMethod()]
+	def, ok := r.registry[key.Namespace]
+	method := def.Methods[req.GetMethod()]
 	if key.Namespace == "" || key.ID == "" || req.GetMethod() == "" {
 		return nil, actor.ErrInvalid
 	}
-	if method.Handle == nil {
+	if !ok || method.Handle == nil {
 		return nil, actor.ErrNotFound
 	}
-	if !method.ReadOnly && req.IdempotencyKey == "" {
+	if def.Ephemeral && actor.RequireDurableFromContext(ctx) {
+		return nil, actor.ErrInvalid
+	}
+	if !def.Ephemeral && !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, actor.ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -431,7 +530,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 		var response *actor.Response
 		if err == nil {
 			switch {
-			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch):
+			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(key, target.epoch):
 				err = errColdPlacementRejected
 			case target.peer.Node == r.pub.Self().Node:
 				response, err = r.dispatch(ctx, req, target.epoch, target.epoch == 0)
@@ -443,15 +542,17 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			}
 		}
 		if err == nil {
-			if target.epoch == 0 && target.peer.Node == r.pub.Self().Node {
-				if ep, ok := r.manager.LocalEpoch(key); ok {
-					target.epoch = ep
+			if !r.isRendezvousEphemeral(key.Namespace) {
+				if target.epoch == 0 && target.peer.Node == r.pub.Self().Node {
+					if ep, ok := r.manager.LocalEpoch(key); ok {
+						target.epoch = ep
+					}
 				}
-			}
-			if target.epoch != 0 {
-				r.mu.Lock()
-				r.cacheRouteLocked(key, route{peer: target.peer, epoch: target.epoch, at: time.Now()})
-				r.mu.Unlock()
+				if target.epoch != 0 {
+					r.mu.Lock()
+					r.cacheRouteLocked(key, route{peer: target.peer, epoch: target.epoch, at: time.Now()})
+					r.mu.Unlock()
+				}
 			}
 			return response, nil
 		}
@@ -486,17 +587,19 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			// manifest read still wins, even if this attempt timed out.
 			id := target.peer.Node
 			failed[id] = true
-			peer, _, e := r.pub.Observe(ctx, id)
-			if errors.Is(e, actor.ErrOverloaded) || errors.Is(e, store.ErrThrottled) {
-				if unknown {
-					return nil, actor.ErrUnavailable
+			if !r.isRendezvousEphemeral(key.Namespace) {
+				peer, _, e := r.pub.Observe(ctx, id)
+				if errors.Is(e, actor.ErrOverloaded) || errors.Is(e, store.ErrThrottled) {
+					if unknown {
+						return nil, actor.ErrUnavailable
+					}
+					return nil, actor.ErrOverloaded
 				}
-				return nil, actor.ErrOverloaded
-			}
-			if e == nil && peer.Draining {
-				r.mu.Lock()
-				r.markDrainingLocked(id)
-				r.mu.Unlock()
+				if e == nil && peer.Draining {
+					r.mu.Lock()
+					r.markDrainingLocked(id)
+					r.mu.Unlock()
+				}
 			}
 		}
 		delay := 250 * time.Millisecond << attempt
@@ -549,6 +652,12 @@ func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint
 
 func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64, resolvedCold bool) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	if r.isRendezvousEphemeral(key.Namespace) {
+		if target, ok := r.handedOffPeer(key); ok && target.Node != r.pub.Self().Node {
+			return r.forward(ctx, req, route{peer: target})
+		}
+		return r.manager.InvokeAt(ctx, req, 0)
+	}
 	// Warm resident fast path: skip redundant pre-enqueue Owner GET when this
 	// pod already owns the incarnation at epoch under a live lease. Mutations
 	// are fenced by manifest CAS and strong reads by session.Validate.
@@ -630,11 +739,168 @@ func (r *Router) Drain(ctx context.Context) {
 }
 
 func (r *Router) DrainErr(ctx context.Context) error {
-	r.BeginDrain(ctx)
+	r.Cordon(ctx)
 	self := r.pub.Self()
+	// Phase 1 (before AnnounceDrain): Transfer-Before-Drain for opt-in
+	// Rendezvous ephemeral actors while this pod is still in the ring, then
+	// redirect straggling requests via handedOff until exit.
+	r.manager.DrainRendezvousEphemeral(func(key actor.Key, data []byte, schema uint32) {
+		r.handoffEphemeral(ctx, self, key, data, schema, true)
+	})
+	// Phase 2: Announce draining, then drain default lazy-claim ephemeral
+	// actors (releasing leader.json owner + transferring stateful snapshots)
+	// and durable actors (PublishAndRelease + warm handoff).
+	r.BeginDrain(ctx)
+	r.manager.DrainEphemeral(func(key actor.Key, data []byte, schema uint32) {
+		r.handoffEphemeral(ctx, self, key, data, schema, false)
+	})
 	return r.manager.DrainErr(func(key actor.Key) {
 		r.handoff(ctx, self, key)
 	})
+}
+
+func (r *Router) handoffEphemeral(ctx context.Context, self durable.Peer, key actor.Key, data []byte, schema uint32, recordRedirect bool) {
+	hs, ok := r.pub.(ephemeralHandoffStore)
+	if !ok || len(data) == 0 {
+		return
+	}
+	call, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	expected := r.schemas[key.Namespace]
+	failed := make(map[store.ID]bool)
+	var handoffKey string
+	for call.Err() == nil {
+		now := time.Now()
+		r.mu.Lock()
+		target := preferredForActor(key, r.peers, schema, expected, self.Node, func(p durable.Peer) bool {
+			return !failed[p.Node] && !p.Cordoned && !now.Before(r.saturated[p.Node])
+		})
+		r.mu.Unlock()
+		if target.Address == "" {
+			if handoffKey != "" {
+				hs.DeleteEphemeralHandoff(call, handoffKey)
+			}
+			return
+		}
+		if handoffKey == "" {
+			var err error
+			handoffKey, err = hs.PutEphemeralHandoff(call, key, data)
+			if err != nil {
+				log.Printf("ephemeral handoff upload %s -> %s: %v", self.Node, target.Node, err)
+				return
+			}
+		}
+		client, release, err := r.Borrow(target)
+		if err != nil {
+			log.Printf("ephemeral handoff borrow %s -> %s: %v", self.Node, target.Node, err)
+			failed[target.Node] = true
+			continue
+		}
+		var trailers metadata.MD
+		_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{
+			Namespace:  key.Namespace,
+			ActorId:    key.ID,
+			HandoffKey: handoffKey,
+			Schema:     schema,
+		}, grpc.Trailer(&trailers))
+		release()
+		if err == nil {
+			if recordRedirect {
+				r.mu.Lock()
+				r.handedOff[key] = target
+				r.mu.Unlock()
+			}
+			return
+		}
+		log.Printf("ephemeral handoff %s -> %s: %v", self.Node, target.Node, err)
+		st := status.Convert(err)
+		if st.Code() == codes.FailedPrecondition {
+			r.rejected(target.Node, st.Message(), trailers)
+			if st.Message() == "WrongNode" || coldPlacementRejected(st.Message(), trailers) {
+				failed[target.Node] = true
+				continue
+			}
+		}
+		hs.DeleteEphemeralHandoff(call, handoffKey)
+		return
+	}
+	if handoffKey != "" {
+		hs.DeleteEphemeralHandoff(context.Background(), handoffKey)
+	}
+}
+
+// SyncActor flushes any buffered provisional write-behind mutations for key on
+// its current warm owner. It returns nil when key is absent, idle, or clean,
+// and ErrInvalid on ephemeral namespaces.
+func (r *Router) SyncActor(ctx context.Context, key actor.Key) error {
+	if key.Namespace == "" || key.ID == "" {
+		return actor.ErrInvalid
+	}
+	def, ok := r.registry[key.Namespace]
+	if !ok {
+		return actor.ErrNotFound
+	}
+	if def.Ephemeral {
+		return actor.ErrInvalid
+	}
+	if !r.pub.Ready() || r.draining.Load() {
+		return actor.ErrUnavailable
+	}
+	if r.manager != nil && r.manager.HasResident(key) {
+		if _, ok := r.manager.LocalEpoch(key); ok {
+			return r.manager.Sync(ctx, key)
+		}
+	}
+	id, epoch, _, err := r.ownerShared(ctx, key)
+	if err != nil {
+		return err
+	}
+	if id == (store.ID{}) {
+		return nil
+	}
+	if id == r.pub.Self().Node {
+		return r.manager.Sync(ctx, key)
+	}
+	r.mu.Lock()
+	p, found := r.peers[id]
+	wrong := r.wrong[id]
+	r.mu.Unlock()
+	if !found || wrong || p.Draining {
+		var expired bool
+		p, expired, err = r.pub.Observe(ctx, id)
+		if err != nil {
+			return err
+		}
+		if expired {
+			return nil
+		}
+	}
+	if p.Address == "" {
+		return actor.ErrUnavailable
+	}
+	client, release, err := r.Borrow(p)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = client.Sync(outgoing(ctx, route{peer: p, epoch: epoch}), &pb.HandoffRequest{
+		Namespace: key.Namespace,
+		ActorId:   key.ID,
+	})
+	if err == nil {
+		return nil
+	}
+	st := status.Convert(err)
+	switch st.Code() {
+	case codes.InvalidArgument:
+		return actor.ErrInvalid
+	case codes.NotFound:
+		return actor.ErrNotFound
+	case codes.ResourceExhausted:
+		return actor.ErrOverloaded
+	default:
+		return actor.ErrUnavailable
+	}
 }
 
 func (r *Router) handoff(ctx context.Context, self durable.Peer, key actor.Key) {

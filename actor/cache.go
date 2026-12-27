@@ -23,6 +23,13 @@ func (a *instance) evictable() bool {
 	return a.idle() && a.hub.empty()
 }
 
+func (a *instance) idleEvictDelay() time.Duration {
+	if a.def.IdleTTL > 0 {
+		return a.def.IdleTTL
+	}
+	return a.m.opts.Cache.IdleEvict
+}
+
 func (m *Manager) selectVictimLocked(openOnly, diskPressure bool) *instance {
 	if !openOnly && !diskPressure && m.evictCtrl != nil {
 		diskPressure = m.evictCtrl.IsActualDiskBound(m.actualDisk)
@@ -76,6 +83,25 @@ func (a *instance) claimSlot() bool {
 			reserve = ltxlog.MaxPages * ltxlog.PageSize
 		}
 		size = a.withImage(reserve)
+	}
+	if !a.resize(size + 1<<20) {
+		return false
+	}
+	a.open = true
+	a.evictEntry.Open = true
+	m.open++
+	return true
+}
+
+func (a *instance) claimEphemeralDBSlot() bool {
+	m := a.m
+	if m.open >= m.opts.Cache.MaxOpenDBs {
+		m.reclaimSlot(true)
+		return false
+	}
+	size := a.disk
+	if size == 0 {
+		size = m.opts.Cache.GrowthReserveBytes
 	}
 	if !a.resize(size + 1<<20) {
 		return false
@@ -148,6 +174,15 @@ func (a *instance) reserveDisk(n int64) error {
 	return nil
 }
 
+func (a *instance) reserveEphemeralDisk(n int64) error {
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	if !a.resize(n) {
+		return ErrOverloaded
+	}
+	return nil
+}
+
 func (a *instance) requestClose() {
 	a.closing = true
 	a.closeDB <- struct{}{}
@@ -187,8 +222,42 @@ func (a *instance) closedDB(path string) error {
 	return nil
 }
 
+func (a *instance) closedEphemeralDB(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	now := a.m.evictionNow()
+	a.m.open--
+	a.open, a.closing = false, false
+	a.evictEntry.Open = false
+	actual := fi.Size()
+	a.setActualDiskLocked(actual)
+	a.m.recordKnownSizeLocked(a.key, actual)
+	if a.admitted {
+		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
+	}
+	telemetry.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
+	if !a.resize(actual) {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (m *Manager) sweepInterval() time.Duration {
+	interval := min(time.Second, m.opts.Cache.IdleDBClose)
+	for _, def := range m.registry {
+		if def.IdleTTL > 0 && def.IdleTTL/2 < interval {
+			interval = max(10*time.Millisecond, def.IdleTTL/2)
+		}
+	}
+	return interval
+}
+
 func (m *Manager) sweep() {
-	ticker := time.NewTicker(min(time.Second, m.opts.Cache.IdleDBClose))
+	ticker := time.NewTicker(m.sweepInterval())
 	defer ticker.Stop()
 	fenced := m.fenced
 	for {
@@ -222,7 +291,7 @@ func (m *Manager) sweep() {
 						continue
 					}
 					age := now.Sub(a.last)
-					if age >= m.opts.Cache.IdleEvict && a.hub.empty() {
+					if age >= a.idleEvictDelay() && a.hub.empty() {
 						m.evictIdleLocked(a)
 					} else if a.open && age >= m.opts.Cache.IdleDBClose && !a.dirty.Load() {
 						a.requestClose()

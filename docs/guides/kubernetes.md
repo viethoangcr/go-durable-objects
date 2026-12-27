@@ -96,18 +96,41 @@ Spread replicas across workers with enough capacity for a rolling surge.
   Schema 2 adds a column on the first new mutation. Read-only handoffs
   preserve rollback. Keep a schema-2 pool while any migrated actors exist:
   rollback to schema 1 alone leaves those actors unavailable, by design.
+* **Rendezvous rolling-restart skew & ephemeral namespaces:** Forward-preferring
+  handoffs (`Binary` / schema preference) naturally steer drained actors toward
+  the first ready new pod during a rolling upgrade. Pair `maxSurge` and
+  `minReadySeconds: 25` with `EVICTION_POLICY=adaptive` so saturation spillover
+  (`x-node-saturated: 1`) sheds excess placements across peers before overload.
+  By default, ephemeral namespaces (`Definition.Ephemeral: true,
+  RendezvousRouting: false`) use lazy `leader.json` claims (`AcquireEphemeral`)
+  so they work seamlessly with `STICKY_LOCAL_PLACEMENT=1` (`0` peer hops), HPA
+  scale-ups, and zero-rebalance rolling restarts. Opt-in `RendezvousRouting:
+  true` namespaces route purely by Rendezvous hashing (skipping
+  `STICKY_LOCAL_PLACEMENT` and `leader.json` calls). Both modes enforce
+  matching `NamespaceSchema.Ephemeral` and `NamespaceSchema.Rendezvous` across
+  peers.
 
 ### Graceful shutdown and handoff
 
 * SIGTERM immediately calls `Router.Cordon()` (`t = 0s`), setting the local
   cordon gate and writing `meta/nodes/<bootID>.cordoned` so peers stop assigning
   new cold placements or handoffs during the 15-second endpoint-removal wait
-  while warm owned actors (`epoch != 0`) and remote forwarding continue.
+  while warm owned durable and lazy-claim ephemeral actors (`epoch != 0`),
+  already-resident `RendezvousRouting` ephemeral actors, and remote forwarding
+  continue.
   **Do not add `preStop: sleep 15`** on top of `godo` — it double-waits and cuts
   into `terminationGracePeriodSeconds`.
 * Peer unary calls continue during the five-second stagger of stream
-  disconnects and public shutdown. Full drain then announces `.draining` and
-  the manager releases all resident actors
+  disconnects and public shutdown. Before announcing `.draining`, `Router.DrainErr`
+  runs **Transfer-Before-Drain** for opt-in `RendezvousRouting` ephemeral actors
+  (`Manager.DrainRendezvousEphemeral`): stateful actors upload a single-use
+  `meta/handoff/` blob, notify the Rendezvous successor via `Handoff`, delete
+  their local temp dir, and record a local redirect (`handedOff[key]`) until
+  drain completes. Full drain then announces `.draining`, drains default
+  lazy-claim ephemeral actors (`Manager.DrainEphemeral` — releasing
+  `leader.json`, transferring any stateful handoff blob so the successor claims
+  epoch `N+1`, and skipping `EphemeralKV` / `Snapshot == nil`), and releases
+  all resident durable actors
   hottest first (up to 32 in parallel) before sending best-effort `Handoff` RPCs
   on a separate worker pool so slow RPCs cannot head-of-line block releases.
   RPCs still resolving ownership can fail before enqueue. Each successor sizes

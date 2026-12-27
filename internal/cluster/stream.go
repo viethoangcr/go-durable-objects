@@ -35,7 +35,14 @@ func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) er
 		if r.draining.Load() || !r.pub.Ready() || !r.hasNamespace(f.Namespace) {
 			return nil, actor.ErrMoved
 		}
-		pinned, err := r.localEpoch(ctx, actor.Key{Namespace: f.Namespace, ID: f.ActorId}, epoch)
+		key := actor.Key{Namespace: f.Namespace, ID: f.ActorId}
+		if r.isRendezvousEphemeral(f.Namespace) {
+			if _, moved := r.handedOffPeer(key); moved {
+				return nil, actor.ErrMoved
+			}
+			return local(0)
+		}
+		pinned, err := r.localEpoch(ctx, key, epoch)
 		if err != nil {
 			return nil, err
 		}
@@ -61,13 +68,17 @@ func (r *Router) Stream(ctx context.Context, first *actor.Frame, local func(uint
 		var endpoint actor.Endpoint
 		if err == nil {
 			switch {
-			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch):
+			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(key, target.epoch):
 				err = errColdPlacementRejected
 			case target.peer.Node == r.pub.Self().Node:
-				var epoch uint64
-				epoch, err = r.localEpoch(ctx, key, target.epoch)
-				if err == nil {
-					endpoint, err = local(epoch)
+				if r.isRendezvousEphemeral(key.Namespace) {
+					endpoint, err = local(0)
+				} else {
+					var epoch uint64
+					epoch, err = r.localEpoch(ctx, key, target.epoch)
+					if err == nil {
+						endpoint, err = local(epoch)
+					}
 				}
 			default:
 				endpoint, err = r.proxy(ctx, first, target)

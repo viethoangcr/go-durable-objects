@@ -6,9 +6,9 @@ persistence (Cloudflare R2, Amazon S3, Azure Blob).
 
 ## Layout
 
-- `actor/` — public actor runtime: registry, turns, streams, alarms, write-behind, admission, and pluggable idle-actor eviction (see `actor/AGENTS.md`).
+- `actor/` — public actor runtime: registry, durable & ephemeral turns, lifecycle hooks, `EmitEphemeral`, `EphemeralKV`, streams, alarms, write-behind + manual sync, admission, and pluggable idle-actor eviction (see `actor/AGENTS.md`).
 - `internal/eviction/` — pluggable two-tier eviction policies (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`/`adaptive`), dimension-routed pressure controller, and 8-scenario simulation suite.
-- `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
+- `durable/` — public object-storage publisher: leases, namespace schema compatibility, v1/v2 publish & restore, temporary ephemeral handoff blobs, compaction, PITR, export (see `durable/AGENTS.md`).
 - `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
 - `examples/` — Beacon chat, Folio editor, ACP agents, Node upstream and embedded inventory examples.
@@ -55,12 +55,21 @@ on `actor`, `durable`, `examples` and `cmd` using `revive.toml`.
 
 - Do **not** hand-edit `proto/actor/v1/*.pb.go`; edit `actor.proto` and run
   `./scripts/proto.sh`. `verify.sh` checks generated files for drift.
-- Handler turns are serialized SQLite transactions. Do not perform external
-  I/O inside a turn. Use `Turn.AfterCommit` only for best-effort work; persist
-  an outbox in the same transaction when delivery must survive crashes.
-- Preserve idempotency semantics: keys are scoped to one actor generation, a
-  key is bound to the complete request fingerprint, and retries reuse the same
-  key and bytes. Never reuse a key for a different request.
+- Handler turns are serialized single-writer turns (SQLite transactions on
+  durable and SQL-backed ephemeral actors; lock-free Go state on pure-RAM
+  ephemeral actors). Do not perform external I/O inside any turn. Use
+  `Turn.AfterCommit` only for best-effort work; persist an outbox in the same
+  transaction when delivery must survive crashes.
+- Preserve idempotency semantics on durable namespaces: keys are scoped to one
+  actor generation, a key is bound to the complete request fingerprint, and
+  retries reuse the same key and bytes. Never reuse a key for a different
+  request, and never mutate `Request.Metadata` for transport flags like
+  `X-Actor-Sync`.
+- Preserve ephemeral privacy and durability boundaries: ephemeral namespaces
+  make 0 per-turn object-storage calls (default lazy `leader.json` claim on
+  activation/release; 0 storage calls altogether when `RendezvousRouting: true`),
+  and `actor.EphemeralKV` (`Migrations: nil`, `Snapshot: nil`) must never write
+  to SQLite, disk, handoff blobs, logs, or metric labels.
 - Preserve manifest CAS, lease fencing, generation boundaries, recovery
   chains and PITR retention rules. Errors such as ambiguous outcomes and lost
   responses are intentional; do not weaken them for convenience.

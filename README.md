@@ -1,11 +1,13 @@
 # Go Durable Objects
 
-`godo` is a Go runtime and server for durable objects (actors). Each actor owns
-an isolated SQLite database with ordered, idempotent mutations, resumable event
-streams and optional alarms. Persistent state and history are stored in object
-storage (Cloudflare R2, Amazon S3, or Azure Blob). The same runtime is exposed
-over HTTP, gRPC and WebSocket and ships with runnable browser and agent
-examples.
+`godo` is a Go runtime and server for durable objects (actors). Durable actors
+own an isolated SQLite database with ordered, idempotent mutations, resumable
+event streams, optional write-behind with manual sync, and alarms persisted to
+object storage (Cloudflare R2, Amazon S3, or Azure Blob). Namespaces can also
+opt into ephemeral mode (local disk SQLite or pure RAM with configurable
+`IdleTTL`, zero object-storage streaming, and server-side `EmitEphemeral`). The
+same runtime is exposed over HTTP, gRPC and WebSocket and ships with runnable
+browser and agent examples.
 
 ## Motivation
 
@@ -69,8 +71,9 @@ without applying the increment twice.
 ## API overview
 
 * **HTTP**: `http://127.0.0.1:8080` accepts raw payload bytes at
-  `/v1/actors/{namespace}/{id}/{method}` and an optional
-  `X-Request-Timeout-Ms` header.
+  `/v1/actors/{namespace}/{id}/{method}` and optional `X-Request-Timeout-Ms`
+  and `X-Actor-Sync: true` (force durable CAS flush in write-behind namespaces)
+  headers.
 * **gRPC**: plaintext [`ActorService.Invoke`](proto/actor/v1/actor.proto) and
   bidirectional `ActorService.Stream` on `127.0.0.1:9090`. Public and peer
   unary gRPC allow 8 MiB per serialized message, including the envelope and
@@ -194,5 +197,6 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)
 * [Testing and verification](docs/guides/testing.md)
+* [Ephemeral actors, `EmitEphemeral`, `EphemeralKV` & write-behind manual sync RFC](docs/rfcs/ephemeral-actors.md)
 * [Idle-actor eviction policies & selection guide](docs/rfcs/eviction-policies-comparison.md)
 * [Engineering playbooks](docs/playbooks/review-checklist.md)

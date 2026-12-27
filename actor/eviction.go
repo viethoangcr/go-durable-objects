@@ -188,10 +188,20 @@ func (m *Manager) sweepAdaptiveLocked(now time.Time, sample eviction.OSSample) e
 				continue
 			}
 			age := now.Sub(a.last)
-			if age >= plan.AbundantEvictAge && a.hub.empty() {
+			evictAge := plan.AbundantEvictAge
+			if a.def.IdleTTL > 0 && a.def.IdleTTL < evictAge {
+				evictAge = a.def.IdleTTL
+			}
+			if age >= evictAge && a.hub.empty() {
 				m.evictIdleLocked(a)
 			} else if a.open && age >= plan.AbundantHotIdle {
 				a.requestClose()
+			}
+		}
+	} else {
+		for _, a := range m.actors {
+			if a.def.IdleTTL > 0 && a.evictable() && now.Sub(a.last) >= a.def.IdleTTL {
+				m.evictIdleLocked(a)
 			}
 		}
 	}

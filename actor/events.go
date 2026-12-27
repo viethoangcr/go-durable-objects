@@ -58,10 +58,48 @@ func (t *Turn) EmitBroadcast(ctx context.Context, tag, kind string, payload []by
 	return event.Seq, nil
 }
 
+// EmitEphemeral queues a zero-sequence broadcast frame to matching tagged
+// subscribers without writing _do_events or object storage. On durable
+// synchronous turns, frames dispatch only after successful publication; on
+// provisional write-behind turns, frames dispatch after local SQLite commit
+// without forcing an immediate object-store flush; on ephemeral turns, frames
+// dispatch when the handler returns nil.
+func (t *Turn) EmitEphemeral(tag, kind string, payload []byte) error {
+	if t.emitEphemeral == nil {
+		return ErrInvalid
+	}
+	event, err := validateEphemeralFrame(tag, kind, payload)
+	if err != nil {
+		return err
+	}
+	if !t.emitEphemeral(256 + len(tag) + len(kind) + len(payload)) {
+		return ErrOverloaded
+	}
+	t.ephemeralEvents = append(t.ephemeralEvents, event)
+	return nil
+}
+
 // A subscription registers under the admission lock before this first read.
 // Each bounded page passes the normal strong-read gate. Never read past the
 // first snapshot, even when writes keep arriving during a long replay.
 func (s *subscription) readPage(epoch uint64, first bool) error {
+	if s.manager.registry[s.key.Namespace].Ephemeral {
+		if !first {
+			return nil
+		}
+		if s.cursor != 0 {
+			return ErrInvalid
+		}
+		attach := Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+			return nil, nil
+		}}
+		req := &Request{Namespace: s.key.Namespace, ActorId: s.key.ID}
+		if _, err := s.manager.invoke(s.ctx, s.key, req, attach, epoch, s); err != nil {
+			return err
+		}
+		s.page, s.head = nil, 0
+		return nil
+	}
 	head, after := s.head, s.cursor
 	var page []*Frame
 	read := Method{ReadOnly: true, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {

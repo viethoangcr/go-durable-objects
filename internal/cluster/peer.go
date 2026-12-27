@@ -173,6 +173,7 @@ const (
 	drainHeader     = "x-node-draining"
 	cordonHeader    = "x-node-cordoned"
 	saturatedHeader = "x-node-saturated"
+	syncHeader      = "x-actor-sync"
 )
 
 var errColdPlacementRejected = errors.New("cold placement rejected before dispatch")
@@ -188,10 +189,17 @@ func outgoing(ctx context.Context, target route) context.Context {
 	if target.epoch != 0 {
 		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
 	}
+	if actor.RequireDurableFromContext(ctx) {
+		md.Set(syncHeader, "true")
+	}
 	return metadata.NewOutgoingContext(ctx, md)
 }
 
 func (r *Router) admit(ctx context.Context) (uint64, error) {
+	return r.admitKey(ctx, actor.Key{})
+}
+
+func (r *Router) admitKey(ctx context.Context, key actor.Key) (uint64, error) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	id := md.Get(nodeHeader)
 	if len(id) != 1 || id[0] != r.pub.Self().Node.String() {
@@ -205,6 +213,11 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 	}
 	values := md.Get(epochHeader)
 	if len(values) == 0 {
+		if key.Namespace != "" && r.isRendezvousEphemeral(key.Namespace) {
+			if _, moved := r.handedOffPeer(key); moved || (r.manager != nil && r.manager.HasResident(key)) {
+				return 0, nil
+			}
+		}
 		if r.cordoned.Load() {
 			grpc.SetTrailer(ctx, metadata.Pairs(cordonHeader, "1"))
 			return 0, status.Error(codes.FailedPrecondition, "RequestNotDelivered")
@@ -223,9 +236,14 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 }
 
 func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
-	ctx, done := telemetry.Start(telemetry.Incoming(ctx), "forward")
+	inCtx := telemetry.Incoming(ctx)
+	if vals := metadata.ValueFromIncomingContext(ctx, syncHeader); len(vals) > 0 && (vals[0] == "true" || vals[0] == "1") {
+		inCtx = actor.WithRequireDurable(inCtx)
+	}
+	ctx, done := telemetry.Start(inCtx, "forward")
 	defer func() { done(err) }()
-	epoch, err := r.admit(ctx)
+	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	epoch, err := r.admitKey(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +270,68 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 	}
 }
 
+func (r *Router) Sync(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
+	ctx = telemetry.Incoming(ctx)
+	if _, err := r.admit(ctx); err != nil {
+		return nil, err
+	}
+	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
+	err := r.manager.Sync(ctx, key)
+	switch {
+	case err == nil:
+		return &actor.Response{}, nil
+	case errors.Is(err, actor.ErrInvalid):
+		return nil, status.Error(codes.InvalidArgument, "invalid request")
+	case errors.Is(err, actor.ErrNotFound):
+		return nil, status.Error(codes.NotFound, "not found")
+	case errors.Is(err, actor.ErrOverloaded):
+		return nil, status.Error(codes.ResourceExhausted, "Overloaded")
+	default:
+		return nil, status.Error(codes.Aborted, "sync failed")
+	}
+}
+
 func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
 	if _, err := r.admit(ctx); err != nil {
 		return nil, err
 	}
 	key := actor.Key{Namespace: req.Namespace, ID: req.ActorId}
+	if r.isEphemeral(req.Namespace) {
+		if req.HandoffKey == "" || !r.supportsLocal(req.Namespace, req.Schema) {
+			return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+		}
+		if !r.isRendezvousEphemeral(req.Namespace) {
+			owner, _, _, err := r.pub.Owner(ctx, key)
+			if err != nil || owner != (store.ID{}) {
+				return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+			}
+		}
+		hs, ok := r.pub.(ephemeralHandoffStore)
+		if !ok {
+			return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+		}
+		data, err := hs.TakeEphemeralHandoff(ctx, key, req.HandoffKey)
+		if err != nil {
+			if errors.Is(err, actor.ErrInvalid) || errors.Is(err, actor.ErrNotFound) {
+				return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+			}
+			return nil, status.Error(codes.Aborted, "handoff download failed")
+		}
+		if err := r.manager.InstallEphemeral(ctx, key, data, req.Schema); err != nil {
+			switch {
+			case errors.Is(err, actor.ErrOverloaded):
+				grpc.SetTrailer(ctx, metadata.Pairs(saturatedHeader, "1"))
+				return nil, status.Error(codes.FailedPrecondition, "NodeSaturated")
+			case errors.Is(err, actor.ErrConflict):
+				return nil, status.Error(codes.FailedPrecondition, "ActorAlreadyActive")
+			case errors.Is(err, actor.ErrMoved):
+				return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+			default:
+				return nil, status.Error(codes.Aborted, "handoff install failed")
+			}
+		}
+		return &actor.Response{}, nil
+	}
 	err := r.manager.WarmIf(ctx, key, func() error {
 		epoch, err := r.admit(ctx)
 		if err != nil {

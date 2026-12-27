@@ -138,6 +138,30 @@ func actorShard(ns, actorID string) uint32 {
 
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
 
+// Handoff returns a temporary single-use blob key for graceful ephemeral
+// rolling-restart handoff. Never used on normal ephemeral turns or cold starts.
+func (k ActorKey) Handoff(nonce ID) string {
+	return "meta/handoff/" + k.path + "/" + nonce.String() + ".bin"
+}
+
+// ParseHandoffKey validates a temporary ephemeral handoff blob key.
+func ParseHandoffKey(key string) (ActorKey, ID, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 5 || p[0] != "meta" || p[1] != "handoff" {
+		return ActorKey{}, ID{}, false
+	}
+	k, ok := parseActor(p[2], p[3])
+	if !ok {
+		return ActorKey{}, ID{}, false
+	}
+	raw, ok := strings.CutSuffix(p[4], ".bin")
+	var nonce ID
+	if !ok || nonce.UnmarshalText([]byte(raw)) != nil || nonce == (ID{}) || key != k.Handoff(nonce) {
+		return ActorKey{}, ID{}, false
+	}
+	return k, nonce, true
+}
+
 func (k ActorKey) Alarm(atMillis uint64) string {
 	return k.AlarmSharded(atMillis, 16)
 }

@@ -116,3 +116,27 @@ func TestHintShardedAndParseHint(t *testing.T) {
 		t.Fatal("expected invalid shard ff to fail ParseHint")
 	}
 }
+
+func TestHandoffKeyRoundTrip(t *testing.T) {
+	k, err := NewActorKey("v1/", "ephem", "room/42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := NewID()
+	hk := k.Handoff(nonce)
+	parsedKey, parsedNonce, ok := ParseHandoffKey(hk)
+	if !ok || parsedKey != k || parsedNonce != nonce {
+		t.Fatalf("ParseHandoffKey(%q) = (%v, %v, %v)", hk, parsedKey, parsedNonce, ok)
+	}
+	for _, bad := range []string{
+		"",
+		"meta/do/x/y/leader.json",
+		"meta/handoff/bad/id/" + nonce.String() + ".bin",
+		hk + ".extra",
+		"meta/handoff/" + k.path + "/" + (ID{}).String() + ".bin",
+	} {
+		if _, _, ok := ParseHandoffKey(bad); ok {
+			t.Fatalf("expected ParseHandoffKey(%q) to fail", bad)
+		}
+	}
+}

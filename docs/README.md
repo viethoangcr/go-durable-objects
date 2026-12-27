@@ -37,12 +37,15 @@ reflects the current implementation or an active proposal.
 - **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
   run a custom actor service from your own Go module; version pinning and upgrades.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
-  `AfterCommit`, idempotency, and error semantics.
+  `AfterCommit`, idempotency, ephemeral actors (`EphemeralKV`, `IdleTTL`),
+  write-behind manual sync, and error semantics.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
-  and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
-  and offline `doctl export`.
+  and Azure Blob setup, leases, v2 binary journal, PITR, compaction,
+  write-behind manual sync, temporary ephemeral handoff blobs, and offline
+  `doctl export`.
 - **[Resumable Streams](guides/streams.md)** — WebSocket & gRPC stream frames,
-  cursors, reconnects, and replay guarantees.
+  server-side `EmitEphemeral` / `BroadcastEphemeral`, ephemeral streams,
+  cursors, reconnects, replay guarantees, and stream scaling knobs.
 - **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica
   manifests, Secrets, mTLS peer routing, and graceful drain.
 - **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Benchmark-backed
@@ -69,8 +72,13 @@ reflects the current implementation or an active proposal.
   local, S3/R2 latency, blackout, and 2C/4G stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
 
-## Eviction Design & Policy Evaluation (Implemented)
+## Design RFCs & Evaluations (Implemented)
 
+- **[Ephemeral Actors, `EmitEphemeral`, `EphemeralKV` & Write-Behind Manual Sync](rfcs/ephemeral-actors.md)** —
+  3-tier durability spectrum (`DurableSync`, `DurableWriteBehind` + manual sync,
+  `Ephemeral` disk-SQLite vs. pure-RAM), Cloudflare DO comparison, Rendezvous
+  hashing & hot-replica mitigations, Transfer-Before-Drain blob handoff,
+  `A → B → A` disk hygiene, and `EphemeralKV` RAM-only privacy contract.
 - **[Pressure-Aware Smart Idle-Actor Eviction](rfcs/adaptive-eviction.md)** —
   Two-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`),
   dimension-routed pressure controller, and Stage-1/Stage-2 restore reservation.

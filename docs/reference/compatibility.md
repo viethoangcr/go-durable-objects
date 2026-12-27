@@ -36,3 +36,16 @@ version. A newer version may write data an older one cannot open, so test the
 upgrade on a copy and read the release notes before relying on a rollback. See
 [rollout](../operations/operations.md#rollout) and
 [storage format changes](../playbooks/storage-format-changes.md).
+
+## Cluster rolling-upgrade compatibility
+
+- **Per-namespace mode & schema (`durable.NamespaceSchema`):** Peer heartbeats
+  advertise `max_schema_version`, migration-chain `history` digests,
+  `ephemeral` (`omitempty`), and `rendezvous` (`omitempty`) per namespace.
+  Peers reject routing, streaming, and handoffs across durable/ephemeral or
+  lazy-claim/Rendezvous mode mismatches or divergent migration histories.
+- **Peer gRPC protocol (`proto/actor/v1/actor.proto`):** `HandoffRequest` adds
+  optional proto3 fields `handoff_key` (field 3) and `schema` (field 4) for
+  ephemeral blob handoff while remaining wire-compatible with durable handoffs.
+  `InternalActorService.Sync` is used only when callers invoke `App.Sync` /
+  `Router.SyncActor` against a remote warm durable owner.

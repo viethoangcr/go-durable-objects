@@ -158,6 +158,69 @@ func Open(ctx context.Context, path string, head ltx.Pos) (_ *DB, err error) {
 	return d, nil
 }
 
+// OpenLocal opens a local-only SQLite working copy without LTX WAL capture,
+// used by SQL-backed ephemeral actors. It keeps the same single-writer
+// transaction authorizer and commit-hook safety invariants as Open.
+func OpenLocal(ctx context.Context, path string) (_ *DB, err error) {
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_txlock=immediate&_busy_timeout=0&_foreign_keys=on&_synchronous=NORMAL"}
+	pool, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return nil, err
+	}
+	pool.SetMaxOpenConns(1)
+	d := &DB{path: path, pool: pool, checkpointLimit: checkpointBytes}
+	defer func() {
+		if err != nil {
+			d.Discard()
+		}
+	}()
+	if d.conn, err = pool.Conn(ctx); err != nil {
+		return nil, err
+	}
+	if _, err = d.conn.ExecContext(ctx, "PRAGMA page_size=4096; PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+		return nil, err
+	}
+	var mode string
+	if err = d.conn.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+		return nil, err
+	}
+	if mode != "wal" {
+		return nil, fmt.Errorf("unexpected SQLite journal mode: %s", mode)
+	}
+	if _, err = d.conn.ExecContext(ctx, "PRAGMA wal_autocheckpoint=1000; PRAGMA cache_size=-128; PRAGMA mmap_size=4194304"); err != nil {
+		return nil, err
+	}
+	var pageSize, maxPages int
+	if err = d.conn.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil {
+		return nil, err
+	}
+	if err = d.conn.QueryRowContext(ctx, fmt.Sprintf("PRAGMA max_page_count=%d", ltxlog.MaxPages)).Scan(&maxPages); err != nil {
+		return nil, err
+	}
+	if pageSize != ltxlog.PageSize || maxPages != ltxlog.MaxPages {
+		return nil, errors.New("unsupported SQLite page size or page limit")
+	}
+	err = d.conn.Raw(func(driverConn any) error {
+		c := driverConn.(*sqlite3.SQLiteConn)
+		c.RegisterAuthorizer(d.authorize)
+		c.RegisterCommitHook(func() int {
+			if d.inTurn {
+				return 1
+			}
+			return 0
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
 func (d *DB) authorize(op int, name, _, _ string) int {
 	if d.inTurn {
 		if d.readOnly {
@@ -197,7 +260,12 @@ func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 	return tx.tx.QueryRowContext(ctx, query, args...)
 }
 
-func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
+func (d *DB) Pos() ltx.Pos {
+	if d.tracker == nil {
+		return ltx.Pos{}
+	}
+	return d.tracker.Pos()
+}
 
 // NeedsCheckpoint tells the turn loop to drain speculation before another
 // transaction can push the WAL beyond the capture ceiling.
@@ -268,7 +336,7 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	if err := tx.Commit(); err != nil {
 		return ltx.Pos{}, errors.Join(ErrBroken, err)
 	}
-	if !d.readOnly {
+	if !d.readOnly && d.tracker != nil {
 		if err := d.capture(dst); err != nil {
 			return ltx.Pos{}, errors.Join(ErrBroken, err)
 		}
@@ -341,6 +409,26 @@ func (d *DB) Close(durable ltx.Pos) error {
 		return os.Remove(d.path)
 	}
 	return nil
+}
+
+// CloseLocal checkpoints WAL into the main DB file and closes a local-only
+// SQLite handle so the file is self-contained for Tier-1 reopen or handoff.
+func (d *DB) CloseLocal() error {
+	if d.broken || d.inTurn {
+		return ErrBroken
+	}
+	if d.conn != nil {
+		var busy, frames, flushed int
+		if err := d.conn.QueryRowContext(context.Background(), "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &frames, &flushed); err != nil {
+			d.Discard()
+			return errors.Join(ErrBroken, err)
+		}
+		if busy != 0 {
+			d.Discard()
+			return fmt.Errorf("%w: local WAL checkpoint busy", ErrBroken)
+		}
+	}
+	return d.Discard()
 }
 
 // Discard closes even a broken incarnation. Its caller must discard the

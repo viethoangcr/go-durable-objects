@@ -45,15 +45,56 @@ in `_do_requests` inside the same SQLite transaction.
 ## Optional namespace & runtime features
 
 - **Streams (`Definition.Streams`):** Opt into WebSocket/gRPC resumable event
-  timelines via `Turn.EmitBroadcast`. See [resumable streams](streams.md).
+  timelines via `Turn.EmitBroadcast` and server-side zero-sequence broadcasts
+  via `Turn.EmitEphemeral` / `Manager.BroadcastEphemeral` (on both durable and
+  ephemeral namespaces). See [resumable streams](streams.md).
 - **Alarms (`Definition.Alarm`):** Opt into one durable at-least-once alarm per
   actor via `Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`. See
   [operations](../operations/operations.md#one-alarm-per-durable-actor).
-- **Opt-in write-behind (`Definition.WriteBehindWindow`):** When `> 0`, safe
-  mutations (no schema/alarm change, stream events, `AfterCommit`, or
-  `Method.RequireDurable`) reply provisionally with `provisional=true` in 0
-  object-store RTTs and flush durably on deadline, byte cap, pressure, or
-  `DrainErr`.
+- **Incarnation state & lifecycle hooks (`Definition.NewState`, `OnActivate`, `OnDeactivate`):**
+  Works on both durable and ephemeral namespaces (always outside SQLite
+  transactions). Read identity, state, and connected streams inside handlers via
+  `Turn.Key()`, `Turn.State()`, `actor.StateAs[T](*Turn)`, and
+  `Turn.Streams(tag)`; lifecycle hooks receive `actor.LifecycleContext`
+  (`Key`, `State`, `BroadcastEphemeral`, `Streams`).
+- **Opt-in write-behind & manual sync (`Definition.WriteBehindWindow`):** When
+  `> 0`, safe mutations (no schema/alarm change, durable `EmitBroadcast` events,
+  `AfterCommit`, or `RequireDurable`) reply provisionally with `provisional=true`
+  in 0 object-store RTTs and flush durably on deadline, byte cap, pressure, or
+  `DrainErr`. `Turn.EmitEphemeral` is permitted on provisional turns without
+  forcing a flush. To flush on demand (e.g., when a multi-step coding-agent
+  prompt finishes), use:
+  - `Turn.RequireDurable()` dynamically inside a handler,
+  - `actor.WithRequireDurable(ctx)` (HTTP `X-Actor-Sync: true` / gRPC
+    `x-actor-sync: true`, preserving `_do_requests` idempotency fingerprints), or
+  - `App.Sync(ctx, key)` / `Manager.Sync(ctx, key)` (zero storage calls when
+    clean or non-resident; returns `actor.ErrInvalid` on ephemeral namespaces).
+- **Per-namespace ephemeral mode (`Definition.Ephemeral`, `RendezvousRouting` & `IdleTTL`):**
+  Opts a namespace out of object-storage turn streaming and LTX capture (`0`
+  per-turn storage calls; `IdempotencyKey` is optional on ephemeral mutations;
+  durable-only options such as `Alarm`, `WriteBehindWindow`,
+  `IdempotencyWindow`, `Method.RequireDurable`, and `Method.LeaseBoundedRead`
+  are rejected in `NewManager`, and `RendezvousRouting: true` is rejected on
+  durable namespaces).
+  - **Routing modes:** By default (`RendezvousRouting: false`), clustered
+    deployments use a lazy `leader.json` owner/epoch claim (`AcquireEphemeral`)
+    on activation/release so ephemeral actors keep `STICKY_LOCAL_PLACEMENT=1`
+    (`0` peer hops), HPA stability, zero `A1 → B → A2` rebalance windows, and
+    hard CAS fencing (`R > 100` reqs/actor). Opt into `RendezvousRouting: true`
+    for high-churn, short-lived actors (`R < 50`, `0` object-storage calls).
+  - **With `Migrations` (local disk SQLite):** Uses `sqlite.OpenLocal` under
+    `Options.Dir` with Tier-1 `IdleDBClose` (0 RAM/FDs while idle) and deletes
+    local files after `IdleTTL` (or `Options.Cache.IdleEvict`).
+  - **Without `Migrations` (pure RAM):** Skips SQLite and disk completely; uses
+    `NewState` and optional `Snapshot`/`Restore` hooks for graceful
+    rolling-restart handoff.
+  - **Opt-in `actor.EphemeralKV` / `actor.EphemeralKVDefinition`:** Strictly
+    RAM-only bounded KV (`Get`, `Set` with TTL, `SetIfAbsent`, use-once
+    `GetAndDelete`, `Delete`, optional `RendezvousRouting`) with `Migrations:
+    nil` and `Snapshot: nil` so tokens and secrets never touch SQLite, disk,
+    handoff blobs, logs, or metric labels, and value bytes are zeroed via
+    `clear(...)` on delete, expiry, and `OnDeactivate`. See
+    [rfcs/ephemeral-actors.md](../rfcs/ephemeral-actors.md).
 - **Read & cold-start tuning (`actor.Options`):**
   - `Durability.OpenFresh`: defer `_do_requests` creation to the first mutation so cold
     reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
@@ -69,8 +110,9 @@ in `_do_requests` inside the same SQLite transaction.
 
 Custom Go services can embed the single-node server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
-`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`, `Ready`,
-`Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `Sync`,
+`BroadcastEphemeral`, `HTTPHandler`, `Ready`, `Wait`, `Shutdown`) instead of
+calling `actor.NewManager` and wiring listeners by hand:
 
 ```go
 app, err := godo.New(godo.LocalConfig())

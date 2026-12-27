@@ -119,6 +119,43 @@ of encoded messages, plus one replay page and transport buffers. Full queues
 disconnect only the slow subscriber. Size the pod for all buffers and tune
 the admission cap before scaling.
 
+### Server-side ephemeral broadcasts & ephemeral namespaces
+
+Handlers on both durable and ephemeral namespaces can emit zero-sequence
+(`seq == 0`) frames without touching `_do_events` or object storage:
+
+* **`Turn.EmitEphemeral(tag, kind, payload)`** dispatches a `Seq: 0` frame to
+  matching tagged subscribers. On durable synchronous turns, frames dispatch
+  after manifest publication succeeds (never on rollback). On durable
+  write-behind provisional turns, `EmitEphemeral` dispatches after local SQLite
+  commit without forcing an immediate object-store flush (ideal for streaming
+  live token/progress updates before a final `Turn.RequireDurable()` or
+  `App.Sync` flush). On ephemeral turns, frames dispatch when the handler
+  returns `nil`.
+* **`Manager.BroadcastEphemeral(key, tag, kind, payload)`** (also exposed as
+  `App.BroadcastEphemeral` and `LifecycleContext.BroadcastEphemeral`) pushes
+  directly to currently connected local subscribers without entering the actor
+  mailbox or opening SQLite.
+* **Ephemeral namespaces (`Definition{Ephemeral: true, Streams: &actor.StreamConfig{}}`)**
+  attach live streams with `HeadSeq: 0` and reject `AfterSeq > 0` with
+  `ErrInvalid`. They execute with zero per-turn object-storage calls; by default
+  (`RendezvousRouting: false`) they use lazy `leader.json` claims so they keep
+  `STICKY_LOCAL_PLACEMENT=1` (`1.00×` stream slots per client), while opt-in
+  `RendezvousRouting: true` skips `leader.json` entirely (`0` store calls).
+
+### Scaling knobs (`MaxStreams`, `streamShards`, `maxStreamPeers`)
+
+In multi-replica mode (`internal/cluster/peer.go`), peer stream proxying uses
+`streamShards = 4` HTTP/2 connections per remote peer (hashed by
+`namespace/actor_id`) and caps total active/detached peer stream pools at
+`maxStreamPeers = 64` (retiring idle pools once at least half are in use). Each
+pod's total admitted streams—including both owner-side and proxy-side legs—are
+bounded by `Options.Admission.MaxStreams` (`MAX_STREAMS_PER_POD`). When
+scaling beyond a single pod's stream budget, front `godo` with stateless
+multiplexing gateways (1 stream per active room per gateway) or shard rooms
+across ephemeral relay namespaces, and pair with sticky L7 routing below to
+eliminate duplicate proxy legs.
+
 In multi-replica deployments, clients and multiplexing gateways can optionally
 send `x-actor-key: <namespace>/<actor_id>` behind a consistent-hash L7 proxy
 paired with `STICKY_LOCAL_PLACEMENT=1` to avoid extra proxy stream legs (see
