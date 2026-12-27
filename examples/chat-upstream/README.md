@@ -1,12 +1,17 @@
 # Beacon upstream · Node service calling godo
 
-A TypeScript/Node 24 upstream service for the Beacon chat client. The browser
-still speaks the same WebSocket protocol at `/v1/actors/chatroom/{room}/ws`,
-but the service implements the endpoints itself and calls godo as its backend:
-stream frames (`subscribe`, `ping`, `attach`, `ephemeral.broadcast`) are
-proxied over one godo WebSocket per browser connection, while `invoke
-send_message` is decoded and sent to godo's HTTP API with the same
-`Idempotency-Key` and payload bytes.
+A TypeScript/Node 24 upstream service for the Beacon chat client. It follows
+the [typed actor facade pattern](../../docs/guides/typed-actors.md):
+`godo_client.ts` encapsulates the minimal HTTP/WebSocket transport and
+idempotent retry rules, `chatroom.ts` exposes a typed `ChatroomActor` facade,
+and `server.ts` bridges browser WebSockets to `godo`.
+
+The browser still speaks the same WebSocket protocol at
+`/v1/actors/chatroom/{room}/ws`, but the service implements the endpoints
+itself and calls godo as its backend: stream frames (`subscribe`, `ping`,
+`attach`, `ephemeral.broadcast`) are proxied over one godo WebSocket per
+browser connection, while `invoke send_message` is decoded and sent to godo's
+HTTP API with the same `Idempotency-Key` and payload bytes.
 
 Transient failures (`429`, `502`, `503`, `504` and network errors) are retried
 with exponential backoff and the identical request so an ambiguous commit can

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -11,7 +10,7 @@ import (
 
 func open(t *testing.T, pub actor.Publisher, def actor.Definition) *actor.Manager {
 	t.Helper()
-	m, err := actor.NewManager(actor.Registry{"inventory": def}, pub, actor.Options{Dir: t.TempDir()})
+	m, err := actor.NewManager(actor.Registry{inventoryNamespace: def}, pub, actor.Options{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,77 +18,86 @@ func open(t *testing.T, pub actor.Publisher, def actor.Definition) *actor.Manage
 	return m
 }
 
-func call(t *testing.T, m *actor.Manager, id, method, key, payload string) (stock, error) {
+func expectStock(t *testing.T, label string, got Stock, err error, want Stock) {
 	t.Helper()
-	res, err := m.Invoke(t.Context(), &actor.Request{
-		Namespace: "inventory", ActorId: id, Method: method, IdempotencyKey: key, Payload: []byte(payload),
-	})
-	if err != nil {
-		return stock{}, err
-	}
-	var s stock
-	if err := json.Unmarshal(res.GetPayload(), &s); err != nil {
-		t.Fatal(err)
-	}
-	return s, nil
-}
-
-func expect(t *testing.T, m *actor.Manager, id, method, key, payload string, want stock) {
-	t.Helper()
-	if got, err := call(t, m, id, method, key, payload); err != nil || got != want {
-		t.Fatalf("%s %s = %+v, %v; want %+v", id, method, got, err, want)
+	if err != nil || got != want {
+		t.Fatalf("%s = %+v, %v; want %+v", label, got, err, want)
 	}
 }
 
 func TestReplayAndConflict(t *testing.T) {
 	m := open(t, actor.NewVolatile(16<<20), inventory())
-	expect(t, m, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
-	first := stock{Outcome: outcomeReserved, Available: 7, ReservationID: 1}
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":3}`, first)
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":3}`, first)
-	if _, err := call(t, m, "widget", "reserve", "order-1", `{"quantity":4}`); !errors.Is(err, actor.ErrConflict) {
+	got, err := Restock.Call(t.Context(), m, "widget", "restock-1", QuantityChange{Quantity: 10})
+	expectStock(t, "widget restock", got, err, Stock{Available: 10})
+
+	first := Stock{Outcome: outcomeReserved, Available: 7, ReservationID: 1}
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 3})
+	expectStock(t, "widget reserve", got, err, first)
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 3})
+	expectStock(t, "widget reserve replay", got, err, first)
+
+	if _, err := Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 4}); !errors.Is(err, actor.ErrConflict) {
 		t.Fatalf("reused key = %v, want ErrConflict", err)
 	}
-	expect(t, m, "widget", "get", "", "", stock{Available: 7})
+	got, err = Get.Call(t.Context(), m, "widget", struct{}{})
+	expectStock(t, "widget get", got, err, Stock{Available: 7})
 }
 
 func TestOutOfStockIsReplayed(t *testing.T) {
 	m := open(t, actor.NewVolatile(16<<20), inventory())
-	expect(t, m, "widget", "restock", "restock-1", `{"quantity":2}`, stock{Available: 2})
-	rejected := stock{Outcome: outcomeOutOfStock, Available: 2}
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":5}`, rejected)
-	expect(t, m, "widget", "restock", "restock-2", `{"quantity":3}`, stock{Available: 5})
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":5}`, rejected)
-	expect(t, m, "widget", "reserve", "order-2", `{"quantity":5}`, stock{Outcome: outcomeReserved, ReservationID: 1})
+	got, err := Restock.Call(t.Context(), m, "widget", "restock-1", QuantityChange{Quantity: 2})
+	expectStock(t, "widget restock", got, err, Stock{Available: 2})
+
+	rejected := Stock{Outcome: outcomeOutOfStock, Available: 2}
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 5})
+	expectStock(t, "widget reserve out of stock", got, err, rejected)
+
+	got, err = Restock.Call(t.Context(), m, "widget", "restock-2", QuantityChange{Quantity: 3})
+	expectStock(t, "widget restock-2", got, err, Stock{Available: 5})
+
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 5})
+	expectStock(t, "widget reserve out of stock replay", got, err, rejected)
+
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-2", QuantityChange{Quantity: 5})
+	expectStock(t, "widget reserve ok", got, err, Stock{Outcome: outcomeReserved, ReservationID: 1})
 }
 
 func TestRollbackLeavesKeyUnused(t *testing.T) {
 	errFailed := errors.New("failed after writing")
 	fail := true
 	def := inventory()
-	def.Methods["reserve"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+	def.Methods["reserve"] = Reserve.BindTurn(func(ctx context.Context, turn *actor.Turn, req QuantityChange) (Stock, error) {
 		res, err := reserve(ctx, turn, req)
 		if fail {
-			return nil, errFailed
+			return Stock{}, errFailed
 		}
 		return res, err
-	}}
+	}).Method
 	m := open(t, actor.NewVolatile(16<<20), def)
-	expect(t, m, "widget", "restock", "restock-1", `{"quantity":5}`, stock{Available: 5})
-	if _, err := call(t, m, "widget", "reserve", "order-1", `{"quantity":5}`); !errors.Is(err, errFailed) {
+
+	got, err := Restock.Call(t.Context(), m, "widget", "restock-1", QuantityChange{Quantity: 5})
+	expectStock(t, "widget restock", got, err, Stock{Available: 5})
+
+	if _, err := Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 5}); !errors.Is(err, errFailed) {
 		t.Fatalf("failed reserve = %v, want errFailed", err)
 	}
-	expect(t, m, "widget", "get", "", "", stock{Available: 5})
+	got, err = Get.Call(t.Context(), m, "widget", struct{}{})
+	expectStock(t, "widget get", got, err, Stock{Available: 5})
+
 	fail = false
 	// ID 1 shows that the failed attempt's reservation row was rolled back.
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":5}`, stock{Outcome: outcomeReserved, ReservationID: 1})
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 5})
+	expectStock(t, "widget reserve retry", got, err, Stock{Outcome: outcomeReserved, ReservationID: 1})
 }
 
 func TestActorsAreIsolated(t *testing.T) {
 	m := open(t, actor.NewVolatile(16<<20), inventory())
-	expect(t, m, "widget", "restock", "same-key", `{"quantity":10}`, stock{Available: 10})
-	expect(t, m, "gadget", "restock", "same-key", `{"quantity":4}`, stock{Available: 4})
-	expect(t, m, "widget", "get", "", "", stock{Available: 10})
+	got, err := Restock.Call(t.Context(), m, "widget", "same-key", QuantityChange{Quantity: 10})
+	expectStock(t, "widget restock", got, err, Stock{Available: 10})
+	got, err = Restock.Call(t.Context(), m, "gadget", "same-key", QuantityChange{Quantity: 4})
+	expectStock(t, "gadget restock", got, err, Stock{Available: 4})
+	got, err = Get.Call(t.Context(), m, "widget", struct{}{})
+	expectStock(t, "widget get", got, err, Stock{Available: 10})
 }
 
 func TestMigrationKeepsState(t *testing.T) {
@@ -97,10 +105,13 @@ func TestMigrationKeepsState(t *testing.T) {
 	previous := inventory()
 	previous.Migrations = migrations[:1]
 	m := open(t, pub, previous)
-	expect(t, m, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
+	got, err := Restock.Call(t.Context(), m, "widget", "restock-1", QuantityChange{Quantity: 10})
+	expectStock(t, "widget restock v1", got, err, Stock{Available: 10})
 	m.Close()
 
 	m = open(t, pub, inventory())
-	expect(t, m, "widget", "reserve", "order-1", `{"quantity":4}`, stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
-	expect(t, m, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
+	got, err = Reserve.Call(t.Context(), m, "widget", "order-1", QuantityChange{Quantity: 4})
+	expectStock(t, "widget reserve v2", got, err, Stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
+	got, err = Restock.Call(t.Context(), m, "widget", "restock-1", QuantityChange{Quantity: 10})
+	expectStock(t, "widget restock replay v2", got, err, Stock{Available: 10})
 }

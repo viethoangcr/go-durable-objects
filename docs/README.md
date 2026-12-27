@@ -41,6 +41,9 @@ reflects the current implementation or an active proposal.
 - **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
   shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
   calls, retries, cursors, and breaking-change rollout.
+- **[Typed Actor Contracts & Multi-Language Clients](guides/typed-actors.md)** —
+  Defining multiple actor types with `actor/typed`, Go `HTTPClient`, and
+  typed client facades for non-Go services.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.

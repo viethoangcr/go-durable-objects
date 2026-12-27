@@ -1,7 +1,9 @@
 # Embedding godo
 
 Start with the [inventory quick start](../../examples/inventory/README.md), a
-complete service in its own Go module.
+complete service in its own Go module, and see
+[typed actor contracts & multi-language clients](typed-actors.md) for the
+recommended `actor/typed` contract pattern across multiple actor types.
 
 A namespace provides ordered SQL migrations, named handlers, and optional
 stream, alarm, write-behind, and idempotency settings. Keep the registry
