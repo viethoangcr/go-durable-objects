@@ -23,16 +23,23 @@ clustering still needs its peer listener.
 - Mount after `Start` succeeds. `HTTPHandler` returns nil before that, and
   `http.ServeMux` panics on a nil handler. To build the mux earlier, call
   `app.HTTPHandler()` inside your handler on each request and answer 503 when it
-  is nil. After `Shutdown` begins, the mounted handler answers 503 itself.
+  is nil. `Shutdown` first refuses new streams and disconnects open ones across
+  `StreamDrainWindow` (default 5s) with `Unavailable` or close 1012. In a
+  cluster this follows the cordon. A mounted handler still serves unary calls until
+  actor admission closes, then answers 503 itself. Give `Shutdown` more time than
+  `StreamDrainWindow`.
 - `GRPCOptions` and `RegisterGRPC` return `godo.ErrNotStarted` before `Start`,
   and gRPC requires registration before the server starts serving.
 - HTTP bodies are always capped at `Actor.Admission.MaxBytes`. gRPC enforces its
   message cap in the server, so pass `app.GRPCOptions()` to a server you own.
 - `ServerOptions.RequestTimeout` caps unary HTTP and gRPC calls on managed and
-  caller-owned servers, including time spent in the auth hooks. It never extends a
-  client's shorter deadline. A mutation that times out may still commit; retry it
-  with the same key and bytes. It cannot interrupt a stalled HTTP body, so also
-  set `ReadTimeout` on an `http.Server` you own. Streams have no overall cap.
+  caller-owned servers, as well as auth hook calls on unary and stream
+  transports. It never extends a client's shorter deadline. A mutation that
+  times out may still commit; retry it with the same key and bytes. It cannot
+  interrupt a stalled HTTP body, so also set `ReadTimeout` on an `http.Server`
+  you own. Open streams themselves have no overall cap, but the first frame and
+  its `Authorize` calls share a fixed 10s limit. A hook that exceeds it ends the
+  stream with `Unavailable` or close 1012.
 - On shutdown, call `app.Shutdown` first to drain turns and streams, then stop
   the servers you own.
 - `actor.Server` offers the same handlers, `Auth` and `RequestTimeout` to code
@@ -103,15 +110,26 @@ Stream frames map to `subscribe` (with `Tag` and `Tags`), `invoke`, `attach`,
 
 | Hook returns an error matching | HTTP and upgrade | gRPC | Open WebSocket |
 |---|---|---|---|
-| `actor.ErrUnauthenticated`, or any other `Authenticate` error | 401 | `Unauthenticated` | Close 1008 |
-| `actor.ErrForbidden`, or any other `Authorize` error | 403 | `PermissionDenied` | Close 1008 |
+| `actor.ErrUnauthenticated`, or any `Authenticate` error not listed here | 401 | `Unauthenticated` | Close 1008 |
+| `actor.ErrForbidden`, or any `Authorize` error not listed here | 403 | `PermissionDenied` | Close 1008 |
 | `actor.ErrOverloaded` (rate limited) | 429 | `ResourceExhausted` | Close 1013 |
 | `actor.ErrUnavailable` (verifier down) | 503 | Unary `Aborted`, stream `Unavailable` | Close 1012 |
+| `context.DeadlineExceeded`, including `RequestTimeout` | 504 | Unary `DeadlineExceeded`, stream `Unavailable` | Close 1012 |
+| `context.Canceled`, such as a caller disconnect | 408 | Unary `Canceled`, stream `Unavailable` | Close 1012 |
 
 One refused frame ends its stream. Clients see a fixed message, never the hook's
 error text. A panicking hook denies the operation like any other error, and the
 runtime logs the panic's type and stack. Hooks run concurrently on the request path: cache keys, keep them
 fast, honor `ctx` and return its error when it ends.
+
+The last three rows count as `godo_rejections_total{reason="auth_unavailable"}`.
+A caller cannot tell whether a hook or a turn timed out, so it follows the
+[retry rules](operation-contract.md#retries) with the same key and bytes.
+
+Check access in `Authorize`, not in method handlers. A handler that returns
+`actor.ErrUnauthenticated` or `actor.ErrForbidden` rolls back its turn and the
+caller sees a handler failure: 500 or `Internal`. When a denial depends on actor
+state, return it as a [committed result](operation-contract.md#domain-rejections).
 
 ### Identity sources
 
@@ -169,7 +187,9 @@ Give each app in a process its own registry, or wrap a shared one with
 `prometheus.WrapRegistererWith(prometheus.Labels{"runtime": "orders"}, reg)` and
 set `MetricsGatherer` to the shared registry. Apps on the same registerer reuse
 the collectors without an error, but their counters add up and their gauges
-overwrite each other. Collectors stay registered after shutdown.
+overwrite each other. Do not mix bare and wrapped registerers on one registry:
+`Start` fails because the metric labels differ. Collectors stay registered after
+shutdown.
 
 Labels are fixed sets. They never hold actor IDs, tenants, payloads or
 credentials; keep it that way in metrics you add from hooks.

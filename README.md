@@ -86,6 +86,10 @@ without applying the increment twice.
 The [client helpers](docs/guides/clients.md) for Go and TypeScript handle retries,
 unknown outcomes and stream cursors. The Go package needs no CGO.
 
+The `godo` command accepts every caller on plaintext ports, so keep it behind
+trusted infrastructure. Services that embed `godo` can add TLS and
+[authorization hooks](docs/guides/transports-and-auth.md).
+
 Mutations require a key that is unique within the actor. Reusing a key for a
 different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
 outcome with the identical request and key. Admission overload returns HTTP
@@ -145,6 +149,10 @@ effects and the explicit `actor.Publisher` contract. `durable.Open` connects
 object storage; `actor.NewVolatile` is the in-memory alternative. The
 [`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
 actors without a network or cloud account.
+[Transports, authorization and observability](docs/guides/transports-and-auth.md)
+shows how to mount it on your own HTTP and gRPC servers, authorize callers and
+use your own logger, metrics and tracer; a
+[runnable example](example_transports_test.go) covers both servers.
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely
 on and what each version number promises.
 

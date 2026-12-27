@@ -42,8 +42,6 @@ func TestRestock(t *testing.T) {
 
 func TestRejectedRequests(t *testing.T) {
 	t.Parallel()
-	h := open(t, inventory(), godotest.Options{})
-	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, Stock{Available: 10})
 	for name, test := range map[string]struct {
 		method, key, payload string
 		want                 error
@@ -55,10 +53,13 @@ func TestRejectedRequests(t *testing.T) {
 		"reused key":     {"restock", "restock-1", `{"quantity":11}`, actor.ErrConflict},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := open(t, inventory(), godotest.Options{}) // fails this subtest, not its parent
+			expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, Stock{Available: 10})
 			h.WantError(t.Context(), request("widget", test.method, test.key, test.payload), test.want)
+			expect(t, h, "widget", "get", "", "", Stock{Available: 10})
 		})
 	}
-	expect(t, h, "widget", "get", "", "", Stock{Available: 10})
 }
 
 func TestReplayAndConflict(t *testing.T) {
