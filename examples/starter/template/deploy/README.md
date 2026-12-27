@@ -123,7 +123,7 @@ balancers before it drains, and a sleep uses up `terminationGracePeriodSeconds`.
 ## Logs and metrics
 
 Both services write JSON logs to standard error. Alert on restarts of the server and
-on `level=ERROR`.
+on `"level":"ERROR"`.
 
 Scrape `/metrics` on port 7001 of every server pod. The network policy admits pods
 labeled `app: prometheus` in this namespace; change it to match yours. Start with:

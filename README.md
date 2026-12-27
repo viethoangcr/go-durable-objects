@@ -184,8 +184,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
   an independent Go module.
 * `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node
   upstream with Docker Compose.
-* `./scripts/test-starter.sh module|compose|kind` generates the starter application
-  and tests it outside the repository.
+* `./scripts/test-starter.sh module|compose|kind` copies the starter application out
+  of the repository and tests it there.
 * `./scripts/test-rollback.sh` verifies reopening a bucket after a canary.
 * `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
   failure suites without cloud credentials.

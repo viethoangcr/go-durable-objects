@@ -21,7 +21,7 @@ HTTP, gRPC and WebSocket APIs and object-storage persistence
 - `godotest/` — public test harness for actor definitions; uses only root-module dependencies.
 - `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
-- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, and the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the starter application to copy (`starter/template/`).
+- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the starter application to copy (`starter/template/`).
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
 - `integration/` — testcontainers S3Mock and Azurite suites (`integration` build tag).
 - `tools/` — pinned linters, `govulncheck` and protobuf plugins.

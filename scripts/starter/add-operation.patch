@@ -73,4 +73,3 @@
  // Data written by the previous release must survive each new migration.
  func TestMigrationKeepsState(t *testing.T) {
  	t.Parallel()
-Only in b: p.patch
