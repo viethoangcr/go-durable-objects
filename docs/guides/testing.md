@@ -21,7 +21,8 @@ func TestRestock(t *testing.T) {
 ```
 
 Each harness has its own store, directory and metrics registry, so tests can run
-in parallel. It drains itself when the test ends.
+in parallel. It drains itself when the test ends. A harness reports failures to
+the test that created it, so create one inside each `t.Run`.
 
 | To test | Use |
 | --- | --- |

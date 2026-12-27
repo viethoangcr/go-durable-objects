@@ -65,8 +65,9 @@ on the **first frame only**. A gRPC client may half-close after subscribing.
 Keep one stream per active room and gateway replica. On EOF, transport loss,
 `Unavailable`, WebSocket 1012 (restart) or 1006 (abrupt loss), reconnect to
 any ready pod with capped exponential backoff and jitter. Back off on overload
-(`ResourceExhausted` / 1013). Fix invalid subscriptions or key conflicts
-before retrying (WebSocket 1008). Resume from the last **applied contiguous**
+(`ResourceExhausted` / 1013). Fix invalid subscriptions, key conflicts or
+refused access before retrying (WebSocket 1008). A stream whose identity
+expired ends with `Unavailable` / 1012: reconnect with fresh credentials. Resume from the last **applied contiguous**
 sequence. Discard duplicates; on a gap, reconnect without advancing. Reset
 the cursor on deliberate deletion/recreation; it is generation-specific.
 
@@ -115,7 +116,8 @@ failed publication or lease fencing interrupts affected streams.
 
 `Options.Admission.MaxStreams` defaults to 256 for Go embedders (`cmd/godo`
 exposes `MAX_STREAMS_PER_POD`, defaulting to 1024), including proxy legs and
-incomplete handshakes. Allow 10s for the first frame, 30s for opening and
+incomplete handshakes. Allow 10s for the first frame, including its
+`Authorize` hook calls, 30s for opening and
 10s per network write. The runtime accepts 32 KiB protobuf frames (64 KiB
 WebSocket JSON), 16 KiB payloads, 4 KiB attachments and up to 16 additional
 tags of 128 bytes each. Each owner queue is bounded by 64 frames and 256 KiB
@@ -132,8 +134,10 @@ paired with `STICKY_LOCAL_PLACEMENT=1` to avoid extra proxy stream legs (see
 
 Use the existing single or multi manifests. Route HTTP/1.1 upgrades on 8080
 and HTTP/2 gRPC on 9090 through a trusted gateway with suitable idle timeouts.
-The command checks WebSocket origins by default. Enforce application identity
-and room access at the gateway. For gRPC fan-out, use the headless
+The runtime checks WebSocket origins by default. The `godo` command has no
+client authentication: enforce application identity and room access at the
+gateway, or embed `godo` and set
+[`Config.Auth`](transports-and-auth.md#authorize-callers). For gRPC fan-out, use the headless
 `godo-grpc` Service with client-side round robin or an L7 load balancer
 to avoid pinning all rooms to a single ClusterIP connection.
 

@@ -29,9 +29,11 @@ var (
 	// ErrUnavailable reports a failed or ambiguous operation.
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
 	// ErrUnauthenticated reports a missing, invalid or expired caller identity.
-	// It and ErrForbidden are for AuthOptions hooks, not method handlers.
+	// It is for AuthOptions hooks. Method handlers must not return it: the turn
+	// rolls back and the caller sees a handler failure.
 	ErrUnauthenticated = errors.New("unauthenticated")
-	// ErrForbidden reports an operation the caller may not perform.
+	// ErrForbidden reports an operation the caller may not perform. Like
+	// ErrUnauthenticated, it is for AuthOptions hooks, not method handlers.
 	ErrForbidden = errors.New("operation not permitted")
 	// ErrMoved reports a route or owner change before admission.
 	ErrMoved = errors.New("actor moved before admission")

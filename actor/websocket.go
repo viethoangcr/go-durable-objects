@@ -44,7 +44,8 @@ func (s *socket) Send(f *Frame) error {
 
 func (s Server) websocket(w http.ResponseWriter, r *http.Request) {
 	key := Key{r.PathValue("namespace"), r.PathValue("actor_id")}
-	ctx, err := s.authenticate(r.Context(), httpCredentials(r))
+	ctx := s.Manager.tel.Extract(r.Context(), r.Header)
+	ctx, err := s.authenticate(ctx, func() Credentials { return httpCredentials(r) })
 	if err == nil {
 		err = s.authorize(ctx, Operation{Transport: TransportWebSocket, Action: ActionConnect, Namespace: key.Namespace, ActorID: key.ID})
 	}

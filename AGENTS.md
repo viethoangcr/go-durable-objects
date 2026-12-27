@@ -84,7 +84,7 @@ on `actor`, `durable`, `godotest`, `examples` and `cmd` using `revive.toml`.
   subsystem structs (e.g., `ActorRuntime`, `EvictionRuntime`, `StorageRuntime`,
   `AlarmRuntime`, `DiagnosticsRuntime`; `godo.ClusterOptions`, `ServerOptions`,
   `AlarmOptions`, `DiagnosticsOptions`; `actor.CacheOptions`, `AdmissionOptions`,
-  `DurabilityOptions`, `EvictionConfig`; `durable.StoreConfig` (`R2Config`,
+  `DurabilityOptions`, `EvictionConfig`, `ObservabilityOptions`, `AuthOptions`; `durable.StoreConfig` (`R2Config`,
   `S3Config`, `AzureBlobConfig`), `CompactionConfig`, `FormatConfig`,
   `AlarmConfig`, `ConcurrencyConfig`); do **not** add unrelated flat fields
   directly onto top-level config structs.

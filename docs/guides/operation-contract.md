@@ -60,7 +60,10 @@ after a restock. A new attempt is a new operation with a new key.
 
 Use an error only for a malformed request. Its text is replaced by a generic
 message, so callers cannot tell two rolled-back reasons apart, and a 500 looks
-like a server fault.
+like a server fault. A rolled-back error also leaves the key unrecorded in
+`_do_requests` and ends a stream `invoke` (`1008` / `InvalidArgument` for
+`ErrInvalid`, `1012` / `Unavailable` for unclassified errors), whereas a
+committed `outcome` returns a normal `result` frame without closing the stream.
 
 ## Calling it
 
@@ -117,7 +120,9 @@ frame. `payload` is base64 and 64-bit integers are decimal strings:
 ```
 
 gRPC `Stream` carries the same frames; put `namespace` and `actor_id` in the
-first one. Do not rely on the order of results relative to events. See
+first one. Protobuf JSON omits zero-valued fields, so a fresh actor with no
+events omits `headSeq` on `subscribed` (treat a missing `headSeq` as `0`). Do
+not rely on the order of results relative to events. See
 [resumable streams](streams.md) for every frame type.
 
 ### What each transport carries
@@ -130,11 +135,18 @@ first one. Do not rely on the order of results relative to events. See
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
-| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: **not carried** |
+| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
 
+A WebSocket's trace context is read once, when the connection opens; frames never
+carry it.
+
 Put anything the handler needs in the payload so it works on every transport.
-The runtime reads no identity from headers, tags or attachments.
+
+By itself the runtime derives no identity from headers, tags or attachments. When
+a service sets [auth hooks or middleware](transports-and-auth.md#authorize-callers),
+identity comes from the credentials they verify. Tags and attachments are never
+identity, and handlers must not rely on `IdentityFromContext`.
 
 ### Deadlines
 
@@ -170,18 +182,20 @@ Every retry sends the same bytes.
 | Success | 200 | `OK` | Committed; durable unless provisional | Stop |
 | Domain rejection | 200 | `OK` | Committed | Stop; report `outcome` |
 | Invalid request or missing key | 400 | `InvalidArgument` | Not applied | Stop; fix the caller |
+| Unauthenticated caller | 401 | `Unauthenticated` | Not applied | Stop; refresh or fix credentials before retrying with the same key and bytes |
+| Forbidden caller | 403 | `PermissionDenied` | Not applied | Stop; fix permissions or policy |
 | Unknown namespace or method | 404 | `NotFound` | Not applied | Stop; check the rollout |
 | Key used for another request | 409 | `AlreadyExists` | The first request stands | Stop; never pick a new key to get past it |
 | Too large | 413 | `ResourceExhausted` without the `overloaded` trailer | HTTP: not applied. gRPC: unknown if the response was too large | Stop; fix the size or limit |
-| Overload | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
+| Overload or rate limit | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
 | Handler failure | 500 | `Internal` | Rolled back | Stop and alert; often deterministic |
 | Unavailable | 503, or 502 from a proxy | `Aborted`, `Unavailable` | **Unknown** | Retry with backoff |
 | Timeout or cancellation | 504, 408 | `DeadlineExceeded`, `Canceled` | **Unknown** | Retry while budget remains, unless your caller canceled |
 | Lost response or connection | – | `Unavailable` | **Unknown** | Retry with backoff |
 
 "Not applied" describes that attempt. If an earlier attempt of the same
-operation had an unknown outcome, a later 429 does not settle it: the operation
-stays unknown until an attempt returns 200. Behind a cluster, a handler failure
+operation had an unknown outcome, a later 401, 403 or 429 does not settle it: the
+operation stays unknown until an attempt returns 200. Behind a cluster, a handler failure
 on another replica arrives as 503, so a retry can repeat a deterministic failure;
 the budget ends it. A request that nearly fills the message limit can get 429 on
 every attempt.
@@ -234,8 +248,8 @@ for the life of a connection, or hands it to the client that applies the events.
 
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
-  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload, and 1008
-  is a rejected request that needs a fix first. A handler failure also ends the
+  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload or a rate
+  limit, and 1008 is a rejected request or refused access that needs a fix first. A handler failure also ends the
   stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
   the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and
