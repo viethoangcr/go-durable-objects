@@ -8,7 +8,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 const maxWorkingSet = sqlite.MaxWorkingSet
@@ -180,7 +179,7 @@ func (a *instance) closedDB(path string) error {
 	if a.admitted {
 		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
 	}
-	telemetry.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
+	a.m.tel.ActorDemotions.WithLabelValues("hot_to_warm").Inc()
 	if !a.resize(actual) {
 		return ErrUnavailable
 	}
@@ -216,7 +215,7 @@ func (m *Manager) sweep() {
 			if m.evictCtrl != nil {
 				m.sweepAdaptiveLocked(now, sample)
 			} else {
-				telemetry.ResidentActors.Set(float64(len(m.actors)))
+				m.tel.ResidentActors.Set(float64(len(m.actors)))
 				for _, a := range m.actors {
 					if !a.idle() {
 						continue
@@ -230,7 +229,7 @@ func (m *Manager) sweep() {
 				}
 			}
 			m.mu.Unlock()
-			telemetry.WriteBehindAge.Set(maxDirtyAge)
+			m.tel.WriteBehindAge.Set(maxDirtyAge)
 		}
 	}
 }

@@ -29,7 +29,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Write-behind dirty buffer](#22-write-behind-dirty-buffer) | `actor/writebehind.go`, `actor/gate.go` |
 | **2. Runtime** | [Actor handle close & release handshake](#23-actor-handle-close--release-handshake) | `actor/cache.go`, `actor/gate.go`, `actor/manager.go` |
 | **2. Runtime** | [SQLite working copy & schema bootstrap](#24-sqlite-working-copy--schema-bootstrap) | `internal/sqlite/db.go`, `actor/turn.go` |
-| **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go` |
+| **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
 | **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go` |
 | **3. Storage** | [Manifest generation & v2 journal placement](#31-manifest-generation--v2-journal-placement) | `durable/publisher.go`, `durable/publish_v2.go`, `durable/journal.go` |
@@ -441,17 +441,22 @@ stateDiagram-v2
     [*] --> SlotReserved: admit under MaxStreams
     SlotReserved --> Handshaking: await subscribe (10s)
     Handshaking --> Routing: valid subscribe (30s)
-    Handshaking --> Closed: invalid, timeout, or fenced
+    Handshaking --> Closed: invalid, denied, timeout, or fenced
     Routing --> Replaying: hub register + snapshot read
     Routing --> Closed: route, epoch, or handshake error
     Replaying --> Replaying: 16-row pages up to head
     Replaying --> Live: cursor == head
     Replaying --> Closed: bad cursor, gap, or slow queue
     Live --> Live: live frames, ping, attach, invoke
-    Live --> Closed: cancel, owner loss, drain, or overflow
+    Live --> Closed: cancel, denied, expired, owner loss, drain, or overflow
     Closed --> [*]
 ```
 
+- With [auth hooks](../guides/transports-and-auth.md#authorize-callers), the
+  credentials are verified before a slot is reserved, and each frame is
+  authorized before it is handled. The 10s limit covers the first frame and its
+  `Authorize` calls: a missing frame closes as `ErrInvalid`, a slow hook as
+  `ErrUnavailable`. An expired identity cancels the stream.
 - The first `Recv` sends `subscribed` (`HeadSeq`) without advancing `cursor`.
   Replay stops at that fixed `head`; once in `Live`, `s.out` drains and skips
   any live event with `seq <= cursor`.

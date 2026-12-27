@@ -2,6 +2,7 @@
 package durable
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,11 +57,15 @@ type Config struct {
 	Format     FormatConfig
 	Alarms     AlarmConfig
 	Limits     ConcurrencyConfig
+	// Observability selects the logger, metrics registerer and tracing used by
+	// the publisher. The zero value uses the process-wide defaults.
+	Observability actor.ObservabilityOptions
 }
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
 type Publisher struct {
 	data                store.Store
+	tel                 *telemetry.Telemetry
 	prefix              string
 	lease               lease
 	active              sync.Map // one local activation per actor, including during restore
@@ -159,6 +164,10 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if cfg.Store == nil {
 		return nil, errStoreRequired
 	}
+	tel, err := telemetry.New(telemetry.Options(cfg.Observability))
+	if err != nil {
+		return nil, err
+	}
 	data, err := cfg.Store.openStore()
 	if err != nil {
 		return nil, err
@@ -168,7 +177,9 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := startPeer(ctx, data, control, cfg.Store.storePrefix(), cfg.LeaseTTL, cfg.Peer)
+	data.SetTelemetry(tel)
+	control.SetTelemetry(tel)
+	p, err := startPeer(ctx, data, control, cfg.Store.storePrefix(), cfg.LeaseTTL, cfg.Peer, tel)
 	if err != nil {
 		return nil, err
 	}
@@ -203,21 +214,23 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 }
 
 func start(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration) (*Publisher, error) {
-	return startPeer(ctx, data, control, prefix, ttl, Peer{})
+	return startPeer(ctx, data, control, prefix, ttl, Peer{}, nil)
 }
 
-func startPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer) (*Publisher, error) {
+func startPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer, tel *telemetry.Telemetry) (*Publisher, error) {
 	if err := validateLeaseTTL(ttl); err != nil {
 		return nil, err
 	}
 	if _, err := store.NewActorKey(prefix, "x", "x"); err != nil {
 		return nil, err
 	}
+	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
 		retiredHints:        make(chan string, 256),
 		data:                data,
+		tel:                 tel,
 		prefix:              prefix,
-		lease:               lease{store: control, ttl: ttl, self: peer},
+		lease:               lease{store: control, ttl: ttl, self: peer, tel: tel},
 		restores:            make(chan struct{}, 4),
 		uploads:             make(chan struct{}, 16),
 		releases:            make(chan struct{}, 256),

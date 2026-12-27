@@ -12,7 +12,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -182,9 +181,9 @@ func coldPlacementRejected(reason string, trailers metadata.MD) bool {
 		(len(trailers.Get(cordonHeader)) > 0 || len(trailers.Get(drainHeader)) > 0 || len(trailers.Get(saturatedHeader)) > 0)
 }
 
-func outgoing(ctx context.Context, target route) context.Context {
+func (r *Router) outgoing(ctx context.Context, target route) context.Context {
 	md := metadata.Pairs(nodeHeader, target.peer.Node.String())
-	telemetry.Inject(ctx, md)
+	r.tel.Inject(ctx, md)
 	if target.epoch != 0 {
 		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
 	}
@@ -223,7 +222,7 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 }
 
 func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
-	ctx, done := telemetry.Start(telemetry.Incoming(ctx), "forward")
+	ctx, done := r.tel.Start(r.tel.Incoming(ctx), "forward")
 	defer func() { done(err) }()
 	epoch, err := r.admit(ctx)
 	if err != nil {
@@ -289,7 +288,7 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var trailers metadata.MD
-	res, err := client.ForwardInvoke(outgoing(ctx, target), req, grpc.Trailer(&trailers))
+	res, err := client.ForwardInvoke(r.outgoing(ctx, target), req, grpc.Trailer(&trailers))
 	if err == nil {
 		return res, nil
 	}

@@ -482,7 +482,7 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			ln.Close()
 			t.Fatalf("pod %d NewManager: %v", i, err)
 		}
-		router, err := cluster.New(ctx, pub, mgr, registry, creds, 20*time.Second)
+		router, err := cluster.New(ctx, pub, mgr, registry, creds, 20*time.Second, nil)
 		if err != nil {
 			mgr.Close()
 			pub.Close()

@@ -9,18 +9,35 @@ import (
 	"net/http/pprof"
 	"sync"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 func (a *App) serveHTTP(srv *http.Server, ln net.Listener, name string) {
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	serve := srv.Serve
+	if srv.TLSConfig != nil {
+		serve = func(ln net.Listener) error { return srv.ServeTLS(ln, "", "") }
+	}
+	if err := serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		a.fail(fmt.Errorf("serve %s: %w", name, err))
 	}
 }
 
+func (a *App) metricsHandler() http.Handler {
+	d := a.cfg.Diagnostics
+	gatherer := d.MetricsGatherer
+	if gatherer == nil {
+		if d.MetricsRegisterer == nil {
+			return promhttp.Handler()
+		}
+		gatherer = d.MetricsRegisterer.(prometheus.Gatherer) // checked by Config.Validate
+	}
+	return promhttp.HandlerFor(gatherer, promhttp.HandlerOpts{})
+}
+
 func (a *App) healthMux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("GET /metrics", promhttp.Handler())
+	mux.Handle("GET /metrics", a.metricsHandler())
 	if a.cfg.Diagnostics.PprofEnabled {
 		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
 		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)

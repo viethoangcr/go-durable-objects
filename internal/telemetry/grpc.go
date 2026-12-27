@@ -3,9 +3,10 @@ package telemetry
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 
-	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -21,11 +22,18 @@ func (c carrier) Get(key string) string {
 func (c carrier) Set(key, value string) { c.MD.Set(key, value) }
 func (c carrier) Keys() []string        { return slices.Collect(maps.Keys(c.MD)) }
 
-func Incoming(ctx context.Context) context.Context {
+// Incoming extracts trace context from incoming gRPC metadata.
+func (t *Telemetry) Incoming(ctx context.Context) context.Context {
 	md, _ := metadata.FromIncomingContext(ctx)
-	return otel.GetTextMapPropagator().Extract(ctx, carrier{md})
+	return t.propagator().Extract(ctx, carrier{md})
 }
 
-func Inject(ctx context.Context, md metadata.MD) {
-	otel.GetTextMapPropagator().Inject(ctx, carrier{md})
+// Extract reads trace context from HTTP request headers.
+func (t *Telemetry) Extract(ctx context.Context, h http.Header) context.Context {
+	return t.propagator().Extract(ctx, propagation.HeaderCarrier(h))
+}
+
+// Inject writes trace context to outgoing gRPC metadata.
+func (t *Telemetry) Inject(ctx context.Context, md metadata.MD) {
+	t.propagator().Inject(ctx, carrier{md})
 }

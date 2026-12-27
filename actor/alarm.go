@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 // AlarmInfo describes a due alarm and its retry state.
@@ -71,7 +70,7 @@ func (a *instance) runAlarm(ctx context.Context, cancel context.CancelFunc, info
 		close(work.done)
 		a.m.mu.Unlock()
 	}()
-	telemetry.AlarmLag.Observe(time.Since(info.At).Seconds())
+	a.m.tel.AlarmLag.Observe(time.Since(info.At).Seconds())
 	err = runEffect(ctx, func(ctx context.Context) error {
 		var e error
 		apply, e = a.def.Alarm(ctx, info)
@@ -188,7 +187,7 @@ func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		err = t.schedule(ctx, time.Now().Add(2*time.Second<<info.RetryCount), info.RetryCount+1)
 	}
 	t.AfterCommit(func(context.Context) error {
-		telemetry.Alarms.WithLabelValues(event).Inc()
+		t.alarm.actor.m.tel.Alarms.WithLabelValues(event).Inc()
 		return nil
 	})
 	return nil, err
@@ -221,7 +220,7 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 		m.wg.Done()
 	}()
 
-	parent, finish := telemetry.Start(parent, "alarm")
+	parent, finish := m.tel.Start(parent, "alarm")
 	defer func() { finish(err) }()
 	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
 	defer cancel()

@@ -33,10 +33,14 @@ func TestTelemetryExportAndPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, finish := Start(t.Context(), "invoke")
+	tel, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := tel.Start(t.Context(), "invoke")
 	md := metadata.MD{}
-	Inject(ctx, md)
-	remote := Incoming(metadata.NewIncomingContext(t.Context(), md))
+	tel.Inject(ctx, md)
+	remote := tel.Incoming(metadata.NewIncomingContext(t.Context(), md))
 	if parent := trace.SpanContextFromContext(remote); !parent.IsRemote() || parent.TraceID() != trace.SpanContextFromContext(ctx).TraceID() {
 		t.Error("missing peer trace context")
 	}
