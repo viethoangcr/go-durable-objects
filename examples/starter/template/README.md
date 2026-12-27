@@ -25,8 +25,7 @@ CGO_ENABLED=1 go test -race ./...
 CGO_ENABLED=1 go run ./cmd/server -local
 ```
 
-`-local` keeps state in memory and loses it on exit. `godo dev` runs the same
-command. In a second terminal:
+`-local` keeps state in memory and loses it on exit. In a second terminal:
 
 ```sh
 API_TOKENS='{"dev-token":"acme"}' go run ./cmd/upstream

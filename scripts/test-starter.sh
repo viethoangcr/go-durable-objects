@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generate the starter application with "godo new" outside this repository, then
+# Copy the starter application out of this repository as the guide says, then
 # build, test and run it like a downstream team would.
 #   module   tests, an added operation, durable restart, export and manifests
 #   compose  both images on a local S3 server (needs Docker)
@@ -64,15 +64,17 @@ expect() {
   [[ $got == "$want" ]] || fail "$* = $got, want $want"
 }
 
-CGO_ENABLED=1 go build -o "$tmp/godo" ./cmd/godo
 if [[ $mode == module ]]; then CGO_ENABLED=1 go build -o "$tmp/testbucket" ./examples/inventory/testbucket; fi
 
 export GOWORK=off
-cd "$tmp"
-./godo new orders -module example.com/team/orders >/dev/null
-if ./godo new orders 2>/dev/null; then fail "godo new replaced an existing application"; fi
+# Run the documented commands. This checkout is not published, so tidy later.
+steps=$(sed -n '/^cp -R examples\/starter\/template/,/^go mod tidy$/p' docs/guides/starter.md |
+  sed -e '/^go mod tidy$/d' -e "s#\.\./my-app#$app#g" -e 's#my-app#orders#g')
+[[ $steps == *go.mod.tmpl* ]] || fail "the starter guide has no copy commands"
+bash -euo pipefail -c "$steps"
 cd "$app"
-go mod edit -replace="$module=$root" # this checkout is not published
+if grep -rnE 'starter-app|examples/starter/template' .; then fail "a template name is left"; fi
+go mod edit -replace="$module=$root"
 go mod tidy
 
 if [[ $mode != module ]]; then
@@ -100,7 +102,7 @@ if [[ $mode == compose ]]; then
 fi
 
 if [[ $mode == module ]]; then
-  [[ -z $(gofmt -l .) ]] || fail "generated code is not formatted"
+  [[ -z $(gofmt -l .) ]] || fail "the copy is not formatted"
   direct=$(go list -m -f '{{if not .Indirect}}{{.Path}}{{end}}' all | grep -v '^$' | sort | paste -sd ' ')
   [[ $direct == "example.com/team/orders $module" ]] || fail "unexpected direct dependencies: $direct"
   go vet ./...
@@ -134,10 +136,10 @@ if [[ $mode == module ]]; then
     unset 'pids[-1]'
   }
 
-  start dev "$tmp/godo" dev -http 127.0.0.1:0 -health ''
+  start local "$tmp/bin/server" -local -http 127.0.0.1:0 -health ''
   url=$address
   [[ $(curl -fsS -H 'Idempotency-Key: op-1' -d '{"amount":3}' "$url/v1/actors/counter/acme%3Avisits/add") == '{"value":3,"changes":1}' ]] ||
-    fail "godo dev does not serve the project"
+    fail "the local server does not answer"
   stop_last
 
   start bucket "$tmp/testbucket"

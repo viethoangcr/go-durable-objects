@@ -142,8 +142,8 @@ retry bounds and repair behavior.
 
 ## Embedding
 
-`godo new my-app` creates a complete service for your own repository, and `godo dev`
-runs it with volatile state: see the [starter application](docs/guides/starter.md).
+To start a service in your own repository, copy the
+[starter application](docs/guides/starter.md).
 
 To learn the parts, read the [inventory quick start](examples/inventory/README.md), a small
 service in its own Go module with custom migrations, methods and tests, then put a

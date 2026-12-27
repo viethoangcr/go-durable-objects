@@ -149,8 +149,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   example packages stay out of the build and that example, integration and tool
   modules stay out of the module graph. Without an argument it uses the
   checkout; with a tag or commit it downloads the published module.
-* `./scripts/test-starter.sh [module|compose|kind]` runs `godo new` in a temporary
-  directory with `GOWORK=off` and tests the result as a downstream team would.
+* `./scripts/test-starter.sh [module|compose|kind]` copies the starter to a
+  temporary directory with the commands in the [guide](starter.md#create-it), sets
+  `GOWORK=off`, and tests the result as a downstream team would.
   `module` (default) runs its tests, adds the operation in
   `scripts/starter/add-operation.patch`, restarts the durable server on an in-memory
   S3 server, exports an actor offline, and checks the Compose files and rendered

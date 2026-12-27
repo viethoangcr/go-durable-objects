@@ -19,9 +19,9 @@ HTTP, gRPC and WebSocket APIs and object-storage persistence
 - `client/` — public HTTP and WebSocket client for upstream services; must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`. It is the only supported client: other languages follow `docs/guides/clients.md`.
 - `durable/` — public object-storage publisher: leases, v1/v2 publish & restore, compaction, PITR, export (see `durable/AGENTS.md`).
 - `godotest/` — public test harness for actor definitions; uses only root-module dependencies.
-- `cmd/godo/` — server and bundled examples entrypoint, `godo new` and `godo dev`.
+- `cmd/godo/` — server and bundled examples entrypoint.
 - `cmd/doctl/` — offline read-only export CLI.
-- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, and the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the `godo new` template (`starter/template/`).
+- `examples/` — counter and chatroom demo actors (`demo/`), Beacon chat, Folio editor, ACP agents, Node upstream, and the embedded inventory service (`inventory/`) with its stateless upstream (`inventory-upstream/`), and the starter application to copy (`starter/template/`).
 - `examples/agents/cmd/acp/` — ACP stdio bridge used by the agent example.
 - `integration/` — testcontainers S3Mock and Azurite suites (`integration` build tag).
 - `tools/` — pinned linters, `govulncheck` and protobuf plugins.
