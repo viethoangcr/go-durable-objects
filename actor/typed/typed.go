@@ -38,7 +38,8 @@ type methodConfig struct {
 	maxInputBytes int
 }
 
-// WithRetryable marks the method as safe to retry under actor.Method.Retryable.
+// WithRetryable sets actor.Method.Retryable, which lets the cluster router retry
+// the method after an ambiguous failure. It does not affect HTTPClient retries.
 func WithRetryable() MethodOption {
 	return func(c *methodConfig) { c.method.Retryable = true }
 }
@@ -117,6 +118,9 @@ func (s QuerySpec[In, Out]) Name() string { return s.name }
 
 // Bind attaches a SQL-only handler to s.
 func (s QuerySpec[In, Out]) Bind(fn func(context.Context, actor.SQL, In) (Out, error)) Binding {
+	if fn == nil {
+		return s.BindTurn(nil)
+	}
 	return s.BindTurn(func(ctx context.Context, turn *actor.Turn, in In) (Out, error) {
 		return fn(ctx, turn.SQL, in)
 	})
@@ -131,6 +135,8 @@ func (s QuerySpec[In, Out]) BindTurn(fn func(context.Context, *actor.Turn, In) (
 }
 
 // Call invokes s on actorID via inv and decodes the typed response.
+// It discards Response.Metadata, including the "provisional" marker; use
+// WithRequireDurable or Invoker.Invoke when that matters.
 func (s QuerySpec[In, Out]) Call(ctx context.Context, inv Invoker, actorID string, in In) (Out, error) {
 	return callSpec[In, Out](ctx, inv, s.namespace, actorID, s.name, "", in)
 }
@@ -170,6 +176,9 @@ func (s MutationSpec[In, Out]) Name() string { return s.name }
 
 // Bind attaches a SQL-only handler to s.
 func (s MutationSpec[In, Out]) Bind(fn func(context.Context, actor.SQL, In) (Out, error)) Binding {
+	if fn == nil {
+		return s.BindTurn(nil)
+	}
 	return s.BindTurn(func(ctx context.Context, turn *actor.Turn, in In) (Out, error) {
 		return fn(ctx, turn.SQL, in)
 	})
@@ -185,6 +194,8 @@ func (s MutationSpec[In, Out]) BindTurn(fn func(context.Context, *actor.Turn, In
 
 // Call invokes s on actorID via inv with idempotencyKey and decodes the typed
 // response. An empty idempotencyKey returns actor.ErrInvalid before sending.
+// It discards Response.Metadata, including the "provisional" marker; use
+// WithRequireDurable or Invoker.Invoke when that matters.
 func (s MutationSpec[In, Out]) Call(ctx context.Context, inv Invoker, actorID, idempotencyKey string, in In) (Out, error) {
 	var zero Out
 	if idempotencyKey == "" {
@@ -208,10 +219,8 @@ func wrapHandler[In, Out any](fn func(context.Context, *actor.Turn, In) (Out, er
 			if maxInputBytes > 0 && len(payload) > maxInputBytes {
 				return nil, fmt.Errorf("payload exceeds %d bytes: %w", maxInputBytes, actor.ErrInvalid)
 			}
-			if len(payload) > 0 {
-				if err := json.Unmarshal(payload, &in); err != nil {
-					return nil, fmt.Errorf("decode request: %w: %w", actor.ErrInvalid, err)
-				}
+			if err := json.Unmarshal(payload, &in); err != nil {
+				return nil, fmt.Errorf("decode request: %w: %w", actor.ErrInvalid, err)
 			}
 		}
 		out, err := fn(ctx, turn, in)

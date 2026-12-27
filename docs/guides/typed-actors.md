@@ -52,7 +52,7 @@ type Stock struct {
 
 var (
 	Restock = typed.Mutation[QuantityChange, Stock](Namespace, "restock")
-	Reserve = typed.Mutation[QuantityChange, Stock](Namespace, "reserve")
+	Reserve = typed.Mutation[QuantityChange, Stock](Namespace, "reserve", typed.WithRequireDurable())
 	Get     = typed.Query[struct{}, Stock](Namespace, "get")
 )
 ```
@@ -63,7 +63,12 @@ var (
   omits `idempotencyKey`.
 - Optional runtime flags are attached via functional options:
   `typed.WithRetryable()`, `typed.WithLeaseBoundedRead()`, and
-  `typed.WithRequireDurable()`.
+  `typed.WithRequireDurable()`. `WithRetryable` controls retries by the cluster
+  router only; it does not change `HTTPClient` retries.
+- `Call` decodes only the payload and discards response metadata, including the
+  `provisional` marker of [write-behind](operation-contract.md#provisional-results)
+  namespaces. Declare methods whose result must survive a crash with
+  `WithRequireDurable()`, or use the raw `Invoker.Invoke` to read the marker.
 
 ### Implement migrations and handlers (`actor.go`)
 
@@ -128,7 +133,10 @@ current, err := inventory.Get.Call(ctx, client, "widget-1", struct{}{})
 network errors) with jittered exponential backoff using the identical key and
 payload bytes, and maps HTTP error statuses back to `actor.ErrInvalid`,
 `actor.ErrNotFound`, `actor.ErrConflict`, `actor.ErrOverloaded`, and
-`actor.ErrUnavailable`.
+`actor.ErrUnavailable`. If an earlier attempt had an unknown outcome, a later
+rejection is reported as `actor.ErrUnavailable`: keep the key and settle the
+operation later. Set a deadline on `ctx` to bound the whole call, and
+`ClientOptions.RequestTimeout` to bound each attempt.
 
 See [`examples/inventory/`](../../examples/inventory/README.md) for a complete
 runnable Go module using `actor/typed`.
@@ -149,6 +157,9 @@ the client into two small layers:
    - `Idempotency-Key` required on mutations.
    - Exponential backoff + jitter retries on `429`, `502`, `503`, `504`, and
      network errors with the identical key and bytes.
+   - A rejection after an attempt with an unknown outcome (network error, `502`,
+     `503`, `504`) is reported as unavailable (`503`), never as "not applied".
+   - An empty body when a method takes no input; `struct{}` methods reject `{}`.
    - Immediate failure on fatal rejections (`400`, `404`, `409`, `413`).
 2. **One typed facade class per actor namespace** built on top of that transport:
 
@@ -171,7 +182,7 @@ export class InventoryActor {
   }
 
   get() {
-    return this.godo.query<Record<string, never>, Stock>("inventory", this.id, "get", {});
+    return this.godo.query<Record<string, never>, Stock>("inventory", this.id, "get", undefined);
   }
 }
 ```

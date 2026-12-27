@@ -166,7 +166,7 @@ run_stage() {
       ./scripts/test-rollback.sh
       ;;
     node)
-      node --test examples/chat-upstream/server.test.ts
+      node --test examples/chat-upstream/*.test.ts
       node --test examples/inventory/contract/contract.test.mjs
       node --test scripts/r2/netem.test.mjs
       ;;

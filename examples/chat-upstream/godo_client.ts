@@ -4,6 +4,7 @@
 // idempotent retry loops.
 
 const RETRY_STATUSES = new Set([429, 502, 503, 504]);
+const UNKNOWN_STATUSES = new Set([502, 503, 504]);
 const FATAL_STATUSES = new Set([400, 404, 409, 413]);
 
 export interface GodoClientOptions {
@@ -38,15 +39,15 @@ export class GodoClient {
     this.maxBackoffMs = opts.maxBackoffMs ?? 2000;
   }
 
-  /** Invokes a read-only JSON actor method. */
+  /** Invokes a read-only JSON actor method. Omit input when the method takes no payload. */
   async query<In, Out>(
     namespace: string,
     actorId: string,
     method: string,
-    input: In,
+    input?: In,
     signal?: AbortSignal,
   ): Promise<Out> {
-    const body = Buffer.from(JSON.stringify(input));
+    const body = input === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(input));
     const raw = await this.invokeBytes(namespace, actorId, method, body, undefined, signal);
     return (raw.length > 0 ? JSON.parse(raw.toString("utf8")) : undefined) as Out;
   }
@@ -66,7 +67,12 @@ export class GodoClient {
     return (raw.length > 0 ? JSON.parse(raw.toString("utf8")) : undefined) as Out;
   }
 
-  /** Invokes an actor method with opaque bytes, retrying transient failures. */
+  /**
+   * Invokes an actor method with opaque bytes, retrying transient failures.
+   * After an attempt with an unknown outcome (network error, 502, 503 or 504), a
+   * later rejection cannot settle it and is thrown as a GodoError with status 503.
+   * Keep the key and body to settle the operation later.
+   */
   async invokeBytes(
     namespace: string,
     actorId: string,
@@ -82,6 +88,7 @@ export class GodoClient {
     };
     if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
 
+    let unknownOutcome = false;
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(url, { method: "POST", headers, body, signal });
@@ -91,11 +98,17 @@ export class GodoClient {
         const retryable = RETRY_STATUSES.has(response.status) && attempt < this.retries;
         if (!retryable) {
           const text = (await response.text().catch(() => "")).trim();
-          throw new GodoError(response.status, text || `godo rejected the request (${response.status})`);
+          const message = text || `godo rejected the request (${response.status})`;
+          if (unknownOutcome && !UNKNOWN_STATUSES.has(response.status)) {
+            throw new GodoError(503, `outcome unknown; last attempt (${response.status}): ${message}`);
+          }
+          throw new GodoError(response.status, message);
         }
+        if (UNKNOWN_STATUSES.has(response.status)) unknownOutcome = true;
         await response.arrayBuffer().catch(() => {});
       } catch (err) {
         if (err instanceof GodoError || signal?.aborted || attempt >= this.retries) throw err;
+        unknownOutcome = true;
       }
       // Ambiguous failures may have committed; retry with the same key and body.
       const delay = Math.min(this.maxBackoffMs, this.backoffMs * 2 ** attempt);

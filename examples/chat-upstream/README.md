@@ -41,7 +41,7 @@ windows. `GODO_URL` defaults to `http://127.0.0.1:8080`; `HOST` defaults to
 Run the service tests (fake godo, no Go server needed):
 
 ```sh
-node --test examples/chat-upstream/server.test.ts
+node --test examples/chat-upstream/*.test.ts
 ```
 
 ## Kubernetes

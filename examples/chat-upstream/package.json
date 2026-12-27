@@ -7,6 +7,6 @@
   },
   "scripts": {
     "start": "node server.ts",
-    "test": "node --test server.test.ts"
+    "test": "node --test *.test.ts"
   }
 }
