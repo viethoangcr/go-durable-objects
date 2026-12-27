@@ -1,13 +1,13 @@
 # Inventory: embed godo in your own module
 
-A small service that keeps stock per item. It uses only the public `godo` and
-`actor` packages: no fork, `internal/` imports, `protoc` or demo assets.
+A small service that keeps stock per item. It uses only the public `godo`, `actor`
+and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
 
 | File | What you change |
 | --- | --- |
 | [`inventory.go`](inventory.go) | Migrations and methods |
 | [`main.go`](main.go) | Flags and namespace registration |
-| [`inventory_test.go`](inventory_test.go) | Replay, conflict, rollback, isolation and migration tests |
+| [`inventory_test.go`](inventory_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
 | [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
 | [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
 

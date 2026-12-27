@@ -15,7 +15,7 @@ trap 'rm -f "$profile" "$filtered"' EXIT
 
 go test -race -count=1 -covermode=atomic -coverprofile="$profile" "${packages[@]}"
 # Count only service runtime packages: root, actor, cmd, durable, internal.
-# Tests in examples, scripts and generated proto still run but do not affect
+# Tests in examples, godotest, scripts and generated proto still run but do not affect
 # the coverage score.
 module=$(GOWORK=off go list -m)
 awk -v prefix="$module/" '

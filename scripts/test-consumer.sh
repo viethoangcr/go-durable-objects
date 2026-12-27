@@ -48,7 +48,7 @@ fi
 echo "consumer: $(wc -l <<<"$modules") modules in go list -m all"
 
 go vet ./...
-go test -race -count=1 ./...
+go test -race -count=1 ./... "$module/godotest"
 go build -o inventory .
 
 extra=$(go list -deps ./... | grep -E "^($module/(cmd|examples|scripts)|github.com/(coder/acp-go-sdk|modelcontextprotocol|testcontainers))(/|$)" || true)
