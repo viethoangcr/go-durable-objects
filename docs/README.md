@@ -36,6 +36,9 @@ reflects the current implementation or an active proposal.
 
 - **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
   run a custom actor service from your own Go module; version pinning and upgrades.
+- **[First deployment](../examples/inventory-upstream/README.md)** — The same
+  service kept private behind a stateless Node upstream: public routes, tenant
+  authorization, safe retries, durable Compose setup, and adding an operation.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, and error semantics.
 - **[Transports, Authorization & Observability](guides/transports-and-auth.md)** —

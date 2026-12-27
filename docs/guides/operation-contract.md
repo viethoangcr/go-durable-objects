@@ -11,8 +11,10 @@ service without reading its Go code. The worked example is the
 | [`contract_test.go`](../../examples/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`contract.test.mjs`](../../examples/inventory/contract/contract.test.mjs) | Runs the same fixtures from Node over HTTP and WebSocket |
 
-The [Go client](clients.md) implements the retry and cursor rules below. For other
-languages, see [write your own client](clients.md#write-your-own-client).
+The [inventory upstream](../../examples/inventory-upstream/README.md) is a complete
+caller in Node. The [Go client](clients.md) implements the retry and cursor rules
+below. For other languages, see
+[write your own client](clients.md#write-your-own-client).
 
 Copy the format for your own service. It is a plain file, not a registry or a
 discovery service.

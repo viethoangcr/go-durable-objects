@@ -133,6 +133,13 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `node --test examples/inventory/contract/contract.test.mjs` requires Node 24,
   Go and a C compiler. It runs the [operation contract](operation-contract.md)
   fixtures against the real inventory service.
+* `node --test examples/inventory-upstream/server.test.ts` has the same needs. It
+  runs [upstream](../../examples/inventory-upstream/README.md) processes against
+  the inventory service on an in-memory S3 server: a lost committed reply finished
+  by another instance, conflicts, denied tenants, a backend restart and event resume.
+* `./scripts/test-inventory-compose.sh` requires Docker. It builds both images
+  from a copy outside the repository, starts them with Compose on S3Mock, and
+  replaces the backend container to check recovery.
 * The [Go client](clients.md) runs against a scripted backend in `client/`, and against
   the real inventory service with the shared fixtures and connection faults in
   `examples/inventory/client_test.go`.

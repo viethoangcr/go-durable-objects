@@ -253,8 +253,10 @@ export async function mutate(
 }
 ```
 
-[`chat-upstream`](../../examples/chat-upstream/README.md) is a complete Node service that
-also relays a WebSocket.
+Two complete Node services use this pattern:
+[`inventory-upstream`](../../examples/inventory-upstream/README.md) adds authorization and
+resumable events, and [`chat-upstream`](../../examples/chat-upstream/README.md) relays a
+WebSocket.
 
 ### Python
 
