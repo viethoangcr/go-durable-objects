@@ -248,8 +248,8 @@ for the life of a connection, or hands it to the client that applies the events.
 
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
-  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload, and 1008
-  is a rejected request that needs a fix first. A handler failure also ends the
+  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload or a rate
+  limit, and 1008 is a rejected request or refused access that needs a fix first. A handler failure also ends the
   stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
   the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and

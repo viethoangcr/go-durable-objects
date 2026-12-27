@@ -40,7 +40,9 @@ in `_do_requests` inside the same SQLite transaction.
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
   (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
   Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
-  (`actor.ErrOverloaded`); back off with jitter. The
+  (`actor.ErrOverloaded`); back off with jitter. `actor.ErrUnauthenticated`
+  (401) and `actor.ErrForbidden` (403) are for
+  [auth hooks](transports-and-auth.md#authorize-callers), not handlers. The
   [operation contract](operation-contract.md#retries) has the full retry table.
 
 ## Optional namespace & runtime features
@@ -68,10 +70,11 @@ in `_do_requests` inside the same SQLite transaction.
 
 ## Reusable application lifecycle (root package `godo`)
 
-Custom Go services can embed the single-node server lifecycle directly via the
+Custom Go services can embed the server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
 `Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
-`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling `actor.NewManager` and wiring listeners by hand:
+`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling
+`actor.NewManager` and wiring listeners by hand:
 
 ```go
 app, err := godo.New(godo.LocalConfig())
