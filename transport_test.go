@@ -972,3 +972,30 @@ func TestObservabilityConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+// Only work refused before its handler ran counts as an overload rejection.
+func TestOverloadRejectionsExcludeHandlerErrors(t *testing.T) {
+	var turns atomic.Int64
+	reg := prometheus.NewRegistry()
+	def := ordersDef(&turns)
+	def.Methods["busy"] = actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		turns.Add(1)
+		return nil, actor.ErrOverloaded
+	}}
+	web, _ := serveCaller(t, startApp(t, godo.Config{
+		Actor:       actor.Options{Cache: actor.CacheOptions{MaxActors: 1}},
+		Diagnostics: godo.DiagnosticsOptions{MetricsRegisterer: reg},
+	}, def))
+	if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/1/busy", "", "k"); code != http.StatusTooManyRequests || turns.Load() != 1 {
+		t.Fatalf("handler overload: %d after %d turns", code, turns.Load())
+	}
+	if n := metric(t, reg, "godo_rejections_total", "reason=overloaded"); n != 0 {
+		t.Errorf("handler error counted as %v rejections", n)
+	}
+	if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/2/add", "", "k"); code != http.StatusTooManyRequests || turns.Load() != 1 {
+		t.Fatalf("admission overload: %d after %d turns", code, turns.Load())
+	}
+	if n := metric(t, reg, "godo_rejections_total", "reason=overloaded"); n != 1 {
+		t.Errorf("admission overload counted as %v rejections", n)
+	}
+}

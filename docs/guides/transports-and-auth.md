@@ -37,7 +37,9 @@ clustering still needs its peer listener.
   transports. It never extends a client's shorter deadline. A mutation that
   times out may still commit; retry it with the same key and bytes. It cannot
   interrupt a stalled HTTP body, so also set `ReadTimeout` on an `http.Server`
-  you own. Open streams themselves have no overall cap.
+  you own. Open streams themselves have no overall cap, but the first frame and
+  its `Authorize` calls share a fixed 10s limit. A hook that exceeds it ends the
+  stream with `Unavailable` or close 1012.
 - On shutdown, call `app.Shutdown` first to drain turns and streams, then stop
   the servers you own.
 - `actor.Server` offers the same handlers, `Auth` and `RequestTimeout` to code

@@ -220,6 +220,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	}
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
+		c.ran = true
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
 		if errors.Is(err, ErrMoved) {

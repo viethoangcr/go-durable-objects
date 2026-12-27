@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc/credentials"
@@ -232,6 +233,8 @@ type authorizedWire struct {
 	ctx    context.Context
 	server Server
 	op     Operation
+	// received tells a slow hook from a client that sent no frame.
+	received atomic.Bool
 }
 
 // Recv authorizes each well-formed frame. Malformed ones pass through for the
@@ -241,6 +244,7 @@ func (w *authorizedWire) Recv() (*Frame, error) {
 	if err != nil || !validFrame(f) {
 		return f, err
 	}
+	w.received.Store(true)
 	if w.op.Namespace == "" {
 		w.op.Namespace, w.op.ActorID = f.Namespace, f.ActorId
 	}

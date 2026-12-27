@@ -144,6 +144,9 @@ func firstFrame(ctx context.Context, wire Wire) (*Frame, error) {
 	case <-ctx.Done():
 		return nil, ErrUnavailable
 	case <-time.After(10 * time.Second):
+		if w, ok := wire.(*authorizedWire); ok && w.received.Load() {
+			return nil, ErrUnavailable // the hook is slow, not the client
+		}
 		return nil, ErrInvalid
 	case err := <-refused:
 		return nil, err

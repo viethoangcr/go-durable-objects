@@ -5,7 +5,9 @@ import (
 	"errors"
 	"runtime"
 	"testing"
+	"testing/synctest"
 
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/grpc/peer"
 )
 
@@ -116,5 +118,48 @@ func TestStreamOperationMethodOnlyForInvoke(t *testing.T) {
 		if got.Action != tc.action || got.Method != tc.method {
 			t.Errorf("%s: action=%q method=%q", tc.kind, got.Action, got.Method)
 		}
+	}
+}
+
+type silentWire struct {
+	Wire
+	ctx context.Context
+}
+
+func (w silentWire) Recv() (*Frame, error) {
+	<-w.ctx.Done()
+	return nil, w.ctx.Err()
+}
+
+// A client that sent its first frame in time must see a retryable failure when
+// the hook, not the client, uses up the handshake limit.
+func TestFirstFrameTimeoutBlamesSlowHook(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sent bool
+		want error
+	}{
+		{"slow hook", true, ErrUnavailable},
+		{"silent client", false, ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := Server{Manager: &Manager{tel: telemetry.Detached()}, Auth: AuthOptions{
+					Authorize: func(ctx context.Context, _ Identity, _ Operation) error {
+						<-ctx.Done()
+						return ctx.Err()
+					},
+				}}
+				ctx := WithIdentity(t.Context(), Identity{Service: "s"})
+				var wire Wire = silentWire{ctx: ctx}
+				if tc.sent {
+					wire = &frameWire{frames: []*Frame{{Type: "subscribe", Namespace: "ns", ActorId: "1"}}}
+				}
+				_, err := firstFrame(ctx, &authorizedWire{Wire: wire, ctx: ctx, server: s})
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("firstFrame = %v, want %v", err, tc.want)
+				}
+			})
+		})
 	}
 }

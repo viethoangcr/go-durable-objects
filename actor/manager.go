@@ -93,6 +93,7 @@ type call struct {
 	result  chan result
 	stream  *subscription
 	warm    bool
+	ran     bool // the handler started; read only after a result arrives
 }
 
 type result struct {
@@ -237,8 +238,9 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
-	res, err := m.invoke(ctx, key, req, method, epoch, stream)
-	if errors.Is(err, ErrOverloaded) {
+	c := &call{ctx: ctx, method: method, stream: stream}
+	res, err := m.runCall(key, req, c, epoch)
+	if errors.Is(err, ErrOverloaded) && !c.ran {
 		m.tel.Rejections.WithLabelValues("overloaded").Inc()
 	}
 	return res, err
