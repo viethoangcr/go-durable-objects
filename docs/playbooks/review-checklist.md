@@ -37,6 +37,12 @@ Use this checklist before opening or merging any non-trivial change to `actor/`,
 - [ ] Does `Router.ownerShared` isolate caller cancellation and clean up on
   panic?
 
+- [ ] Does every new client action or frame type pass `AuthOptions` before
+  admission, with its own `Action`, while peer, alarm and `App.Invoke` traffic
+  stays outside client auth?
+- [ ] Do logs, metrics and spans go through the runtime's `telemetry.Telemetry`,
+  with fixed label sets and no credentials?
+
 ## 4. Storage Adapters & Configuration
 - [ ] Are HTTP `409` / `404` / `412` classified by **both** status and service
   error code (`ConditionalRequestConflict`, `NoSuchKey`, `BlobAlreadyExists`,

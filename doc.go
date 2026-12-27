@@ -1,5 +1,6 @@
-// Package godo provides a reusable single-node application lifecycle and typed
-// configuration for hosting custom durable actor registries.
+// Package godo provides a reusable application lifecycle and typed
+// configuration for hosting custom durable actor registries on one node or, with
+// [Config.Cluster], across replicas.
 //
 // The low-level [actor] and [durable] packages remain usable directly. Package
 // godo coordinates registry validation, storage startup probes, actor manager
@@ -19,6 +20,14 @@
 //
 // See examples/inventory for a complete service that builds from its own Go
 // module: https://github.com/viethoangcr/go-durable-objects/tree/main/examples/inventory
+//
+// # Transports, authorization and observability
+//
+// Managed listeners are optional: mount [App.HTTPHandler] and [App.RegisterGRPC]
+// on servers you own, or call [App.Invoke] in process. [Config.Auth] authorizes
+// client operations before admission; without it every caller is accepted.
+// [Config.Diagnostics] takes the logger, metrics registry and tracer. See the
+// callerOwnedServers example.
 //
 // # Configuration precedence and safety
 //

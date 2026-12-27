@@ -254,3 +254,23 @@ func TestConnectionReuse(t *testing.T) {
 		t.Errorf("five attempts used %d connections", n)
 	}
 }
+
+// docs/guides/clients.md tells callers in other languages to send the same key.
+func TestRoutingKeyEncoding(t *testing.T) {
+	var key, path string
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		key, path = r.Header.Get("x-actor-key"), r.URL.EscapedPath()
+	}))
+	defer server.Close()
+	c, err := New(Config{BaseURL: server.URL, StickyRouting: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Call(t.Context(), Operation{Namespace: "a b", ActorID: "Az09-_.~!'()*@+=$&,;:/é", Method: "get", ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	const want = "a%20b/Az09-_.~%21%27%28%29%2A%40%2B%3D%24%26%2C%3B%3A%2F%C3%A9"
+	if key != want || path != "/v1/actors/"+want+"/get" {
+		t.Errorf("key = %s, path = %s; want %s in both", key, path, want)
+	}
+}

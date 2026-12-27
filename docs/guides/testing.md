@@ -21,7 +21,8 @@ func TestRestock(t *testing.T) {
 ```
 
 Each harness has its own store, directory and metrics registry, so tests can run
-in parallel. It drains itself when the test ends.
+in parallel. It drains itself when the test ends. A harness reports failures to
+the test that created it, so create one inside each `t.Run`.
 
 | To test | Use |
 | --- | --- |
@@ -139,10 +140,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `./scripts/test-inventory-compose.sh` requires Docker. It builds both images
   from a copy outside the repository, starts them with Compose on S3Mock, and
   replaces the backend container to check recovery.
-* `node --test client/ts/godo.test.ts client/ts/runtime.test.ts` runs the
-  [TypeScript client](clients.md) against a scripted backend, then against the real
-  inventory service with the shared fixtures and connection faults. The Go client
-  has the same cases in `client/` and `examples/inventory/client_test.go`.
+* The [Go client](clients.md) runs against a scripted backend in `client/`, and against
+  the real inventory service with the shared fixtures and connection faults in
+  `examples/inventory/client_test.go`.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
   clean module with `GOWORK=off`, then tests, builds and runs it. It also
   checks the Go and CGO requirements, prints the module count, and checks that

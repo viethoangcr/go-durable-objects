@@ -6,7 +6,8 @@
 // after a process restart, serve a [Bucket] to a durable publisher instead.
 //
 // Helpers that take no error result fail the test with Fatal, so call them from
-// the test goroutine. Harness.Invoke is safe from any goroutine.
+// the test goroutine. A harness reports to the test it was created with: in a
+// subtest, create a new one. Harness.Invoke is safe from any goroutine.
 package godotest
 
 import (

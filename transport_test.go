@@ -2,12 +2,17 @@ package godo_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -138,6 +143,19 @@ func TestDeadlineCoversAuthHooks(t *testing.T) {
 			_, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "1", Method: "add", IdempotencyKey: "rpc"})
 			if status.Code(err) != codes.DeadlineExceeded {
 				t.Errorf("gRPC: %v", err)
+			}
+			_, wsRes, wsErr := websocket.DefaultDialer.DialContext(t.Context(),
+				"ws"+strings.TrimPrefix(web.URL, "http")+"/v1/actors/orders/1/ws", nil)
+			if wsErr == nil || wsRes == nil || wsRes.StatusCode != http.StatusGatewayTimeout {
+				t.Errorf("WebSocket: %v %v", wsRes, wsErr)
+			}
+			stream, err := actorv1.NewActorServiceClient(conn).Stream(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = stream.Send(&actor.Frame{Type: "subscribe", Namespace: "orders", ActorId: "1"})
+			if _, err := stream.Recv(); status.Code(err) != codes.Unavailable {
+				t.Errorf("gRPC stream: %v", err)
 			}
 
 			uncapped, _ := serveCaller(t, startApp(t, godo.Config{Auth: auth}, ordersDef(&turns)))
@@ -325,6 +343,7 @@ func TestAuthCoversEveryClientTransport(t *testing.T) {
 		{"subscription tag", []*actor.Frame{{Type: "subscribe", Tag: "admin"}}},
 		{"routing tags", []*actor.Frame{{Type: "subscribe", Tags: []string{"public", "admin"}}}},
 		{"method", []*actor.Frame{subscribe, {Type: "invoke", Method: "purge", IdempotencyKey: "p"}}},
+		{"subscribe attachment", []*actor.Frame{{Type: "subscribe", Attachment: []byte("admin")}}},
 		{"attach", []*actor.Frame{subscribe, {Type: "attach", Attachment: []byte("admin")}}},
 		{"broadcast", []*actor.Frame{subscribe, {Type: "ephemeral.broadcast", Tag: "public"}}},
 	} {
@@ -538,6 +557,37 @@ func TestExpiredIdentityEndsStream(t *testing.T) {
 	}
 }
 
+func TestHandlerAuthErrorsAreHandlerFailures(t *testing.T) {
+	for name, denial := range map[string]error{
+		"unauthenticated": actor.ErrUnauthenticated,
+		"forbidden":       actor.ErrForbidden,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var turns atomic.Int64
+			def := ordersDef(&turns)
+			def.Methods["deny"] = actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+				return nil, denial
+			}}
+			web, conn := serveCaller(t, startApp(t, godo.Config{}, def))
+			url := web.URL + "/v1/actors/orders/1/"
+			if code, body := post(t, web.Client(), url+"add", "", "first"); code != 200 || body != "1" {
+				t.Fatalf("first add: %d %q", code, body)
+			}
+			if code, body := post(t, web.Client(), url+"deny", "", "deny"); code != 500 || strings.Contains(body, denial.Error()) {
+				t.Errorf("HTTP: %d %q", code, body)
+			}
+			_, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(),
+				&actor.Request{Namespace: "orders", ActorId: "1", Method: "deny", IdempotencyKey: "rpc"})
+			if status.Code(err) != codes.Internal || strings.Contains(err.Error(), denial.Error()) {
+				t.Errorf("gRPC: %v", err)
+			}
+			if code, body := post(t, web.Client(), url+"add", "", "second"); code != 200 || body != "2" {
+				t.Errorf("second add: %d %q", code, body)
+			}
+		})
+	}
+}
+
 func TestAuthFailsClosedWithoutIdentity(t *testing.T) {
 	var turns atomic.Int64
 	app := startApp(t, godo.Config{Auth: actor.AuthOptions{
@@ -568,25 +618,49 @@ func (l logLines) Write(p []byte) (int, error) {
 }
 
 func TestClientTLSExposesVerifiedCertificate(t *testing.T) {
-	// Borrow httptest's certificate for both sides.
-	source := httptest.NewTLSServer(http.NotFoundHandler())
-	defer source.Close()
-	cert := source.TLS.Certificates[0]
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "example.com"},
+		DNSNames:              []string{"example.com"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 	roots := x509.NewCertPool()
-	roots.AddCert(source.Certificate())
+	roots.AddCert(leaf)
 	var turns atomic.Int64
 	logged := make(logLines, 16)
 	app := startApp(t, godo.Config{
 		Diagnostics: godo.DiagnosticsOptions{Logger: slog.New(slog.NewTextHandler(logged, nil))},
 		Server: godo.ServerOptions{
 			HTTPAddr: "127.0.0.1:0", GRPCAddr: "127.0.0.1:0", HealthAddr: "127.0.0.1:0",
-			ClientTLS: &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert},
+			ClientTLS: &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				ClientAuth:   tls.RequireAndVerifyClientCert,
+				ClientCAs:    roots,
+			},
 		},
 		Auth: actor.AuthOptions{Authenticate: func(_ context.Context, c actor.Credentials) (actor.Identity, error) {
-			if c.TLS == nil || len(c.TLS.PeerCertificates) == 0 {
+			if c.TLS == nil || len(c.TLS.VerifiedChains) == 0 || len(c.TLS.VerifiedChains[0]) == 0 {
 				return actor.Identity{}, actor.ErrUnauthenticated
 			}
-			return actor.Identity{Service: c.TLS.PeerCertificates[0].Subject.String()}, nil
+			return actor.Identity{Service: c.TLS.VerifiedChains[0][0].Subject.CommonName}, nil
 		}},
 	}, ordersDef(&turns))
 	clientTLS := &tls.Config{RootCAs: roots, ServerName: "example.com", Certificates: []tls.Certificate{cert}}
@@ -693,11 +767,34 @@ func TestTwoRuntimesKeepObservabilityApart(t *testing.T) {
 			t.Errorf("runtime %d: wrong metrics page", i)
 		}
 	}
-	joined := func(r *runtime) bool {
-		return slices.ContainsFunc(r.spans.Ended(), func(s sdktrace.ReadOnlySpan) bool { return s.SpanContext().TraceID().String() == parent })
+	const wsParent = "7a2f2f3577b34da6a3ce929d0e0e4736"
+	wsConn, _, err := websocket.DefaultDialer.DialContext(t.Context(),
+		"ws"+strings.TrimPrefix(web.URL, "http")+"/v1/actors/orders/ws-trace/ws",
+		http.Header{"traceparent": {"00-" + wsParent + "-00f067aa0ba902b9-01"}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !joined(runtimes[0]) || joined(runtimes[1]) || len(runtimes[1].spans.Ended()) == 0 {
+	if err := wsConn.WriteJSON(map[string]any{"type": "subscribe"}); err != nil {
+		t.Fatal(err)
+	}
+	var subscribed map[string]any
+	if err := wsConn.ReadJSON(&subscribed); err != nil {
+		t.Fatal(err)
+	}
+	wsConn.Close()
+
+	joined := func(r *runtime, id string) bool {
+		return slices.ContainsFunc(r.spans.Ended(), func(s sdktrace.ReadOnlySpan) bool { return s.SpanContext().TraceID().String() == id })
+	}
+	if !joined(runtimes[0], parent) || joined(runtimes[1], parent) || len(runtimes[1].spans.Ended()) == 0 {
 		t.Error("spans reached the wrong provider")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for !joined(runtimes[0], wsParent) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !joined(runtimes[0], wsParent) || joined(runtimes[1], wsParent) {
+		t.Error("WebSocket stream span missed caller traceparent")
 	}
 	if otel.GetTracerProvider() != provider || otel.GetTextMapPropagator() != propagator {
 		t.Error("OpenTelemetry globals changed")
@@ -873,5 +970,32 @@ func TestObservabilityConfigValidation(t *testing.T) {
 		if _, err := godo.New(cfg); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// Only work refused before its handler ran counts as an overload rejection.
+func TestOverloadRejectionsExcludeHandlerErrors(t *testing.T) {
+	var turns atomic.Int64
+	reg := prometheus.NewRegistry()
+	def := ordersDef(&turns)
+	def.Methods["busy"] = actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		turns.Add(1)
+		return nil, actor.ErrOverloaded
+	}}
+	web, _ := serveCaller(t, startApp(t, godo.Config{
+		Actor:       actor.Options{Cache: actor.CacheOptions{MaxActors: 1}},
+		Diagnostics: godo.DiagnosticsOptions{MetricsRegisterer: reg},
+	}, def))
+	if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/1/busy", "", "k"); code != http.StatusTooManyRequests || turns.Load() != 1 {
+		t.Fatalf("handler overload: %d after %d turns", code, turns.Load())
+	}
+	if n := metric(t, reg, "godo_rejections_total", "reason=overloaded"); n != 0 {
+		t.Errorf("handler error counted as %v rejections", n)
+	}
+	if code, _ := post(t, web.Client(), web.URL+"/v1/actors/orders/2/add", "", "k"); code != http.StatusTooManyRequests || turns.Load() != 1 {
+		t.Fatalf("admission overload: %d after %d turns", code, turns.Load())
+	}
+	if n := metric(t, reg, "godo_rejections_total", "reason=overloaded"); n != 1 {
+		t.Errorf("admission overload counted as %v rejections", n)
 	}
 }
