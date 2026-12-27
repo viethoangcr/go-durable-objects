@@ -64,10 +64,28 @@ in `_do_requests` inside the same SQLite transaction.
   - `Durability.LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
     read-only groups validate against the local monotonic lease (`0` GETs)
     except for `RequireDurable` or alarm reads.
-  - `Eviction.Policy`: `"static"` (default) or any dimension-routed policy
-    (`"adaptive"` / `"cost_wtinylfu"`, `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
+  - `Eviction.Policy`: `"adaptive"` (default, alias of `"cost_wtinylfu"`),
+    `"static"` (fixed `Cache.IdleDBClose` / `Cache.IdleEvict` timers), or another
+    dimension-routed policy (`"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
+
+### Defaults: library and server
+
+A `Config` built by hand uses the same storage format (v2 journal with inline
+deltas) and eviction policy (`adaptive`) as one from `godo.ConfigFromEnv`. These
+sizing and read-path defaults still differ:
+
+| Setting | Library zero value | `ConfigFromEnv` |
+| --- | --- | --- |
+| `Cache.MaxActors` / `MaxOpenDBs` | 256 / same as `MaxActors` | 4096 / 1000 |
+| `Admission.MaxRequests` / `MaxStreams` | 128 / 256 | 512 / 1024 |
+| `Admission.ActivationTimeout` | 15 minutes | 6 hours |
+| `GroupWindow` | 0 | 10 ms |
+| `durable` uploads / restores | 16 / 4 | 64 / 32 |
+| `Durability.OpenFresh`, `LeaseBoundedReads` | off | on |
+
+For a production service, start from `ConfigFromEnv` and override fields.
 
 ## Reusable application lifecycle (root package `godo`)
 

@@ -12,8 +12,8 @@ import (
 // EvictionConfig selects the idle-actor eviction algorithm and tunes pressure
 // watermarks, sampling, and cold-restore concurrency.
 type EvictionConfig struct {
-	// Policy selects the idle-actor eviction algorithm: "static" (default),
-	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
+	// Policy selects the idle-actor eviction algorithm: "adaptive" (default,
+	// alias for "cost_wtinylfu"), "static", "sieve", "s3fifo", "wtinylfu",
 	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
 	Policy string
 	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in

@@ -1,6 +1,6 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
-> **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
+> **Status:** Implemented (`internal/eviction`, selected by `EVICTION_POLICY`, default `adaptive`) · 2026-12-20  
 > **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)  
 > **Related:** [eviction-policies-comparison.md](eviction-policies-comparison.md) · [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
 
@@ -120,7 +120,7 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 ## 6. Configuration, Telemetry & Validation Plan
 
 ### Implemented Env Vars (All Optional, Backward-Compatible)
-- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `static`; `adaptive` aliases `cost_wtinylfu`)
+- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `adaptive`, which aliases `cost_wtinylfu`)
 - `EVICTION_MEM_LOW_PCT=55` / `EVICTION_MEM_HIGH_PCT=85`
 - `EVICTION_FD_LOW_PCT=50` / `EVICTION_FD_HIGH_PCT=85`
 - `EVICTION_DISK_LOW_PCT=60` / `EVICTION_DISK_HIGH_PCT=85`

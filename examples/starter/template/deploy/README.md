@@ -25,8 +25,10 @@ docker push $registry/starter-app-server:$tag
 docker push $registry/starter-app-upstream:$tag
 ```
 
-During a rollout, actors prefer the server whose `VERSION` sorts last **as text**,
-so use tags that sort by age, such as `20261226-1`.
+During a rollout, actors move to the server with the highest `VERSION`. Semantic
+versions (`v0.10.0` is above `v0.9.0`) and plain build numbers are compared as
+versions. Any other tag is compared as text and ranks below them, so it must sort by
+age, such as `20261226-01`. A commit hash does not. Do not mix schemes.
 
 ## Configure
 

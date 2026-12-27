@@ -20,7 +20,7 @@ import (
 )
 
 // version is set by the Dockerfile. During a rolling upgrade, actors move to the
-// replica whose version sorts last.
+// replica with the highest version.
 var version = "dev"
 
 func main() {

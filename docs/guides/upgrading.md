@@ -37,6 +37,30 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 Services that use `godo.ConfigFromEnv` need no source changes. Stored data and the
 protocol are compatible in both directions.
 
+**Library defaults now match the server's.** This changes behavior only if you build
+`durable.Config` or `actor.Options` yourself:
+
+- The zero `durable.FormatConfig` writes the v2 journal with inline deltas; it used to
+  write v1. `DisableJournal` and `DisableInline` replace `EnableJournal` and
+  `EnableInline`. Only actors created from now on use v2. Existing actors stay in v1,
+  and their next write adds point-in-time history, as `EnablePITR` does.
+  `v0.1.0-rc.1` reads all of this. Set `DisableJournal: true` while an older build
+  shares the prefix, or if you may roll back to one.
+- An empty `actor.EvictionConfig.Policy` means `adaptive`; it used to mean `static`.
+  `Cache.IdleDBClose` and `Cache.IdleEvict` only apply to `static`, so set
+  `Policy: "static"` if you rely on those timers. This includes `godo.LocalConfig`.
+
+```go
+// Before
+Format: durable.FormatConfig{EnableJournal: true, EnableInline: true},
+// After: leave Format out. To keep writing v1:
+Format: durable.FormatConfig{DisableJournal: true},
+```
+
+**Handoff compares `ClusterOptions.BinaryVersion` as a semantic version** when it is
+one, so `v0.10.0` now ranks above `v0.9.0`. Other labels still compare as text, and
+rank below semantic versions.
+
 **`durable.StoreConfig` is now an interface** (#79). Replace the single struct and its
 `Scheme` with the type for your backend:
 

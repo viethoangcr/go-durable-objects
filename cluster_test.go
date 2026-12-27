@@ -313,7 +313,7 @@ func clusterTestConfig(t *testing.T, fake *fakeAzureServer, tlsDir, binary strin
 				AccountKey: base64.StdEncoding.EncodeToString([]byte("secret-key-bytes")),
 			},
 			LeaseTTL: 15 * time.Second,
-			Format:   durable.FormatConfig{EnablePITR: true, EnableJournal: true, EnableInline: true},
+			Format:   durable.FormatConfig{EnablePITR: true},
 		},
 		Actor: actor.Options{Dir: t.TempDir()},
 		Cluster: ClusterOptions{

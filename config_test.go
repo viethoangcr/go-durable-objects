@@ -106,6 +106,28 @@ func TestServerStorageConcurrency(t *testing.T) {
 	}
 }
 
+// The library's zero values must not drift from the server's defaults again.
+func TestServerFormatMatchesLibraryDefault(t *testing.T) {
+	t.Setenv("BUCKET_URL", "s3://bucket/app")
+	for _, name := range []string{"PITR_ENABLED", "JOURNAL_ENABLED", "JOURNAL_INLINE", "JOURNAL_IDLE_CONFIRM_MS"} {
+		t.Setenv(name, "")
+	}
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.Format != (durable.FormatConfig{}) {
+		t.Fatalf("server default %+v is not the zero FormatConfig", cfg.Storage.Format)
+	}
+	t.Setenv("JOURNAL_ENABLED", "0")
+	if cfg, err = ConfigFromEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if want := (durable.FormatConfig{DisableJournal: true, DisableInline: true}); cfg.Storage.Format != want {
+		t.Fatalf("JOURNAL_ENABLED=0: got %+v", cfg.Storage.Format)
+	}
+}
+
 func TestConfigWiring(t *testing.T) {
 	cfg := config.Config{
 		Bucket:            config.Bucket{Scheme: "s3", Name: "b", Prefix: "v1/"},

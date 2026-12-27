@@ -1,6 +1,6 @@
 # RFC: Idle-Actor Eviction Policies — Comparative Evaluation & Selection Guide
 
-> **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
+> **Status:** Implemented (`internal/eviction`, selected by `EVICTION_POLICY`, default `adaptive`) · 2026-12-20  
 > **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)  
 > **Reproducible Suite:** `EVICTION_SIM_FULL=1 CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`
 
@@ -72,7 +72,7 @@ An early prototype (`pr32_gdsf`) combined all five resource pressures (`mem`, `d
 
 All non-static policies share the **dimension-routed pressure controller** (`internal/eviction/pressure.go`) and **SIEVE** (or policy-native scoring) on Tier 1 (`Hot → WarmDormant`). They differ primarily in how they choose **Tier-2 (`WarmDormant → Evicted`)** victims when `MaxActors`, container RAM, or actual disk bytes become tight.
 
-### 4.1 `static` — Fixed Kitchen Timers + Oldest-First (Default Baseline)
+### 4.1 `static` — Fixed Kitchen Timers + Oldest-First (Baseline)
 
 - **ELI5:** Every binder gets two egg timers: after 15 seconds untouched it goes on the bookshelf; after 30 seconds untouched it is boxed up and shipped to the warehouse—**even if the office is completely empty!** If you run out of space early, you kick out whichever binder sat untouched the longest (LRU).
 - **How it works:** Fixed `IdleDBClose` / `IdleEvict` sweep timers in `actor/cache.go`, pure LRU (`oldest()`) on overflow, conservative `1–2 GiB` worst-case restore reservations.
@@ -284,7 +284,7 @@ Cost model uses published cloud pricing:
 ```mermaid
 flowchart TD
     Q0["Do you need exact legacy fixed-timer behavior?"]
-    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static (default)"]
+    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static"]
     Q0 -- "No" --> Q1["Do actor DB sizes vary 10x-100x with tight local disk?"]
     Q1 -- "Yes, dominant constraint" --> PGDSF["EVICTION_POLICY=gdsf (Best on S3: 75.2%, $3.45/M)"]
     Q1 -- "Moderate / Mixed" --> Q2["Do you prioritize minimum code simplicity and rapid phase shifts?"]
@@ -302,7 +302,7 @@ flowchart TD
 | **Pure follow-the-sun full cohort rotation (uniform small DBs, no cyclic loops)** | **`sieve`** | #1 on abrupt cohort swaps (`95.02%` W+H, `15.0 ms` p95), minimal memory overhead. |
 | **Batch polling / reconciliation loops over fixed fleets larger than RAM** | **`wtinylfu`** or **`adaptive`** | Highest loop hit rate (`67.95%` vs `0%` for `static`/`sieve`). |
 | **One-shot webhook / payment ingestion floods** | **`adaptive`** or **`cost_s3fifo`** | Filters 75% one-hit wonders out of main cache (`23.68%` / `23.53%`); **avoid `hyperbolic`** (`11.15%`). |
-| **Conservative rollout / baseline benchmarking** | **`static`** | Default; preserves legacy fixed timers and worst-case `1–2 GiB` restore reservations. |
+| **Conservative rollout / baseline benchmarking** | **`static`** | Preserves legacy fixed timers and worst-case `1–2 GiB` restore reservations. |
 
 ### Enabling in Production
 
