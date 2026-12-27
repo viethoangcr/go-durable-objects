@@ -94,9 +94,10 @@ type Operation struct {
 	Action    Action
 	Namespace string
 	ActorID   string
-	Method    string
-	Tag       string
-	Tags      []string
+	// Method is the method name for ActionInvoke, and empty for other actions.
+	Method string
+	Tag    string
+	Tags   []string
 }
 
 // AuthOptions holds client authentication and authorization hooks. Setting
@@ -105,16 +106,19 @@ type Operation struct {
 //
 // Return an error matching ErrUnauthenticated, ErrForbidden, ErrOverloaded
 // (rate limited) or ErrUnavailable (verifier down) to select the client status.
-// Clients never see the error text. A hook that panics denies the operation as
-// if it had returned any other error.
+// An error matching context.DeadlineExceeded or context.Canceled reports a
+// timeout or cancellation: 504 or 408 over HTTP, DeadlineExceeded or Canceled on
+// unary gRPC and Unavailable on streams. Clients never see the error text. A
+// hook that panics denies the operation as if it had returned any other error.
 type AuthOptions struct {
-	// Authenticate verifies credentials once per unary call or stream. Any other
-	// error is reported as ErrUnauthenticated. When nil, the identity must come
-	// from WithIdentity.
+	// Authenticate verifies credentials once per unary call or stream. Any error
+	// not listed above is reported as ErrUnauthenticated. When nil, the identity
+	// must come from WithIdentity.
 	Authenticate func(ctx context.Context, credentials Credentials) (Identity, error)
 	// Authorize runs for every unary call, WebSocket upgrade and stream frame,
-	// and is the place for allowlists, tenant binding and rate limits. Any other
-	// error is reported as ErrForbidden. When nil, every identity is allowed.
+	// and is the place for allowlists, tenant binding and rate limits. Any error
+	// not listed above is reported as ErrForbidden. When nil, every identity is
+	// allowed.
 	Authorize func(ctx context.Context, id Identity, op Operation) error
 }
 
@@ -241,10 +245,10 @@ func (w *authorizedWire) Recv() (*Frame, error) {
 		w.op.Namespace, w.op.ActorID = f.Namespace, f.ActorId
 	}
 	op := w.op
-	op.Method, op.Tag, op.Tags = f.Method, f.Tag, f.Tags
+	op.Tag, op.Tags = f.Tag, f.Tags
 	switch f.Type {
 	case "invoke":
-		op.Action = ActionInvoke
+		op.Action, op.Method = ActionInvoke, f.Method
 	case "subscribe":
 		op.Action = ActionSubscribe
 	case "attach":

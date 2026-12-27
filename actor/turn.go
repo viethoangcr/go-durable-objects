@@ -20,6 +20,10 @@ import (
 // requires discarding the local copy, never publishing a partial LTX.
 var errCaptureBudget = errors.New("LTX exceeds the pending byte budget")
 
+// errHandlerAuth masks auth sentinels returned by handlers as an ordinary
+// rolled-back failure. ErrUnavailable would evict the actor instead.
+var errHandlerAuth = errors.New("handler returned an auth error")
+
 type capture struct {
 	bytes.Buffer
 	actor *instance
@@ -218,14 +222,17 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		turn.SQL = tx
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
-		if errors.Is(err, ErrMoved) || errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
-			return ErrUnavailable // admission and auth errors must never originate in user code
+		if errors.Is(err, ErrMoved) {
+			return ErrUnavailable // admission errors must never originate in user code
 		}
 		if turn.aborted {
 			if c.method.alarmHint != "" {
 				return errAlarmAbort
 			}
 			return ErrUnavailable
+		}
+		if errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
+			return errHandlerAuth
 		}
 		if err != nil {
 			return err

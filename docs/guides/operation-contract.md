@@ -135,11 +135,18 @@ not rely on the order of results relative to events. See
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
-| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: **not carried** |
+| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
 
+A WebSocket's trace context is read once, when the connection opens; frames never
+carry it.
+
 Put anything the handler needs in the payload so it works on every transport.
-The runtime reads no identity from headers, tags or attachments.
+
+By itself the runtime derives no identity from headers, tags or attachments. When
+a service sets [auth hooks or middleware](transports-and-auth.md#authorize-callers),
+identity comes from the credentials they verify. Tags and attachments are never
+identity, and handlers must not rely on `IdentityFromContext`.
 
 ### Deadlines
 
@@ -175,18 +182,20 @@ Every retry sends the same bytes.
 | Success | 200 | `OK` | Committed; durable unless provisional | Stop |
 | Domain rejection | 200 | `OK` | Committed | Stop; report `outcome` |
 | Invalid request or missing key | 400 | `InvalidArgument` | Not applied | Stop; fix the caller |
+| Unauthenticated caller | 401 | `Unauthenticated` | Not applied | Stop; refresh or fix credentials before retrying with the same key and bytes |
+| Forbidden caller | 403 | `PermissionDenied` | Not applied | Stop; fix permissions or policy |
 | Unknown namespace or method | 404 | `NotFound` | Not applied | Stop; check the rollout |
 | Key used for another request | 409 | `AlreadyExists` | The first request stands | Stop; never pick a new key to get past it |
 | Too large | 413 | `ResourceExhausted` without the `overloaded` trailer | HTTP: not applied. gRPC: unknown if the response was too large | Stop; fix the size or limit |
-| Overload | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
+| Overload or rate limit | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
 | Handler failure | 500 | `Internal` | Rolled back | Stop and alert; often deterministic |
 | Unavailable | 503, or 502 from a proxy | `Aborted`, `Unavailable` | **Unknown** | Retry with backoff |
 | Timeout or cancellation | 504, 408 | `DeadlineExceeded`, `Canceled` | **Unknown** | Retry while budget remains, unless your caller canceled |
 | Lost response or connection | – | `Unavailable` | **Unknown** | Retry with backoff |
 
 "Not applied" describes that attempt. If an earlier attempt of the same
-operation had an unknown outcome, a later 429 does not settle it: the operation
-stays unknown until an attempt returns 200. Behind a cluster, a handler failure
+operation had an unknown outcome, a later 401, 403 or 429 does not settle it: the
+operation stays unknown until an attempt returns 200. Behind a cluster, a handler failure
 on another replica arrives as 503, so a retry can repeat a deterministic failure;
 the budget ends it. A request that nearly fills the message limit can get 429 on
 every attempt.

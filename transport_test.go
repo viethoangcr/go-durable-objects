@@ -557,6 +557,37 @@ func TestExpiredIdentityEndsStream(t *testing.T) {
 	}
 }
 
+func TestHandlerAuthErrorsAreHandlerFailures(t *testing.T) {
+	for name, denial := range map[string]error{
+		"unauthenticated": actor.ErrUnauthenticated,
+		"forbidden":       actor.ErrForbidden,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var turns atomic.Int64
+			def := ordersDef(&turns)
+			def.Methods["deny"] = actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+				return nil, denial
+			}}
+			web, conn := serveCaller(t, startApp(t, godo.Config{}, def))
+			url := web.URL + "/v1/actors/orders/1/"
+			if code, body := post(t, web.Client(), url+"add", "", "first"); code != 200 || body != "1" {
+				t.Fatalf("first add: %d %q", code, body)
+			}
+			if code, body := post(t, web.Client(), url+"deny", "", "deny"); code != 500 || strings.Contains(body, denial.Error()) {
+				t.Errorf("HTTP: %d %q", code, body)
+			}
+			_, err := actorv1.NewActorServiceClient(conn).Invoke(t.Context(),
+				&actor.Request{Namespace: "orders", ActorId: "1", Method: "deny", IdempotencyKey: "rpc"})
+			if status.Code(err) != codes.Internal || strings.Contains(err.Error(), denial.Error()) {
+				t.Errorf("gRPC: %v", err)
+			}
+			if code, body := post(t, web.Client(), url+"add", "", "second"); code != 200 || body != "2" {
+				t.Errorf("second add: %d %q", code, body)
+			}
+		})
+	}
+}
+
 func TestAuthFailsClosedWithoutIdentity(t *testing.T) {
 	var turns atomic.Int64
 	app := startApp(t, godo.Config{Auth: actor.AuthOptions{
