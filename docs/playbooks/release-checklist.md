@@ -18,7 +18,9 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
 - [ ] The version follows [compatibility](../reference/compatibility.md).
 - [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
-- [ ] The Go toolchain matches in `go.mod` and `Dockerfile`.
+- [ ] `toolchain` in `go.work` matches the `Dockerfile` and is the latest stable
+  Go. The `go` directive in `go.mod` follows the
+  [minimum version policy](../reference/compatibility.md#minimum-go-version).
 
 ## Release
 
@@ -37,7 +39,8 @@ workflow again with the same version.
 - [ ] All four jobs pass. On the first release the image package may be private:
   make it public in the package settings, then rerun `verify`.
 - [ ] Edit the generated notes to call out breaking changes, new or renamed
-  environment variables, and storage or rollback limits.
+  environment variables, a raised minimum Go version, and storage or rollback
+  limits.
 - [ ] The version appears on
   [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 - [ ] After the first release, replace the commit-hash advice in

@@ -4,9 +4,27 @@ cd "$(dirname "$0")/.."
 
 stage=${1:-all}
 case "$stage" in
-  all|lint|test) ;;
-  *) echo "usage: $0 [all|lint|test]" >&2; exit 2 ;;
+  all|lint|test|vuln) ;;
+  *) echo "usage: $0 [all|lint|test|vuln]" >&2; exit 2 ;;
 esac
+
+root=$PWD
+# ./... stops at module boundaries, so every Go module is listed here.
+nested=(cmd/godo examples integration)
+
+# Run a command in each module on its own go.mod, without go.work.
+each() {
+  local dir
+  for dir in . "${nested[@]}"; do
+    (cd "$dir" && GOWORK=off "$@")
+  done
+}
+tool() { go tool -modfile="$root/tools/go.mod" "$@"; }
+
+if [[ $stage == vuln ]]; then
+  each tool govulncheck -tags=integration -test ./...
+  exit
+fi
 
 if [[ $stage != test ]]; then
   unformatted=$(gofmt -l .)
@@ -15,14 +33,27 @@ if [[ $stage != test ]]; then
     exit 1
   fi
 
-  go mod tidy -diff
+  each go mod tidy -diff
+  (cd tools && GOWORK=off go mod tidy -diff)
+  leaked=$(GOWORK=off go list -m all | grep '^github.com/viethoangcr/go-durable-objects/' || true)
+  if [[ -n $leaked ]]; then
+    printf 'The root module must not require nested modules:\n%s\n' "$leaked" >&2
+    exit 1
+  fi
   ./scripts/proto.sh --check
-  go vet ./...
-  go tool staticcheck ./...
-  go tool revive -config revive.toml . ./actor/... ./durable/... ./examples/... ./cmd/...
+  each go vet -tags=integration ./...
+  each tool staticcheck -tags=integration ./...
+  revive=(go tool -modfile="$root/tools/go.mod" revive -config "$root/revive.toml")
+  GOWORK=off "${revive[@]}" . ./actor/... ./durable/... ./cmd/...
+  for dir in cmd/godo examples; do
+    (cd "$dir" && GOWORK=off "${revive[@]}" ./...)
+  done
 fi
 
 if [[ $stage != lint ]]; then
   ./scripts/coverage.sh
-  go build ./...
+  for dir in . cmd/godo examples; do
+    (cd "$dir" && GOWORK=off go build -o /dev/null ./...)
+  done
+  (cd integration && GOWORK=off go test -tags=integration -c -o /dev/null .)
 fi

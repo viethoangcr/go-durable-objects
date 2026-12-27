@@ -39,6 +39,9 @@ reflects the current implementation or an active proposal.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, ephemeral actors (`EphemeralKV`, `IdleTTL`),
   write-behind manual sync, and error semantics.
+- **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
+  shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
+  calls, retries, cursors, and breaking-change rollout.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction,
   write-behind manual sync, temporary ephemeral handoff blobs, and offline

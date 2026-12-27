@@ -12,6 +12,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/examples/demo"
 )
 
 func TestStandaloneLocalDemoRoutes(t *testing.T) {
@@ -61,7 +62,7 @@ func TestStandaloneLocalDemoRoutes(t *testing.T) {
 }
 
 func TestApplyWriteBehind(t *testing.T) {
-	reg := counter()
+	reg := demo.Registry()
 	if err := applyWriteBehind(reg, map[string]time.Duration{"counter": 250 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}

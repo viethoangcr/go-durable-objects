@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 fail() { echo "consumer: $*" >&2; exit 1; }
 
-cp examples/inventory/*.go "$tmp/"
+cp -r examples/inventory/*.go examples/inventory/contract "$tmp/"
 cd "$tmp"
 export GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1
 
@@ -35,6 +35,17 @@ minimum=$(go list -m -f '{{.GoVersion}}' "$module")
 actual=$(go list -m -f '{{.GoVersion}}')
 [[ $actual == "$minimum" ]] || fail "go directive is $actual, want $minimum"
 export GOTOOLCHAIN="go$minimum" # prove the documented minimum works
+
+modules=$(go list -m all)
+forbidden=$(grep -E "^($module/[^ ]+|(github\.com/(testcontainers|moby|containerd|shirou/gopsutil|coder/acp-go-sdk|modelcontextprotocol|mgechev/revive)|golang\.org/x/vuln|google\.golang\.org/grpc/cmd)(/| ))" <<<"$modules" || true)
+# grpc-gateway, an OpenTelemetry dependency, lists staticcheck in its own go.mod,
+# so only check that this module does not require it.
+staticcheck_edge=$(go mod graph | grep -E "^$module(@[^ ]+)? honnef\.co/go/tools@" || true)
+if [[ -n $staticcheck_edge ]]; then
+  forbidden+=${forbidden:+$'\n'}$staticcheck_edge
+fi
+[[ -z $forbidden ]] || fail "modules in the consumer graph: $forbidden"
+echo "consumer: $(wc -l <<<"$modules") modules in go list -m all"
 
 go vet ./...
 go test -race -count=1 ./...
@@ -61,7 +72,7 @@ post() { curl -fsS --max-time 10 -H "Idempotency-Key: $2" -d "$3" "$url/v1/actor
 post restock restock-1 '{"quantity":10}' >/dev/null
 for _ in 1 2; do # the second request replays the first
   got=$(post reserve order-1 '{"quantity":3}')
-  [[ $got == '{"available":7,"reservation_id":1}' ]] || fail "unexpected reservation: $got"
+  [[ $got == '{"outcome":"reserved","available":7,"reservation_id":1}' ]] || fail "unexpected reservation: $got"
 done
 kill "$pid"
 wait "$pid" || fail "server did not shut down cleanly"

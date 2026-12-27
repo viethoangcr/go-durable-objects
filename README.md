@@ -21,7 +21,8 @@ shown by the [Node upstream example](examples/chat-upstream/README.md).
 
 ## Quick start
 
-Requires Go 1.27 or newer and a C compiler.
+Requires Go 1.27 or newer and a C compiler. The minimum follows the
+[Go version policy](docs/reference/compatibility.md#minimum-go-version).
 A `protoc` toolchain is only needed when regenerating the protocol contract.
 
 ```sh
@@ -152,7 +153,7 @@ on and what each version number promises.
 ./scripts/run-validation.sh --suite fast # <15s offline lint + -short -race inner loop
 ./scripts/verify.sh                      # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
 ./scripts/coverage.sh                    # race tests with the 60% statement coverage baseline
-go tool govulncheck ./...                # dependency vulnerability scan
+./scripts/verify.sh vuln                 # dependency vulnerability scan
 ```
 
 Additional suites are described in [testing](docs/guides/testing.md):
@@ -168,6 +169,11 @@ Additional suites are described in [testing](docs/guides/testing.md):
   failure suites without cloud credentials.
 
 ## Repository layout
+
+The root is the published library module. `cmd/godo`, `examples`, `integration`
+and `tools` are separate modules that keep their dependencies out of it.
+`go.work` joins all but `tools`, so commands run from the root. `./...` still
+stops at module boundaries: name the others, such as `./examples/...`.
 
 | Path | Contents |
 | --- | --- |
@@ -193,6 +199,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
 * [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
 * [Resumable streams](docs/guides/streams.md)
+* [Operation contract for upstream callers](docs/guides/operation-contract.md)
 * [Kubernetes deployment](docs/guides/kubernetes.md)
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)

@@ -8,6 +8,8 @@ A small service that keeps stock per item. It uses only the public `godo` and
 | [`inventory.go`](inventory.go) | Migrations and methods |
 | [`main.go`](main.go) | Flags and namespace registration |
 | [`inventory_test.go`](inventory_test.go) | Replay, conflict, rollback, isolation and migration tests |
+| [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
+| [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
 
 ## Start a module
 
@@ -16,7 +18,7 @@ compiled in, so a build without CGO fails.
 
 ```sh
 mkdir inventory && cd inventory
-# Copy the three .go files from this directory, then:
+# Copy the .go files and contract/ from this directory, then:
 go mod init example.com/inventory
 go get github.com/viethoangcr/go-durable-objects@<version>
 go mod tidy
@@ -62,6 +64,8 @@ builds cannot open an actor once a newer migration has been committed to it.
 - **Replay:** keys are scoped to one actor. The same key and identical request
   returns the stored response without running the handler. A different request
   under that key fails with `actor.ErrConflict` (HTTP 409).
+- **Expected rejections:** return them as a result, not an error. Running out of
+  stock commits `"outcome":"out_of_stock"`, so a retry replays that answer.
 - **After commit:** `turn.AfterCommit` is best effort: it can be lost in a crash
   and does not run on replay. If delivery matters, insert an outbox row in the
   same transaction and send it from outside the turn.

@@ -7,8 +7,26 @@ What a service that imports `godo` can rely on.
 | Package | Status |
 | --- | --- |
 | `go-durable-objects` (`godo`), `actor`, `durable`, `proto/actor/v1` | Public API, covered by the version rules below |
-| `cmd/*`, `examples/*` | Runnable programs and samples. Copy them, do not import them |
+| `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*` | Private |
+
+## Modules
+
+The repository holds several Go modules. Only the root is published; the others
+depend on it and it never depends on them, so their requirements stay out of
+your module graph.
+
+| Module | Contents |
+| --- | --- |
+| `/` | The public packages, `internal/*`, `cmd/doctl` and the script helpers |
+| `/cmd/godo` | Server with the bundled examples |
+| `/examples` | Example actors and the ACP bridge |
+| `/integration` | testcontainers suites |
+| `/tools` | Linters, `govulncheck` and protobuf plugins |
+
+The nested modules find each other through local `replace` directives, so
+`go install .../cmd/godo@version` does not work. Use the image or build from a
+checkout.
 
 ## Versions
 
@@ -28,6 +46,27 @@ changes, so run your own tests too.
 
 Go 1.27 or newer, `CGO_ENABLED=1` and a C compiler. CI and the published image
 cover `linux/amd64` only; other platforms are untested.
+
+### Minimum Go version
+
+The `go` directive in the root `go.mod` is `1.(N-1).0`, where N is the latest
+stable Go release, matching the two releases
+[Go supports](https://go.dev/doc/devel/release#policy). The current `1.27.0`
+predates this rule and is not lowered.
+
+| Latest stable Go | Minimum |
+| --- | --- |
+| 1.27 (today) | `1.27.0` |
+| 1.28 | `1.27.0` |
+| 1.29 | `1.28.0` |
+
+- The minimum rises only in a minor release, with a release note. Never in a
+  patch.
+- A dependency that needs a newer Go version is held back or replaced until the
+  minimum catches up.
+- CI tests the root module on both the minimum and the latest stable Go. CI and
+  release builds use the latest stable patch, set by `toolchain` in `go.work`
+  and by the `Dockerfile`.
 
 ## Stored data
 

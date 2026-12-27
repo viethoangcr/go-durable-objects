@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
           cache: false
       - run: ./scripts/check-release.sh "$VERSION"
       - name: Require an unused tag
@@ -46,7 +46,7 @@ jobs:
         run: |
           passed=$(gh run list --workflow ci.yml --branch main --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
           [[ $passed -gt 0 ]] || { echo "::error::CI has not passed on $GITHUB_SHA"; exit 1; }
-      - run: go tool govulncheck ./...
+      - run: ./scripts/verify.sh vuln
       - run: ./scripts/test-consumer.sh "$GITHUB_SHA"
 
   image:
@@ -123,7 +123,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: go.work
           cache: false
       - name: Wait for the Go proxy and checksum database
         working-directory: ${{ runner.temp }}

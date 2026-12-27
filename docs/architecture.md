@@ -32,6 +32,10 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | `internal/store/` | Strict conditional `Store` interface, `PutIfSettled`, Prometheus instrumentation, provider factory (`r2`, `s3store`, `azblob`), and `storetest` fakes. | `store.go`, `settle.go`, `keys.go`, `instrument.go`, `factory/`, `storetest/` |
 | `cmd/godo/` & `cmd/doctl/` | Server entrypoint (HTTP `:8080`, gRPC `:9090`, peer mTLS `:7000`, metrics/pprof `:7001`) and offline read-only export CLI. | `cmd/godo/main.go`, `cmd/godo/server.go`, `cmd/godo/examples.go`, `cmd/doctl/main.go` |
 
+`cmd/godo/`, `examples/`, `integration/` and `tools/` are separate Go modules
+that depend on the root library module, never the reverse. See
+[compatibility](reference/compatibility.md#modules).
+
 ## 3. System Data Flow
 
 ```mermaid

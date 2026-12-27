@@ -53,7 +53,7 @@ at least `minimum` (default zero); otherwise the attempt fails and retries.
 requires a mutation key. The same methods work over `Invoke`. These methods
 are unavailable in `-local`.
 
-For Go handlers, see [the counter](../../cmd/godo/alarm.go). Standalone embedders
+For Go handlers, see [the counter](../../examples/demo/alarm.go). Standalone embedders
 start `go pub.RunAlarms(ctx, manager, registry, nil)` and cancel and join the
 scanner before closing the manager. Multi-pod `godo` provides an `AlarmRouter`.
 `Turn.SetAlarm`, `GetAlarm` and `DeleteAlarm` share the user transaction.

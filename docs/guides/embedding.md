@@ -40,7 +40,8 @@ in `_do_requests` inside the same SQLite transaction.
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
   (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
   Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
-  (`actor.ErrOverloaded`); back off with jitter.
+  (`actor.ErrOverloaded`); back off with jitter. The
+  [operation contract](operation-contract.md#retries) has the full retry table.
 
 ## Optional namespace & runtime features
 

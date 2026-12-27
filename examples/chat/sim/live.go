@@ -23,7 +23,7 @@ import (
 )
 
 // ChatroomDefinition returns the exact Beacon chatroom actor definition used by
-// cmd/godo/examples.go so live simulations match production behavior.
+// examples/demo so live simulations match production behavior.
 func ChatroomDefinition() actor.Definition {
 	send := actor.Method{Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		if len(req.Payload) == 0 {

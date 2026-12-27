@@ -1,6 +1,6 @@
 //go:build integration
 
-package main
+package integration
 
 import (
 	"bytes"
@@ -23,6 +23,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/examples/demo"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/azblob"
 )
@@ -229,7 +230,7 @@ func TestAzureDurableIntegration(t *testing.T) {
 			LeaseTTL: 15 * time.Second,
 			Format:   durable.FormatConfig{EnablePITR: true},
 		}
-		reg := counter()
+		reg := demo.Registry()
 		pub1, err := durable.Open(ctx, cfg)
 		if err != nil {
 			t.Fatal(err)

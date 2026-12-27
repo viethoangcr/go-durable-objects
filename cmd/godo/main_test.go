@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/examples/demo"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -22,7 +23,7 @@ import (
 func TestUnaryTransports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	registry := counter()
+	registry := demo.Registry()
 	increment := registry["counter"].Methods["increment"].Handle
 	registry["counter"].Methods["effect"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		turn.AfterCommit(func(context.Context) error { return actor.ErrOverloaded })
