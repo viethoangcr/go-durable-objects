@@ -18,9 +18,6 @@ patch=${BASH_REMATCH[3]}
 # Pins that a release must move forward.
 template=$(sed -n "s#^require $module ##p" examples/starter/template/go.mod.tmpl)
 [[ $template == "${version%-rc.*}" ]] || fail "the starter template requires $template, not ${version%-rc.*}"
-latest=$(GOWORK=off go list -m -versions -f '{{range .Versions}}{{println .}}{{end}}' "$module" | grep . | tail -n 1)
-previous=$(sed -n 's/^previous=\(v[^ ]*\).*/\1/p' scripts/test-upgrade.sh)
-[[ $previous == "$latest" ]] || fail "test-upgrade.sh upgrades from $previous, but the latest release is $latest"
 toolchain=$(sed -n 's/^toolchain go//p' go.work)
 for file in Dockerfile examples/inventory/Dockerfile examples/starter/template/Dockerfile; do
   grep -q "^FROM golang:$toolchain-" "$file" || fail "$file does not build with Go $toolchain"

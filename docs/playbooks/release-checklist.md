@@ -5,8 +5,8 @@ workflow, never by pushing a tag. A tag publishes the Go module and the module
 proxy keeps it permanently, so the workflow creates it only after these pass:
 
 1. **check**: the version is valid for the API changes, the tag is unused, CI is
-   green on the commit, there are no known vulnerabilities, and the consumer,
-   upgrade and starter tests pass against the commit without replacements.
+   green on the commit, there are no known vulnerabilities, and the consumer
+   and starter tests pass against the commit without replacements.
 2. **image**: the image is built, reports its version, and is signed.
 3. **publish**: the tag and GitHub release are created.
 4. **verify**: the consumer and starter tests pass against the tag, the image can be
@@ -20,7 +20,6 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
 - [ ] The version follows [compatibility](../reference/compatibility.md).
 - [ ] The [migration guide](../guides/upgrading.md#migration-guide) covers every
   breaking or deprecated API and changed default.
-- [ ] `previous` in `scripts/test-upgrade.sh` is the latest release.
 - [ ] Storage-format or rollback limits are known
   (see [storage format changes](storage-format-changes.md)).
 - [ ] `toolchain` in `go.work` matches the `Dockerfile`,
@@ -29,7 +28,8 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 - [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
   or for a candidate the version it leads to.
-- [ ] For v1.0.0, [readiness](../reference/v1-readiness.md) has no open blocker.
+- [ ] For v1.0.0, the
+  [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
 
 `./scripts/check-release.sh <version>` checks the version and the pins.
 

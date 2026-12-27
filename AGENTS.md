@@ -51,7 +51,7 @@ CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
 ```
 
 Optional environment-dependent suites are documented in `docs/guides/testing.md`:
-`./scripts/test-integration.sh`, `./scripts/test-inventory-compose.sh`, `./scripts/test-starter.sh <mode>`, `./scripts/test-r2.sh`, `./scripts/test-consumer.sh`, `./scripts/test-upgrade.sh`,
+`./scripts/test-integration.sh`, `./scripts/test-inventory-compose.sh`, `./scripts/test-starter.sh <mode>`, `./scripts/test-r2.sh`, `./scripts/test-consumer.sh`,
 `./scripts/test-rollback.sh` and `./scripts/test-kind.sh <mode>`. Fuzz targets
 live beside their packages and can be run with
 `go test -fuzz=FuzzParseBucket ./internal/config`.

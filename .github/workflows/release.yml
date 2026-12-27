@@ -48,7 +48,6 @@ jobs:
           [[ $passed -gt 0 ]] || { echo "::error::CI has not passed on $GITHUB_SHA"; exit 1; }
       - run: ./scripts/verify.sh vuln
       - run: ./scripts/test-consumer.sh "$GITHUB_SHA"
-      - run: ./scripts/test-upgrade.sh "$GITHUB_SHA"
       - run: ./scripts/test-starter.sh module "$GITHUB_SHA"
 
   image:

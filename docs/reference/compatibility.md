@@ -9,7 +9,6 @@ versions, follow [upgrading](../guides/upgrading.md). API documentation is on
 | Package | Status |
 | --- | --- |
 | `go-durable-objects` (`godo`), `actor`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
-| [`client/ts/godo.ts`](../../client/ts/godo.ts) | Source to copy at a release tag. Same version rules, but not checked by the release workflow |
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*`, `scripts/*` | Private |
 
@@ -17,8 +16,8 @@ versions, follow [upgrading](../guides/upgrading.md). API documentation is on
 
 - **Go client** (`client`): public API. It speaks the HTTP and WebSocket
   protocol, needs no CGO, and may be newer or older than the server.
-- **TypeScript helper**: one file for Node 24 with no npm package. You own the
-  copy; compare it with the file at the new tag when you upgrade.
+- **Other languages**: no supported client. The protocol rules below cover any
+  client you write; the samples in [clients](../guides/clients.md) are not an API.
 - **Starter** (`godo new`): the files belong to you once generated, and later
   releases never change them. The template and the command's output are not an
   API. Upgrades of your service go through `go get`; compare with a freshly
@@ -74,7 +73,6 @@ changes, so run your own tests too.
 | `godo`, `actor`, `durable`, `godotest` | 1.27 or newer | `CGO_ENABLED=1` and a C compiler | `linux/amd64` |
 | `client`, `proto/actor/v1` | 1.27 or newer | Not needed | `linux/amd64` |
 | Published image | – | – | `linux/amd64` only |
-| `client/ts/godo.ts` | – | – | Node 24 |
 
 Other platforms may work but are untested.
 

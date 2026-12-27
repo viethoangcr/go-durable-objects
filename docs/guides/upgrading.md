@@ -22,7 +22,7 @@ between versions is defined in [compatibility](../reference/compatibility.md).
 4. Deploy the service. Callers can stay on their version: retries keep their keys
    and streams resume from their cursors.
 5. Watch `/ready`, then send a keyed write, the same write again, and a read.
-6. Upgrade callers that use the [Go client or TypeScript helper](clients.md).
+6. Upgrade callers that use the [Go client](clients.md).
 
 Ship new migrations, storage formats, write-behind and namespaces in a **later**
 deployment. Until then you can [roll back](../reference/compatibility.md#rollback).
