@@ -109,7 +109,7 @@ test, library, integration and `kind-single`; pushes to `main`, manual runs and
 PRs labeled `full-ci` run the full kind matrix. Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override
 with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
-packages (root, `actor/`, `cmd/`, `durable/`, and `internal/`). Tests in
+packages (root, `actor/`, `client/`, `cmd/`, `durable/`, and `internal/`). Tests in
 `examples/`, `godotest/`, `scripts/`, and generated `proto/` files still run, but their
 statements do not affect the coverage score. Fuzz targets cover bucket
 configuration, actor key parsing, cursor gaps and stream frame JSON:
@@ -133,6 +133,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 * `node --test examples/inventory/contract/contract.test.mjs` requires Node 24,
   Go and a C compiler. It runs the [operation contract](operation-contract.md)
   fixtures against the real inventory service.
+* The [Go client](clients.md) runs against a scripted backend in `client/`, and against
+  the real inventory service with the shared fixtures and connection faults in
+  `examples/inventory/client_test.go`.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
   clean module with `GOWORK=off`, then tests, builds and runs it. It also
   checks the Go and CGO requirements, prints the module count, and checks that

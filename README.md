@@ -83,6 +83,9 @@ without applying the increment twice.
   [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
   rules.
 
+The [Go client](docs/guides/clients.md) handles retries, unknown outcomes and stream
+cursors, and needs no CGO. The same guide shows how to write one in other languages.
+
 The `godo` command accepts every caller on plaintext ports, so keep it behind
 trusted infrastructure. Services that embed `godo` can add TLS and
 [authorization hooks](docs/guides/transports-and-auth.md).
