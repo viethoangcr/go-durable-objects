@@ -4,6 +4,5 @@
 docs
 deploy
 scripts
-examples/chat-upstream
 **/node_modules
 *.md

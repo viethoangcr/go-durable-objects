@@ -72,6 +72,8 @@ export class GodoClient {
    * After an attempt with an unknown outcome (network error, 502, 503 or 504), a
    * later rejection cannot settle it and is thrown as a GodoError with status 503.
    * Keep the key and body to settle the operation later.
+   * A key with control characters or leading or trailing spaces is thrown as a
+   * GodoError with status 400 before sending.
    */
   async invokeBytes(
     namespace: string,
@@ -81,12 +83,16 @@ export class GodoClient {
     idempotencyKey?: string,
     signal?: AbortSignal,
   ): Promise<Buffer> {
+    if (idempotencyKey && !validHeaderKey(idempotencyKey)) {
+      throw new GodoError(400, "invalid idempotency key: leading or trailing spaces or control characters");
+    }
     const path = `/v1/actors/${encodeURIComponent(namespace)}/${encodeURIComponent(actorId)}/${encodeURIComponent(method)}`;
     const url = new URL(path, this.baseUrl);
     const headers: Record<string, string> = {
       "Content-Type": "application/octet-stream",
     };
-    if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
+    // fetch writes each header character as one byte, so spell out the UTF-8 bytes.
+    if (idempotencyKey) headers["Idempotency-Key"] = Buffer.from(idempotencyKey, "utf8").toString("latin1");
 
     let unknownOutcome = false;
     for (let attempt = 0; ; attempt++) {
@@ -123,6 +129,15 @@ export class GodoClient {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return url;
   }
+}
+
+/** Reports whether key reaches godo unchanged as a header value. */
+function validHeaderKey(key: string): boolean {
+  for (let i = 0; i < key.length; i++) {
+    const code = key.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return !key.startsWith(" ") && !key.endsWith(" ");
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

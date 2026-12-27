@@ -91,3 +91,25 @@ for (const { statuses, want } of [
     }
   });
 }
+
+test("rejects keys that a header cannot carry unchanged", async () => {
+  const { server, requests, client } = await startServer(() => ({ status: 200, body: "{}" }));
+  try {
+    for (const key of ["bad\nkey", " order-1", "order-1 ", "order\x00", "order\x7f"]) {
+      await assert.rejects(client.mutate("inventory", "widget", "reserve", { quantity: 3 }, key), {
+        name: "GodoError",
+        status: 400,
+        fatal: true,
+      });
+    }
+    assert.equal(requests.length, 0);
+
+    // Node decodes header bytes as Latin-1; godo reads them as UTF-8.
+    for (const key of ["order 1", "é", "ключ"]) {
+      await client.mutate("inventory", "widget", "reserve", { quantity: 3 }, key);
+      assert.equal(Buffer.from(requests.at(-1)?.key ?? "", "latin1").toString("utf8"), key);
+    }
+  } finally {
+    await closeServer(server);
+  }
+});

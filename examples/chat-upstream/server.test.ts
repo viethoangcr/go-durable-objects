@@ -227,3 +227,33 @@ test("closes with 1013 when retryable godo failures are exhausted", async () => 
     await closeServer(godo.server);
   }
 });
+
+test("closes with 1008 on an idempotency key that cannot be sent", async () => {
+  const godo = await startFakeGodo();
+  const upstream = createUpstreamServer({ godoUrl: godo.url, retries: 2, backoffMs: 1 });
+  await listen(upstream);
+  const client = await openClient(`${urlOf(upstream).replace("http:", "ws:")}/v1/actors/chatroom/harbor/ws`);
+  try {
+    let code: number | undefined;
+    client.ws.addEventListener("close", (event) => (code = event.code));
+    const send = (idempotencyKey: string) =>
+      client.ws.send(JSON.stringify({ type: "invoke", method: "send_message", idempotencyKey, payload: "aGk=" }));
+
+    send("order 1");
+    await waitFor(() => client.messages.some((frame) => frame.type === "result"));
+    assert.equal(client.messages.find((frame) => frame.type === "result")?.idempotencyKey, "order 1");
+
+    send("bad\nkey");
+    await waitFor(() => code !== undefined);
+    assert.equal(code, 1008);
+    assert.deepEqual(
+      godo.requests.map((r) => r.key),
+      ["order 1"],
+    );
+  } finally {
+    client.ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await closeServer(upstream);
+    await closeServer(godo.server);
+  }
+});

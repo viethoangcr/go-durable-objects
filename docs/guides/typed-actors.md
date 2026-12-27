@@ -154,7 +154,8 @@ the client into two small layers:
 
 1. **One minimal transport client per codebase** (~80 lines, zero dependencies)
    that implements `query`, `mutate`, `invokeBytes`, and `streamURL`, enforcing:
-   - `Idempotency-Key` required on mutations.
+   - `Idempotency-Key` required on mutations. Keys with control characters or
+     leading or trailing spaces fail as `400` before sending.
    - Exponential backoff + jitter retries on `429`, `502`, `503`, `504`, and
      network errors with the identical key and bytes.
    - A rejection after an attempt with an unknown outcome (network error, `502`,
