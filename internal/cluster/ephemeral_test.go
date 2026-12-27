@@ -20,11 +20,26 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+type testBlobStore struct {
+	mu    sync.Mutex
+	blobs map[string][]byte
+}
+
+func newTestBlobStore() *testBlobStore {
+	return &testBlobStore{blobs: make(map[string][]byte)}
+}
+
+func (s *testBlobStore) len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.blobs)
+}
+
 type ephemeralTestDir struct {
 	self          durable.Peer
 	mu            sync.Mutex
 	peers         map[store.ID]durable.Peer
-	blobs         map[string][]byte
+	blobs         *testBlobStore
 	ownerCalls    atomic.Int32
 	observeCalls  atomic.Int32
 	putCalls      atomic.Int32
@@ -65,9 +80,9 @@ func (d *ephemeralTestDir) PutEphemeralHandoff(_ context.Context, k actor.Key, d
 		return "", err
 	}
 	hk := ak.Handoff(store.NewID())
-	d.mu.Lock()
-	d.blobs[hk] = append([]byte(nil), data...)
-	d.mu.Unlock()
+	d.blobs.mu.Lock()
+	d.blobs.blobs[hk] = append([]byte(nil), data...)
+	d.blobs.mu.Unlock()
 	return hk, nil
 }
 
@@ -81,10 +96,10 @@ func (d *ephemeralTestDir) TakeEphemeralHandoff(_ context.Context, k actor.Key, 
 	if !ok || parsed != ak {
 		return nil, actor.ErrInvalid
 	}
-	d.mu.Lock()
-	data, exists := d.blobs[handoffKey]
-	delete(d.blobs, handoffKey)
-	d.mu.Unlock()
+	d.blobs.mu.Lock()
+	data, exists := d.blobs.blobs[handoffKey]
+	delete(d.blobs.blobs, handoffKey)
+	d.blobs.mu.Unlock()
 	if !exists {
 		return nil, actor.ErrNotFound
 	}
@@ -93,17 +108,17 @@ func (d *ephemeralTestDir) TakeEphemeralHandoff(_ context.Context, k actor.Key, 
 
 func (d *ephemeralTestDir) DeleteEphemeralHandoff(_ context.Context, handoffKey string) {
 	d.deleteCalls.Add(1)
-	d.mu.Lock()
-	delete(d.blobs, handoffKey)
-	d.mu.Unlock()
+	d.blobs.mu.Lock()
+	delete(d.blobs.blobs, handoffKey)
+	d.blobs.mu.Unlock()
 }
 
-func startTestNode(t *testing.T, id store.ID, reg actor.Registry, sharedBlobs map[string][]byte, pub actor.Publisher) (*Router, *actor.Manager, *ephemeralTestDir, string, func()) {
+func startTestNode(t *testing.T, id store.ID, reg actor.Registry, sharedBlobs *testBlobStore, pub actor.Publisher) (*Router, *actor.Manager, *ephemeralTestDir, string, func()) {
 	t.Helper()
 	return startTestNodeInDir(t, id, reg, sharedBlobs, pub, t.TempDir())
 }
 
-func startTestNodeInDir(t *testing.T, id store.ID, reg actor.Registry, sharedBlobs map[string][]byte, pub actor.Publisher, cacheDir string) (*Router, *actor.Manager, *ephemeralTestDir, string, func()) {
+func startTestNodeInDir(t *testing.T, id store.ID, reg actor.Registry, sharedBlobs *testBlobStore, pub actor.Publisher, cacheDir string) (*Router, *actor.Manager, *ephemeralTestDir, string, func()) {
 	t.Helper()
 	mgr, err := actor.NewManager(reg, pub, actor.Options{Dir: cacheDir})
 	if err != nil {
@@ -185,7 +200,7 @@ func TestEphemeralRendezvousRoutingAndBlobHandoff(t *testing.T) {
 		"secrets": actor.EphemeralKVDefinition(actor.EphemeralKVOptions{RendezvousRouting: true}),
 	}
 
-	sharedBlobs := make(map[string][]byte)
+	sharedBlobs := newTestBlobStore()
 	var pubA, pubB = actor.NewVolatile(1 << 20), actor.NewVolatile(1 << 20)
 	idA, idB := store.ID{1}, store.ID{2}
 	rA, _, dirA, _, stopA := startTestNode(t, idA, reg, sharedBlobs, pubA)
@@ -200,8 +215,12 @@ func TestEphemeralRendezvousRoutingAndBlobHandoff(t *testing.T) {
 		r.peers = map[store.ID]durable.Peer{idA: dirA.self.Clone(), idB: dirB.self.Clone()}
 		r.mu.Unlock()
 	}
+	dirA.mu.Lock()
 	dirA.peers = allPeers
+	dirA.mu.Unlock()
+	dirB.mu.Lock()
 	dirB.peers = allPeers
+	dirB.mu.Unlock()
 
 	// Pick an ID whose Rendezvous owner is node A.
 	var keySQL, keyRAM, keySec actor.Key
@@ -261,8 +280,8 @@ func TestEphemeralRendezvousRoutingAndBlobHandoff(t *testing.T) {
 		t.Fatalf("expected exactly 2 blob handoffs (esql + eram, NOT secrets), got put=%d take=%d",
 			dirA.putCalls.Load(), dirB.takeCalls.Load())
 	}
-	if len(sharedBlobs) != 0 {
-		t.Fatalf("expected temporary handoff blobs deleted after Take, remaining=%d", len(sharedBlobs))
+	if sharedBlobs.len() != 0 {
+		t.Fatalf("expected temporary handoff blobs deleted after Take, remaining=%d", sharedBlobs.len())
 	}
 
 	// Mark node A as draining on node B (as discovery would).
@@ -306,7 +325,7 @@ func TestRouterSyncActorRoutesToWarmOwner(t *testing.T) {
 			},
 		},
 	}
-	sharedBlobs := make(map[string][]byte)
+	sharedBlobs := newTestBlobStore()
 	idA, idB := store.ID{10}, store.ID{11}
 	rA, _, dirA, _, stopA := startTestNode(t, idA, reg, sharedBlobs, actor.NewVolatile(1<<20))
 	defer stopA()
@@ -374,7 +393,7 @@ func TestRoundTripHandoffABA_EphemeralAndDurable(t *testing.T) {
 	}
 
 	// --- Part 1: Ephemeral SQL-backed A1 -> B -> A2 (reusing A1's cache dir!) ---
-	sharedBlobs := make(map[string][]byte)
+	sharedBlobs := newTestBlobStore()
 	dirA := t.TempDir()
 	dirB := t.TempDir()
 	idA1, idB, idA2 := store.ID{21}, store.ID{22}, store.ID{23}
@@ -437,8 +456,8 @@ func TestRoundTripHandoffABA_EphemeralAndDurable(t *testing.T) {
 		t.Fatalf("DrainErr(B): %v", err)
 	}
 	assertDirEmpty("B", dirB)
-	if len(sharedBlobs) != 0 {
-		t.Fatalf("expected 0 leftover handoff blobs, got %d", len(sharedBlobs))
+	if sharedBlobs.len() != 0 {
+		t.Fatalf("expected 0 leftover handoff blobs, got %d", sharedBlobs.len())
 	}
 
 	// Step 5: A2 serves 6 with full state continuity and zero stale disk data.
