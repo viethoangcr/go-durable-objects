@@ -38,6 +38,9 @@ reflects the current implementation or an active proposal.
   run a custom actor service from your own Go module; version pinning and upgrades.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, and error semantics.
+- **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
+  shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
+  calls, retries, cursors, and breaking-change rollout.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.

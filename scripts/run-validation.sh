@@ -36,7 +36,7 @@ Stages:
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
   rollback      Prior storage rollback test (./scripts/test-rollback.sh)
-  node          Node chat-upstream example tests
+  node          Node chat-upstream and inventory contract tests
   integration   S3Mock and Azurite testcontainers suites (./scripts/test-integration.sh)
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
@@ -167,6 +167,7 @@ run_stage() {
       ;;
     node)
       node --test examples/chat-upstream/server.test.ts
+      node --test examples/inventory/contract/contract.test.mjs
       node --test scripts/r2/netem.test.mjs
       ;;
     integration)

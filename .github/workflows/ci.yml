@@ -77,6 +77,7 @@ jobs:
         with:
           node-version: 24
       - run: node --test examples/chat-upstream/server.test.ts
+      - run: node --test examples/inventory/contract/contract.test.mjs
       - run: node --test scripts/r2/netem.test.mjs
       - run: ./scripts/test-r2.sh
 

@@ -39,6 +39,9 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   PITR storage formats: probes, conditional writes, recovery (including
   ungraceful owner-loss takeover on Azurite), alarms, streams, export and
   deletion.
+* `node --test examples/inventory/contract/contract.test.mjs` requires Node 24,
+  Go and a C compiler. It runs the [operation contract](operation-contract.md)
+  fixtures against the real inventory service.
 * `./scripts/test-consumer.sh [version]` copies `examples/inventory` into a
   clean module with `GOWORK=off`, then tests, builds and runs it. It also
   checks the Go and CGO requirements, prints the module count, and checks that

@@ -18,7 +18,7 @@ trap cleanup EXIT
 
 fail() { echo "consumer: $*" >&2; exit 1; }
 
-cp examples/inventory/*.go "$tmp/"
+cp -r examples/inventory/*.go examples/inventory/contract "$tmp/"
 cd "$tmp"
 export GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1
 
@@ -72,7 +72,7 @@ post() { curl -fsS --max-time 10 -H "Idempotency-Key: $2" -d "$3" "$url/v1/actor
 post restock restock-1 '{"quantity":10}' >/dev/null
 for _ in 1 2; do # the second request replays the first
   got=$(post reserve order-1 '{"quantity":3}')
-  [[ $got == '{"available":7,"reservation_id":1}' ]] || fail "unexpected reservation: $got"
+  [[ $got == '{"outcome":"reserved","available":7,"reservation_id":1}' ]] || fail "unexpected reservation: $got"
 done
 kill "$pid"
 wait "$pid" || fail "server did not shut down cleanly"
