@@ -116,3 +116,35 @@ func TestHintShardedAndParseHint(t *testing.T) {
 		t.Fatal("expected invalid shard ff to fail ParseHint")
 	}
 }
+
+func TestKeyRules(t *testing.T) {
+	k, _ := NewActorKey("v1/", "ns", "a")
+	g, op := NewID(), NewID()
+	log, snapshot := k.Log(g, 3, 17, op), k.Snapshot(g, 3, 17, op)
+	node := strings.TrimSuffix(NodeKey(op), ".json")
+	for _, tc := range []struct {
+		key                 string
+		deletable, snapshot bool
+		max                 int64
+	}{
+		{log, true, false, MaxBatchBytes},
+		{snapshot, true, true, MaxBatchBytes},
+		{k.Segment(g, 3, 17, op), true, false, MaxBatchBytes},
+		{strings.TrimSuffix(log, "ltx") + "ack", true, false, 16 << 10},
+		{strings.TrimSuffix(snapshot, "ltx") + "idx", true, false, 16 << 10},
+		{k.Hint(1, g, op), true, false, 16 << 10},
+		{node + ".draining", true, false, 16 << 10},
+		{node + ".cordoned", true, false, 16 << 10},
+		{k.Leader(), false, false, 128 << 10},
+		{NodeKey(op), false, false, 16 << 10},
+		{node + ".stopped", false, false, 16 << 10},
+		{"meta/alarms/00/unparsed", false, false, 16 << 10},
+		{"data/other/x", false, false, 16 << 10},
+		{"v1/data/do/x", false, false, 16 << 10},
+		{"", false, false, 16 << 10},
+	} {
+		if d, s, n := Deletable(tc.key), IsSnapshot(tc.key), MaxObjectBytes(tc.key); d != tc.deletable || s != tc.snapshot || n != tc.max {
+			t.Errorf("%q: deletable=%v snapshot=%v max=%d", tc.key, d, s, n)
+		}
+	}
+}

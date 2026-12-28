@@ -125,16 +125,6 @@ func normalizeETag(raw string) string {
 	return raw
 }
 
-func limit(key string) int64 {
-	if strings.HasSuffix(key, ".ltx") || strings.HasSuffix(key, ".seg") {
-		return store.MaxBatchBytes
-	}
-	if strings.HasSuffix(key, "/leader.json") {
-		return 128 << 10
-	}
-	return 16 << 10
-}
-
 type azureError struct {
 	Code    string `xml:"Code"`
 	Message string `xml:"Message"`
@@ -256,7 +246,7 @@ func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, e
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := c.do(ctx, req, 0, strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx"))
+	resp, err := c.do(ctx, req, 0, store.IsSnapshot(key))
 	if err != nil {
 		return nil, "", err
 	}
@@ -291,8 +281,8 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer r.Close()
-	body, err := io.ReadAll(io.LimitReader(r, limit(key)+1))
-	if int64(len(body)) > limit(key) {
+	body, err := io.ReadAll(io.LimitReader(r, store.MaxObjectBytes(key)+1))
+	if int64(len(body)) > store.MaxObjectBytes(key) {
 		return nil, "", errors.New("oversized Azure blob")
 	}
 	return body, version, err
@@ -313,7 +303,7 @@ func (c *Client) PutIfMatch(ctx context.Context, key string, body []byte, versio
 
 // PutSnapshot uploads a create-only snapshot blob via a single Put Blob request.
 func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
-	if !strings.HasPrefix(key, "data/do/") || !strings.Contains(key, "/snapshot/") || !strings.HasSuffix(key, ".ltx") ||
+	if !strings.HasPrefix(key, "data/do/") || !store.IsSnapshot(key) ||
 		size <= 0 || size > store.MaxSnapshotBytes {
 		return false, errors.New("invalid snapshot")
 	}
@@ -322,7 +312,7 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 }
 
 func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
-	if size > limit(key) {
+	if size > store.MaxObjectBytes(key) {
 		return "", false, errors.New("oversized Azure blob")
 	}
 	return c.sendPut(ctx, key, body, size, match, absent)
@@ -347,7 +337,7 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	if absent != "" {
 		req.Header.Set("If-None-Match", absent)
 	}
-	long := strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")
+	long := store.IsSnapshot(key)
 	resp, err := c.do(ctx, req, size, long)
 	if err != nil {
 		return "", false, errors.Join(store.ErrOutcomeUnknown, err)
@@ -461,9 +451,7 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 
 // DeleteImmutable deletes an exact immutable actor data, hint, or drain-notice key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	_, hint := store.ParseHint(key)
-	_, drain := store.ParseDrainNotice(key)
-	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
+	if !store.Deletable(key) {
 		return errors.New("not deletable immutable key")
 	}
 	req, err := http.NewRequest(http.MethodDelete, c.blobURL(key, nil), nil)

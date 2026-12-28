@@ -130,6 +130,31 @@ func ParseHint(key string) (AlarmHint, bool) {
 	return AlarmHint{k, p[4], string(id), generation, ms}, true
 }
 
+// MaxObjectBytes is the largest body that Get and the conditional writes accept
+// for key. Snapshots above it are streamed with Open and PutSnapshot.
+func MaxObjectBytes(key string) int64 {
+	if strings.HasSuffix(key, ".ltx") || strings.HasSuffix(key, ".seg") {
+		return MaxBatchBytes
+	}
+	if strings.HasSuffix(key, "/leader.json") {
+		return 128 << 10
+	}
+	return 16 << 10
+}
+
+// IsSnapshot reports whether key names a snapshot body, which may be large.
+func IsSnapshot(key string) bool {
+	return strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx")
+}
+
+// Deletable reports whether key may ever be deleted: immutable actor data, an
+// alarm hint or a drain notice. Leader manifests and node heartbeats may not.
+func Deletable(key string) bool {
+	_, hint := ParseHint(key)
+	_, drain := ParseDrainNotice(key)
+	return hint || drain || strings.HasPrefix(key, "data/do/")
+}
+
 func actorShard(ns, actorID string) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(ns + actorID))

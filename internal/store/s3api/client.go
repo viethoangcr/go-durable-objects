@@ -259,19 +259,9 @@ func Request[T any](ctx context.Context, send func() (*T, error)) (*T, error) {
 	}
 }
 
-func limit(key string) int64 {
-	if strings.HasSuffix(key, ".ltx") || strings.HasSuffix(key, ".seg") {
-		return store.MaxBatchBytes
-	}
-	if strings.HasSuffix(key, "/leader.json") {
-		return 128 << 10
-	}
-	return 16 << 10
-}
-
 func objectTimeout(key string) func(*s3.Options) {
 	return func(o *s3.Options) {
-		if strings.Contains(key, "/snapshot/") && strings.HasSuffix(key, ".ltx") {
+		if store.IsSnapshot(key) {
 			client := o.HTTPClient.(*http.Client)
 			o.HTTPClient = &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: 5 * time.Minute}
 		}
@@ -304,8 +294,8 @@ func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	defer r.Close()
-	body, err := io.ReadAll(io.LimitReader(r, limit(key)+1))
-	if int64(len(body)) > limit(key) {
+	body, err := io.ReadAll(io.LimitReader(r, store.MaxObjectBytes(key)+1))
+	if int64(len(body)) > store.MaxObjectBytes(key) {
 		return nil, "", errors.New("oversized " + c.provider + " object")
 	}
 	return body, version, err
@@ -326,7 +316,7 @@ func (c *Client) PutIfMatch(ctx context.Context, key string, body []byte, versio
 
 // PutSnapshot uploads a create-only snapshot stream bounded by store.MaxSnapshotBytes.
 func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
-	if !strings.HasPrefix(key, "data/do/") || !strings.Contains(key, "/snapshot/") || !strings.HasSuffix(key, ".ltx") ||
+	if !strings.HasPrefix(key, "data/do/") || !store.IsSnapshot(key) ||
 		size <= 0 || size > store.MaxSnapshotBytes {
 		return false, errors.New("invalid snapshot")
 	}
@@ -335,7 +325,7 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 }
 
 func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent *string) (string, bool, error) {
-	if size > limit(key) {
+	if size > store.MaxObjectBytes(key) {
 		return "", false, errors.New("oversized " + c.provider + " object")
 	}
 	return c.sendPut(ctx, key, body, size, match, absent)
@@ -423,9 +413,7 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 
 // DeleteImmutable deletes an exact immutable actor data, alarm hint, or drain-notice key.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
-	_, hint := store.ParseHint(key)
-	_, drain := store.ParseDrainNotice(key)
-	if !hint && !drain && !strings.HasPrefix(key, "data/do/") {
+	if !store.Deletable(key) {
 		return errors.New("not deletable immutable key")
 	}
 	_, err := Request(ctx, func() (*s3.DeleteObjectOutput, error) {
