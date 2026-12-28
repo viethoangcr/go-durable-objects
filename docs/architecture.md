@@ -9,7 +9,6 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | Term | Meaning in `godo` |
 | --- | --- |
 | **Actor** | One isolated SQLite database identified by `(namespace, actor_id)` with serialized turns. |
-| **Ephemeral actor** | An actor with a Go value in memory instead of a database. It claims `leader.json` for ownership and epoch only; nothing is restored or published. |
 | **Generation** | Random 128-bit ID isolating one lifetime of an actor. `DeleteAll` tombstones the current generation; the next claim creates a fresh one. Idempotency keys, streams, and PITR never cross generations. |
 | **Epoch** | Monotonically increasing ownership counter on `leader.json`, incremented on every claim or tombstone. Used to fence stale pods and peer routes. |
 | **Batch / TXID** | A `TXID` is one committed SQLite LTX transaction; a `Batch` is one published group-commit delta (which may merge multiple turns). Historical PITR boundaries align to published batch ends. |
@@ -23,7 +22,7 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 
 | Package / Path | Responsibility | Key Files |
 | --- | --- | --- |
-| `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms, HTTP/gRPC/WebSocket handlers and client auth hooks. | `server.go`, `auth.go`, `manager.go`, `turn.go`, `gate.go`, `ephemeral.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
+| `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms, HTTP/gRPC/WebSocket handlers and client auth hooks. | `server.go`, `auth.go`, `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
 | `client/` | CGO-free HTTP and WebSocket client for upstream services: retries with the same key and bytes, unknown outcomes, resumable streams. | `client.go`, `errors.go`, `stream.go` |
 | `durable/` | Object-storage publisher: node leases, peer discovery, v1/v2 publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish_v1.go`, `publish_v2.go`, `restore_v1.go`, `restore_v2.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `lease.go`, `scanner.go` |
 | `godotest/` | Public test harness: real turns over an in-memory store, stream and alarm helpers, fault hooks, and an in-memory S3 endpoint for durable recovery tests. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |

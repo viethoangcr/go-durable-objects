@@ -211,11 +211,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	defer cancel()
 	next = base
 	out := capture{actor: a, call: c}
-	turn := Turn{key: a.key}
+	var turn Turn
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}
 	if a.def.Streams != nil {
+		turn.hub = &a.hub
 		turn.reserveEphemeral = func(n int) bool { return a.reserve(c, n) }
 		if !c.method.ReadOnly {
 			turn.reserveEvent = turn.reserveEphemeral

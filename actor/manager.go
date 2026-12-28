@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"hash/maphash"
 	"maps"
 	"os"
@@ -109,10 +108,7 @@ type result struct {
 // NewManager validates the registry and options and starts background sweeps.
 func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error) {
 	opts.defaults()
-	for ns, def := range registry {
-		if err := def.validateEphemeral(); err != nil {
-			return nil, fmt.Errorf("namespace %q: %w", ns, err)
-		}
+	for _, def := range registry {
 		if cfg := def.Streams; cfg != nil && !cfg.valid() {
 			return nil, errors.New("invalid auto-response frame types")
 		}
@@ -237,12 +233,11 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 	if req.GetMethod() == "" {
 		return nil, ErrInvalid
 	}
-	def := m.registry[key.Namespace]
-	method := def.Methods[req.Method]
+	method := m.registry[key.Namespace].Methods[req.Method]
 	if method.Handle == nil {
 		return nil, ErrNotFound
 	}
-	if !def.Ephemeral && !method.ReadOnly && req.IdempotencyKey == "" {
+	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
 	c := &call{ctx: ctx, method: method, stream: stream}
@@ -265,12 +260,8 @@ func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error
 	if err := m.validateKey(ctx, key); err != nil {
 		return err
 	}
-	def, ok := m.registry[key.Namespace]
-	if !ok {
+	if _, ok := m.registry[key.Namespace]; !ok {
 		return ErrNotFound
-	}
-	if def.Ephemeral {
-		return ErrInvalid // there is no state to restore
 	}
 	// Two 2 GiB restore reservations leave room for a foreground cold
 	// activation under the default 7 GiB disk budget.
@@ -398,9 +389,8 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 			m.reclaimSlot(false)
 			return ErrOverloaded
 		}
-		def := m.registry[key.Namespace]
 		coldSlot := false
-		if !def.Ephemeral && m.coldRestores != nil {
+		if m.coldRestores != nil {
 			select {
 			case m.coldRestores <- struct{}{}:
 				coldSlot = true
@@ -408,10 +398,10 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 				return ErrOverloaded
 			}
 		}
-		a = &instance{m: m, key: key, def: def, done: make(chan struct{}), coldHint: c.method.alarmHint,
+		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}), coldHint: c.method.alarmHint,
 			closeDB: make(chan struct{}, 1), flushWB: make(chan struct{}, 1),
 			inbox: make(chan *call, m.opts.Admission.MaxRequests), calls: make(map[*call]int)}
-		if !def.Ephemeral && !a.claimSlot() {
+		if !a.claimSlot() {
 			if coldSlot {
 				<-m.coldRestores
 			}
@@ -424,7 +414,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		a.evictEntry = eviction.Entry{
 			ID:         m.actorEvictID(key),
 			Payload:    a,
-			Open:       a.open,
+			Open:       true,
 			AdmitTime:  now,
 			LastAccess: now,
 		}
@@ -435,11 +425,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		coldAdmit = true
 		m.tel.ActorReopens.WithLabelValues("from_cold").Inc()
 		m.wg.Add(1)
-		if def.Ephemeral {
-			go a.runEphemeral()
-		} else {
-			go a.run()
-		}
+		go a.run()
 	} else if c.warm {
 		// Joining an existing activation consumes no new restore capacity.
 		c.warm = false
@@ -456,7 +442,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	if len(a.calls) >= m.opts.Admission.MaxRequests || size > m.opts.Admission.MaxBytes-a.bytes {
 		return ErrOverloaded
 	}
-	if !a.open && !a.def.Ephemeral {
+	if !a.open {
 		if !a.claimSlot() {
 			return ErrOverloaded
 		}
@@ -664,7 +650,7 @@ func (m *Manager) DrainErr(handoff func(Key)) error {
 		releases.Go(func() {
 			defer func() { <-limit }()
 			<-a.done
-			if handoff != nil && a.epoch != 0 && !a.def.Ephemeral {
+			if handoff != nil && a.epoch != 0 {
 				handoffMu.Lock()
 				handoffNeeded[i] = true
 				handoffMu.Unlock()

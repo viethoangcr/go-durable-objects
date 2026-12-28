@@ -432,15 +432,14 @@ func (r *Router) rejectsLocalCold(epoch uint64) bool {
 
 func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
-	def := r.registry[key.Namespace]
-	method := def.Methods[req.GetMethod()]
+	method := r.registry[key.Namespace].Methods[req.GetMethod()]
 	if key.Namespace == "" || key.ID == "" || req.GetMethod() == "" {
 		return nil, actor.ErrInvalid
 	}
 	if method.Handle == nil {
 		return nil, actor.ErrNotFound
 	}
-	if !def.Ephemeral && !method.ReadOnly && req.IdempotencyKey == "" {
+	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, actor.ErrInvalid
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

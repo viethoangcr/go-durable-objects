@@ -99,8 +99,8 @@ before reconnecting. A socket is not an exactly-once delivery guarantee.
 ## Embedding and bounds
 
 Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
-`Pong` together to customize auto-response types. `Manager.GetStreams(key,
-tag)` snapshots owner-local tags and attachments. Treat all supplied tags
+`Pong` together to customize auto-response types. `Turn.Streams(tag)`
+and `Manager.GetStreams(key, tag)` snapshot owner-local tags and attachments. Treat all supplied tags
 and bytes as untrusted routing data, never authorization; check them in an
 [`Authorize` hook](transports-and-auth.md#authorize-callers). See
 [`chatroom()`](../../examples/demo/demo.go) for `Turn.EmitBroadcast(ctx, tag, kind,
@@ -121,9 +121,38 @@ after the local commit when a write-behind reply is provisional. Unlike
 write that clients were already told about. A failed turn or an idempotent replay
 sends nothing.
 
-In an [ephemeral namespace](embedding.md#ephemeral-actors) this is the only way for
-a handler to send events. `head_seq` is always zero there, and a nonzero `after_seq`
-is rejected.
+### Presence and live cursors
+
+A collaborative document needs one durable actor. Save edits in SQLite, and keep who
+is online and where their cursors are in the streams, which live only in memory:
+
+1. Each client describes itself in the `attachment` of its `subscribe` frame.
+2. To list who is online, a read-only method returns `Turn.Streams`:
+
+   ```go
+   "who": {ReadOnly: true, Retryable: true, Handle: func(_ context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+   	online := []json.RawMessage{}
+   	for _, s := range t.Streams("") {
+   		if json.Valid(s.Attachment) {
+   			online = append(online, s.Attachment)
+   		}
+   	}
+   	payload, err := json.Marshal(online)
+   	return &actor.Response{Payload: payload}, err
+   }},
+   ```
+
+3. Clients send cursor moves as `ephemeral.broadcast`, which skips the actor's
+   mailbox and storage.
+
+Nothing announces that a client joined or left. Broadcast a message on joining, and
+drop a client that has been silent for a while or call `who` again. After an owner
+change, clients reconnect and send their attachments again.
+
+Clients choose their own attachments, so never use them for permissions. Every cursor
+move goes to every stream, so the cost grows with the square of the number of active
+users: send about 10 updates per second, only the latest position. A client that falls
+64 messages behind is disconnected and must resume.
 
 ### Replay and limits
 
