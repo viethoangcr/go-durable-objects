@@ -59,7 +59,7 @@ credentials—then scale horizontally by adding replicas.
 | `MAX_ACTORS_PER_POD=4096`, `MAX_OPEN_DBS_PER_POD=1000`, `MAX_REQUESTS_PER_ACTOR=512` | `4096` / `1000` / `512` | Balances resident capacity, FD safety (`~5.4` FDs/writer), and Skew burst absorption (`0.03%–0.08%` err at `512` vs `7.4%–10.4%` at `128`). |
 | `MAX_CONCURRENT_UPLOADS=64` | `64` | Safe for real AWS S3/R2/Azure Blob (raise up to `128` for write-heavy clouds; lower to `48` on single-node emulators). |
 | `WRITE_BEHIND_WINDOWS=""` | Off | Strictly synchronous conditional CAS commits by default (zero data-loss window on abrupt `SIGKILL`). |
-| `ALARM_SHARDS=16`, `ALARM_REPAIR_INTERVAL_S=3600` | `16` / `3600` | Keeps all shards active across upgrades. For low alarm volume, set `ALARM_SHARDS=1` across the fleet. Empty legacy shards are rechecked every 15 seconds for late hints. |
+| `ALARM_SHARDS=16`, `ALARM_REPAIR_INTERVAL_S=3600` | `16` / `3600` | Keeps all shards active across upgrades. For low alarm volume, set `ALARM_SHARDS=1` across the fleet. Empty legacy shards are rechecked for late hints after 15 s, doubling to 15 min. |
 | `LEASE_TTL_S=20`, `IDLE_DB_CLOSE_DELAY_S=15` | `20` / `15` | Cluster lease TTL (must match across all pods). `IDLE_DB_CLOSE_DELAY_S` applies only when `EVICTION_POLICY=static`. |
 
 *(Go library embedders constructing `actor.Options` or `durable.Config` directly get the same storage format and eviction policy, but [smaller limits](embedding.md#defaults-library-and-server) unless they set them.)*
