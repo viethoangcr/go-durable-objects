@@ -132,7 +132,10 @@ change fails the export.
 * With delete permission on immutable actor data, collection runs after one
   hour and daily thereafter. LIST supplies candidates only. Keep the newest
   verified snapshot at or before the window start and every necessary delta
-  since then. A tombstone retires its generation immediately; subsequent
+  since then. That snapshot is downloaded and verified only when an object of
+  its actor is there to delete; if that fails, the actor keeps every object. A
+  failed delete does not stop the pass, but five in a row do, until the next
+  day. A tombstone retires its generation immediately; subsequent
   passes can collect late uploads. Exact-key deletes may repeat. Collection
   is best effort: unproven orphans, `.ack` files, interrupted scans, soft deletes
   and independent backups have **no physical erasure deadline**.

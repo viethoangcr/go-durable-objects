@@ -747,6 +747,88 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 	rejectExport(t, p, Point{TXID: 1}, time.Now())
 }
 
+// collectStore counts snapshot downloads and refuses the first deletes.
+type collectStore struct {
+	*storetest.Memory
+	downloads, deletes, refuse int
+}
+
+func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if store.IsSnapshot(key) {
+		c.downloads++
+	}
+	return c.Memory.Get(ctx, key)
+}
+
+func (c *collectStore) DeleteImmutable(ctx context.Context, key string) error {
+	if c.deletes++; c.deletes <= c.refuse {
+		return errors.New("delete refused")
+	}
+	return c.Memory.DeleteImmutable(ctx, key)
+}
+
+func TestCollectDownloadsAndFailedDeletes(t *testing.T) {
+	ctx := t.Context()
+	st := &collectStore{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	expect(t, m, "one", "1")
+	if err := compact(ctx, resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	first, k := current(t, p)
+	expect(t, m, "two", "2")
+	if err := compact(ctx, resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	m = manager(t, p, 1) // a later epoch, so that epoch 1 can be retired
+	expect(t, m, "", "2")
+	m.Close()
+
+	run := func(now time.Time, refuse int) (deletes, downloads int, err error) {
+		st.deletes, st.downloads, st.refuse = 0, 0, refuse
+		err = p.collect(ctx, now)
+		return st.deletes, st.downloads, err
+	}
+	past := time.Now().Add(retention + time.Hour)
+
+	// Nothing is past the window, so nothing justifies a download.
+	if deletes, downloads, err := run(time.Now(), 0); deletes != 0 || downloads != 0 || err != nil {
+		t.Fatalf("inside the window: %d deletes, %d downloads, %v", deletes, downloads, err)
+	}
+	// A store that refuses every delete is not asked once per object.
+	for i := range uint64(2 * maxDeleteFailures) {
+		if _, _, err := st.PutIfAbsent(ctx, k.Log(store.NewID(), 1, i+1, store.NewID()), []byte("retired")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if deletes, _, err := run(past, 1<<30); deletes != maxDeleteFailures || err == nil {
+		t.Fatalf("refused deletes: %d attempts, %v", deletes, err)
+	}
+	// One failed delete is reported and does not stop the others.
+	if deletes, _, err := run(past, 1); deletes <= 2*maxDeleteFailures || err == nil {
+		t.Fatalf("one refused delete: %d attempts, %v", deletes, err)
+	}
+	if deletes, downloads, err := run(past, 0); deletes != 1 || downloads != 1 || err != nil {
+		t.Fatalf("retry: %d deletes, %d downloads, %v", deletes, downloads, err)
+	}
+	// Only the current snapshot is left. It is not downloaded every day.
+	if deletes, downloads, err := run(past, 0); deletes != 0 || downloads != 0 || err != nil {
+		t.Fatalf("nothing to delete: %d deletes, %d downloads, %v", deletes, downloads, err)
+	}
+	// An older snapshot is collected even when no other object is.
+	old := first.Snapshot.key(k, first.Generation)
+	if _, _, err := st.PutIfAbsent(ctx, old, []byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	if deletes, downloads, err := run(past, 0); deletes != 1 || downloads != 1 || err != nil {
+		t.Fatalf("older snapshot: %d deletes, %d downloads, %v", deletes, downloads, err)
+	}
+	expect(t, manager(t, p, 1), "two", "2")
+}
+
 func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
 	// Model the end of a long generation without allocating 65K log files.
 	p := node(t, storetest.New(time.Now), 20*time.Second)
