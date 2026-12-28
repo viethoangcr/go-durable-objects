@@ -28,6 +28,8 @@ proxy keeps it permanently, so the workflow creates it only after these pass:
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 - [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
   or for a candidate the version it leads to.
+- [ ] CI ran on the latest `main` commit. A Dependabot auto-merge does not start a
+  run: use `gh workflow run ci.yml --ref main`.
 - [ ] For v1.0.0, the
   [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
 

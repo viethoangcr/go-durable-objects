@@ -8,8 +8,7 @@ updates:
       - "/integration"
       - "/tools"
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
@@ -20,9 +19,15 @@ updates:
         patterns:
           - "github.com/aws/aws-sdk-go-v2*"
           - "github.com/aws/smithy-go"
+        update-types: # majors get their own PR, which is not auto-merged
+          - minor
+          - patch
       opentelemetry:
         patterns:
           - "go.opentelemetry.io/*"
+        update-types:
+          - minor
+          - patch
       go-minor-and-patch:
         patterns:
           - "*"
@@ -44,8 +49,7 @@ updates:
   - package-ecosystem: npm
     directory: "/scripts/r2"
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
@@ -59,8 +63,7 @@ updates:
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
@@ -85,19 +88,19 @@ updates:
       - "/examples/inventory"
       - "/examples/inventory-upstream"
       - "/examples/starter/template"
+      - "/scripts/bench/gos3mock"
       - "/scripts/r2"
     schedule:
-      interval: weekly
-      day: monday
+      interval: monthly
     cooldown:
       default-days: 7
     open-pull-requests-limit: 3
     commit-message:
       prefix: "chore(docker)"
     groups:
-      node-images:
+      images: # one PR keeps the same image pinned alike in every Dockerfile
         patterns:
-          - "node"
+          - "*"
     ignore:
       - dependency-name: "golang"
         update-types:

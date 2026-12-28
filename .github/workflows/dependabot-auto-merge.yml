@@ -1,0 +1,33 @@
+name: Dependabot auto-merge
+
+# Queues Dependabot PRs to merge once the checks required on main pass. Major
+# versions wait for a person, and so do GitHub Actions: PR checks never run the
+# release workflow. This job must not check out or run code from the PR.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: metadata
+      # An image rebuild under a tag without a version has no update type.
+      - name: Enable auto-merge
+        if: >-
+          (contains(fromJSON('["go_modules", "npm_and_yarn", "docker"]'), steps.metadata.outputs.package-ecosystem)
+          && contains(fromJSON('["version-update:semver-minor", "version-update:semver-patch"]'), steps.metadata.outputs.update-type))
+          || (steps.metadata.outputs.package-ecosystem == 'docker' && steps.metadata.outputs.update-type == '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh pr merge --auto --squash --match-head-commit "$HEAD_SHA" "$PR_URL"
