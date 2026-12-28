@@ -162,8 +162,7 @@ run_stage() {
       ;;
     unit-short)
       local modules dir packages=()
-      # set -e is off here: run_stage is called as an if condition.
-      modules=$(./scripts/modules.sh build) || return
+      modules=$(./scripts/modules.sh build)
       for dir in $modules; do
         packages+=("$dir/...")
       done
@@ -223,17 +222,19 @@ for stage in "${stages[@]}"; do
   echo "STAGE: $stage"
   echo "============================================================"
   start_ts=$(date +%s)
-  if run_stage "$stage"; then
+  # Called as an if condition, run_stage would ignore every failure but the last.
+  set +e
+  (set -e; run_stage "$stage")
+  rc=$?
+  set -e
+  if (( rc == 0 )); then
     elapsed=$(( $(date +%s) - start_ts ))
     summary+=("$(printf '%-14s PASS   %4ss' "$stage" "$elapsed")")
   else
-    rc=$?
     elapsed=$(( $(date +%s) - start_ts ))
     summary+=("$(printf '%-14s FAIL   %4ss (exit %d)' "$stage" "$elapsed" "$rc")")
     overall=$rc
-    if [[ $rc -ne 0 ]]; then
-      break
-    fi
+    break
   fi
 done
 

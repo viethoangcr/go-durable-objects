@@ -1,6 +1,9 @@
 ignoreGeneratedHeader = true
 severity = "error"
 confidence = 0.8
+# revive exits 0 on findings unless these are set.
+errorCode = 1
+warningCode = 1
 
 [rule.exported]
 [rule.package-comments]
