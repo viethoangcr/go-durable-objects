@@ -172,6 +172,7 @@ const (
 	drainHeader     = "x-node-draining"
 	cordonHeader    = "x-node-cordoned"
 	saturatedHeader = "x-node-saturated"
+	syncHeader      = "x-actor-sync"
 )
 
 var errColdPlacementRejected = errors.New("cold placement rejected before dispatch")
@@ -186,6 +187,9 @@ func (r *Router) outgoing(ctx context.Context, target route) context.Context {
 	r.tel.Inject(ctx, md)
 	if target.epoch != 0 {
 		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
+	}
+	if actor.RequireDurableFromContext(ctx) {
+		md.Set(syncHeader, "true")
 	}
 	return metadata.NewOutgoingContext(ctx, md)
 }
@@ -230,6 +234,9 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 	}
 	if !r.hasNamespace(req.GetNamespace()) {
 		return nil, status.Error(codes.FailedPrecondition, "ActorMoved")
+	}
+	if len(metadata.ValueFromIncomingContext(ctx, syncHeader)) > 0 {
+		ctx = actor.WithRequireDurable(ctx)
 	}
 	res, err := r.dispatch(ctx, req, epoch, false)
 	switch {

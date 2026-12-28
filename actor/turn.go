@@ -249,6 +249,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		}
 		// The handler or its effect may retain and mutate the original.
 		r.response, r.effects, r.ephemeral = proto.CloneOf(response), turn.effects, turn.ephemeral
+		r.requireDurable = turn.requireDurable
 		return nil
 	}
 	if c.method.ReadOnly {

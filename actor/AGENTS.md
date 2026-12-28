@@ -29,6 +29,7 @@ disk cache, resumable streams, and alarms.
    - `errCaptureBudget` must flush queued `pending.files` before exiting (`len(pending.results) == 0 && len(pending.files) == 0`).
    - Clean reads in write-behind namespaces must not arm the write-behind flush timer.
 4. **Lease-bounded reads:** Never bypass `s.Validate` for `RequireDurable: true` or `alarmHint != ""` reads; always invoke `ValidateLocal` (0 RTTs) when the session supports it.
+   `WithRequireDurable` travels in the context and in headers, never in `Request.Metadata`, which is part of the idempotency fingerprint.
 5. **Ephemeral actors:** Never open SQLite, reserve disk or DB slots, or do storage I/O per turn. Check `ValidateLocal` before releasing a reply or event. A panic or `Abort` must evict, because RAM is not rolled back.
 6. **Library defaults:** An empty `Eviction.Policy` means `adaptive`, like the server. Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`16 MiB`, or `1 GiB` with the `static` policy) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
 

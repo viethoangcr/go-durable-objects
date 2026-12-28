@@ -70,8 +70,9 @@ without applying the increment twice.
 ## API overview
 
 * **HTTP**: `http://127.0.0.1:8080` accepts raw payload bytes at
-  `/v1/actors/{namespace}/{id}/{method}` and an optional
-  `X-Request-Timeout-Ms` header.
+  `/v1/actors/{namespace}/{id}/{method}` and optional
+  `X-Request-Timeout-Ms` and
+  [`X-Actor-Sync`](docs/guides/operation-contract.md#provisional-results) headers.
 * **gRPC**: plaintext [`ActorService.Invoke`](proto/actor/v1/actor.proto) and
   bidirectional `ActorService.Stream` on `127.0.0.1:9090`. Public and peer
   unary gRPC allow 8 MiB per serialized message, including the envelope and

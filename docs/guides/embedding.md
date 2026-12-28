@@ -59,7 +59,10 @@ in `_do_requests` inside the same SQLite transaction.
   mutations (no schema/alarm change, stream events, `AfterCommit`, or
   `Method.RequireDurable`) reply provisionally with `provisional=true` in 0
   object-store RTTs and flush durably on deadline, byte cap, pressure, or
-  `DrainErr`.
+  `DrainErr`. To wait for storage on demand, for example at the end of a task,
+  call `Turn.RequireDurable()` in the handler or pass
+  `actor.WithRequireDurable(ctx)` to `Invoke`. Remote callers send
+  [`X-Actor-Sync`](operation-contract.md#provisional-results).
 - **Read & cold-start tuning (`actor.Options`):**
   - `Durability.OpenFresh`: defer `_do_requests` creation to the first mutation so cold
     reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
@@ -107,7 +110,7 @@ from a durable actor:
   per turn. That small object stays in the bucket.
 - `Turn.SQL` is nil and `Turn.EmitBroadcast` fails. Migrations, alarms,
   write-behind, idempotency windows, `RequireDurable` and `LeaseBoundedRead` are
-  rejected at startup.
+  rejected at startup, and a call with `X-Actor-Sync` gets `actor.ErrInvalid`.
 
 Choose the mode when you create a namespace. An actor with durable history is
 refused (`actor.ErrUnavailable`, with an error in the log) if its namespace becomes

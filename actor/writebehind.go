@@ -69,7 +69,7 @@ func (w *wbState) extendBatchDeadline(deadline time.Time, c *call) time.Time {
 }
 
 func (w *wbState) canProvisional(c *call, pending *batch, next Head, r result) bool {
-	ok := w.window > 0 && !w.missed && !c.method.RequireDurable && c.method.alarmHint == "" &&
+	ok := w.window > 0 && !w.missed && !c.method.RequireDurable && !r.requireDurable && c.method.alarmHint == "" &&
 		next.Schema == pending.base.Schema && next.Alarm == pending.base.Alarm &&
 		len(r.events) == 0 && len(r.effects) == 0 && r.err == nil && w.a.m.live()
 	if ok && !w.a.dirty.Load() && w.a.m.opts.Durability.MaxDirtyActors > 0 &&

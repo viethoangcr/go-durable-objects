@@ -139,6 +139,7 @@ not rely on the order of results relative to events. See
 | Application request metadata (fingerprinted) | No | `metadata` field | No |
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
+| Wait for storage | `X-Actor-Sync: true` | Call metadata `x-actor-sync: true` | No |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
 | Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
@@ -176,6 +177,13 @@ marked `reserve` reply as unconfirmed and raise an alert: the service is
 misconfigured. Streams cannot show the marker, so only invoke `durableReply`
 operations there. A provisional `get` may show stock that a crash rolls back;
 use it for display only.
+
+A caller can ask for a durable reply on one unary call with `X-Actor-Sync: true`.
+On a write it covers that write and any provisional ones before it. On a read it
+waits for earlier provisional writes. The header is not part of the idempotency
+fingerprint, so a retry may add it. A value that is not a boolean gets 400, as does
+a true value on an [ephemeral actor](embedding.md#ephemeral-actors). Servers that
+predate the header ignore it, so still check the provisional marker.
 
 ## Retries
 

@@ -112,6 +112,7 @@ type Turn struct {
 	// reserveEphemeral is nil unless the namespace has streams.
 	reserveEphemeral func(int) bool
 	aborted          bool
+	requireDurable   bool
 	alarm            *alarmState
 }
 
@@ -121,6 +122,33 @@ func (t *Turn) Key() Key { return t.key }
 // State returns the value built by Definition.NewState, or nil. Only the
 // current turn may use it.
 func (t *Turn) State() any { return t.state }
+
+// RequireDurable makes this turn's reply wait until its changes, and any
+// provisional ones before it, are published. It matters only in write-behind
+// namespaces. It returns ErrInvalid on an Ephemeral actor.
+func (t *Turn) RequireDurable() error {
+	if t.SQL == (SQL{}) {
+		return ErrInvalid
+	}
+	t.requireDurable = true
+	return nil
+}
+
+type requireDurableKey struct{}
+
+// WithRequireDurable returns a context whose calls behave as if the method set
+// RequireDurable. A read then also waits for earlier provisional writes. The
+// request and its idempotency fingerprint do not change. Ephemeral actors
+// reject such calls with ErrInvalid.
+func WithRequireDurable(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requireDurableKey{}, true)
+}
+
+// RequireDurableFromContext reports whether ctx came from WithRequireDurable.
+func RequireDurableFromContext(ctx context.Context) bool {
+	required, _ := ctx.Value(requireDurableKey{}).(bool)
+	return required
+}
 
 // Abort rolls back the current turn and evicts this incarnation.
 func (t *Turn) Abort() {

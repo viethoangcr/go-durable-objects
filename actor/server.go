@@ -63,6 +63,21 @@ func (s Server) withTimeout(ctx context.Context) (context.Context, context.Cance
 	return ctx, func() {}
 }
 
+// withSync applies the X-Actor-Sync header or metadata value.
+func withSync(ctx context.Context, value string) (context.Context, error) {
+	if value == "" {
+		return ctx, nil
+	}
+	required, err := strconv.ParseBool(value)
+	if err != nil {
+		return ctx, ErrInvalid
+	}
+	if required {
+		ctx = WithRequireDurable(ctx)
+	}
+	return ctx, nil
+}
+
 // Invoke implements the unary ActorService.Invoke RPC.
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	call, cancel := s.withTimeout(s.Manager.tel.Incoming(ctx))
@@ -71,6 +86,9 @@ func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	if err == nil {
 		err = s.authorize(call, Operation{Transport: TransportGRPC, Action: ActionInvoke,
 			Namespace: req.GetNamespace(), ActorID: req.GetActorId(), Method: req.GetMethod()})
+	}
+	if values := metadata.ValueFromIncomingContext(ctx, "x-actor-sync"); err == nil && len(values) > 0 {
+		call, err = withSync(call, values[0])
 	}
 	var r *Response
 	if err == nil {
@@ -115,6 +133,9 @@ func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.authorize(ctx, Operation{Transport: TransportHTTP, Action: ActionInvoke,
 			Namespace: req.Namespace, ActorID: req.ActorId, Method: req.Method})
+	}
+	if err == nil {
+		ctx, err = withSync(ctx, r.Header.Get("X-Actor-Sync"))
 	}
 	if err != nil {
 		writeError(w, err)

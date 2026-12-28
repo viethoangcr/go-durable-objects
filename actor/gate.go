@@ -307,6 +307,9 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			head, pending.next = next, next
 			// Opt-in write-behind: reply provisionally with 0 object-store RTTs when
 			// safe (no migrations, alarms, stream events, AfterCommit, or RequireDurable).
+			if r.requireDurable {
+				pending.leaseBounded = false
+			}
 			canProvisional := wb.canProvisional(c, pending, next, r)
 			if canProvisional && !c.method.ReadOnly {
 				flush = wb.recordMutation(pending, len(data), flush)

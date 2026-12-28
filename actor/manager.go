@@ -104,6 +104,8 @@ type result struct {
 	events   []*Frame
 	// ephemeral frames go out with the reply, durable or provisional.
 	ephemeral []*Frame
+	// requireDurable is Turn.RequireDurable.
+	requireDurable bool
 }
 
 // NewManager validates the registry and options and starts background sweeps.
@@ -244,6 +246,12 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 	}
 	if !def.Ephemeral && !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
+	}
+	if RequireDurableFromContext(ctx) {
+		if def.Ephemeral {
+			return nil, ErrInvalid
+		}
+		method.RequireDurable = true // method is a copy
 	}
 	c := &call{ctx: ctx, method: method, stream: stream}
 	res, err := m.runCall(key, req, c, epoch)
