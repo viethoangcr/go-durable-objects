@@ -234,9 +234,9 @@ hash and may change on every attempt; never copy them into the payload or the
   an old key runs again as a new operation. Settle or drop pending operations
   before deleting.
 - By default it is kept for the whole generation. With
-  `Definition.IdempotencyWindow` set it can expire, and a later retry runs
-  again. Publish the window and keep the longest possible retry, including
-  queued operations, well inside it.
+  `Definition.IdempotencyWindow` set it can expire. A later retry then replays or
+  runs again, depending on whether the key was pruned yet. Publish the window and
+  keep the longest possible retry, including queued operations, well inside it.
 
 ## Events and cursors
 
