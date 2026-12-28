@@ -59,7 +59,8 @@ in `_do_requests` inside the same SQLite transaction.
   mutations (no schema/alarm change, stream events, `AfterCommit`, or
   `Method.RequireDurable`) reply provisionally with `provisional=true` in 0
   object-store RTTs and flush durably on deadline, byte cap, pressure, or
-  `DrainErr`.
+  `DrainErr`. See
+  [saving provisional writes on demand](#save-provisional-writes-on-demand).
 - **Read & cold-start tuning (`actor.Options`):**
   - `Durability.OpenFresh`: defer `_do_requests` creation to the first mutation so cold
     reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
@@ -71,6 +72,35 @@ in `_do_requests` inside the same SQLite transaction.
     dimension-routed policy (`"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
+
+### Save provisional writes on demand
+
+With write-behind, a caller may want many fast writes and then one point where
+everything is known to be saved, such as the end of a task. Add a read-only method
+that sets `RequireDurable`. Its reply waits until every earlier write to that actor is
+published:
+
+```go
+Methods: map[string]actor.Method{
+	"step": {Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		_, err := t.SQL.ExecContext(ctx, "INSERT INTO steps(body) VALUES(?)", req.Payload)
+		return nil, err
+	}},
+	"flush": {ReadOnly: true, Retryable: true, RequireDurable: true, Handle: func(ctx context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		var n int
+		err := t.SQL.QueryRowContext(ctx, "SELECT count(*) FROM steps").Scan(&n)
+		return &actor.Response{Payload: fmt.Append(nil, n)}, err
+	}},
+}
+```
+
+**Check what `flush` returns.** A crash before it can lose provisional writes, and
+`flush` then succeeds with fewer steps. If steps are missing, send them again with the
+same idempotency keys, then call `flush` again. Steps that were saved are not applied
+twice.
+
+If the last write is the important one, set `RequireDurable` on that method instead. Its
+reply also waits for the earlier writes, and it needs the same check.
 
 ### Defaults: library and server
 

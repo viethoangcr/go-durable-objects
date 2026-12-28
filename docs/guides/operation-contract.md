@@ -177,6 +177,9 @@ misconfigured. Streams cannot show the marker, so only invoke `durableReply`
 operations there. A provisional `get` may show stock that a crash rolls back;
 use it for display only.
 
+To confirm earlier provisional writes, call a durable method and check its result. See
+[saving provisional writes on demand](embedding.md#save-provisional-writes-on-demand).
+
 ## Retries
 
 Create the operation once: choose the key, serialize the payload, and store both
