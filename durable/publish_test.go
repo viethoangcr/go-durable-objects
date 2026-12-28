@@ -121,3 +121,33 @@ func TestPublishRefusesUnsafeWrite(t *testing.T) {
 		})
 	}
 }
+
+// BenchmarkPublish commits small inline deltas to one actor, including the
+// segment seals and snapshots that a growing history needs.
+func BenchmarkPublish(b *testing.B) {
+	ctx := b.Context()
+	mem := storetest.New(time.Now)
+	p, err := start(ctx, mem, mem, "v1/", 20*time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer p.Close()
+	p.ratio = 1 // keep the image that snapshots need
+	s, base, err := p.Acquire(ctx, testKey, b.TempDir()+"/db", 1)
+	if err != nil {
+		b.Fatal(err)
+	}
+	var tr ltxlog.Tracker
+	writes := make([]write, b.N)
+	for i := range writes {
+		writes[i] = nextWrite(b, &tr, base)
+		base = writes[i].next
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for _, w := range writes {
+		if err := s.Publish(ctx, w.base, w.next, w.data); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
