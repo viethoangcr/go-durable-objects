@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -316,6 +317,99 @@ func TestPlacementSpillover(t *testing.T) {
 				if _, err := r.Invoke(ctx, req); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+type scriptedAcquire struct {
+	actor.Publisher
+	acquire func() error
+}
+
+func (p scriptedAcquire) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
+	if err := p.acquire(); err != nil {
+		return nil, actor.Head{}, err
+	}
+	return p.Publisher.Acquire(ctx, key, path, maxSchema)
+}
+
+// Calls and streams share one retry loop but not one policy. The call side of
+// the peer rules is in TestStoppedColdPeer, TestForwardingPolicy and
+// TestProxyCommitAndWireLimits.
+func TestCallAndStreamPoliciesAfterFailedColdPlacement(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, peer := store.ID{2}, store.ID{1}
+	server := grpc.NewServer()
+	defer server.Stop()
+	pb.RegisterInternalActorServiceServer(server, &placementPeerServer{healthy: peer})
+	go server.Serve(ln)
+	rejected := errors.New("rejected")
+	for _, tc := range []struct {
+		name    string
+		stream  bool
+		first   store.ID // the preferred cold placement
+		address string   // of peer
+		local   []error  // result of each attempt on self
+		want    []string
+		err     error
+	}{
+		{"call tries itself again", false, self, ln.Addr().String(), []error{actor.ErrMoved, nil}, []string{"self", "retry", "self"}, nil},
+		{"stream skips itself", true, self, ln.Addr().String(), []error{actor.ErrMoved}, []string{"self", "retry"}, nil},
+		// No heartbeat read, no Retryable check, and the later error is not hidden.
+		{"stream leaves a lost peer", true, peer, "127.0.0.1:0", []error{rejected}, []string{"retry", "self"}, rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var trace []string
+			local := func() error {
+				trace = append(trace, "self")
+				if len(tc.local) == 0 {
+					return errors.New("unexpected attempt on self")
+				}
+				err := tc.local[0]
+				tc.local = tc.local[1:]
+				return err
+			}
+			// Not Retryable: ErrMoved alone must allow the second attempt.
+			reg := actor.Registry{"chat": {Methods: map[string]actor.Method{"read": {ReadOnly: true, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+				return &actor.Response{}, nil
+			}}}}}
+			m, err := actor.NewManager(reg, scriptedAcquire{actor.NewVolatile(16 << 20), local}, actor.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			d := &staleDirectory{testDirectory: testDirectory{
+				old:     durable.Peer{Node: peer, Address: tc.address, MaxSchema: 1},
+				current: durable.Peer{Node: self, Address: "local", MaxSchema: 1},
+			}}
+			r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Hour, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			r.Jitter = func(delay time.Duration) time.Duration {
+				trace = append(trace, "retry")
+				return -delay
+			}
+			key := actor.Key{Namespace: "chat", ID: "a"}
+			for preferred(key, r.peers, 0, store.ID{}).Node != tc.first {
+				key.ID += "a"
+			}
+			if tc.stream {
+				var stream actor.Endpoint
+				stream, err = r.Stream(t.Context(), &actor.Frame{Namespace: key.Namespace, ActorId: key.ID}, func(uint64) (actor.Endpoint, error) { return nil, local() })
+				if stream != nil {
+					stream.Close()
+				}
+			} else {
+				_, err = r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "read"})
+			}
+			if !errors.Is(err, tc.err) || !slices.Equal(trace, tc.want) || d.observed != 0 {
+				t.Fatalf("err = %v, attempts = %v, heartbeat reads = %d", err, trace, d.observed)
 			}
 		})
 	}
