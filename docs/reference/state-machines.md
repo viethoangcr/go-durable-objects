@@ -521,8 +521,7 @@ stateDiagram-v2
 - Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
   at the first future timestamp and deletes an unreferenced hint only when its
   body no longer matches the manifest's `Transition`. `RepairAlarms` runs on
-  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (server default `3600s`;
-  library zero-value default `1m`).
+  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default `3600s`).
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -699,7 +698,7 @@ stateDiagram-v2
     }
 
     LiveSession --> Closing: session.Close
-    Closing --> Done: no owner, released, or fenced
+    Closing --> Done: released or fenced
     Closing --> ReleaseRetry: transient error (< 256)
     Closing --> LeaseCancel: 256 retries full
     ReleaseRetry --> Done: released, fenced, or Done
@@ -718,6 +717,8 @@ stateDiagram-v2
   `Publish` returns `nil`, but `s.tracker` is already `nil` so the session
   cannot be reused and closes. `s.attempted` retains the exact manifest bytes
   so `release()` can clear ownership only if that exact manifest is current.
+  A `PublishAndRelease` resolved this way has cleared the owner, so it also sets
+  `s.released` and `Close` sends nothing.
 - **Bounded release retries:** Non-fenced release errors retry with 1–10s
   backoff up to 256 concurrent retries; exceeding 256 cancels the node lease so
   peers can recover ownership.

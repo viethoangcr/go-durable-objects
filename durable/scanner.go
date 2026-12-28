@@ -10,6 +10,15 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+const (
+	alarmScanInterval     = 5 * time.Second
+	defaultRepairInterval = time.Hour
+	// An empty legacy shard is polled after legacyScanMin, then half as
+	// often after each empty scan, up to once per legacyScanMax.
+	legacyScanMin = 15 * time.Second
+	legacyScanMax = 15 * time.Minute
+)
+
 // AlarmRouter separates advisory shard placement from the actor's fenced
 // delivery. Dispatch must preserve the exact hint across the peer hop.
 type AlarmRouter interface {
@@ -72,32 +81,36 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 	shards := p.AlarmShards()
 	repairInterval := p.alarmRepairInterval
 	if repairInterval <= 0 {
-		repairInterval = time.Minute
+		repairInterval = defaultRepairInterval
 	}
 	var group sync.WaitGroup
 	group.Go(func() { run(0, repairInterval, "alarm.repair", p.RepairAlarms) })
 	for shard := range shards {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
-			run(shard, 5*time.Second, "alarm.scan", s.scan)
+			run(shard, alarmScanInterval, "alarm.scan", s.scan)
 			s.calls.Wait()
 		})
 	}
-	// Older writers can add hints after an empty scan during a rolling
-	// upgrade. Poll empty legacy shards less often until they have work.
+	// Older writers, and pods with more active shards, can still add hints
+	// to a legacy shard. Back off while it stays empty.
 	for shard := shards; shard < store.MaxAlarmShards; shard++ {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
-			ticker := time.NewTicker(5 * time.Second)
+			// The ticker stays fast so that gaining the shard is noticed at once.
+			ticker := time.NewTicker(alarmScanInterval)
 			defer ticker.Stop()
+			var backoff, wait time.Duration
 			for {
-				if p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
-					empty, _ := s.scanLegacy(ctx)
-					if empty {
-						ticker.Reset(15 * time.Second)
+				if !p.Ready() || (router != nil && !router.OwnsAlarmShard(shard)) {
+					backoff, wait = 0, 0
+				} else if wait -= alarmScanInterval; wait <= 0 {
+					if empty, _ := s.scanLegacy(ctx); empty {
+						backoff = min(max(2*backoff, legacyScanMin), legacyScanMax)
 					} else {
-						ticker.Reset(5 * time.Second)
+						backoff = 0
 					}
+					wait = backoff
 				}
 				select {
 				case <-ctx.Done():

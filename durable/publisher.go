@@ -39,7 +39,9 @@ type FormatConfig struct {
 
 // AlarmConfig configures distributed alarm sharding and repair intervals.
 type AlarmConfig struct {
-	Shards         int // 1..16 (default 16)
+	Shards int // 1..16 (default 16)
+	// RepairInterval is how often the owner of shard 0 recreates missing
+	// alarm hints. Zero means one hour.
 	RepairInterval time.Duration
 }
 
@@ -108,7 +110,7 @@ func (c *Config) defaults() {
 		c.Alarms.Shards = store.MaxAlarmShards
 	}
 	if c.Alarms.RepairInterval == 0 {
-		c.Alarms.RepairInterval = time.Minute
+		c.Alarms.RepairInterval = defaultRepairInterval
 	}
 	if c.Format.IdleConfirmDelay == 0 {
 		c.Format.IdleConfirmDelay = 2 * time.Second
@@ -587,7 +589,7 @@ func (s *session) Close(ctx context.Context) error {
 	}
 	s.tracker = nil
 	defer s.p.active.Delete(s.key)
-	if s.m.Owner == (store.ID{}) && s.attempted == nil {
+	if s.released {
 		return nil
 	}
 	err := s.release(ctx)

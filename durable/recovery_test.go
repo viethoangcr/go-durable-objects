@@ -106,6 +106,62 @@ func TestUnknownCommitReleasedWithoutDroppingHead(t *testing.T) {
 	expect(t, peer, "two", "2")
 }
 
+func TestCloseAfterLostFinalReply(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		failReads     int
+		closeRequests int
+	}{
+		{"proven committed", 1, 0},
+		{"unknown", 2, 3}, // stale CAS, read, ownerless CAS
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			mem := storetest.New(time.Now)
+			lose, failReads, requests := false, 0, 0
+			p := node(t, &storetest.FaultStore{Memory: mem, Decide: func(op, key string) storetest.Verdict {
+				if !strings.HasSuffix(key, "/leader.json") {
+					return storetest.Apply
+				}
+				requests++
+				if op == "put_match" && lose {
+					lose, failReads = false, test.failReads
+					return storetest.Unknown
+				}
+				if op == "get" && failReads > 0 {
+					failReads--
+					return storetest.FailBefore
+				}
+				return storetest.Apply
+			}}, 20*time.Second)
+			s, base, err := p.Acquire(ctx, testKey, dbPath(t), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, head := snapshot(t, 1)
+			lose = true
+			err = s.(actor.FinalPublisher).PublishAndRelease(ctx, base, head, data)
+			if proven := test.closeRequests == 0; proven != (err == nil) {
+				t.Fatal(err)
+			}
+			requests = 0
+			if err := s.Close(ctx); err != nil || requests != test.closeRequests {
+				t.Fatalf("close: %d manifest requests, want %d: %v", requests, test.closeRequests, err)
+			}
+			// Both the same boot and a peer can claim at once and see the batch.
+			for _, next := range []*Publisher{p, node(t, mem, 20*time.Second)} {
+				s, got, err := next.Acquire(ctx, testKey, dbPath(t), 1)
+				if err != nil || got != head {
+					t.Fatal(got, err)
+				}
+				if err := s.Close(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestReleaseRecoversAfterDataOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mem := storetest.New(time.Now)

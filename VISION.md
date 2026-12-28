@@ -71,7 +71,11 @@ wins.
 - Prefer deleting, reusing or generalizing over adding a concept, mode or setting.
 - Keep one way to do a thing; a second actor type, storage path or lifecycle needs
   strong evidence.
-- Defaults must be safe and right for most users.
+- Ship the best known behavior as the default, the same for the server and the embedded
+  library. Defaults must be safe and right for most users.
+- Keep configuration minimal. A flag or setting exists only while a real use case needs a
+  different value; "just in case", old behavior and test convenience are not use cases.
+  When one choice wins everywhere, make it the only behavior and remove the setting.
 
 ### 7. Prove it
 
@@ -118,6 +122,7 @@ Answer these in proposals and PRs (skip for behavior-preserving fixes). A "no" o
    upgrade), and how is each handled?
 5. What bounds its memory, disk and work, and what happens at the limit?
 6. What is the smallest generic design (name two unrelated uses), and what can we remove?
+   For each new setting, which real use case needs a value other than the default?
 7. Which tests and benchmarks prove correctness, failure handling and performance?
 
 ## Changing this document
