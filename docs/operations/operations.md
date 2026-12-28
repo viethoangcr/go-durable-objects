@@ -30,7 +30,8 @@ draining a pod. Monitor the replacement through activation and stream replay.
    defaults off; set it to `1` and roll all pods before routing schedules. For
    a fresh prefix enable it from boot. Do not route schedules while some pods
    lack the handler or scanner. Disabling alarms pauses delivery; pending work
-   survives.
+   survives. Roll back only to
+   [compatible readers](../reference/compatibility.md#rollback).
 2. Keep counter schema at `1` until the migration is intentional. Keep
    compatible owners for all committed schemas. New mutations, **including
    alarm completion and retry turns**, can migrate SQLite. Roll back a

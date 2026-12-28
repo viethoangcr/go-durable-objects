@@ -738,7 +738,7 @@ stateDiagram-v2
 | Path | How `observed_ns` is persisted |
 | --- | --- |
 | **Next publish or release** | Stamped on the newest open journal entry in the manifest CAS (0 extra PUTs). The batch written by `PublishAndRelease` gets its time at the next takeover. |
-| **Idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). A failed PUT is not retried. |
+| **Idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). The timer is not re-armed: if the PUT still fails after the conditional-write retries (3.4), the next publish, release or takeover records the time. |
 | **Compaction** | Copied into `snapshotLink.Observed`. |
 | **Takeover (`claim`)** | Uses the time in an existing `.ack`; if there is none, stamps `max(Started, now)` as a conservative upper bound. Any other failure to read it fails the claim. |
 
