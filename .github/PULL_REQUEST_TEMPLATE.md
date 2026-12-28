@@ -8,6 +8,7 @@
 
 ## Invariants Checklist
 
+- [ ] Aligns with [`VISION.md`](https://github.com/viethoangcr/go-durable-objects/blob/main/VISION.md), or the vision was changed first in its own PR
 - [ ] No hand-edits to `proto/actor/v1/*.pb.go` (regenerated via `./scripts/proto.sh` if `actor.proto` changed)
 - [ ] No external I/O inside serialized SQLite handler turns (`Turn.AfterCommit` or transactional outbox used instead)
 - [ ] Preserves idempotency key scoping, request-fingerprint binding, manifest CAS, lease fencing, generation boundaries, and PITR retention rules

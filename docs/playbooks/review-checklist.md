@@ -3,6 +3,9 @@
 Use this checklist before opening or merging any non-trivial change to `actor/`,
 `durable/`, `internal/store/`, `internal/cluster/`, or `cmd/`.
 
+Start with the [vision](../../VISION.md#questions-for-a-design-or-review): a change that
+conflicts with it needs a vision change first, however correct the code is.
+
 ## 1. Ownership, Fencing & Lifecycle
 - [ ] Does `PublishAndRelease` leave `session.Close` able to close `s.image`,
   clear `s.tracker`, and remove `s.key` from `p.active`?

@@ -7,6 +7,10 @@ labels: enhancement
 ## Problem Statement
 <!-- What limitation or cost/latency bottleneck does this address? -->
 
+## Fit with the Vision
+<!-- Why can't an application do this with today's building blocks? Name two unrelated uses.
+     See https://github.com/viethoangcr/go-durable-objects/blob/main/VISION.md -->
+
 ## Proposed Design
 <!-- High-level approach, affected packages (`actor/`, `durable/`, `internal/store/`, etc.), and trade-offs. -->
 
