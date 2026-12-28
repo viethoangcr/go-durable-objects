@@ -2,7 +2,8 @@
 
 Releases are made by the [`Release`](../../.github/workflows/release.yml)
 workflow, never by pushing a tag. A tag publishes the Go module and the module
-proxy keeps it permanently, so the workflow creates it only after these pass:
+proxy keeps it permanently, so the workflow publishes only after `check` and
+`image` pass:
 
 1. **check**: the version is valid for the API changes, the tag is unused, CI is
    green on the commit, there are no known vulnerabilities, and the consumer
@@ -44,8 +45,9 @@ storage changed.
 gh workflow run release.yml --ref main -f version=v0.1.0
 ```
 
-If a job fails before `publish`, nothing permanent exists: fix it and run the
-workflow again with the same version.
+If a job fails before `publish`, no Go tag or GitHub release exists, but GHCR
+image tags/digests may already have been pushed; rerunning with the same version
+can overwrite them.
 
 ## After
 

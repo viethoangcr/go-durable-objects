@@ -37,7 +37,7 @@ mock).
 # Full 15-topology x 6-workload matrix (~40 min on 16-CPU host)
 ./scripts/bench/sizing/run.sh
 
-# Compare vertical-cap or DiskHigh changes on a targeted subset
+# Compare vertical-cap changes on a targeted subset (edit TOPOLOGIES/env in matrix.py for DiskHigh)
 ./scripts/bench/sizing/run.sh \
   --topologies 1x_large,1x_large_tuned,3x_std,3x_med,6x_std \
   --workloads W2_zipf_sat,W3_uniform_mixed,W4_uniform_read,W6_high_card

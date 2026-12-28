@@ -15,8 +15,8 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling` and
    objects remain canonically equal under `decodeManifest` / `digest(body)`
    checks.
 3. **Gate new writers behind opt-in flags:** Keep new write formats behind a
-   validated `0`/`1` flag in `internal/config/runtime.go` until all serving pods
-   understand the format on read.
+   validated `0`/`1` flag in `internal/config/storage.go` (or the matching
+   subsystem file) until all serving pods understand the format on read.
 4. **Never weaken CAS or hash chains:** Every transition still binds
    `ParentHash` (`digest(json(prev))`), `SourceHash` (for compacted snapshots),
    and `DataHash` (`sha256(ltx)`).

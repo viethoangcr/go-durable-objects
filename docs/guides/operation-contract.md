@@ -155,9 +155,10 @@ identity, and handlers must not rely on `IdentityFromContext`.
 
 ### Deadlines
 
-- `X-Request-Timeout-Ms` is a positive integer; zero or malformed values get 400.
-  Send the time left in your budget, and set a slightly longer client-side
-  timeout. A `godo.App` closes HTTP responses after 35 seconds by default.
+- `X-Request-Timeout-Ms` is a positive integer; zero or malformed non-empty
+  values get 400, while an empty value is ignored. Send the time left in your
+  budget, and set a slightly longer client-side timeout. A `godo.App` closes
+  HTTP responses after 35 seconds by default.
 - A stream operation has no deadline of its own. Keep a local timer and, when it
   fires, retry the same operation as a unary call.
 - A deadline or cancellation stops the waiting, not necessarily the commit.
@@ -209,7 +210,7 @@ every attempt.
 
 1. Set one total deadline for the operation, such as 10 seconds, and pass the
    remaining time to each attempt.
-2. Before attempt *n*, wait a random time between zero and
+2. Before retry *n* (after attempt *n*), wait a random time between zero and
    `min(2s, 100ms × 2ⁿ)`.
 3. Stop when the deadline would pass during the wait, or when the caller
    cancels. Cancellation must interrupt the wait and the request.
