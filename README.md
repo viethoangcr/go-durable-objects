@@ -182,8 +182,8 @@ Additional suites are described in [testing](docs/guides/testing.md):
 
 * `./scripts/test-r2.sh` exercises the signed adapter against a temporary
   Miniflare bucket.
-* `./scripts/test-integration.sh` runs the testcontainers S3Mock suites for
-  legacy and PITR formats.
+* `./scripts/test-integration.sh` runs the testcontainers S3Mock and Azurite
+  suites, with small deltas inline and as separate objects.
 * `./scripts/test-consumer.sh` builds, tests and runs the inventory example as
   an independent Go module.
 * `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node

@@ -34,18 +34,39 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.1 to v0.1.0
 
-Services that use `godo.ConfigFromEnv` need no source changes. Stored data and the
-protocol are compatible in both directions.
+Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
+compatible in both directions, and so is stored data, except in the v1 format.
+
+**The v1 storage format is gone.** Actors that `v0.1.0-rc.1` wrote in v1 are rejected,
+and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` and
+the `retention failed` log line give the reason, `unsupported manifest format 0`. There
+is no conversion.
+
+- You have v1 actors if you built `durable.Config` yourself without
+  `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the
+  format it was created with, so one bucket can hold both. To check an actor, look at
+  its `leader.json`: the current format starts with `{"format":2,`.
+- If you have v1 actors, give the new release a new, empty prefix (`BUCKET_URL`, or
+  `Prefix` in the store config). Its actors start empty; there is no import.
+- Keep the old prefix, and export the actors you need from it with the `doctl` of
+  `v0.1.0-rc.1`. No later `doctl` reads them:
+
+  ```sh
+  git checkout v0.1.0-rc.1
+  CGO_ENABLED=1 go build -o doctl-rc1 ./cmd/doctl
+  ./doctl-rc1 export counter demo -o demo.sqlite
+  ```
+
+- Remove `PITR_ENABLED`, `JOURNAL_ENABLED` and `COMPACTION_SHARE_CAS` from the
+  environment. They are ignored.
+- Remove `EnablePITR` and `EnableJournal` from `durable.FormatConfig`, and `ShareCAS`
+  from `durable.CompactionConfig`. What they enabled is always on.
 
 **Library defaults now match the server's.** This changes behavior only if you build
 `durable.Config` or `actor.Options` yourself:
 
-- The zero `durable.FormatConfig` writes the v2 journal with inline deltas; it used to
-  write v1. `DisableJournal` and `DisableInline` replace `EnableJournal` and
-  `EnableInline`. Only actors created from now on use v2. Existing actors stay in v1,
-  and their next write adds point-in-time history, as `EnablePITR` does.
-  `v0.1.0-rc.1` reads all of this. Set `DisableJournal: true` while an older build
-  shares the prefix, or if you may roll back to one.
+- The zero `durable.FormatConfig` keeps small deltas inline in the manifest, as the
+  server does. `DisableInline` replaces `EnableInline`.
 - An empty `actor.EvictionConfig.Policy` means `adaptive`; it used to mean `static`.
   Without pressure it closes idle databases after 10 minutes and evicts idle actors
   after 60, and `Cache.IdleDBClose` and `Cache.IdleEvict` can only raise those limits.
@@ -55,8 +76,7 @@ protocol are compatible in both directions.
 ```go
 // Before
 Format: durable.FormatConfig{EnableJournal: true, EnableInline: true},
-// After: leave Format out. To keep writing v1:
-Format: durable.FormatConfig{DisableJournal: true},
+// After: leave Format out.
 ```
 
 **Handoff compares `ClusterOptions.BinaryVersion` as a semantic version** when it is

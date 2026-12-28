@@ -105,8 +105,8 @@ reply also waits for the earlier writes, and it needs the same check.
 
 ### Defaults: library and server
 
-A `Config` built by hand uses the same storage format (v2 journal with inline
-deltas) and eviction policy (`adaptive`) as one from `godo.ConfigFromEnv`. These
+A `Config` built by hand uses the same storage format (small deltas inline in the
+manifest) and eviction policy (`adaptive`) as one from `godo.ConfigFromEnv`. These
 sizing and read-path defaults still differ:
 
 | Setting | Library zero value | `ConfigFromEnv` |

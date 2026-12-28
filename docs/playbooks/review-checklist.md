@@ -16,10 +16,10 @@ conflicts with it needs a vision change first, however correct the code is.
   overwriting it with late wall-clock time?
 
 ## 2. Retention GC, Compaction & Restore
-- [ ] Does `durable/retention.go` (`floor` / `collect`) work on compacted v2
+- [ ] Does `durable/retention.go` (`floor` / `collect`) work on compacted
   actors without requiring per-batch `.ack` files?
 - [ ] After GC deletes pre-snapshot `.seg` / `.ltx` objects (`TXID <= floor`),
-  do cold restore (`restoreV2`) and `doctl export` (latest, `--at-txid`,
+  do cold restore (`restore`) and `doctl export` (latest, `--at-txid`,
   `--at-time`) still succeed?
 - [ ] Are `ParentHash`, `SourceHash`, and `DataHash` verified across every
   journal entry and `.seg` boundary?

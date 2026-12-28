@@ -40,12 +40,10 @@ update and tombstone semantics before opening listeners.
 * `GROUP_COMMIT_WINDOW_MS` defaults to 10 (0–20). Only the conditional PUT of
   `leader.json` commits a batch. Reads validate the generation, owner, epoch,
   schema and head against this record (or validate via local lease when
-  `LEASE_BOUNDED_READS=1`). In legacy v1 (`JOURNAL_ENABLED=0`), each delta
-  costs two additional create-only PUTs: raw `.ltx` and a SHA-256-bound `.json`
-  parent link. In v2 (`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`), small deltas
-  (`<= 12 KiB` compressed) inline directly in the 64 KiB binary-framed
-  `leader.json` trailer (`1` PUT total) and roll over into single-object
-  `"GSEG"` `.seg` seals when the open journal fills. The first batch is a
+  `LEASE_BOUNDED_READS=1`). Small deltas (`<= 12 KiB` compressed) inline directly
+  in the 64 KiB binary-framed `leader.json` trailer (`1` PUT total) and roll over
+  into single-object `"GSEG"` `.seg` seals when the open journal fills. Larger
+  ones, or all with `JOURNAL_INLINE=0`, cost one more create-only `.ltx` PUT. The first batch is a
   snapshot. Recovery follows hash-bound references, never LIST order.
   [R2 limits concurrent writes per key](https://developers.cloudflare.com/r2/platform/limits/);
   explicit 429s get two bounded retries with backoff and jitter. Timeouts
@@ -70,12 +68,12 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
-│   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (v1 JSON or v2 binary-framed)
+│   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
         ├── snapshot/<desc-epoch>/<desc-txid>-<op>.ltx  (+ .idx link, optional .ack)
-        ├── log/<desc-epoch>/<asc-txid>-<op>.ltx        (+ v1 .json link, optional .ack)
-        └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # v2 single-object sealed journal segment
+        ├── log/<desc-epoch>/<asc-txid>-<op>.ltx        (+ optional .ack)
+        └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
 `DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
@@ -83,20 +81,6 @@ and valid `.cordoned` or `.draining` notices — never `leader.json` or live `.j
 heartbeats.
 
 ## Offline export and retention
-
-**Roll out readers first.** With the default v2 journal (`JOURNAL_ENABLED=1`),
-batches already carry PITR timestamps, `.ack` receipts, and the compaction
-barrier; `PITR_ENABLED` only opts legacy/v1 writes (`JOURNAL_ENABLED=0`) into
-that format. While any pre-v2 legacy binary can serve the prefix, set
-`JOURNAL_ENABLED=0` explicitly (leaving it unset turns the v2 journal on) and
-keep `PITR_ENABLED=0`, which preserves legacy encoding and its 65,536 batch
-limit. Once all readers support the format, set `JOURNAL_ENABLED=1` (or
-`PITR_ENABLED=1` if keeping v1 writes). Existing legacy histories upgrade
-atomically with the next committed write, including any required replacement
-snapshot. Reads, maintenance and exact retries alone do not upgrade them. New
-actors created with the format enabled use it from their baseline. Disabling
-the gate does not downgrade converted histories: those actors require compatible
-readers thereafter.
 
 Use the same bucket settings and read credentials, even with all pods stopped:
 
@@ -120,31 +104,27 @@ change fails the export.
   of inactivity. Historical TXIDs have a seven-day window.
 * `--at-time` selects the last boundary **confirmed by** the RFC3339 time
   within the last seven days, including a still-current value written before
-  the window. On v2, the next write, a release or the idle `.ack` stores the
-  time of the newest batch. Each v1 batch costs one extra create-only `.ack`
-  PUT after the publication CAS. The timestamp records observation of success,
+  the window. The next write, a release or the idle `.ack` stores the time of
+  the newest batch. The timestamp records observation of success,
   not the exact instant the store applied the CAS. During a delayed reply
   the preceding confirmed state can be returned. Missing or damaged evidence
-  fails time selection, except that on v2 a time before the unproven batch
+  fails time selection, except that a time before the unproven batch
   started selects an earlier batch. So a busy actor can be exported at any
   time before its newest batch started. Missing or damaged evidence also
   prevents advancing collection through that gap.
-  Cold strong reads need only the verified head and ownership guard. A
-  retry can repair a missing receipt using a later observation. Repair is
-  mandatory before advancing the head or compacting it. **At 512 deltas
-  or the byte barrier, an `.ack` outage can also block an exact mutation
+  Cold strong reads need only the verified head and ownership guard. **At 512
+  deltas or the byte barrier, a storage outage can also block an exact mutation
   retry**: required compaction precedes the idempotency lookup. Strong reads
-  can still validate. Restore receipt access and retry the original key.
-  Use TXIDs for pre-upgrade history.
+  can still validate. Restore storage access and retry the original key.
 * Keep R2 hosts' UTC clocks within **one second**. Time selection adds one
   second to the post-CAS observation. Exporters (both time and historical
   TXID) and collectors subtract one second from their local seven-day
   cutoff to allow for a fast clock. These guarantees assume that
   bound; ownership, CAS and exact TXID matching are independent of UTC.
 * `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
-  check whether the tail has at least 32 delta/segment objects (default v2
-  journal) or reaches `max(1 MiB, ratio × snapshot size)` (v2 default; legacy
-  v1 uses `128 KiB` with no object trigger). Compaction streams a private, folded LTX page image,
+  check whether the tail has at least 32 delta/segment objects
+  (`COMPACTION_MIN_OBJECTS`) or reaches `max(1 MiB, ratio × snapshot size)`
+  (`COMPACTION_MIN_KIB`). Compaction streams a private, folded LTX page image,
   reads back the new snapshot and index and moves the snapshot pointer by
   manifest CAS. A new tail can commit during upload. No compaction input is
   discovered by LIST or taken from the live SQLite file.
@@ -177,7 +157,7 @@ before advancing. The final file is hard-linked in place only at the exact head.
 The publication and SQLite trackers each retain one checksum per database
 page (2 MiB of checksums each at the actor limit).
 
-With PITR enabled, before accepting another batch at 512 deltas or 240 MiB, the
+Before accepting another batch at 512 deltas or 240 MiB, the
 publisher requires successful compaction, bounding new tails to 512 deltas
 and less than 256 MiB. When one more batch could reach either bound, the
 actor drains the in-flight group and validates leading reads separately.
@@ -185,8 +165,7 @@ Required maintenance then has its own activation timeout before the first
 write starts the pending clock. Batch numbers continue across snapshots.
 Activation reads one snapshot and one link and LTX per trailing delta.
 Historical export skips older segments via one index per crossed snapshot.
-Legacy uncompacted chains of up to 65,536 batches may still take hours on
-first restore. The command allows 6h for cold activation by default
+The command allows 6h for cold activation by default
 (`ACTIVATION_TIMEOUT_S`, default `21600`;
 `actor.Options.Admission.ActivationTimeout` defaults to 15 minutes when embedding).
 A caller may time out while the shared restore continues; retry with backoff.

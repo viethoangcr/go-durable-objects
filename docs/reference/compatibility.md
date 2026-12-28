@@ -111,7 +111,7 @@ and its own rule for mixing old and new:
 | Your operations and events | Your contract's `version` | [Your contract's rules](../guides/operation-contract.md#changing-the-contract) |
 | SQLite schema | Length of each namespace's `Migrations` | Newer builds open older actors, never the reverse |
 | Peers in a cluster | `max_schema_version` and per-namespace migration digests in heartbeats | A peer gets only actors whose schema it supports |
-| Object storage | Manifest `Format`: `0` (JSON) or `2` (journal), plus the PITR history format | Newer builds read all older formats; older builds may refuse newer ones |
+| Object storage | Manifest `format`: `2` is the only one | Builds refuse a format they do not know and leave the actor unchanged |
 
 ### Protocol
 
@@ -153,15 +153,17 @@ schema are always durable. See
 
 ### Storage formats
 
-- Every release reads all formats written by earlier releases. No bucket
-  migration is needed.
-- `JOURNAL_ENABLED` (on by default) and `PITR_ENABLED` (off) choose what is
-  *written*. Turning one off does not convert existing histories back.
+- There is one format, `"format":2` in each actor's `leader.json`. All releases
+  read it, including `v0.1.0-rc.1`.
+- `v0.1.0-rc.1` could also write a format without that field, called v1. Later
+  releases reject those actors and leave their objects unchanged. See
+  [upgrading](../guides/upgrading.md#v010-rc1-to-v010).
 - Enable a new format only when every server that may open the prefix, including
   a rollback target, can read it.
 - [`doctl export`](../guides/storage.md#offline-export-and-retention) reads state
   from older releases without running migrations, so an export has the schema the
-  actor had. Use a `doctl` at least as new as the servers.
+  actor had. Use a `doctl` at least as new as the servers, except for v1 actors:
+  only the one from `v0.1.0-rc.1` reads them.
 
 Changes to these formats follow
 [storage format changes](../playbooks/storage-format-changes.md).
@@ -173,7 +175,7 @@ Changes to these formats follow
 | Changed only the module version | Yes, unless its release notes say otherwise |
 | Added a migration | Only actors not written since; the others return 503 |
 | Added a namespace | Yes; it returns 404 until you roll forward |
-| Enabled PITR, the journal or alarms | Only to a build that reads them |
+| Enabled alarms | Only to a build that reads them |
 | Enabled write-behind | Yes, after a clean shutdown; a crash can lose provisional replies |
 
 When you cannot roll back, roll forward with a fix. `doctl export` recovers data

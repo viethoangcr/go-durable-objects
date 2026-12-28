@@ -78,19 +78,15 @@ All eviction env vars are durable-only (rejected in `-local`).
 
 ## 5. Storage Format & Compaction (`config.Runtime.Storage`)
 
-All storage format and compaction flags are durable-only. On existing clusters
-running pre-v2 binaries, keep `JOURNAL_ENABLED=0` while rolling out compatible
-readers before enabling v2 writers.
+All storage and compaction settings are durable-only. They change only what is
+written; every build that reads the format reads all of it.
 
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
-| `PITR_ENABLED` | `0` | `0 \| 1` | Opt legacy/v1 writes (`JOURNAL_ENABLED=0`) into the PITR-capable format (timestamps, `.ack` receipts, 512-delta compaction barrier). In the default v2 journal mode these features are already active, so this flag has no additional effect. |
-| `JOURNAL_ENABLED` | `1` | `0 \| 1` | Enable v2 binary-framed `leader.json` manifest and `.seg` sealed segments. |
-| `JOURNAL_INLINE` | equals `JOURNAL_ENABLED` (`1`) | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the v2 manifest trailer (`1` PUT per commit). |
-| `JOURNAL_IDLE_CONFIRM_MS` | `0` (auto: `2000` in v2) | `100..60000` | Delay in ms before confirming an idle v2 journal segment boundary. |
-| `COMPACTION_MIN_KIB` | `0` (auto: `1024` v2 / `128` v1) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `0` (auto: `32` v2 / off v1) | `1..10000` | Minimum delta/segment object count before compaction triggers. |
-| `COMPACTION_SHARE_CAS` | `0` (auto-on in v2 journal) | `0 \| 1` | Share manifest CAS between compaction and foreground writes (always active when `JOURNAL_ENABLED=1`). |
+| `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
+| `JOURNAL_IDLE_CONFIRM_MS` | `0` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
+| `COMPACTION_MIN_KIB` | `0` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
+| `COMPACTION_MIN_OBJECTS` | `0` (auto: `32`) | `1..10000` | Minimum delta/segment object count before compaction triggers. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)

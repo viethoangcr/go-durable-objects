@@ -106,6 +106,6 @@ reflects the current implementation or an active proposal.
 - **[`actor/AGENTS.md`](../actor/AGENTS.md)** — Turn serialization, lock
   ordering, admission budgets, and write-behind rules.
 - **[`durable/AGENTS.md`](../durable/AGENTS.md)** — Manifest CAS, lease fencing,
-  v1/v2 dual-format history, and PITR retention rules.
+  hash-chained history, and PITR retention rules.
 - **[`internal/store/AGENTS.md`](../internal/store/AGENTS.md)** — Conditional
   write contract, `PutIfSettled`, and adding new cloud storage adapters.
