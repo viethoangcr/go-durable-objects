@@ -10,7 +10,7 @@ disk cache, resumable streams, and alarms.
 - `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `DrainErr`, provisional byte accounting.
 - `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, `OpenFresh` preview.
 - `gate.go` — Turn loop, group-commit batching, output gate, `LeaseBoundedReads`, checkpointing, `PublishAndRelease` handoff.
-- `ephemeral.go` — RAM-only actors: `Definition` checks, ownership claim and turn loop. No SQLite, publication or idempotency.
+- `ephemeral.go` — RAM-only actors: `Definition` checks, ownership claim, lifecycle hooks and turn loop. No SQLite, publication or idempotency.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).

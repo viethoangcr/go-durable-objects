@@ -61,6 +61,7 @@ func TestEphemeralValidation(t *testing.T) {
 		"require durable":       {Ephemeral: true, Methods: map[string]Method{"m": {RequireDurable: true, Handle: handler}}},
 		"lease-bounded read":    {Ephemeral: true, Methods: map[string]Method{"m": {LeaseBoundedRead: true, Handle: handler}}},
 		"TTL when durable":      {IdleTTL: time.Second},
+		"hook when durable":     {OnDeactivate: func(context.Context, Key, any) {}},
 		"NewState when durable": {NewState: func(Key) any { return nil }},
 	} {
 		if m, err := NewManager(Registry{"test": def}, NewVolatile(1<<20), Options{Dir: t.TempDir()}); err == nil {

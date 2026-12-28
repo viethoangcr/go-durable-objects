@@ -87,6 +87,16 @@ type Definition struct {
 	IdleTTL time.Duration
 	// NewState builds an Ephemeral actor's initial Turn.State on activation.
 	NewState func(Key) any
+	// OnActivate runs once before an Ephemeral actor's first turn, with the
+	// state from NewState. It may do I/O, but calls to the actor wait for it,
+	// and it has the same time limit as a handler. An error or panic discards
+	// the actor and fails the waiting calls with ErrUnavailable.
+	OnActivate func(ctx context.Context, key Key, state any) error
+	// OnDeactivate runs once after the last turn of an Ephemeral actor that
+	// activated, and should return within 5 seconds. It is best effort: a
+	// crash skips it, and after a lost lease another node may already own the
+	// actor.
+	OnDeactivate func(ctx context.Context, key Key, state any)
 }
 
 // Method routes one method name to its handler and retry semantics.

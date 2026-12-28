@@ -19,8 +19,8 @@ type ephemeralPublisher interface {
 // durable state.
 func (d Definition) validateEphemeral() error {
 	if !d.Ephemeral {
-		if d.IdleTTL != 0 || d.NewState != nil {
-			return errors.New("IdleTTL and NewState require Ephemeral")
+		if d.IdleTTL != 0 || d.NewState != nil || d.OnActivate != nil || d.OnDeactivate != nil {
+			return errors.New("IdleTTL, NewState, OnActivate and OnDeactivate require Ephemeral")
 		}
 		return nil
 	}
@@ -69,10 +69,12 @@ func (a *instance) runEphemeral() {
 		lease, _ = session.(localValidator)
 	}
 	defer a.hub.stop()
-	state, err := a.newState()
+	state, err := a.activateEphemeral()
 	if err != nil {
+		a.m.tel.Log().Error("cannot activate actor", "namespace", a.key.Namespace, "error", err)
 		return
 	}
+	defer a.deactivateEphemeral(state)
 	for c := range a.inbox {
 		if !c.claimed.CompareAndSwap(false, true) || time.Now().After(c.expires) {
 			a.reply(c, result{err: ErrOverloaded})
@@ -95,16 +97,35 @@ func (a *instance) runEphemeral() {
 	}
 }
 
-func (a *instance) newState() (state any, err error) {
+func (a *instance) activateEphemeral() (state any, err error) {
 	defer func() {
-		if recover() != nil {
-			err = ErrUnavailable
+		if v := recover(); v != nil {
+			err = fmt.Errorf("activation panicked with %T", v) // the value may hold secrets
 		}
 	}()
 	if a.def.NewState != nil {
 		state = a.def.NewState(a.key)
 	}
-	return state, nil
+	if a.def.OnActivate != nil {
+		ctx, cancel := context.WithTimeout(a.m.loading, a.m.opts.Admission.MaxPendingAge)
+		defer cancel()
+		err = a.def.OnActivate(ctx, a.key, state)
+	}
+	return state, err
+}
+
+func (a *instance) deactivateEphemeral(state any) {
+	if a.def.OnDeactivate == nil {
+		return
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			a.m.tel.Log().Error("OnDeactivate panicked", "namespace", a.key.Namespace, "panic_type", fmt.Sprintf("%T", v))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a.def.OnDeactivate(ctx, a.key, state)
 }
 
 // executeEphemeral runs one handler. RAM changes cannot be rolled back, so a

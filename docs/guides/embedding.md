@@ -105,6 +105,9 @@ from a durable actor:
   including automatic retries by the Go client, so make mutations safe to repeat.
 - **Storage** is used only to claim and release ownership in `leader.json`, never
   per turn. That small object stays in the bucket.
+- **Hooks.** `OnActivate` runs before the first turn, for example to load a cache, and
+  `OnDeactivate` after the last. Both may do I/O. `OnDeactivate` is best effort: a
+  crash skips it, so do not rely on it to save state.
 - `Turn.SQL` is nil and `Turn.EmitBroadcast` fails. Migrations, alarms,
   write-behind, idempotency windows, `RequireDurable` and `LeaseBoundedRead` are
   rejected at startup.
