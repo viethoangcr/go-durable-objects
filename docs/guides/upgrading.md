@@ -93,7 +93,8 @@ rank below semantic versions.
   `WritePreparer` (`WriteBarrier` and `PrepareWrite`). A type with only one method of a
   pair loses that feature, so implement both. `godo` also watches the lease only of a
   `LeaseWatcher`. See [optional capabilities](embedding.md#optional-capabilities).
-- `AlarmGeneration` returns `[16]byte`.
+- `AlarmGeneration` now returns `[16]byte` instead of an internal type, so your session
+  can support alarms.
 - `durable.AlarmRouter` requires `OwnsGC() bool`. Return `true` if this node should
   collect garbage, as it did without the method.
 

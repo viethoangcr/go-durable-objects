@@ -29,8 +29,9 @@ type Session interface {
 }
 
 // LeaseWatcher is an optional [Publisher] capability for ownership that can be
-// lost. Once Live returns false or Done is closed, the manager rejects work and
-// fences its actors. Without it, ownership never expires.
+// lost. The manager rejects work once Live returns false. Closing Done also ends
+// open streams and stops a godo.App, so close it when ownership is lost. Without
+// it, ownership never expires.
 type LeaseWatcher interface {
 	Live() bool
 	Done() <-chan struct{}
@@ -64,8 +65,8 @@ type OwnedSession interface {
 type LocalValidator interface{ ValidateLocal(expected Head) error }
 
 // FinalPublisher is an optional [Session] capability that publishes the last
-// batch and releases ownership in one step. Without it, the runtime calls
-// Publish and releases ownership in Close.
+// batch and releases ownership in one step. The runtime still calls Close
+// afterwards. Without it, the runtime calls Publish, and Close releases ownership.
 type FinalPublisher interface {
 	PublishAndRelease(ctx context.Context, base, next Head, data []byte) error
 }
