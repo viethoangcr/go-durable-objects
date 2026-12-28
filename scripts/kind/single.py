@@ -117,9 +117,9 @@ def fault(replace):
 
     held = barrier("arm")
     assert held and held["pending"], "no successful mutation CAS outstanding; refusing fault"
-    # One baseline transaction, then one TXID per increment. This identifies
-    # a specific lost response, independently of the ledger's expected values.
-    last = int(held["txid"], 16) - 1
+    # One TXID per increment, from the first. This identifies a specific lost
+    # response, independently of the ledger's expected values.
+    last = int(held["txid"], 16)
     print("holding successful manifest response", held, "counter", last)
     start = time.monotonic()
     if not replace:

@@ -122,18 +122,21 @@ func Entries(ledger string) int64 {
 
 // Simulate passes the surviving store, via fresh publishers, to the external
 // package test so recovery can use the real router without an import cycle.
-// The last argument of recoverRooms switches data PUT faults.
-func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, recoverRooms func([]*Publisher, []SimulationRoom, func(bool))) {
+// The last arguments of recoverRooms switch data PUT faults and pause the lease
+// renewals of one publisher until the returned function runs.
+func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, recoverRooms func([]*Publisher, []SimulationRoom, func(bool), func(int) func())) {
 	random := rand.New(rand.NewPCG(seed, 99))
 	ctx := t.Context()
 	dir := t.TempDir()
 	var skew atomic.Int64
 	mem := storetest.New(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
-	data := &faultStore{Store: mem, random: random, enabled: true}
+	data := &faultStore{Store: mem, random: rand.New(rand.NewPCG(seed, 101)), enabled: true}
 	var pods [3]replica
 	boot := func(i int, schema uint32) {
 		control := &stalled{Store: mem, renew: make(chan struct{})}
-		p, err := startPeer(ctx, data, control, "v1/", testConfig(15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema}), nil)
+		cfg := testConfig(15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema})
+		cfg.Format.IdleConfirmDelay = 2 * time.Second
+		p, err := startPeer(ctx, data, control, "v1/", cfg, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +161,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 		}
 	}()
 	step := 0
-	takeovers, writes, refused, stale := 0, 0, 0, 0
+	takeovers, writes, inlineWrites, refused, stale := 0, 0, 0, 0, 0
 	closeRoom := func(r *room, release bool) {
 		if r.db == nil {
 			return
@@ -186,7 +189,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			t.Fatalf("step %d: regressed epoch/schema/head: %d %+v after %d %+v", step, current.Epoch(), head, r.epoch, r.ack)
 		}
 		if r.owner != nil {
-			if r.owner.p.Live() || r.owner.Validate(ctx, r.head) == nil {
+			if r.owner.p.Live() || r.owner.Validate(ctx, r.head) == nil || r.owner.ValidateLocal(r.head) == nil {
 				t.Fatal("live owner displaced or stale read")
 			}
 			// Deliver a delayed manifest PUT on the former owner's real
@@ -268,6 +271,9 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			next.Schema < r.ack.Schema || !strings.HasPrefix(history, r.history) {
 			t.Fatalf("step %d: invalid acknowledgment, epoch %d manifest %+v", step, r.epoch, m)
 		}
+		if len(m.Journal) > 0 && m.Journal[len(m.Journal)-1].Inline {
+			inlineWrites++
+		}
 		r.ack, r.head, r.history, r.entries = next, next, history, Entries(history)
 		returned(r.entries, linearizability.OK)
 		writes++
@@ -317,7 +323,13 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 				write(r)
 			} else {
 				returned := attempts.Call(p.Self().Address, r.key.ID, "")
-				if err := r.owner.Validate(ctx, r.head); err != nil {
+				var err error
+				if step%2 == 0 {
+					err = r.owner.ValidateLocal(r.head)
+				} else {
+					err = r.owner.Validate(ctx, r.head)
+				}
+				if err != nil {
 					t.Fatal("owner read", err)
 				}
 				returned(r.entries, linearizability.OK)
@@ -327,8 +339,8 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 		synctest.Wait()
 	}
 	data.inject(false)
-	if writes == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
-		t.Fatalf("insufficient fault coverage: writes %d restores %d schema refusals %d stale %d faults %v", writes, takeovers, refused, stale, data.counts)
+	if writes == 0 || inlineWrites == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
+		t.Fatalf("insufficient fault coverage: writes %d inline %d restores %d schema refusals %d stale %d faults %v", writes, inlineWrites, takeovers, refused, stale, data.counts)
 	}
 	// Simultaneous process loss. No releases or pre-observation: route
 	// resolution itself must establish takeover eligibility after restart.
@@ -356,5 +368,20 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 	boot(1, 2)
 	boot(2, 2)
 	skew.Store(0)
-	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected, data.inject)
+	pause := func(i int) func() {
+		control := pods[i].control
+		control.block.Store(true)
+		return func() { close(control.renew) }
+	}
+	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected, data.inject, pause)
+}
+
+// SimulationHead returns the last committed head of an actor.
+func SimulationHead(ctx context.Context, p *Publisher, key actor.Key) (actor.Head, error) {
+	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
+	if err != nil {
+		return actor.Head{}, err
+	}
+	m, _, err := p.read(ctx, k)
+	return m.Latest.Head, err
 }

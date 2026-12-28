@@ -113,6 +113,7 @@ module alone on the minimum and the latest stable Go.
 | lint, test, library, integration | `ci.yml` | if the changed paths need it | yes | yes |
 | `package`: `test-consumer.sh` and `test-starter.sh module` | `ci.yml` | no | no | yes |
 | `kind-smoke`: `./scripts/test-kind.sh single` | `kind.yml` | if the changed paths need it, unless labeled `full-ci` | no | no |
+| `kind-failover`: `./scripts/test-kind.sh failover` | `kind.yml` | if the changed paths need it, unless labeled `full-ci` | no | no |
 | full kind matrix | `kind.yml` | only if labeled `full-ci` | no | yes |
 
 [`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) maps changed paths to jobs, and
@@ -158,8 +159,8 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   credentials, including invalid signature rejection, startup probe, restart,
   replay, snapshot publication, retention, deletion and offline SQLite export.
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
-  S3Mock (exercising the shared S3 API through `durable.R2Config`) and Azurite
-  (`az://`) suites with both inline
+  S3Mock (exercising both `durable.R2Config` and `durable.S3Config`) and Azurite
+  (`az://`) suites with both inline (`OpenFresh` + `LeaseBoundedReads`)
   and external journal deltas: probes, conditional writes, recovery (including
   ungraceful owner-loss takeover on Azurite), alarms, streams, export and
   deletion.
@@ -271,7 +272,11 @@ See the [architecture overview](../architecture.md) and
 ## Distributed simulation
 
 `go test ./durable -run TestDistributedSimulation` runs 50 deterministic
-seeds of 1,000 steps across three processes and eight actors per seed.
+seeds of 1,000 steps across three processes and eight actors per seed. The steps
+drive the publisher directly, with the inline binary journal, 2s idle
+confirmation, and both local and strong read validation. Recovery then runs actor
+managers with `OpenFresh` and `LeaseBoundedReads`, including a brand-new actor.
+Nothing is evicted, so eviction policies are not covered here.
 It uses virtual time, the production lease/claim/publication code, native
 SQLite and real LTX restores. Data PUTs inject 8% pre-apply 503, 4% lost
 response and 4% post-apply 503; control faults pause renewals separately.
@@ -279,6 +284,8 @@ Checks include stale CAS and read rejection, committed checksums, SQLite
 history prefixes and version fencing. After a fleet restart, the production
 routers must rediscover compatible owners and restore all eight actors
 through a simulated unary transport that drops requests and committed replies.
+Under concurrent traffic one owner then dies or, on odd seeds, stops renewing its
+lease but keeps running, and must refuse reads once another process takes over.
 Due alarms are scheduled with ledger writes. The simulation removes a seeded
 subset of hints before recovery and checks 400 committed deliveries through
 the production scanner and simulated RPC. Kind exercises the actual transport;
