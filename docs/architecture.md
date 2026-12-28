@@ -48,7 +48,7 @@ flowchart TB
     InProcess["App.Invoke (trusted)"] --> Router
     Server --> Router["internal/cluster.Router<br/>30s route cache + mTLS"]
     Router -->|"local or peer forward"| Manager["actor.Manager<br/>admission + eviction + disk cache"]
-    Manager --> Loop["actor.instance.loop<br/>serialized SQLite turn + output gate"]
+    Manager --> Loop["actor.turnLoop<br/>serialized SQLite turn + output gate"]
     Loop --> SQLite["internal/sqlite<br/>WAL commit + pure-Go tail capture"]
     SQLite --> LTX["internal/ltxlog<br/>LTX v3 + rolling XOR"]
     LTX --> Pub["durable.Publisher<br/>inline CAS + .seg seals + leases"]
