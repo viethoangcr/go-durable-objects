@@ -288,12 +288,15 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		return err
 	}
 	s.m, s.version = m, v
-	s.snapshotBytes, s.logBytes = r.Size, s.logBytes-logs
-	if s.logBytes < 0 {
-		s.logBytes = 0
-	}
-	s.objectCount = 1
+	s.snapshotInstalled(r.Size, logs)
 	return nil
+}
+
+// snapshotInstalled restarts the compaction counters from a snapshot of size
+// bytes that covers the first logs bytes of the tail.
+func (s *session) snapshotInstalled(size, logs int64) {
+	s.snapshotBytes, s.logBytes = size, max(s.logBytes-logs, 0)
+	s.objectCount = 1
 }
 
 type boundedWriter struct {
