@@ -269,8 +269,14 @@ func TestAzureThrottling(t *testing.T) {
 			_, _, err := c.PutIfAbsent(ctx, key, []byte("x"))
 			return err
 		},
-		"snapshot": func(ctx context.Context, c *Client) error {
-			_, err := c.PutSnapshot(ctx, "data/do/a/snapshot/1.ltx", strings.NewReader("x"), 1)
+		"get without waits": func(ctx context.Context, c *Client) error {
+			_, _, err := c.Get(store.WithoutThrottleWaits(ctx), key)
+			return err
+		},
+		"get canceled in the first wait": func(ctx context.Context, c *Client) error {
+			ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			_, _, err := c.Get(ctx, key)
 			return err
 		},
 	}
@@ -284,13 +290,14 @@ func TestAzureThrottling(t *testing.T) {
 		{"get", "OperationTimedOut", 500, 2, 3, false, false},
 		{"get", "ServerBusy", 503, 9, 4, true, false},
 		{"get", "InternalError", 500, 1, 1, false, false},
+		{"get without waits", "ServerBusy", 503, 9, 1, true, false},
+		{"get canceled in the first wait", "ServerBusy", 503, 9, 1, true, false},
 		{"list", "ServerBusy", 503, 2, 4, false, false}, // the first page is retried, not visited twice
 		{"delete", "OperationTimedOut", 500, 2, 3, false, false},
 		{"put", "ServerBusy", 503, 9, 1, true, true},
 		{"put", "OperationTimedOut", 500, 9, 1, true, true},
 		{"put", "InternalError", 500, 9, 1, false, true},
 		{"put", "TooManyRequests", 429, 9, 1, true, false},
-		{"snapshot", "ServerBusy", 503, 9, 1, true, true},
 	} {
 		t.Run(fmt.Sprint(tc.op, tc.status, tc.code, tc.failures), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

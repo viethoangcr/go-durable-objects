@@ -7,7 +7,7 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 
 - `store.go` — `Store` interface (reads, conditional writes, `List`, `Walk`, `DeleteImmutable`, `PutSnapshot`), optional `Opener`, sentinel errors (`ErrNotFound`, `ErrOutcomeUnknown`, `ErrThrottled`), size limits (`MaxBatchBytes`, `MaxSnapshotBytes`).
 - `settle.go` — `PutIfSettled` ambiguous-outcome recovery with provider-aware `ContentionPause`.
-- `throttle.go` — `ThrottleWait` backoff shared by adapters and `PutIfSettled`; `WithThrottleLimit` keeps it inside a lease round.
+- `throttle.go` — `ThrottleWait` backoff shared by adapters and `PutIfSettled`; `WithoutThrottleWaits` turns it off in lease rounds.
 - `keys.go` — Actor key encoding, `ParseLeader`, `ParseDataKey`, `AlarmSharded`/`HintSharded`/`ParseHint`, `ParseDrainNotice`, per-key rules (`MaxObjectBytes`, `IsSnapshot`, `Deletable`).
 - `probe.go` — Startup capability & conditional-write probe.
 - `instrument.go` — Prometheus request/byte/duration wrapper (`InstrumentedStore`).

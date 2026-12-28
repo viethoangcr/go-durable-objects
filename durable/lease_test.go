@@ -161,9 +161,9 @@ func TestDistributedLeaseFence(t *testing.T) {
 		{"minimum", 15 * time.Second, 7500 * time.Millisecond, false},
 		{"default", 20 * time.Second, 4 * (20 * time.Second / 6), false},
 		{"maximum", 60 * time.Second, 55 * time.Second, false},
-		// The third round has 400 ms to spare. Throttling waits must not use it
-		// up, or the node gives up before the fourth.
-		{"unclear", 18 * time.Second, 12 * time.Second, true},
+		// The third round has 400 ms to spare. Throttling waits would use it up,
+		// and the node would give up before the fourth. 70 ms are the short pauses.
+		{"unclear", 18 * time.Second, 12*time.Second + 70*time.Millisecond, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -180,7 +180,7 @@ func TestDistributedLeaseFence(t *testing.T) {
 				}
 				control.block.Store(true)
 				<-p.Done()
-				if elapsed := time.Since(start); elapsed < tc.failed || !tc.unclear && elapsed > tc.failed || p.Ready() || p.Live() {
+				if elapsed := time.Since(start); elapsed != tc.failed || p.Ready() || p.Live() {
 					t.Fatalf("fenced after %v, want %v", elapsed, tc.failed)
 				}
 			})

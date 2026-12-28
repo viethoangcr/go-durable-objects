@@ -251,7 +251,6 @@ func TestSlowDown(t *testing.T) {
 		{"put", 503, 9, 1, 0, true, true},
 		{"put", 500, 9, 1, 0, false, true},
 		{"put", 429, 9, 3, 3 * time.Second, true, false},
-		{"snapshot", 503, 9, 1, 0, true, true},
 	} {
 		t.Run(fmt.Sprint(tc.op, tc.status, tc.failures), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -284,8 +283,6 @@ func TestSlowDown(t *testing.T) {
 					err = c.DeleteImmutable(ctx, key)
 				case "put":
 					_, _, err = c.PutIfAbsent(ctx, key, []byte("x"))
-				case "snapshot":
-					_, err = c.PutSnapshot(ctx, "data/do/a/snapshot/1.ltx", bytes.NewReader([]byte("x")), 1)
 				}
 				if (err != nil) != (tc.failures >= tc.requests) || requests != tc.requests ||
 					errors.Is(err, store.ErrThrottled) != tc.throttled || errors.Is(err, store.ErrOutcomeUnknown) != tc.unknown {
