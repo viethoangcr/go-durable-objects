@@ -138,6 +138,7 @@ func TestKeyRules(t *testing.T) {
 		{k.Leader(), false, false, 128 << 10},
 		{NodeKey(op), false, false, 16 << 10},
 		{node + ".stopped", false, false, 16 << 10},
+		{SchemaKey(NamespaceHash("ns")), false, false, 16 << 10},
 		{"meta/alarms/00/unparsed", false, false, 16 << 10},
 		{"meta/probes/" + op.String() + "/" + g.String(), false, false, 16 << 10},
 		{"data/other/x", false, false, 16 << 10},
@@ -147,5 +148,8 @@ func TestKeyRules(t *testing.T) {
 		if d, s, n := Deletable(tc.key), IsSnapshot(tc.key), MaxObjectBytes(tc.key); d != tc.deletable || s != tc.snapshot || n != tc.max {
 			t.Errorf("%q: deletable=%v snapshot=%v max=%d", tc.key, d, s, n)
 		}
+	}
+	if k.NamespaceHash() != NamespaceHash("ns") {
+		t.Errorf("NamespaceHash = %q", k.NamespaceHash())
 	}
 }

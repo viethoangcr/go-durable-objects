@@ -30,6 +30,10 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling`).
    - Regression tests covering **compact → GC (`now + 8d`) → cold restore →
      `doctl export` (latest, `--at-txid`, `--at-time`)**.
 
+6. **Never change migration digests:** `canonicalMigration` and the digest seed in
+   `durable/schema.go` decide what `meta/schemas/` records. Changing them makes every
+   app conflict with its own history.
+
 ## Verification Commands
 
 ```sh

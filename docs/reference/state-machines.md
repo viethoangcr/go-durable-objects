@@ -439,6 +439,9 @@ stateDiagram-v2
 - Every handler read with migrations pending previews them from the committed
   version. Internal reads (alarm checks, stream replay, `Warm`) use only `_do_*`
   tables and skip the preview.
+- Before a claim at `Schema > 0`, and before the first commit of a new version, the
+  publisher compares the namespace's migration history with `meta/schemas/`. A new
+  version is recorded after its migrations ran and before the manifest CAS.
 - A failing script returns `ErrMigration`: the turn rolls back, no key is recorded
   and the actor stays loaded.
 

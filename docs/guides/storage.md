@@ -51,7 +51,8 @@ update and tombstone semantics before opening listeners.
   require [conditional reconciliation](https://developers.cloudflare.com/r2/api/s3/conditional-operations/).
   A lost response is successful only with positive evidence of that operation.
 * Keep **both metadata and history** out of lifecycle expiry. Never delete
-  manifests or heartbeat records. Back up the prefix independently. Logical
+  manifests or heartbeat records. Back up the prefix independently.
+  Include `meta/schemas/`, which protects each namespace's migrations. Logical
   `Publisher.DeleteAll` takes a token from `Publisher.Generation`; retry only
   with that same token. The next activation creates a fresh generation.
   Idempotency and recovery points do not cross deletion.
@@ -67,6 +68,7 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
 │   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
+│   ├── schemas/<ns-hash>.json                 # append-only migration history of a namespace (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
@@ -78,8 +80,21 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```
 
 `DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
-and valid `.cordoned` or `.draining` notices — never `leader.json` or live `.json`
-heartbeats.
+and valid `.cordoned` or `.draining` notices — never `leader.json`, `schemas/` or live
+`.json` heartbeats.
+
+### Migration history
+
+`meta/schemas/<ns-hash>.json` lists a digest for each migration that a namespace has
+used, such as `{"format":1,"namespace":"orders","history":["1f0c…","9ab2…"]}`. An app
+whose migrations differ from it [does not start](../reference/compatibility.md#sqlite-migrations).
+
+- It is written before the first commit that needs a new migration, after that migration
+  has run, so one that never succeeded is not recorded.
+- It costs one GET per namespace with migrations at startup, and one GET and one PUT at
+  the first commit of a new version. Until then, opening an actor can add one GET.
+- It holds at most 16 KiB, about 800 migrations. In a cluster, all namespaces of a
+  server also share a 16 KiB heartbeat, about 400 migrations in total.
 
 ## Offline export and retention
 

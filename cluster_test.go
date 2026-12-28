@@ -677,3 +677,51 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 		t.Fatal("OnLeaseLoss fired during clean cluster shutdown")
 	}
 }
+
+func TestAppRefusesConflictingMigrations(t *testing.T) {
+	for _, clustered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("clustered=%v", clustered), func(t *testing.T) {
+			fake, tls := newFakeAzureServer(t), generateTestPeerTLS(t)
+			start := func(version int, edit string) (*App, error) {
+				cfg := clusterTestConfig(t, fake, tls, "v1")
+				if !clustered {
+					cfg.Cluster = ClusterOptions{}
+				}
+				app, err := New(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				def := customClusterDef("orders", version, false)
+				def.Migrations[0] += edit
+				if err := app.Register("orders", def); err != nil {
+					t.Fatal(err)
+				}
+				return app, app.Start(t.Context())
+			}
+			first, err := start(1, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			add := &actor.Request{Namespace: "orders", ActorId: "a", Method: "add", IdempotencyKey: "once"}
+			if _, err := first.Invoke(t.Context(), add); err != nil {
+				t.Fatal(err)
+			}
+			if err := first.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			refused, err := start(1, "; CREATE TABLE extra(n)")
+			if !errors.Is(err, durable.ErrSchemaConflict) || refused.HTTPAddr() != "" {
+				t.Fatalf("Start = %v, listening on %q", err, refused.HTTPAddr())
+			}
+			for _, version := range []int{2, 1} {
+				app, err := start(version, "")
+				if err != nil {
+					t.Fatalf("version %d: %v", version, err)
+				}
+				if err := app.Shutdown(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

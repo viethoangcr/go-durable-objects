@@ -139,7 +139,14 @@ schema are always durable. See
 
 ### SQLite migrations
 
-- Append migrations; never edit, reorder or remove a deployed one.
+- Append migrations; never edit, reorder or remove a deployed one. The bucket records
+  each namespace's [migration history](../guides/storage.md#migration-history), and an
+  app that differs from it fails to start with `durable.ErrSchemaConflict`. Older builds
+  and appended migrations start normally.
+- Only formatting may change: comments, spacing, line endings and trailing semicolons.
+  A migration that contains `SELECT`, `VIRTUAL` or one of `$ @ : #` must stay exactly
+  the same, because SQLite can keep its text. Exclude those from SQL formatters, and
+  pin line endings in `.gitattributes`.
 - An actor migrates in its first committed write, not at deployment. Until then,
   reads run its pending migrations without saving them.
 - If a migration fails on an actor's data, that actor answers 500 / `Internal` and
@@ -178,6 +185,9 @@ Changes to these formats follow
 | Added a namespace | Yes; it returns 404 until you roll forward |
 | Enabled alarms | Only to a build that reads them |
 | Enabled write-behind | Yes, after a clean shutdown; a crash can lose provisional replies |
+
+To undo a migration, append one that reverses it. Keep every deployed migration in the
+list, even when you ship the previous code again.
 
 When you cannot roll back, roll forward with a fix. `doctl export` recovers data
 for inspection, but there is no import that turns an export back into an actor.

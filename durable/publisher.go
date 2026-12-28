@@ -91,6 +91,7 @@ type Publisher struct {
 	retiredHints        chan string
 	gcOwner             atomic.Pointer[func() bool]
 	alarmNamespaces     atomic.Pointer[map[string]bool]
+	schemas             atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
 }
 
 func (c *Config) defaults() {
@@ -431,6 +432,9 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	}
 	if m.Latest.Head.Schema > maxSchema {
 		return nil, errors.New("committed schema exceeds supported version")
+	}
+	if err := p.schemaGuard(k).check(ctx, int(m.Latest.Head.Schema)); err != nil {
+		return nil, err
 	}
 	if err := p.lease.eligible(telemetry.WithPurpose(ctx, "claim"), m.Owner); err != nil {
 		return nil, err

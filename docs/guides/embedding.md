@@ -206,6 +206,11 @@ return app.Run(ctx)
 
 ## Publisher and manager
 
+If you call `durable.Open` yourself, call
+`Publisher.CheckSchemas(ctx, durable.RegistrySchemas(registry))` before creating the
+manager. It refuses [conflicting migrations](../reference/compatibility.md#sqlite-migrations);
+without it, only version numbers are compared. `godo.App` does this for you.
+
 `actor.NewManager` requires an explicit `actor.Publisher`. Its session fences
 strong reads, atomically publishes a batch against the expected head, and
 restores only committed history on activation. Use `durable.Open` as in

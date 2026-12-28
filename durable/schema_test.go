@@ -113,6 +113,63 @@ func TestRegistrySchemasAndCompatibility(t *testing.T) {
 	}
 }
 
+func TestMigrationDigest(t *testing.T) {
+	digest := func(sql string) string {
+		return RegistrySchemas(actor.Registry{"orders": {Migrations: []string{sql}}})["orders"].Digests[0]
+	}
+	// Digests are stored in buckets. If this fails, restore canonicalMigration.
+	const table = "CREATE TABLE t(id TEXT NOT NULL, note TEXT DEFAULT 'a  b')"
+	if got := digest(table); got != "ccf3343f8503f854" {
+		t.Fatalf("stored digest changed: %s", got)
+	}
+	for name, sql := range map[string]string{
+		"spacing":            "CREATE  TABLE t (\n\tid TEXT NOT NULL,\n\tnote TEXT DEFAULT 'a  b'\n)",
+		"CRLF":               "CREATE TABLE t(\r\n  id TEXT NOT NULL,\r\n  note TEXT DEFAULT 'a  b')\r\n",
+		"comments":           "-- orders; it's fine\nCREATE TABLE t(id /* key */ TEXT NOT NULL, note TEXT DEFAULT 'a  b') -- end",
+		"trailing semicolon": table + " ;\n",
+	} {
+		if digest(sql) != digest(table) {
+			t.Errorf("%s changed the digest", name)
+		}
+	}
+	for name, pair := range map[string][2]string{
+		"string contents":       {table, "CREATE TABLE t(id TEXT NOT NULL, note TEXT DEFAULT 'a b')"},
+		"constraint removed":    {table, "CREATE TABLE t(id TEXT, note TEXT DEFAULT 'a  b')"},
+		"constraint in comment": {table, "CREATE TABLE t(id TEXT /* NOT NULL */, note TEXT DEFAULT 'a  b')"},
+		"keyword case":          {table, "create TABLE t(id TEXT NOT NULL, note TEXT DEFAULT 'a  b')"},
+		"SELECT names columns":  {"CREATE TABLE t AS SELECT 1+2", "CREATE TABLE t AS SELECT 1 + 2"},
+		"comment marker quoted": {"INSERT INTO t VALUES('--a')", "INSERT INTO t VALUES('--b')"},
+		"joined words":          {"ALTER TABLE t ADD COLUMN a b", "ALTER TABLE t ADD COLUMN ab"},
+	} {
+		if digest(pair[0]) == digest(pair[1]) {
+			t.Errorf("%s: digests are equal", name)
+		}
+	}
+}
+
+// Servers from before Digests advertise and compare only History, which hashes
+// the exact text. Requests between them and newer servers must keep working.
+func TestDigestsKeepOlderPeersCompatible(t *testing.T) {
+	schema := func(sql string) NamespaceSchema {
+		return RegistrySchemas(actor.Registry{"orders": {Migrations: []string{sql}}})["orders"]
+	}
+	const sql = "CREATE TABLE orders(id TEXT PRIMARY KEY, note TEXT)"
+	now, reformatted, edited := schema(sql), schema(sql+";\n"), schema("CREATE TABLE orders(id TEXT PRIMARY KEY)")
+	old := NamespaceSchema{MaxSchema: 1, History: []string{"ebf317daa618a872"}}
+	if !now.CompatibleWith(1, old) || !old.CompatibleWith(1, now) {
+		t.Fatalf("incompatible with a peer without digests: %v", now.History)
+	}
+	if !now.CompatibleWith(1, reformatted) || !reformatted.CompatibleWith(1, now) {
+		t.Fatal("formatting separates current peers")
+	}
+	if now.CompatibleWith(1, edited) || old.CompatibleWith(1, edited) || edited.CompatibleWith(1, old) {
+		t.Fatal("edited migration accepted")
+	}
+	if bad := (NamespaceSchema{MaxSchema: 1, History: now.History, Digests: []string{"a", "b"}}); bad.CompatibleWith(1, now) {
+		t.Fatal("malformed digests accepted")
+	}
+}
+
 func TestLeaseHeartbeatSchemaValidationAndSizeLimit(t *testing.T) {
 	st := storetest.New(time.Now)
 	huge := make(map[string]NamespaceSchema, 400)

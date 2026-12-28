@@ -149,6 +149,9 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 	for _, p := range pubs {
 		migrations := []string{"CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('')", "CREATE INDEX by_value ON ledger(value)"}
 		reg := actor.Registry{"sim": {Alarm: alarm, Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add, "get": get}}}
+		if err := p.CheckSchemas(ctx, durable.RegistrySchemas(reg)); err != nil {
+			t.Fatal(err)
+		}
 		m, err := actor.NewManager(reg, p, actor.Options{
 			Dir:   t.TempDir(),
 			Cache: actor.CacheOptions{IdleDBClose: time.Hour},

@@ -206,6 +206,25 @@ every attempt until the migration works, so its external calls repeat.
 If other actors already saved the migration, never edit it: they need the build that
 has it, so do this in a quiet period and expect 503 from them while rolled back.
 
+## Conflicting migrations
+
+An app stops at startup with `migrations conflict with the recorded history` when its
+migrations differ from those already used in the bucket. The error names the namespace,
+the first migration that differs and the stored object. A rollout stops there, and the
+old pods keep serving.
+
+- **A deployed migration was edited, reordered or removed:** restore its original text.
+  Append a new migration for the change you want.
+- **Two apps share a namespace by mistake:** give one of them its own prefix or namespace.
+- **The recorded history is wrong,** because the wrong app wrote first: stop every app on
+  the prefix, delete the object named in the error with your storage provider's tools,
+  and start the correct app first. Export the affected actors before that, since the
+  wrong app may have changed them.
+
+If two conflicting apps start before either has written, both start. The first to write
+owns the namespace. The other logs `schema conflict`, answers 503 for that namespace, and
+fails at its next start.
+
 ## Local bounded chat soak
 
 Use the [kind prerequisites](../guides/testing.md#distributed-verification). No cloud
