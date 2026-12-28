@@ -66,7 +66,8 @@ in `_do_requests` inside the same SQLite transaction.
     reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
   - `Durability.LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
     read-only groups validate against the local monotonic lease (`0` GETs)
-    except for `RequireDurable` or alarm reads.
+    except for `RequireDurable` or alarm reads. A custom `Session` without
+    `ValidateLocal(Head) error` gets a normal `Validate` call instead.
   - `Eviction.Policy`: `"adaptive"` (default, alias of `"cost_wtinylfu"`),
     `"static"` (fixed `Cache.IdleDBClose` / `Cache.IdleEvict` timers), or another
     dimension-routed policy (`"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
