@@ -135,7 +135,7 @@ run_stage() {
     lint)
       CGO_ENABLED=1 ./scripts/verify.sh lint
       ./scripts/verify.sh vuln
-      bash -n scripts/*.sh
+      for script in scripts/*.sh; do bash -n "$script"; done
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi
@@ -147,7 +147,7 @@ run_stage() {
       ;;
     lint-fast)
       CGO_ENABLED=1 ./scripts/verify.sh lint
-      bash -n scripts/*.sh
+      for script in scripts/*.sh; do bash -n "$script"; done
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi

@@ -103,7 +103,7 @@ write fence, not an access control.
 
 ## Prove recovery on three workers
 
-With Linux, Docker, kind v0.33.0, kubectl, Python 3 and OpenSSL:
+With Linux, Docker, kind at the version in `scripts/kind/version`, kubectl, Python 3 and OpenSSL:
 
 ```sh
 ./scripts/test-kind.sh agents
