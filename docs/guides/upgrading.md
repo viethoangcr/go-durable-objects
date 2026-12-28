@@ -65,10 +65,10 @@ is no conversion.
   Only v1 writes recorded it.
 
 **Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
-`godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, not
-every minute, as the server does. A missing hint, which publishing does not normally
-leave, can delay its alarm by up to an hour. Set `RepairInterval: time.Minute` to
-keep the old interval. Empty legacy shards (with fewer than 16 active shards) are
+`godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
+the server; before, it was every minute. A missing hint, which publishing does not
+normally leave, can delay its alarm by about an hour, or longer if the owner of shard 0
+changes or a pass fails. Set `RepairInterval: time.Minute` to keep the old interval. Empty legacy shards (with fewer than 16 active shards) are
 now rechecked [with backoff](../operations/operations.md#discovery-repair-and-cost),
 up to every 15 minutes.
 
