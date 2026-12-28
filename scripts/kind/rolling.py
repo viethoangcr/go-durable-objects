@@ -46,6 +46,15 @@ def release(nodes, image, version):
 
 
 def replace(nodes, image, version, before):
+    def written():
+        # Nothing has moved yet, so the outgoing version wrote these objects.
+        actors = m.state()["actors"]
+        return all(actors[a]["snapshot"]["batch"] > old["latest"]["batch"]
+                   and actors[a].get("prev_seg", {}).get("epoch") == old["epoch"] for a, old in before.items())
+
+    # Give the incoming version a compacted snapshot and a segment to read.
+    m.wait(written, 60)
+    print("outgoing version wrote a snapshot and a segment for each of", list(before))
     start = time.monotonic()
     m.k("set", "image", "deployment/godo", "godo="+image)
 
@@ -141,7 +150,12 @@ def roll(nodes, actors, image, version):
     assert not m.errors
     for a, rows in samples.items():
         actors[a] += sum(bool(key) for _, _, _, key in rows)
+        # This version restored the v2 journal of the other one and appended to it.
+        head = m.manifest(a)
+        assert before[a]["format"] == head["format"] == 2
+        assert head["latest"]["epoch"] == head["epoch"] and head["latest"]["batch"] > before[a]["latest"]["batch"]
     reconcile(current, actors)
+    m.verify()  # replay every key, including those the other version recorded
     return current, artifact
 
 
@@ -185,9 +199,9 @@ if __name__ == "__main__":
             m.history.checked(m.checkhistory):
         previous = os.environ["PREVIOUS_IMAGE"]
         nodes = m.members()
-        old = release(nodes, previous, "v1")
+        old = release(nodes, previous, "v2")
         counters = {}
-        nodes, new = roll(nodes, counters, os.environ["CURRENT_IMAGE"], "v2")
+        nodes, new = roll(nodes, counters, os.environ["CURRENT_IMAGE"], "v3")
         assert old != new
-        nodes, rollback = roll(nodes, counters, previous, "v1")
+        nodes, rollback = roll(nodes, counters, previous, "v2")
         assert rollback == old

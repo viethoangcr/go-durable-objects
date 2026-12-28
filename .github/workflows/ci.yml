@@ -58,7 +58,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 0 # compile the prior storage implementation for rollback
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.work
@@ -76,7 +75,6 @@ jobs:
       - run: python3 -B -m unittest discover -s scripts/bench -v
       - run: ./scripts/test-consumer.sh
       - run: ./scripts/test-starter.sh
-      - run: ./scripts/test-rollback.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24

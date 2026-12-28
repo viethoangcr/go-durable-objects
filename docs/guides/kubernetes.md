@@ -92,7 +92,7 @@ Spread replicas across workers with enough capacity for a rolling surge.
   retries immediately. If a previous attempt may have committed, a later
   rejection still returns 503/`Aborted`. Keep the original key for replay.
 * `COUNTER_SCHEMA=1` (default) or `2` selects the example migration set,
-  independently of this release's `v2` binary marker. Handoff prefers
+  independently of this release's `v3` binary marker. Handoff prefers
   newer binaries and then higher capabilities among eligible successors.
   Schema 2 adds a column on the first new mutation. Read-only handoffs
   preserve rollback. Keep a schema-2 pool while any migrated actors exist:

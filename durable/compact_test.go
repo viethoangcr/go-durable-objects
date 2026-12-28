@@ -23,10 +23,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
 
-func init() {
-	configureCanary = func(p *Publisher) { p.runMaintenance(1) }
-}
-
 func resident(t *testing.T, p *Publisher) *session {
 	t.Helper()
 	_, k := current(t, p)

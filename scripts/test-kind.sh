@@ -90,8 +90,9 @@ timeout 480 docker build -q -t "$app" .
 timeout 240 docker build -q -t "$fixture" scripts/r2
 initial=$name
 if [[ $mode == rolling ]]; then
-  # Build the merged #14 tree, including its own pinned Dockerfile and modules.
-  previous=ffa7edc9b074b6cf630a0421d0e4e3c90e4d2481
+  # Build the last commit before encoding/json/v2 (#115), including its own
+  # pinned Dockerfile and modules. Both versions write the v2 journal.
+  previous=ad720a5a76a61af4afabfe002d15d66f3e7e0331
   initial=$name-previous
   images+=("godo:$initial")
   echo "Building previous release from $previous"
@@ -168,6 +169,10 @@ if [[ $mode == fleet ]]; then
   sed -i -E 's/containerPort: (8080|9090)}/containerPort: \1, hostPort: \1}/' "$tmp/base.yaml"
 elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
+fi
+if [[ $mode == multi || $mode == rolling ]]; then
+  # Compact after every write, so that the next write installs a snapshot.
+  sed -i '/{name: OPEN_FRESH,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then
   sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"

@@ -174,9 +174,6 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   [distributed suites](#distributed-verification): it deploys one server, replaces
   it, moves to a cluster, and upgrades both services while writing through the
   upstream.
-* `./scripts/test-rollback.sh` also needs the legacy pre-PITR baseline commit
-  in local Git history. It builds that version to seed a bucket and reopen it
-  after a canary.
 
 ## Reproduce the failure test without cloud credentials
 
@@ -208,13 +205,14 @@ the disposable cluster, image tags, keys and ledger on exit.
 
 Run `./scripts/test-kind.sh multi`, `./scripts/test-kind.sh mixed`,
 `./scripts/test-kind.sh rolling` and `./scripts/test-kind.sh failover` with the
-single-suite prerequisites plus Go (and local Git history containing baseline
-v1 commit `ffa7edc` for `rolling`). All run in disposable three-worker `kind`
+single-suite prerequisites plus Go (and local Git history containing commit
+`ad720a5` for `rolling`). All run in disposable three-worker `kind`
 clusters with signed Miniflare on the control plane:
 
-- **`rolling`:** Builds the baseline v1 commit (`ffa7edc`) via `git archive`
-  and the current checkout separately, rolling the Deployment forward and back
-  at counter schema 1. A fixed-rate host client sends increments and strong
+- **`rolling`:** Builds commit `ad720a5`, the last one before `encoding/json/v2`,
+  via `git archive` and the current checkout separately, rolling the Deployment
+  forward and back at counter schema 1. Both write the v2 journal, so each version
+  restores and extends the other's manifests, then replays every recorded key. A fixed-rate host client sends increments and strong
   reads through one NodePort Service with **no client retries** until replaced
   boots release and exit; any transport error, traffic gap, or SQLite receipt
   mismatch fails the run.
@@ -301,7 +299,7 @@ A search that exceeds one minute fails as undecided, never as a pass.
 ## Reproducible validation and cost benchmark suite
 
 Use `./scripts/run-validation.sh` to rerun every automated and manual check
-(static lint, race coverage, rollback, Node upstream tests, starter tests,
+(static lint, race coverage, Node upstream tests, starter tests,
 S3Mock integration, Miniflare R2, `kind` single/multi/rolling and starter, and the
 parameterized cost benchmark)
 and compare benchmark metrics against the checked-in baseline in
@@ -310,7 +308,7 @@ and compare benchmark metrics against the checked-in baseline in
 ```sh
 ./scripts/run-validation.sh --list                     # show suites, stages, modes, scenarios, params
 ./scripts/run-validation.sh --suite fast               # <15s offline lint + -short -race (5 DST seeds)
-./scripts/run-validation.sh --suite quick              # lint, unit, rollback, node, starter, integration, r2
+./scripts/run-validation.sh --suite quick              # lint, unit, node, starter, integration, r2
 ./scripts/run-validation.sh --suite bench              # 3-worker kind benchmark + baseline comparison
 ./scripts/run-validation.sh --suite bench \
   --modes optimized,optimized_batched \

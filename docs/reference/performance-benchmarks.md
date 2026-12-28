@@ -94,8 +94,8 @@ flowchart LR
 
 > The T1–T6/E1–E4 catalog below is the PR #45 scratch-harness catalog retained for
 > the historical measurements in this report. The checked-in
-> `scripts/bench/config.json` now defines modes `baseline`, `baseline_batched`,
-> `optimized`, `optimized_batched`, `write_behind`, `resilience`, `stress`,
+> `scripts/bench/config.json` now defines modes `optimized`,
+> `optimized_batched`, `write_behind`, `resilience`, `stress`,
 > `stress_warm_reads`, `stress_write_behind`, and `stress_saturation`.
 
 | ID | Workload | Distribution | Read / Write | Key Config Overrides | Ramp Stages (`target RPS`, `actors`, `concurrency`) |

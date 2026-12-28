@@ -100,7 +100,7 @@ func serve(ctx context.Context, local, pod bool) error {
 		appCfg.Cluster.AdvertiseAddr = net.JoinHostPort(ip, "7000")
 		appCfg.Cluster.PeerAddr = ":7000"
 		appCfg.Cluster.PeerTLSDir = "/peer"
-		appCfg.Cluster.BinaryVersion = "v2"
+		appCfg.Cluster.BinaryVersion = "v3"
 		appCfg.Cluster.DrainCordonDelay = 15 * time.Second
 		appCfg.Server.HealthAddr = ":7001"
 		appCfg.Server.ShutdownTimeout = 50 * time.Second

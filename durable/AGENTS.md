@@ -29,4 +29,4 @@ and offline `doctl export`.
 
 1. Make the field optional (`omitzero` for numbers, bools and pointers, `omitempty` for strings, slices and maps) so existing canonical JSON digests stay valid.
 2. Update `valid()` / `validJournal()` / `cloneManifest()` and `previous()` validation.
-3. Verify rolling compatibility (`./scripts/test-rollback.sh`, `./scripts/test-kind.sh rolling`) and GC+export (`TestV2CompactRetentionGCRestoreAndExport`).
+3. Verify rolling compatibility (`./scripts/test-kind.sh rolling`) and GC+export (`TestV2CompactRetentionGCRestoreAndExport`).

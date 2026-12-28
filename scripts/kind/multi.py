@@ -616,6 +616,7 @@ def streams(nodes):
         nodes = members(exclude=proxy)
         joined = Stream(stack, nodes[other], "grpc", 3, 4)
         observer = Stream(stack, nodes[other], "ws", 2, 4)
+        time.sleep(3)  # one maintenance tick stages a snapshot; the next write installs it
         direct_grpc.post(5, [joined, observer, direct_grpc, direct_ws])
         wait(lambda: manifest("room")["snapshot"]["batch"] > 1, 15)
         snap = manifest("room")["snapshot"]

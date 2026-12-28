@@ -26,8 +26,8 @@ class BenchSuiteTest(unittest.TestCase):
             runner.parse_param_overrides(["missing_equals"])
 
     def test_select_modes_validation(self):
-        chosen = runner.select_modes(self.cfg, "baseline,optimized")
-        self.assertEqual([m["name"] for m in chosen], ["baseline", "optimized"])
+        chosen = runner.select_modes(self.cfg, "optimized,write_behind")
+        self.assertEqual([m["name"] for m in chosen], ["optimized", "write_behind"])
         with self.assertRaises(ValueError):
             runner.select_modes(self.cfg, "does_not_exist")
 

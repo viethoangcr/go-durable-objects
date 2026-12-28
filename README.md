@@ -133,7 +133,7 @@ policy, routing, leases and graceful shutdown.
 incident response. For workload-specific presets, eviction policy selection and
 concurrency tuning, see [setup and tuning](docs/guides/tuning.md).
 [Testing and verification](docs/guides/testing.md) documents the
-R2, integration, rollback, kind failure, and cloud latency benchmark suites.
+R2, integration, kind failure, and cloud latency benchmark suites.
 
 ### Alarms and operations
 
@@ -190,7 +190,6 @@ Additional suites are described in [testing](docs/guides/testing.md):
   upstream with Docker Compose.
 * `./scripts/test-starter.sh module|compose|kind` copies the starter application out
   of the repository and tests it there.
-* `./scripts/test-rollback.sh` verifies reopening a bucket after a canary.
 * `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
   failure suites without cloud credentials.
 

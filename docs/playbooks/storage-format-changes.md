@@ -2,8 +2,7 @@
 
 Every change to `leader.json`, `.seg` segments, `.idx` snapshot links, `.ack`
 confirmations, or SQLite `_do_*` metadata must remain safe across mixed-version
-rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling` and
-`./scripts/test-rollback.sh`).
+rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling`).
 
 ## Rules
 
@@ -34,7 +33,6 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling` and
 
 ```sh
 CGO_ENABLED=1 ./scripts/verify.sh
-./scripts/test-rollback.sh
 ./scripts/test-integration.sh
 ./scripts/test-r2.sh
 ./scripts/test-kind.sh rolling

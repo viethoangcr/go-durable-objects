@@ -34,13 +34,10 @@ spec:
           imagePullPolicy: Never
           env:
             - {name: SSL_CERT_FILE, value: /trust/ca.crt}
-            - {name: PITR_ENABLED, value: "1"}
             - {name: ALARMS_ENABLED, value: "1"}
-            # Pin legacy v1/static settings for kind suites: rolling upgrades
-            # against pre-v2 commit ffa7edc9, single.py TXID-1 & JSON.parse
-            # barrier checks, multi.py block-GET warm read checks, and fleet.py
-            # fixed idle-close sweeps.
-            - {name: JOURNAL_ENABLED, value: "0"}
+            # Pin settings the suites depend on: single.py expects a baseline
+            # batch at TXID 1, multi.py expects a blocked GET to fail a warm
+            # read, and fleet.py expects fixed idle-close sweeps.
             - {name: OPEN_FRESH, value: "0"}
             - {name: LEASE_BOUNDED_READS, value: "0"}
             - {name: EVICTION_POLICY, value: "static"}
