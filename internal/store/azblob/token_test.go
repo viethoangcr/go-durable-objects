@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -121,6 +122,10 @@ func TestNoTokenSendsNothing(t *testing.T) {
 		"no expiry":       func(context.Context) (string, time.Time, error) { return "LEAK", time.Time{}, nil },
 		"already expired": func(context.Context) (string, time.Time, error) { return "LEAK", time.Now(), nil },
 		"panic":           func(context.Context) (string, time.Time, error) { panic("LEAK") },
+		"exits": func(context.Context) (string, time.Time, error) {
+			runtime.Goexit()
+			return "", time.Time{}, nil
+		},
 		"ignores context": func(context.Context) (string, time.Time, error) {
 			time.Sleep(time.Minute)
 			return "", time.Time{}, nil
@@ -150,6 +155,10 @@ func TestNoTokenSendsNothing(t *testing.T) {
 					t.Fatalf("waited %v", waited)
 				}
 				time.Sleep(time.Minute) // let the hook that ignores its context end
+				synctest.Wait()
+				if c.tokens.call != nil {
+					t.Fatal("the hook is never called again")
+				}
 			})
 		})
 	}

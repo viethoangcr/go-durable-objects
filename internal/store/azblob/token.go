@@ -83,16 +83,21 @@ func (s *TokenSource) get(ctx context.Context) (string, error) {
 }
 
 func (s *TokenSource) run(call *tokenCall, cancel context.CancelFunc) {
-	defer cancel()
-	token, expires, err := s.callHook(call.ctx)
-	s.mu.Lock()
-	if err == nil {
-		s.token, s.expires = token, expires
-	}
-	s.call, s.last, s.err = nil, time.Now(), err
-	s.mu.Unlock()
-	call.token, call.err = token, err
-	close(call.done)
+	var token string
+	var expires time.Time
+	err := errors.New("azure storage token: the hook did not return") // it called runtime.Goexit
+	defer func() {
+		s.mu.Lock()
+		if err == nil {
+			s.token, s.expires = token, expires
+		}
+		s.call, s.last, s.err = nil, time.Now(), err
+		s.mu.Unlock()
+		call.token, call.err = token, err
+		close(call.done)
+		cancel()
+	}()
+	token, expires, err = s.callHook(call.ctx)
 }
 
 // callHook returns either a valid token or an error, which never contains the

@@ -19,6 +19,7 @@ and connects it to the `Token` hook of
 ```go
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
@@ -40,6 +41,9 @@ func useAzure(cfg *godo.Config) error {
 			t, err := cred.GetToken(ctx, policy.TokenRequestOptions{
 				Scopes: []string{"https://storage.azure.com/.default"},
 			})
+			if err != nil {
+				slog.Error("azure storage login failed", "err", err)
+			}
 			return t.Token, t.ExpiresOn, err
 		},
 	}
@@ -49,7 +53,9 @@ func useAzure(cfg *godo.Config) error {
 
 Give the identity the
 [Storage Blob Data Contributor](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/storage#storage-blob-data-contributor)
-role on the container. `DefaultAzureCredential` then finds the identity by itself:
+role on the container before the first start. Azure caches managed identity tokens for
+about 24 hours, so a role granted later can take that long to work.
+`DefaultAzureCredential` then uses one of these identities:
 
 | Where it runs | Identity |
 | --- | --- |
@@ -58,6 +64,10 @@ role on the container. `DefaultAzureCredential` then finds the identity by itsel
 | App Service | [Managed identity](https://learn.microsoft.com/en-us/azure/app-service/overview-managed-identity) |
 | Virtual machines | Managed identity |
 | Your laptop | The Azure CLI, after `az login` |
+
+For a user-assigned managed identity on Container Apps, App Service or a virtual machine,
+set `AZURE_CLIENT_ID` to its client ID. Otherwise Container Apps and App Service use the
+system-assigned identity, which may not exist.
 
 In production, set `AZURE_TOKEN_CREDENTIALS=prod` to
 [skip developer logins](https://learn.microsoft.com/en-us/azure/developer/go/sdk/authentication/credential-chains).
@@ -70,12 +80,15 @@ from the [environment](storage.md#r2-mode).
 `godo` keeps the token in memory and calls the hook again in the background during the
 token's last 5 minutes, at most once every 30 seconds.
 
+- **At startup,** `godo` waits up to 30 seconds for the first token, then returns the
+  error without trying again.
 - **While the current token is valid,** a slow or failing hook changes nothing, and
-  `godo` does not report the failure. Log errors in your hook to notice them early.
+  `godo` does not report the failure. Log errors in your hook, as above, to notice them
+  early.
 - **After it expires,** requests fail before they are sent, and callers get
   "unavailable". `godo` tries the hook again on the next request, at most once a second.
   If this lasts, the node loses its [lease](storage.md#r2-mode), as in any storage
-  outage, and `Run` or `Wait` returns `durable.ErrFenced`.
+  outage, and `Run` or `Wait` returns `durable.ErrFenced`. Restart the process then.
 - **The hook must return when its context ends,** after 30 seconds. `godo` never calls
   it twice at once, so a hook that hangs also blocks later refreshes.
 - **A 401 from Azure is not retried** with a new token. The request fails.
@@ -91,12 +104,13 @@ replica, each replica also needs a direct connection to every other one.
 | --- | --- | --- |
 | AKS | Yes, but untested on AKS itself | Yes, but untested on AKS itself. It is the same setup as our [kind suites](testing.md) |
 | Container Apps | Should work, untested | **No.** [All traffic between apps goes through its proxy](https://learn.microsoft.com/en-us/azure/container-apps/connect-apps), and we found no documented way to reach one replica |
-| App Service | Should work, untested | Unproven. It has [private ports](https://learn.microsoft.com/en-us/azure/app-service/reference-app-settings) between instances, but `godo` was never tested on them |
+| App Service | Should work, untested | Unproven. It has [private ports](https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration) between instances, with virtual network integration, but `godo` was never tested on them |
 | Virtual machines | Should work, untested | Should work if they can reach each other's peer port, untested |
 
 - **One replica:** leave `Config.Cluster` unset and limit the service to one instance.
-  During a deployment, the new instance waits for the old one to release its actors. After
-  a crash it waits up to the lease time, 20 seconds by default.
+  During a deployment, requests to the new instance fail as unavailable until the old one
+  has released its actors. After a crash, they fail until the new instance has watched the
+  old lease for a full lease time, 20 seconds by default, starting at its first request.
 - **Several replicas:** set [`Config.Cluster`](embedding.md#reusable-application-lifecycle-root-package-godo)
   on each one. `AdvertiseAddr` must be an address of that replica itself, not of a load
   balancer. On AKS, start from the [Kubernetes guide](kubernetes.md#multiple-replicas).
