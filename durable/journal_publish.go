@@ -52,6 +52,9 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 			att := cloneManifest(m)
 			s.attempted = &att
 			if s.committed(ctx, r) {
+				// r is new in this CAS, so the CAS landed. With release it also
+				// cleared the owner: any owner now is a successor, not ours to clear.
+				s.released = release
 				return nil
 			}
 		}
