@@ -105,7 +105,7 @@ func (c *Config) defaults() {
 		c.Compaction.MinObjects = 32
 	}
 	if c.Alarms.Shards == 0 {
-		c.Alarms.Shards = 16
+		c.Alarms.Shards = store.MaxAlarmShards
 	}
 	if c.Alarms.RepairInterval == 0 {
 		c.Alarms.RepairInterval = time.Minute
@@ -148,7 +148,7 @@ func (c Config) Validate() error {
 	if !(c.Compaction.Ratio >= 1 && c.Compaction.Ratio <= 4) {
 		return errors.New("compaction ratio must be in [1, 4]")
 	}
-	if c.Alarms.Shards < 1 || c.Alarms.Shards > 16 {
+	if c.Alarms.Shards < 1 || c.Alarms.Shards > store.MaxAlarmShards {
 		return errors.New("alarm shards must be in [1, 16]")
 	}
 	if c.Limits.MaxUploads < 0 || c.Limits.MaxUploads > 512 {
@@ -533,8 +533,8 @@ func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error
 
 // AlarmShards returns the configured alarm shard count in [1, 16].
 func (p *Publisher) AlarmShards() int {
-	if p.alarmShards <= 0 || p.alarmShards > 16 {
-		return 16
+	if p.alarmShards <= 0 || p.alarmShards > store.MaxAlarmShards {
+		return store.MaxAlarmShards
 	}
 	return p.alarmShards
 }

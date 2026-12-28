@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// MaxAlarmShards is the number of alarm hint shards in the key layout. A
+// deployment may use fewer.
+const MaxAlarmShards = 16
+
 // ID is a boot, generation or operation nonce, never a pod address.
 type ID [16]byte
 
@@ -73,12 +77,12 @@ func ParseLeader(key string) (ActorKey, bool) {
 	return parseActor(p[2], p[3])
 }
 
-// Hint returns the alarm hint key using the full 16-shard layout.
+// Hint returns the alarm hint key using all MaxAlarmShards shards.
 func (k ActorKey) Hint(atMillis uint64, generation, nonce ID) string {
-	return k.HintSharded(atMillis, generation, nonce, 16)
+	return k.HintSharded(atMillis, generation, nonce, MaxAlarmShards)
 }
 
-// HintSharded returns the alarm hint key mapped into shards in [1, 16].
+// HintSharded returns the alarm hint key mapped into shards in [1, MaxAlarmShards].
 func (k ActorKey) HintSharded(atMillis uint64, generation, nonce ID, shards int) string {
 	return k.AlarmSharded(atMillis, shards) + "/" + generation.String() + "-" + nonce.String()
 }
@@ -115,7 +119,7 @@ func ParseHint(key string) (AlarmHint, bool) {
 		return AlarmHint{}, false
 	}
 	shard, err := strconv.ParseUint(p[2], 16, 8)
-	if err != nil || shard >= 16 || fmt.Sprintf("%02x", shard) != p[2] {
+	if err != nil || shard >= MaxAlarmShards || fmt.Sprintf("%02x", shard) != p[2] {
 		return AlarmHint{}, false
 	}
 	k, ok := parseActor(p[4], p[5])
@@ -158,23 +162,23 @@ func Deletable(key string) bool {
 func actorShard(ns, actorID string) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(ns + actorID))
-	return h.Sum32() & 15
+	return h.Sum32() % MaxAlarmShards
 }
 
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
 
 func (k ActorKey) Alarm(atMillis uint64) string {
-	return k.AlarmSharded(atMillis, 16)
+	return k.AlarmSharded(atMillis, MaxAlarmShards)
 }
 
-// AlarmShardPrefix returns the LIST prefix for one alarm shard in [0, 15].
+// AlarmShardPrefix returns the LIST prefix for one alarm shard in [0, MaxAlarmShards).
 func AlarmShardPrefix(shard int) string {
 	return fmt.Sprintf("meta/alarms/%02x/", shard)
 }
 
 func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
 	s := k.shard
-	if shards > 0 && shards < 16 {
+	if shards > 0 && shards < MaxAlarmShards {
 		s = k.shard % uint32(shards)
 	}
 	return fmt.Sprintf("meta/alarms/%02x/%s/%s", s, asc(atMillis), k.path)

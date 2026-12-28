@@ -14,6 +14,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
@@ -382,7 +383,7 @@ func (c Config) Validate() error {
 	if t := c.Server.ClientTLS; t != nil && len(t.Certificates) == 0 && t.GetCertificate == nil && t.GetConfigForClient == nil {
 		return errors.New("Server.ClientTLS requires a certificate")
 	}
-	if c.Alarms.Shards < 0 || c.Alarms.Shards > 16 {
+	if c.Alarms.Shards < 0 || c.Alarms.Shards > store.MaxAlarmShards {
 		return errors.New("alarm shards must be in [1, 16]")
 	}
 	if c.Server.ReadTimeout < 0 || c.Server.WriteTimeout < 0 || c.Server.ShutdownTimeout < 0 ||

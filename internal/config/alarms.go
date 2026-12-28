@@ -1,6 +1,10 @@
 package config
 
-import "time"
+import (
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+)
 
 // AlarmRuntime holds alarm execution, sharding, and repair settings.
 type AlarmRuntime struct {
@@ -16,7 +20,7 @@ var (
 		tuning:  "Leave 0 if no actor namespace schedules alarms to avoid background LIST traffic.",
 	}
 	alarmShards = intSpec{
-		name: "ALARM_SHARDS", def: 16, min: 1, max: 16, durableOnly: true,
+		name: "ALARM_SHARDS", def: store.MaxAlarmShards, min: 1, max: store.MaxAlarmShards, durableOnly: true,
 		meaning: "Number of active meta/alarms/{00..0f}/ shards scanned by the cluster.",
 		tuning:  "Use 1 across the fleet for low alarm volume to minimize S3 LIST bills; keep 16 for high alarm fan-out.",
 	}
