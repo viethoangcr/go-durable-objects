@@ -589,7 +589,7 @@ func (s *session) Close(ctx context.Context) error {
 	}
 	s.tracker = nil
 	defer s.p.active.Delete(s.key)
-	if s.m.Owner == (store.ID{}) && s.attempted == nil {
+	if s.released {
 		return nil
 	}
 	err := s.release(ctx)
