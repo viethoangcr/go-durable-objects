@@ -380,7 +380,8 @@ func (l *turnLoop) fastRead(c *call) error {
 }
 
 // respond replies at once when write-behind allows it. Otherwise the reply
-// waits in the pending group for its publication.
+// waits in the pending group for its publication. Call it once l.head and
+// l.pending include the call.
 func (l *turnLoop) respond(c *call, r result, data []byte) {
 	a := l.a
 	// Opt-in write-behind: reply provisionally with 0 object-store RTTs when
