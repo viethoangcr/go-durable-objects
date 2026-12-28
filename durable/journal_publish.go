@@ -12,6 +12,16 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+// placement says where a batch goes. The manifest does not hold it yet.
+type placement struct {
+	entry      journalEntry
+	sealed     bool     // the open journal moved to a segment
+	body       []byte   // encoded manifest for the CAS, or nil to encode it then
+	transition store.ID // transition in body
+}
+
+// publishLocked commits one checked batch: name it, place it, stage its
+// objects, then swap the manifest. Session state changes only after the CAS.
 func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog.Tracker, base, next actor.Head, data []byte, release bool) error {
 	pctx := telemetry.WithPurpose(ctx, "publish")
 	// Warm value-bound ref hashes on our exclusively owned copy so validation is O(N) once.
@@ -25,128 +35,18 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 			last.Observed = s.confirmed
 		}
 	}
-	start := time.Now()
-	startedNS := max(start.UnixNano(), s.confirmed+1)
-	r := reference{
-		Operation: store.NewID(),
-		Epoch:     m.Epoch,
-		Batch:     m.Latest.Batch + 1,
-		Head:      next,
-		DataHash:  digest(data),
-		Started:   startedNS,
-		Size:      int64(len(data)),
-	}
-	if r.Batch != 1 {
-		if len(m.Journal) > 0 && m.Journal[len(m.Journal)-1].Ref == m.Latest {
-			ph, err := m.Journal[len(m.Journal)-1].canonicalRefHash()
-			if err != nil {
-				return err
-			}
-			r.ParentHash = ph
-		} else {
-			prevJSON, err := json.Marshal(m.Latest)
-			if err != nil {
-				return err
-			}
-			r.ParentHash = digest(prevJSON)
-		}
-	}
-	// Decide whether to inline or spill externally.
-	encoded, compressed := compressIfSmaller(data)
-	inline := s.p.enableInline && r.Batch > 1 && len(encoded) <= inlineCandidateCap
-	entry := journalEntry{Ref: r, Inline: inline, Compressed: compressed}
-	if inline {
-		entry.rawData = encoded
-	}
-	// Check if appending entry would overflow the 64 KiB manifest or 32-entry cap.
-	// When it fits without sealing, spilling, releasing, or installing a snapshot,
-	// reuse the exact encoded buffer for the CAS PUT to avoid marshaling twice.
-	alarmTransition := m.Transition
-	var sealed *segRef
-	var preEncoded []byte
-	var preTransition store.ID
-	if len(m.Journal) > 0 {
-		overflow := len(m.Journal)+1 > maxJournalEntries
-		if !overflow {
-			var trialEntries [maxJournalEntries]journalEntry
-			nextID := store.NewID()
-			trial := m
-			trial.Transition = nextID
-			trial.Latest = r
-			if r.Batch == 1 {
-				trial.Snapshot = r
-			}
-			trial.Journal = trialEntries[:len(m.Journal)+1]
-			copy(trial.Journal, m.Journal)
-			trial.Journal[len(m.Journal)] = entry
-			if !release && s.prepared == nil && r.Batch > 1 {
-				body, err := encodeManifest(trial)
-				overflow = err != nil || len(body) > maxManifestBytes
-				if !overflow {
-					preEncoded, preTransition = body, nextID
-				}
-			} else {
-				size, err := manifestEncodedSize(trial)
-				overflow = err != nil || size > maxManifestBytes
-			}
-		}
-		if overflow {
-			// Anti-thrash spill rule: if fewer than minSealEntries are open and
-			// the new entry is inline, spill the new entry externally instead of sealing.
-			if inline && len(m.Journal) < minSealEntries {
-				inline = false
-				entry.Inline, entry.Compressed, entry.rawData = false, false, nil
-			} else {
-				sr, err := s.sealOpenJournal(ctx, m)
-				if err != nil {
-					return err
-				}
-				sealed = &sr
-				m.PrevSeg = sealed
-				m.Journal = nil
-			}
-		}
-	}
-	// Prepare independent pre-CAS uploads (external .ltx and/or alarm hint).
-	var extKey string
-	var extData []byte
-	if !inline {
-		extKey = r.key(s.key, m.Generation)
-		extData = data
-	}
-	var hintKey string
-	if next.Alarm != "" && next.Alarm != base.Alarm {
-		h, ok := store.ParseHint(next.Alarm)
-		if !ok || h.Actor != s.key || h.Generation != m.Generation {
-			return ErrFenced
-		}
-		hintKey = next.Alarm
-	}
-	if err := s.stageParallel(pctx, []stageItem{
-		{key: extKey, data: extData},
-		{key: hintKey, data: []byte(alarmTransition.String()), purpose: "alarm"},
-	}); err != nil {
+	r, err := s.nextReference(&m, next, data)
+	if err != nil {
 		return err
 	}
-	installedSnap := s.prepared != nil
-	if r.Batch == 1 {
-		m.Snapshot = r
-	} else if s.prepared != nil {
-		m.Snapshot = *s.prepared
+	pl, err := s.place(ctx, &m, r, data, release)
+	if err != nil {
+		return err
 	}
-	m.Latest = r
-	m.Journal = append(m.Journal, entry)
-	if release {
-		m.Owner = store.ID{}
+	if err := s.stageBatch(pctx, &m, &pl.entry, base, data); err != nil {
+		return err
 	}
-	var v string
-	var err error
-	if preEncoded != nil {
-		m.Transition = preTransition
-		v, err = s.p.transitionEncoded(pctx, s.key, &m, preEncoded, s.version)
-	} else {
-		v, err = s.p.transition(pctx, s.key, &m, s.version)
-	}
+	v, err := s.commitBatch(pctx, &m, &pl, release)
 	if err != nil {
 		if errors.Is(err, store.ErrOutcomeUnknown) {
 			att := cloneManifest(m)
@@ -166,34 +66,170 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 	if base.Alarm != next.Alarm {
 		s.p.retireHint(base.Alarm)
 	}
-	if installedSnap {
-		s.snapshotBytes, s.logBytes, s.prepared, s.preparedLogs = m.Snapshot.Size, s.logBytes-s.preparedLogs, nil, 0
-		if s.logBytes < 0 {
-			s.logBytes = 0
-		}
-		s.objectCount = 1
-	}
-	if r.Batch == 1 {
-		s.snapshotBytes = int64(len(data))
-		s.objectCount = 1
-	} else {
-		s.logBytes += int64(len(data))
-		if !inline {
-			s.objectCount++
-		}
-		if sealed != nil {
-			s.objectCount++
-		}
-	}
+	s.countBatch(&pl)
 	// If warm actor goes idle (and we are not releasing), emit one debounced .ack.
 	if !release && s.p.idleConfirmDelay > 0 {
-		snapRef := r
+		snapRef := r // only a batch that starts the timer pays for the closure's copy
 		gen := m.Generation
 		s.idleAck = time.AfterFunc(s.p.idleConfirmDelay, func() {
 			s.emitIdleAck(gen, snapRef, observed)
 		})
 	}
 	return nil
+}
+
+// nextReference names the batch that follows m.Latest and links it to that batch.
+func (s *session) nextReference(m *manifest, next actor.Head, data []byte) (reference, error) {
+	start := time.Now()
+	startedNS := max(start.UnixNano(), s.confirmed+1)
+	r := reference{
+		Operation: store.NewID(),
+		Epoch:     m.Epoch,
+		Batch:     m.Latest.Batch + 1,
+		Head:      next,
+		DataHash:  digest(data),
+		Started:   startedNS,
+		Size:      int64(len(data)),
+	}
+	if r.Batch != 1 {
+		if len(m.Journal) > 0 && m.Journal[len(m.Journal)-1].Ref == m.Latest {
+			ph, err := m.Journal[len(m.Journal)-1].canonicalRefHash()
+			if err != nil {
+				return reference{}, err
+			}
+			r.ParentHash = ph
+		} else {
+			prevJSON, err := json.Marshal(m.Latest)
+			if err != nil {
+				return reference{}, err
+			}
+			r.ParentHash = digest(prevJSON)
+		}
+	}
+	return r, nil
+}
+
+// place decides whether to inline the batch or spill it externally. If the open
+// journal has no room, it spills the batch or seals the journal and empties it in m.
+func (s *session) place(ctx context.Context, m *manifest, r reference, data []byte, release bool) (placement, error) {
+	encoded, compressed := compressIfSmaller(data)
+	inline := s.p.enableInline && r.Batch > 1 && len(encoded) <= inlineCandidateCap
+	pl := placement{entry: journalEntry{Ref: r, Inline: inline, Compressed: compressed}}
+	if inline {
+		pl.entry.rawData = encoded
+	}
+	if len(m.Journal) == 0 || s.tryAppend(m, &pl, release) {
+		return pl, nil
+	}
+	// Anti-thrash spill rule: if fewer than minSealEntries are open and
+	// the new entry is inline, spill the new entry externally instead of sealing.
+	if inline && len(m.Journal) < minSealEntries {
+		pl.entry.Inline, pl.entry.Compressed, pl.entry.rawData = false, false, nil
+		return pl, nil
+	}
+	sr, err := s.sealOpenJournal(ctx, *m)
+	if err != nil {
+		return placement{}, err
+	}
+	pl.sealed = true
+	m.PrevSeg = &sr
+	m.Journal = nil
+	return pl, nil
+}
+
+// tryAppend reports whether appending the entry stays within the 64 KiB manifest and 32-entry cap.
+// When it fits without sealing, spilling, releasing, or installing a snapshot,
+// keep the exact encoded buffer for the CAS PUT to avoid marshaling twice.
+func (s *session) tryAppend(m *manifest, pl *placement, release bool) bool {
+	if len(m.Journal)+1 > maxJournalEntries {
+		return false
+	}
+	var trialEntries [maxJournalEntries]journalEntry
+	r := pl.entry.Ref
+	trial := *m
+	trial.Transition = store.NewID()
+	trial.Latest = r
+	if r.Batch == 1 {
+		trial.Snapshot = r
+	}
+	trial.Journal = trialEntries[:len(m.Journal)+1]
+	copy(trial.Journal, m.Journal)
+	trial.Journal[len(m.Journal)] = pl.entry
+	if release || s.prepared != nil || r.Batch == 1 {
+		size, err := manifestEncodedSize(trial)
+		return err == nil && size <= maxManifestBytes
+	}
+	body, err := encodeManifest(trial)
+	if err != nil || len(body) > maxManifestBytes {
+		return false
+	}
+	pl.body, pl.transition = body, trial.Transition
+	return true
+}
+
+// stageBatch uploads what must exist before the CAS: an external .ltx and/or an
+// alarm hint. The hint holds the transition that m still has from the last CAS.
+func (s *session) stageBatch(ctx context.Context, m *manifest, e *journalEntry, base actor.Head, data []byte) error {
+	var extKey string
+	var extData []byte
+	if !e.Inline {
+		extKey = e.Ref.key(s.key, m.Generation)
+		extData = data
+	}
+	next := e.Ref.Head
+	var hintKey string
+	if next.Alarm != "" && next.Alarm != base.Alarm {
+		h, ok := store.ParseHint(next.Alarm)
+		if !ok || h.Actor != s.key || h.Generation != m.Generation {
+			return ErrFenced
+		}
+		hintKey = next.Alarm
+	}
+	return s.stageParallel(ctx, []stageItem{
+		{key: extKey, data: extData},
+		{key: hintKey, data: []byte(m.Transition.String()), purpose: "alarm"},
+	})
+}
+
+// commitBatch adds the placed batch to m and swaps the manifest in one CAS.
+// If the outcome is unknown, m is exactly what was sent.
+func (s *session) commitBatch(ctx context.Context, m *manifest, pl *placement, release bool) (string, error) {
+	r := pl.entry.Ref
+	if r.Batch == 1 {
+		m.Snapshot = r
+	} else if s.prepared != nil {
+		m.Snapshot = *s.prepared
+	}
+	m.Latest = r
+	m.Journal = append(m.Journal, pl.entry)
+	if release {
+		m.Owner = store.ID{}
+	}
+	if pl.body != nil {
+		m.Transition = pl.transition
+		return s.p.transitionEncoded(ctx, s.key, m, pl.body, s.version)
+	}
+	return s.p.transition(ctx, s.key, m, s.version)
+}
+
+// countBatch adds the committed batch to the sizes that decide when to compact.
+func (s *session) countBatch(pl *placement) {
+	if s.prepared != nil {
+		s.snapshotInstalled(s.m.Snapshot.Size, s.preparedLogs)
+		s.prepared, s.preparedLogs = nil, 0
+	}
+	if pl.entry.Ref.Batch == 1 {
+		s.snapshotBytes = pl.entry.Ref.Size
+		s.objectCount = 1
+		return
+	}
+	s.logBytes += pl.entry.Ref.Size
+	if !pl.entry.Inline {
+		s.objectCount++
+	}
+	if pl.sealed {
+		s.objectCount++
+	}
 }
 
 func (s *session) emitIdleAck(gen store.ID, r reference, observed int64) {

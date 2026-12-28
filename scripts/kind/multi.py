@@ -34,6 +34,7 @@ recorded = ("bucket", "crash", "handoff", "race", "rolling", "worker")
 lock = threading.Lock()
 errors = collections.Counter()
 zero = "0" * 32
+killed = set()  # container IDs that a test ended
 
 run = common.run
 k = common.kubectl
@@ -67,6 +68,9 @@ def members(count=3, exclude=None):
         for pod in pods:
             status = pod["status"]
             if pod["metadata"].get("deletionTimestamp") or not status.get("containerStatuses", [{}])[0].get("ready"):
+                continue
+            # Pod status can lag behind the logs of a restarted container.
+            if status["containerStatuses"][0]["containerID"].split("//")[1] in killed:
                 continue
             name = pod["metadata"]["name"]
             log = k("logs", name, "-c", "godo")
@@ -215,8 +219,7 @@ def loss(nodes, worker):
         if worker:
             run("docker", "pause", victim["worker"])
         else:
-            run("docker", "exec", victim["worker"], "ctr", "-n", "k8s.io", "tasks", "kill",
-                "--signal", "SIGKILL", victim["cid"])
+            kill(victim)
         try:
             start = time.monotonic()
             seq = state()["nodes"][old]["write_seq"]
@@ -240,6 +243,7 @@ def loss(nodes, worker):
                   "s; renewal to takeover", round(quiet_ms/1000, 2), "s")
         finally:
             if worker:
+                killed.add(victim["cid"])  # it exits because its lease expired
                 run("docker", "unpause", victim["worker"])
     current = members(exclude=old)
     new = next(n for n, p in current.items() if p["name"] == victim["name"])
@@ -403,6 +407,7 @@ class Stream(cluster_client.StreamClient):
 
 
 def kill(pod):
+    killed.add(pod["cid"])
     cluster_client.kill_pod(pod, run_fn=run)
 
 
