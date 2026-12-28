@@ -97,7 +97,8 @@ The Go protobuf plugins and linters are pinned as Go tools in `tools/go.mod`.
 Generate with `./scripts/proto.sh` after editing the contract.
 `./scripts/verify.sh` covers every Go module. It checks generated files,
 formatting, module tidiness, vet, staticcheck, revive exported-comment rules,
-race tests with a 60% statement coverage baseline, and the build.
+race tests with a 60% statement coverage baseline, the `internal/store` tests on
+32-bit x86 (compiled but not run unless the host is linux/amd64), and the build.
 
 ## Static checks, coverage and fuzzing
 
