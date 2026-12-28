@@ -10,13 +10,56 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects"
-	"github.com/viethoangcr/go-durable-objects/internal/config"
-	"github.com/viethoangcr/go-durable-objects/internal/version"
 )
+
+// serverEnvHelp describes the variables that this command reads itself.
+const serverEnvHelp = `
+=== Example server ===
+
+The health listener needs -pod: :7000 for one replica, :7001 with POD_IP.
+
+POD_IP
+  default: "" | range: IPv4/IPv6
+  meaning: With -pod, enables multi-replica peer routing over mTLS gRPC on :7000 and moves health/metrics to :7001.
+  tuning:  Populate via Kubernetes Downward API status.podIP in multi-replica deployments.
+
+COUNTER_SCHEMA
+  default: 1 | range: 1 | 2
+  meaning: Example counter namespace schema version used for rolling-upgrade testing.
+  tuning:  Leave unset/1 outside schema-upgrade drills.
+
+OTEL_SERVICE_NAME
+  default: (unset) | range: string
+  meaning: Optional OpenTelemetry service name for OTLP/HTTP trace export.
+  tuning:  Pair with OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT.
+
+OTEL_EXPORTER_OTLP_ENDPOINT
+  default: (unset) | range: HTTP(S) URL
+  meaning: Optional OTLP/HTTP collector base URL for trace export.
+  tuning:  Use OTEL_TRACES_SAMPLER / OTEL_TRACES_SAMPLER_ARG to bound tracing overhead on high-RPS pods.
+
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+  default: (unset) | range: HTTP(S) URL
+  meaning: Optional OTLP/HTTP traces-specific endpoint override.
+  tuning:  Overrides OTEL_EXPORTER_OTLP_ENDPOINT when exporting traces to a dedicated path.
+`
+
+// version is set by the Dockerfile.
+var version = "dev"
+
+// buildVersion falls back to the commit version that Go records in a build from
+// a checkout.
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && version == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
 
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
@@ -25,11 +68,11 @@ func main() {
 	helpConfig := flag.Bool("help-config", false, "print all configuration environment variables with meaning and tuning guidance, then exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println(version.String())
+		fmt.Println(buildVersion())
 		return
 	}
 	if *helpConfig {
-		fmt.Print(config.FormatCatalog())
+		fmt.Print(godo.EnvHelp(), serverEnvHelp)
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

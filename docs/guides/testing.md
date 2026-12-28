@@ -96,7 +96,8 @@ a real S3 implementation, and the kind suites for multi-replica routing.
 The Go protobuf plugins and linters are pinned as Go tools in `tools/go.mod`.
 Generate with `./scripts/proto.sh` after editing the contract.
 `./scripts/verify.sh` covers every Go module. It checks generated files,
-formatting, module tidiness, vet, staticcheck, revive exported-comment rules,
+formatting, module tidiness, that the root needs no nested module and examples
+import no private package, vet, staticcheck, revive exported-comment rules,
 the root module's function complexity limits (`complexity.toml`),
 race tests with a 60% statement coverage baseline, the `internal/store` tests on
 32-bit x86 (compiled but not run unless the host is linux/amd64), and the build.
@@ -143,9 +144,10 @@ Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override
 with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
 packages (root, `actor/`, `client/`, `cmd/`, `durable/`, and `internal/`). Tests in
-`examples/`, `godotest/`, `scripts/`, and generated `proto/` files still run, but their
-statements do not affect the coverage score. Fuzz targets cover bucket
-configuration, actor key parsing, cursor gaps and stream frame JSON:
+`examples/` (including the server), `godotest/`, `scripts/`, and generated
+`proto/` files still run, but their statements do not affect the coverage score.
+Fuzz targets cover bucket configuration, actor key parsing, cursor gaps and stream
+frame JSON:
 
 ```sh
 go test -fuzz=FuzzParseBucket ./internal/config

@@ -3,7 +3,7 @@
 From the repository root with Go 1.27.5 and a C compiler:
 
 ```sh
-CGO_ENABLED=1 go run ./cmd/godo -local
+CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
 
 Open **[the harbor](http://127.0.0.1:8080/chat/?room=harbor)** in a browser
@@ -24,7 +24,7 @@ the process loses all rooms; start fresh tabs after restarting it.
 
 Each tab connects directly to the real [WebSocket API](../../docs/guides/streams.md)
 at `/v1/actors/chatroom/{room}/ws`. All tabs in a room share one
-[actor](../../cmd/godo/main.go). The browser encodes `{client, name, text}`
+[actor](../demo/demo.go). The browser encodes `{client, name, text}`
 as UTF-8 JSON. `send_message` stores the body, event and idempotency result
 in the same transaction. Only committed `message.created` events enter the log.
 

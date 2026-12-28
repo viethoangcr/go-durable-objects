@@ -16,7 +16,7 @@ It synthesizes two benchmark suites:
 For exact environment-variable types, defaults, and valid ranges, see
 [Configuration & Environment Variables](../reference/configuration.md).
 
-> **Volatile `-local` mode:** Starting `cmd/godo -local` rejects all
+> **Volatile `-local` mode:** Starting `examples/cmd/godo -local` rejects all
 > durable-only environment variables (including `BUCKET_URL`, `JOURNAL_*`,
 > `OPEN_FRESH`, `LEASE_BOUNDED_READS`, `EVICTION_*`, `WRITE_BEHIND_WINDOWS`,
 > `MAX_DIRTY_ACTORS_PER_POD`, `MAX_CONCURRENT_UPLOADS`,

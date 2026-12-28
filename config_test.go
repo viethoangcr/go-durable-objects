@@ -94,6 +94,18 @@ func TestParseWriteBehindJSON(t *testing.T) {
 	}
 }
 
+func TestEnvHelpListsOnlyLibraryVariables(t *testing.T) {
+	help := EnvHelp()
+	if !strings.Contains(help, "BUCKET_URL") {
+		t.Error("missing BUCKET_URL")
+	}
+	for _, name := range []string{"POD_IP", "COUNTER_SCHEMA", "OTEL_"} {
+		if strings.Contains(help, name) {
+			t.Errorf("lists %s, which only the example server reads", name)
+		}
+	}
+}
+
 func TestServerStorageConcurrency(t *testing.T) {
 	rt := config.Runtime{Storage: config.StorageRuntime{MaxConcurrentUploads: 64}}
 	for limit, want := range map[int]int{0: 32, 8: 8, 512: 256} {

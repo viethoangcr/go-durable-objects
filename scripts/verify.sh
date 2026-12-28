@@ -41,6 +41,12 @@ if [[ $stage != test ]]; then
     printf 'The root module must not require nested modules:\n%s\n' "$leaked" >&2
     exit 1
   fi
+  # Examples stand for outside projects, which cannot import internal packages.
+  internal=$(grep -rnE --include='*.go' '"github.com/viethoangcr/go-durable-objects/(internal|scripts|cmd|integration)[/"]' examples || true)
+  if [[ -n $internal ]]; then
+    printf 'Examples must use only the public packages:\n%s\n' "$internal" >&2
+    exit 1
+  fi
   ./scripts/proto.sh --check
   each go vet -tags=integration ./...
   each tool staticcheck -tags=integration ./...

@@ -12,7 +12,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/examples/demo"
 )
 
 func TestStandaloneLocalDemoRoutes(t *testing.T) {
@@ -58,19 +57,6 @@ func TestStandaloneLocalDemoRoutes(t *testing.T) {
 		if err != nil || res.StatusCode != http.StatusOK {
 			t.Fatalf("%s %s: %d %q, %v", req.method, req.path, res.StatusCode, body, err)
 		}
-	}
-}
-
-func TestApplyWriteBehind(t *testing.T) {
-	reg := demo.Registry()
-	if err := applyWriteBehind(reg, map[string]time.Duration{"counter": 250 * time.Millisecond}); err != nil {
-		t.Fatal(err)
-	}
-	if got := reg["counter"].WriteBehindWindow; got != 250*time.Millisecond {
-		t.Fatalf("WriteBehindWindow = %v, want 250ms", got)
-	}
-	if err := applyWriteBehind(reg, map[string]time.Duration{"missing": time.Second}); err == nil {
-		t.Fatal("unknown namespace accepted")
 	}
 }
 
@@ -128,48 +114,11 @@ func TestRunAppWaitsForDrainPastDeadline(t *testing.T) {
 	}
 }
 
-func TestBuildHealthAndPublicMux(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	ready := true
-	hmux := buildHealthMux(ctx, func() bool { return ready }, true)
-
-	rec := httptest.NewRecorder()
-	hmux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("ready=true status = %d, want 200", rec.Code)
-	}
-
-	ready = false
-	rec = httptest.NewRecorder()
-	hmux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("ready=false status = %d, want 503", rec.Code)
-	}
-
-	ready = true
-	cancel()
-	rec = httptest.NewRecorder()
-	hmux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("canceled ctx status = %d, want 503", rec.Code)
-	}
-
-	rec = httptest.NewRecorder()
-	hmux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/metrics status = %d, want 200", rec.Code)
-	}
-
-	rec = httptest.NewRecorder()
-	hmux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/debug/pprof/", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("/debug/pprof/ status = %d, want 200", rec.Code)
-	}
-
+func TestBuildPublicMux(t *testing.T) {
 	pmux := buildPublicMux(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	pmux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/actors/counter/a/get", nil))
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("public fallback status = %d, want 202", rec.Code)

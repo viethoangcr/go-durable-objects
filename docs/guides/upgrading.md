@@ -121,8 +121,9 @@ Store: durable.S3Config{Region: region, Bucket: bucket, Prefix: prefix},
 comparable either: `==` between two `durable.StoreConfig` values that hold one, or using
 one as a map key, panics at run time.
 
-**`cmd/godo` and `examples/*` left the published module.** Use the image, or copy the
-source from a checkout. `go install .../cmd/godo@version` no longer works.
+**`cmd/godo` and `examples/*` left the published module.** The server moved to
+`examples/cmd/godo`. Use the image, which is unchanged, or build it from a checkout with
+`go build ./examples/cmd/godo`. `go install .../cmd/godo@version` no longer works.
 
 **Storage throttling is handled alike on S3, R2 and Azure.** Reads, lists and deletes
 that get a 503, or Azure's `500 OperationTimedOut`, are retried for up to about a second.

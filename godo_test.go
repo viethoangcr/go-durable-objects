@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -288,14 +289,16 @@ func TestAppLifecycleDirectAndManagedHTTP(t *testing.T) {
 		t.Fatalf("unexpected provisional header by default: %q", resp.Header.Get("X-Actor-Provisional"))
 	}
 
-	// Health /ready and /metrics endpoints.
-	readyResp, err := http.Get("http://" + app.HealthAddr() + "/ready")
-	if err != nil {
-		t.Fatal(err)
-	}
-	readyResp.Body.Close()
-	if readyResp.StatusCode != http.StatusOK {
-		t.Fatalf("/ready status = %d, want 200", readyResp.StatusCode)
+	// Health listener endpoints.
+	for _, path := range []string{"/ready", "/metrics", "/debug/pprof/"} {
+		resp, err := http.Get("http://" + app.HealthAddr() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, resp.StatusCode)
+		}
 	}
 	if app.HTTPHandler() == nil {
 		t.Fatal("expected non-nil HTTPHandler")
@@ -635,6 +638,18 @@ type fencedPublisher struct {
 func (f *fencedPublisher) Done() <-chan struct{} { return f.done }
 func (*fencedPublisher) Live() bool              { return true }
 
+func TestReadyEndpointFailsUntilTheAppIsReady(t *testing.T) {
+	app, err := New(LocalConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	app.healthMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/ready status = %d before Start, want 503", rec.Code)
+	}
+}
+
 func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	// Unknown namespace in WriteBehindWindows fails Start cleanly.
 	badWB := Config{
@@ -648,8 +663,8 @@ func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	if err := appWB.Register("orders", testCounterDef()); err != nil {
 		t.Fatal(err)
 	}
-	if err := appWB.Start(t.Context()); err == nil {
-		t.Fatal("expected unknown write-behind namespace to fail Start")
+	if err := appWB.Start(t.Context()); err == nil || !strings.Contains(err.Error(), `unknown namespace "missing"`) {
+		t.Fatalf("Start = %v, want an unknown namespace error", err)
 	}
 
 	// Lease loss flips Ready() false and makes Run() return durable.ErrFenced.

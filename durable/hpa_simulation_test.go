@@ -757,7 +757,7 @@ func (c *hpaCluster) verifyExactCounts(ctx context.Context, expected map[string]
 	}
 }
 
-// gracefulDrainPod replicates cmd/godo/server.go:177-216 SIGTERM sequence.
+// gracefulDrainPod replicates the shutdown sequence in godo.App.shutdown.
 func (c *hpaCluster) gracefulDrainPod(pod *hpaPod, endpointDelay, streamStagger time.Duration) error {
 	// 1. /ready returns 503 -> removed from K8s Service LB.
 	pod.ready.Store(false)

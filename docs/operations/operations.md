@@ -130,11 +130,16 @@ ranges, see [reference/configuration.md](../reference/configuration.md).
 
 Scrape `GET /metrics` on the pod readiness listener (7001 multi, 7000
 single), separate from the public Service. The multi policy permits a
-same-namespace `app=prometheus` scraper. Set `OTEL_SERVICE_NAME=godo` and
+same-namespace `app=prometheus` scraper.
+
+For traces from the bundled server, set `OTEL_SERVICE_NAME=godo` and
 `OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318` for batched
 OTLP/HTTP traces, or give `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` the full
 `/v1/traces` URL. Configure sampling with the SDK's `OTEL_TRACES_SAMPLER`
 and `OTEL_TRACES_SAMPLER_ARG`. Without an endpoint trace export is off.
+Your own service sets [`Diagnostics.TracerProvider`](../guides/transports-and-auth.md)
+instead: the library reads no `OTEL_*` variables.
+
 Metrics and spans use bounded operation names, never actor IDs or payloads.
 
 - `godo_operation_seconds` labels are `operation` and `outcome=ok|error`.

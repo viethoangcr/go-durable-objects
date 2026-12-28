@@ -24,21 +24,20 @@ versions, follow [upgrading](../guides/upgrading.md). API documentation is on
 
 ## Modules
 
-The repository holds several Go modules. Only the root is published.
-`cmd/godo`, `examples` and `integration` depend on it and the root never
-depends on them, so their requirements stay out of your module graph. `tools`
-is an independent tooling module that does not depend on the root.
+The repository holds several Go modules. Only the root is published. `examples`
+and `integration` depend on it and the root never depends on them, so their
+requirements stay out of your module graph. `tools` is an independent tooling
+module that does not depend on the root.
 
 | Module | Contents |
 | --- | --- |
 | `/` | The public packages, `internal/*`, `cmd/doctl` and the script helpers |
-| `/cmd/godo` | Server with the bundled examples |
-| `/examples` | Example actors and the ACP bridge |
+| `/examples` | Example actors, the server that bundles them (`examples/cmd/godo`) and the ACP bridge |
 | `/integration` | testcontainers suites |
 | `/tools` | Linters, `govulncheck` and protobuf plugins |
 
-`cmd/godo`, `examples` and `integration` use local `replace` directives for the
-root, so `go install .../cmd/godo@version` does not work. Use the image or build
+`examples` and `integration` use local `replace` directives for the root, so
+`go install .../examples/cmd/godo@version` does not work. Use the image or build
 from a checkout. To start a service, copy the
 [starter application](../guides/starter.md).
 

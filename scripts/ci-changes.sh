@@ -26,7 +26,8 @@ while IFS= read -r path; do
     docs/guides/starter.md | examples/starter/*) need lint test integration ;;
     *.md | docs/* | LICENSE) ;;
     Dockerfile | deploy/*) need lint kind-smoke kind-failover ;;
-    examples/go.mod | examples/go.sum) need "${jobs[@]}" ;;
+    # The server is built from the examples module.
+    examples/cmd/* | examples/go.mod | examples/go.sum) need "${jobs[@]}" ;;
     examples/inventory/* | examples/inventory-upstream/*) need lint test integration ;;
     # The integration tests import demo, which imports editor.
     examples/demo/* | examples/editor/*) need lint test integration kind-smoke kind-failover ;;

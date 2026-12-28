@@ -111,9 +111,9 @@ func docsFor(subsystem string, specs ...settingSpec) []SettingDoc {
 	return out
 }
 
-// Catalog returns the canonical list of godo operator environment variables
-// assembled from each subsystem's declarative specs. It backs
-// `godo -help-config` and derives DurableOnlyEnvVars.
+// Catalog returns every environment variable this package reads, assembled from
+// each subsystem's declarative specs. It backs godo.EnvHelp and derives
+// DurableOnlyEnvVars. A server documents the variables that it reads itself.
 func Catalog() []SettingDoc {
 	var out []SettingDoc
 	out = append(out, storeSettingDocs()...)
@@ -160,7 +160,7 @@ func FormatCatalog() string {
 	var b strings.Builder
 	b.WriteString("godo configuration environment variables\n")
 	b.WriteString("Booleans require strict 0 or 1; out-of-range values fail fast at startup.\n")
-	b.WriteString("Settings marked [durable-only] are rejected when running with -local.\n")
+	b.WriteString("Settings marked [durable-only] are rejected in local mode.\n")
 	lastSub := ""
 	for _, s := range Catalog() {
 		if s.Subsystem != lastSub {

@@ -3,20 +3,21 @@
 Most runtime environment variables are parsed and validated centrally in `internal/config`
 (split by subsystem across `config.go`, `runtime.go`, `catalog.go`, `store.go`, `actor.go`,
 `eviction.go`, `storage.go`, `alarms.go`, and `diagnostics.go`). `POD_IP` and
-`COUNTER_SCHEMA` are handled by `cmd/godo`; OTel variables are handled by
-`internal/telemetry` and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
+`COUNTER_SCHEMA` are handled by `examples/cmd/godo`; OTel variables are handled by
+that server and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
 values; out-of-range integers fail fast on startup.
 
-Run `godo -help-config` to print the live catalog (sourced from
-`internal/config/catalog.go`) with every environment variable's default, valid
-range, operational meaning, and tuning guidance.
+Run `godo -help-config` to print the live catalog with every environment
+variable's default, valid range, operational meaning, and tuning guidance. In
+your own server, `godo.EnvHelp()` returns the part that `godo.ConfigFromEnv`
+reads (sourced from `internal/config/catalog.go`).
 
 Client authorization, TLS on the client ports, `RequestTimeout`, and a custom
 logger, metrics registry or tracer have no environment variables. Set them in Go
 through `godo.Config`; see
 [transports and authorization](../guides/transports-and-auth.md).
 
-> **Volatile `-local` mode:** Starting `cmd/godo -local` uses an in-memory
+> **Volatile `-local` mode:** Starting `examples/cmd/godo -local` uses an in-memory
 > publisher and rejects every durable-only environment variable listed below.
 
 ## 1. Bucket & Provider Credentials
@@ -101,10 +102,10 @@ All alarm settings are durable-only.
 
 ## 7. Diagnostics, Cluster & Examples
 
-`PPROF_ENABLED`, `STICKY_LOCAL_PLACEMENT`, `POD_IP` and `COUNTER_SCHEMA` are
-honored only by `cmd/godo -pod` (`COUNTER_SCHEMA` also requires `POD_IP` to be
-set). Non-pod mode has no health listener and ignores `POD_IP` and
-`COUNTER_SCHEMA`.
+`godo.ConfigFromEnv` reads `PPROF_ENABLED`, which needs a health listener, and
+`STICKY_LOCAL_PLACEMENT`, which needs a cluster. Only the bundled server,
+`examples/cmd/godo`, reads the others. It has a health listener and honors `POD_IP`
+only with `-pod`, and honors `COUNTER_SCHEMA` only when `POD_IP` is also set.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |

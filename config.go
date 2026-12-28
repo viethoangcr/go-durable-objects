@@ -237,6 +237,10 @@ func ConfigFromEnv() (Config, error) {
 	return fromRuntime(cfg, rt)
 }
 
+// EnvHelp describes the environment variables that [ConfigFromEnv] reads, with
+// their defaults, ranges and tuning advice, as plain text for a -help flag.
+func EnvHelp() string { return config.FormatCatalog() }
+
 func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 	windows, err := parseWriteBehindJSON(rt.Actor.WriteBehindWindows)
 	if err != nil {

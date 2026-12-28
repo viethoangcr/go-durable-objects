@@ -2,8 +2,8 @@
 
 `godo` persists durable actors and their history in Cloudflare R2 (`r2://`),
 Amazon S3 (`s3://`), or Azure Blob Storage (`az://`). Configuration and
-credentials are centralized in `internal/config` (shared by `cmd/godo` and
-`cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
+credentials are centralized in `internal/config` (shared by `godo.ConfigFromEnv`
+and `cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
 in-memory publisher instead; stopping the process loses all state and rejects
 all durable-only environment flags.
 
@@ -23,7 +23,7 @@ all durable-only environment flags.
 Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` to the account's
 HTTPS S3 endpoint (`https://<account-id>.r2.cloudflarestorage.com`), and
 provide `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` with object read, list
-and write permissions. Run `CGO_ENABLED=1 go run ./cmd/godo` without flags.
+and write permissions. Run `CGO_ENABLED=1 go run ./examples/cmd/godo` without flags.
 Use one exclusive prefix per cluster. The runtime appends `v1/` and checks
 the full encoded keys against R2's 1,024-byte limit. Startup writes a unique
 probe under `meta/probes/` and verifies LIST, readback, conditional create,

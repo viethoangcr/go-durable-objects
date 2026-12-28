@@ -1,6 +1,6 @@
 # Resumable streams
 
-Run `CGO_ENABLED=1 go run ./cmd/godo -local` for a volatile room or use the
+Run `CGO_ENABLED=1 go run ./examples/cmd/godo -local` for a volatile room or use the
 [storage and Kubernetes instructions](storage.md#r2-mode) for persistent rooms.
 The command registers `chatroom` with one actor per room. `send_message`
 accepts 1–16,384 opaque bytes, requires a stable idempotency key and returns
@@ -180,8 +180,8 @@ reader. A subscription pins the incarnation and ownership, not its SQLite
 handle. A quiet handle can close and reopens on the next turn. Lost ownership,
 failed publication or lease fencing interrupts affected streams.
 
-`Options.Admission.MaxStreams` defaults to 256 for Go embedders (`cmd/godo`
-exposes `MAX_STREAMS_PER_POD`, defaulting to 1024), including proxy legs and
+`Options.Admission.MaxStreams` defaults to 256 (`godo.ConfigFromEnv` reads
+`MAX_STREAMS_PER_POD`, defaulting to 1024), including proxy legs and
 incomplete handshakes. Allow 10s for the first frame, including its
 `Authorize` hook calls, 30s for opening and
 10s per network write. The runtime accepts 32 KiB protobuf frames (64 KiB
