@@ -49,7 +49,9 @@ in `_do_requests` inside the same SQLite transaction.
 ## Optional namespace & runtime features
 
 - **Streams (`Definition.Streams`):** Opt into WebSocket/gRPC resumable event
-  timelines via `Turn.EmitBroadcast`. See [resumable streams](streams.md).
+  timelines via `Turn.EmitBroadcast`. `Turn.EmitEphemeral` and `Turn.Streams` cover
+  events and state that need no storage. See
+  [how to choose](streams.md#choose-how-to-send-state).
 - **Alarms (`Definition.Alarm`):** Opt into one durable at-least-once alarm per
   actor via `Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`. See
   [operations](../operations/operations.md#one-alarm-per-durable-actor).

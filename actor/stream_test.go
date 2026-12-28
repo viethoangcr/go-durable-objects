@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -298,4 +299,121 @@ func TestHibernationAndTagIsolation(t *testing.T) {
 		t.Fatal("tag leak or ownership changed")
 	}
 	receive(t, subscribe(t, m, 0, "blue"), "changed", 1, "1")
+}
+
+// Ephemeral frames leave with the reply that carries them, and only then.
+func TestEmitEphemeral(t *testing.T) {
+	open := func(t *testing.T, window time.Duration) (*Manager, *wbSession, *subscription) {
+		def := fixture()["test"]
+		def.Streams = &StreamConfig{}
+		def.WriteBehindWindow = window
+		for _, name := range []string{"add", "get"} {
+			method := def.Methods[name]
+			handle := method.Handle
+			method.Handle = func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+				r, err := handle(ctx, turn, req)
+				if err == nil {
+					err = turn.EmitEphemeral("", name, r.Payload)
+				}
+				if req.IdempotencyKey == "rollback" {
+					return nil, ErrInvalid
+				}
+				return r, err
+			}
+			def.Methods[name] = method
+		}
+		sess := &wbSession{}
+		m := manager(t, Registry{"test": def}, wbPub{sess}, Options{})
+		return m, sess, subscribe(t, m, 0, "")
+	}
+	idle := func(t *testing.T, s *subscription) {
+		t.Helper()
+		if n := len(s.out); n != 0 {
+			t.Fatalf("%d unexpected frames", n)
+		}
+	}
+
+	t.Run("published", func(t *testing.T) {
+		m, sess, s := open(t, 0)
+		entered, release := make(chan struct{}, 8), make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		defer unblock()
+		sess.onPublish = func() { entered <- struct{}{}; <-release }
+		done := invokeAsync(t.Context(), m, request("add", "a"))
+		await(t, entered)
+		idle(t, s)
+		unblock()
+		if r := await(t, done); r.err != nil {
+			t.Fatal(r.err)
+		}
+		receive(t, s, "add", 0, "1")
+		if _, err := m.Invoke(t.Context(), request("add", "rollback")); !errors.Is(err, ErrInvalid) {
+			t.Fatal(err)
+		}
+		expect(t, m, "add", "a", "1") // a replay
+		idle(t, s)
+	})
+
+	t.Run("provisional", func(t *testing.T) {
+		m, sess, s := open(t, time.Minute)
+		expect(t, m, "add", "a", "1") // migrates, so it is durable
+		receive(t, s, "add", 0, "1")
+		before := sess.publishes.Load()
+		for _, method := range []string{"add", "get"} {
+			r, err := m.Invoke(t.Context(), request(method, "b"))
+			if err != nil || r.Metadata["provisional"] != "true" {
+				t.Fatalf("want a provisional %s, got %v, %v", method, r, err)
+			}
+			receive(t, s, method, 0, "2")
+		}
+		if n := sess.publishes.Load(); n != before {
+			t.Fatalf("ephemeral frames forced %d publications", n-before)
+		}
+	})
+}
+
+// Presence lives in stream attachments. A read can list it and tell the others,
+// even on the lease-bounded path, without publishing anything.
+func TestTurnStreams(t *testing.T) {
+	def := fixture()["test"]
+	def.Methods["who"] = Method{ReadOnly: true, Handle: func(_ context.Context, turn *Turn, req *Request) (*Response, error) {
+		var names []string
+		for _, s := range turn.Streams(string(req.Payload)) {
+			names = append(names, string(s.Attachment))
+		}
+		slices.Sort(names)
+		return &Response{Payload: []byte(strings.Join(names, ","))}, turn.EmitEphemeral("", "looked", nil)
+	}}
+	who := func(m *Manager, tag string) (string, error) {
+		r, err := m.Invoke(t.Context(), &Request{Namespace: "test", ActorId: "one", Method: "who", Payload: []byte(tag)})
+		return string(r.GetPayload()), err
+	}
+	if _, err := who(manager(t, Registry{"test": def}, NewVolatile(1<<20), Options{}), ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("without StreamConfig: %v", err)
+	}
+
+	def.Streams = &StreamConfig{}
+	sess := &wbSession{}
+	m := manager(t, Registry{"test": def}, wbPub{sess}, Options{Durability: DurabilityOptions{OpenFresh: true, LeaseBoundedReads: true}})
+	want := func(tag, names string) {
+		t.Helper()
+		if got, err := who(m, tag); err != nil || got != names {
+			t.Fatalf("who(%q) = %q, %v; want %q", tag, got, err, names)
+		}
+	}
+	ann, bob := subscribe(t, m, 0, "editors"), subscribe(t, m, 0, "viewers")
+	for name, s := range map[string]*subscription{"ann": ann, "bob": bob} {
+		if err := s.Send(&Frame{Type: "attach", Attachment: []byte(name)}); err != nil {
+			t.Fatal(err)
+		}
+		receive(t, s, "attached", 0, "")
+	}
+	want("", "ann,bob")
+	receive(t, ann, "looked", 0, "")
+	want("viewers", "bob")
+	bob.Close()
+	want("", "ann")
+	if n := sess.publishes.Load(); n != 0 {
+		t.Fatalf("presence made %d publications", n)
+	}
 }

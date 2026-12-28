@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
@@ -147,7 +148,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				// before waking callers or starting the next publication.
 				if err == nil {
 					for _, d := range b.results {
-						for _, event := range d.events {
+						for _, event := range slices.Concat(d.events, d.ephemeral) {
 							a.hub.broadcast(event)
 						}
 					}
@@ -251,7 +252,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if !a.m.live() {
 					return ErrUnavailable
 				}
-				a.reply(c, r)
+				a.replyNow(c, r)
 				continue
 			}
 			if pending == nil {
@@ -309,12 +310,15 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			canProvisional := wb.canProvisional(c, pending, next, r)
 			if canProvisional && !c.method.ReadOnly {
 				flush = wb.recordMutation(pending, len(data), flush)
+				for _, event := range r.ephemeral {
+					a.hub.broadcast(event)
+				}
 				markProvisional(&r)
 				a.replyProvisional(c, r, len(data))
 				// Do not retain caller delivery after already replying provisionally.
 			} else if canProvisional && c.method.ReadOnly && a.dirty.Load() {
 				markProvisional(&r)
-				a.reply(c, r)
+				a.replyNow(c, r)
 			} else {
 				if wb.enabled() && (!canProvisional || (c.method.ReadOnly && !a.dirty.Load() && len(pending.files) == 0)) {
 					flush = nil

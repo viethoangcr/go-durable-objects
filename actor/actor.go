@@ -91,8 +91,12 @@ type Turn struct {
 	effects      []func(context.Context) error
 	events       []*Frame
 	reserveEvent func(int) bool
-	aborted      bool
-	alarm        *alarmState
+	ephemeral    []*Frame
+	// hub and reserveEphemeral are nil unless the namespace has streams.
+	hub              *streamHub
+	reserveEphemeral func(int) bool
+	aborted          bool
+	alarm            *alarmState
 }
 
 // Abort rolls back the current turn and evicts this incarnation.

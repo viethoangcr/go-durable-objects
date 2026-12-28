@@ -132,8 +132,9 @@ for {
 - **Buffers are bounded** to 1024 events and 256 KiB of payload. A full buffer
   closes the connection and resumes once you have drained it, so a slow consumer
   loses nothing and holds no server resources.
-- **Ephemeral messages are ignored.** To send or receive them, use the
-  [stream protocol](streams.md) directly.
+- **Ephemeral messages are ignored**, including events a handler sends with
+  [`Turn.EmitEphemeral`](streams.md#ephemeral-events-from-handlers). To send or
+  receive them, use the [stream protocol](streams.md) directly.
 - **Mutations go through `Call`**, which reports their status, deadline and
   provisional marker. A stream cannot.
 

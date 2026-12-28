@@ -54,6 +54,8 @@ on the **first frame only**. A gRPC client may half-close after subscribing.
   `tag` targets subscribers with that timeline or an additional matching
   entry in `tags`; an empty audience reaches all streams in this actor,
   including the sender. Use this for presence and typing.
+* Handlers send the same kind of zero-sequence message with
+  [`Turn.EmitEphemeral`](#ephemeral-events-from-handlers).
 * `ping` echoes the payload in `pong`. `attach` replaces connection-local
   `attachment` bytes and returns `attached` with the new bytes. These and
   ephemeral messages use neither the actor mailbox nor storage. Restore
@@ -97,8 +99,8 @@ before reconnecting. A socket is not an exactly-once delivery guarantee.
 ## Embedding and bounds
 
 Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
-`Pong` together to customize auto-response types. `Manager.GetStreams(key,
-tag)` snapshots owner-local tags and attachments. Treat all supplied tags
+`Pong` together to customize auto-response types. `Turn.Streams(tag)`
+and `Manager.GetStreams(key, tag)` snapshot owner-local tags and attachments. Treat all supplied tags
 and bytes as untrusted routing data, never authorization; check them in an
 [`Authorize` hook](transports-and-auth.md#authorize-callers). See
 [`chatroom()`](../../examples/demo/demo.go) for `Turn.EmitBroadcast(ctx, tag, kind,
@@ -108,6 +110,68 @@ The reserved `_do_events` table is created lazily and retained for the
 generation. A single per-actor publisher dispatches immutable events in
 batch and turn order **after** successful manifest publication. Neither
 caller cancellation nor an idempotent replay triggers another broadcast.
+
+### Ephemeral events from handlers
+
+`Turn.EmitEphemeral(tag, kind, payload)` sends an event with no sequence number to
+the streams connected at that moment. It writes nothing, so an event missed during
+a disconnect is gone. Events leave with the turn's reply: after publication, or
+after the local commit when a write-behind reply is provisional. Unlike
+`EmitBroadcast`, it does not make such a reply durable, so a crash can lose the
+write that clients were already told about. A failed turn or an idempotent replay
+sends nothing.
+
+### Choose how to send state
+
+The runtime moves bytes and does not interpret them. Pick a building block by what a
+client that was away must get, and put your own rules in handlers and clients:
+
+| A client that connects later needs | Use | Stored |
+| --- | --- | --- |
+| Every change | `Turn.EmitBroadcast` | In SQLite, replayed from the client's cursor |
+| Only the latest value of each connected client | `attach`, read with `Turn.Streams` | In memory, until that stream closes |
+| Nothing | `Turn.EmitEphemeral`, or `ephemeral.broadcast` from a client | No |
+
+An `attach` replaces the previous value and tells nobody, so combine it with an
+ephemeral message when others should react at once.
+
+### Example: presence and live cursors
+
+A collaborative document needs one durable actor. Edits use `EmitBroadcast`. Who is
+online and where their cursors are use the other two:
+
+1. Each client puts its ID, name and cursor in the `attachment` of its `subscribe`
+   frame, and replaces it with `attach` about once a second while the cursor moves.
+2. Clients also send each move as `ephemeral.broadcast`, about 10 times per second.
+3. After subscribing, a client calls a read-only method that returns the latest value
+   of everyone online. It never receives earlier moves:
+
+   ```go
+   "who": {ReadOnly: true, Retryable: true, Handle: func(_ context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+   	online := []json.RawMessage{}
+   	for _, s := range t.Streams("") {
+   		if json.Valid(s.Attachment) {
+   			online = append(online, s.Attachment)
+   		}
+   	}
+   	payload, err := json.Marshal(online)
+   	return &actor.Response{Payload: payload}, err
+   }},
+   ```
+
+The application decides the rest:
+
+- **Order:** a reply and a live message can arrive in either order. Number the updates
+  of each client and ignore older ones.
+- **Leaving:** nothing announces that a client joined or left. Drop one that has been
+  silent for a while, or call `who` again. A lost connection can stay listed briefly,
+  so match clients by their ID.
+- **Trust:** clients choose their own attachments, so never use them for permissions.
+- **Rate:** every move goes to every stream, so the cost grows with the square of the
+  number of active users. A client that falls 64 messages behind is disconnected and
+  must resume.
+
+### Replay and limits
 
 Registration precedes the snapshot read. Replay uses gated, ordered pages
 of 16 rows up to that fixed boundary; the live queue absorbs concurrent

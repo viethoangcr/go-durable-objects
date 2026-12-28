@@ -101,6 +101,8 @@ type result struct {
 	err      error
 	effects  []func(context.Context) error
 	events   []*Frame
+	// ephemeral frames go out with the reply, durable or provisional.
+	ephemeral []*Frame
 }
 
 // NewManager validates the registry and options and starts background sweeps.
@@ -505,6 +507,15 @@ func (a *instance) reply(c *call, r result) {
 	a.evictEntry.LastAccess = now
 	a.m.mu.Unlock()
 	c.result <- r
+}
+
+// replyNow completes a call that needs no publication, sending its ephemeral
+// frames first.
+func (a *instance) replyNow(c *call, r result) {
+	for _, event := range r.ephemeral {
+		a.hub.broadcast(event)
+	}
+	a.reply(c, r)
 }
 
 // replyProvisional completes caller c while retaining retain bytes of

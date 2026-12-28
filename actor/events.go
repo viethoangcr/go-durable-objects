@@ -58,6 +58,35 @@ func (t *Turn) EmitBroadcast(ctx context.Context, tag, kind string, payload []by
 	return event.Seq, nil
 }
 
+// EmitEphemeral sends a frame without a sequence number to the streams
+// connected to this actor that match tag; an empty tag matches all. Nothing is
+// stored, so a disconnected or slow client misses it. Frames go out when the
+// turn's reply does: after publication, or after the local commit for a
+// provisional write-behind reply, which it does not make durable. A failed turn
+// sends nothing. Read-only methods may call it.
+func (t *Turn) EmitEphemeral(tag, kind string, payload []byte) error {
+	if t.reserveEphemeral == nil || !validTag(tag) || kind == "" || len(kind) > 128 ||
+		!utf8.ValidString(kind) || len(payload) > maxPayload {
+		return ErrInvalid
+	}
+	if !t.reserveEphemeral(256 + len(tag) + len(kind) + len(payload)) {
+		return ErrOverloaded
+	}
+	t.ephemeral = append(t.ephemeral, &Frame{Tag: tag, Type: kind, Payload: bytes.Clone(payload)})
+	return nil
+}
+
+// Streams lists the streams connected to this actor that match tag, in no
+// particular order; an empty tag matches all. Clients choose their own tags and
+// attachments, so treat them as untrusted. A stream whose client vanished stays
+// listed until its connection is found dead.
+func (t *Turn) Streams(tag string) []StreamInfo {
+	if t.hub == nil {
+		return nil
+	}
+	return t.hub.list(tag)
+}
+
 // A subscription registers under the admission lock before this first read.
 // Each bounded page passes the normal strong-read gate. Never read past the
 // first snapshot, even when writes keep arriving during a long replay.

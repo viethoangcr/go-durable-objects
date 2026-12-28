@@ -102,10 +102,14 @@ func (m *Manager) GetStreams(key Key, tag string) []StreamInfo {
 	if a == nil {
 		return nil
 	}
-	a.hub.mu.Lock()
-	defer a.hub.mu.Unlock()
+	return a.hub.list(tag)
+}
+
+func (h *streamHub) list(tag string) []StreamInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	var result []StreamInfo
-	for s := range a.hub.members {
+	for s := range h.members {
 		if s.matches(tag) && s.ctx.Err() == nil {
 			result = append(result, StreamInfo{s.tag, slices.Clone(s.tags), bytes.Clone(s.attachment)})
 		}

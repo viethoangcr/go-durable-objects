@@ -215,8 +215,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}
-	if a.def.Streams != nil && !c.method.ReadOnly {
-		turn.reserveEvent = func(n int) bool { return a.reserve(c, n) }
+	if a.def.Streams != nil {
+		turn.hub = &a.hub
+		turn.reserveEphemeral = func(n int) bool { return a.reserve(c, n) }
+		if !c.method.ReadOnly {
+			turn.reserveEvent = turn.reserveEphemeral
+		}
 	}
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
@@ -245,7 +249,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrOverloaded
 		}
 		// The handler or its effect may retain and mutate the original.
-		r.response, r.effects = proto.CloneOf(response), turn.effects
+		r.response, r.effects, r.ephemeral = proto.CloneOf(response), turn.effects, turn.ephemeral
 		return nil
 	}
 	if c.method.ReadOnly {
