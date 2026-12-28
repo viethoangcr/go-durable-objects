@@ -6,6 +6,8 @@ reflects the current implementation or an active proposal.
 
 ## Start Here
 
+- **[Vision](../VISION.md)** — Long-term principles, what we will not build, and the
+  questions every design and review must answer.
 - **[Architecture Overview](architecture.md)** — Core glossary, package
   boundaries, request and publication data flow, lock ordering, and core state
   machines.

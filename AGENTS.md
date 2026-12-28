@@ -2,6 +2,12 @@
 
 `godo` is a SQLite-backed durable actor runtime with HTTP, gRPC and WebSocket APIs and object-storage persistence (R2, S3, Azure Blob). See `README.md` and `docs/README.md`.
 
+## Vision
+
+Read `VISION.md` before designing, reviewing or adding a feature. Work must align with
+it. If it does not, stop and say which principle conflicts; the vision changes first, in
+its own PR approved by the maintainer.
+
 ## Modules
 
 - `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`. `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate modules; the root must **never** require them, including in tests.
