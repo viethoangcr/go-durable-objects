@@ -40,17 +40,39 @@ func resident(t *testing.T, p *Publisher) *session {
 func compact(ctx context.Context, s *session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.compact(ctx)
+	return s.compact(ctx, true)
 }
 
 func confirmedAt(t *testing.T, p *Publisher, r reference) time.Time {
 	t.Helper()
+	ctx := t.Context()
 	m, k := current(t, p)
-	at, err := p.confirmedBy(t.Context(), k, m.Generation, r)
-	if err != nil {
-		t.Fatal(err)
+	for {
+		entries, err := p.collectV2Entries(ctx, k, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Ref == r && e.Observed != 0 {
+				return time.Unix(0, e.Observed).Add(p.clockError)
+			}
+		}
+		if m.Snapshot.Batch == 1 {
+			t.Fatal("no recorded time for batch", r.Batch)
+		}
+		link, err := p.previous(ctx, k, m.Generation, m.Snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if link.Source == r {
+			at, err := p.confirmedByLink(ctx, k, m.Generation, m, link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return at
+		}
+		m.Latest, m.Snapshot = link.Source, link.Previous
 	}
-	return at
 }
 
 func checkExport(t *testing.T, p *Publisher, at Point, now time.Time, want int) {
@@ -86,12 +108,22 @@ func rejectExport(t *testing.T, p *Publisher, at Point, now time.Time) {
 }
 
 func TestRetentionLedger(t *testing.T) {
+	for _, inline := range []bool{true, false} {
+		t.Run("inline="+strconv.FormatBool(inline), func(t *testing.T) {
+			checkRetentionLedger(t, inline)
+		})
+	}
+}
+
+func checkRetentionLedger(t *testing.T, inline bool) {
 	ctx := t.Context()
 	mem := storetest.New(func() time.Time { return time.Unix(1, 0) })
 	p := node(t, mem, 20*time.Second)
 	p.ratio = 1
+	p.enableInline = inline
 	m := manager(t, p, 1)
 	early := time.Now().Add(-time.Second)
+	var first reference
 	var points []reference
 	// The window will begin between answers 3 and 4, with snapshot 2
 	// and delta 3 both older than the cutoff.
@@ -104,12 +136,20 @@ func TestRetentionLedger(t *testing.T) {
 		expect(t, m, n, n)
 		r, _ := current(t, p)
 		points = append(points, r.Latest)
+		if i == 1 {
+			first = r.Snapshot
+		}
 		if i == 2 || i == 5 || i == 6 {
 			if err := compact(ctx, resident(t, p)); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
+	// Selecting the newest batch by time needs its stored time. A release
+	// stores it.
+	m.Close()
+	m = manager(t, p, 2)
+	expect(t, m, "", "7")
 	before, k := current(t, p)
 	for i, r := range points {
 		checkExport(t, p, Point{TXID: r.Head.Pos.TXID}, time.Now(), i+1)
@@ -123,11 +163,22 @@ func TestRetentionLedger(t *testing.T) {
 	}
 	cutoff := confirmedAt(t, p, points[2]).Add(time.Nanosecond)
 	now := cutoff.Add(retention)
+	superseded := []string{first.key(k, before.Generation)}
+	if !inline {
+		superseded = append(superseded, points[1].key(k, before.Generation))
+	}
+	for _, key := range superseded {
+		if _, _, err := mem.Get(ctx, key); err != nil {
+			t.Fatal("missing before collection", key, err)
+		}
+	}
 	if err := p.collect(ctx, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := mem.Get(ctx, points[1].key(k, before.Generation)); !errors.Is(err, store.ErrNotFound) {
-		t.Fatal("superseded log not collected", err)
+	for _, key := range superseded {
+		if _, _, err := mem.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("superseded object not collected", key, err)
+		}
 	}
 	rejectExport(t, p, Point{Time: cutoff.Add(-1)}, now)
 	rejectExport(t, p, Point{TXID: points[0].Head.Pos.TXID}, now)
@@ -219,13 +270,25 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 	if m.Snapshot.Batch != 513 || m.Latest.Batch != 514 {
 		t.Fatal(m)
 	}
+	if _, err := p.previous(ctx, k, m.Generation, m.Snapshot); err != nil {
+		t.Fatal(err)
+	}
 	// Activation must not walk the pre-snapshot chain.
-	link, err := p.previous(ctx, k, m.Generation, m.Snapshot)
+	items, err := mem.List(ctx, k.DataPrefix(m.Generation))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mem.DeleteImmutable(ctx, parentKey(link.Source.key(k, m.Generation))); err != nil {
-		t.Fatal(err)
+	segments := 0
+	for _, item := range items {
+		if d, ok := store.ParseDataKey(item.Key); ok && d.Segment {
+			segments++
+			if err := mem.DeleteImmutable(ctx, item.Key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if segments == 0 || m.PrevSeg == nil || m.PrevSeg.MaxBatch >= m.Snapshot.Batch {
+		t.Fatal("expected only pre-snapshot segments", segments, m.PrevSeg)
 	}
 	cold, head, err := p.Acquire(ctx, testKey, dbPath(t), 0)
 	if err != nil || head != base {
@@ -267,7 +330,7 @@ func (s slowSnapshot) PutSnapshot(ctx context.Context, key string, r io.ReadSeek
 	return s.Memory.PutSnapshot(ctx, key, r, size)
 }
 
-func TestReadLeadingLegacyGroup(t *testing.T) {
+func TestReadLeadingFullTail(t *testing.T) {
 	const pendingAge = time.Second
 	st := slowSnapshot{
 		Memory:  storetest.New(time.Now),
@@ -275,7 +338,6 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 		delay:   pendingAge + 200*time.Millisecond,
 	}
 	p := node(t, st, 20*time.Second)
-	p.legacyWrites = true
 	first := manager(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
@@ -283,8 +345,8 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 	}
 	first.Close()
 	before, _ := current(t, p)
-	if before.Latest.Batch != 513 || before.Latest.Started != 0 {
-		t.Fatal("expected full legacy history", before)
+	if before.Latest.Batch != 513 || before.Snapshot.Batch != 1 {
+		t.Fatal("expected full tail", before)
 	}
 	q := node(t, st, 20*time.Second)
 	q.runMaintenance(1)
@@ -322,7 +384,7 @@ func TestReadLeadingLegacyGroup(t *testing.T) {
 	expect(t, m, "next", "513")
 	after, _ := current(t, q)
 	if after.Epoch != before.Epoch+1 || !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || len(st.started) != 1 {
-		t.Fatal("unexpected upgrade", after)
+		t.Fatal("expected one snapshot of the full tail", after)
 	}
 }
 
@@ -516,8 +578,7 @@ type lostReplacement struct {
 
 func (d *lostReplacement) PutIfMatch(ctx context.Context, key string, body []byte, guard string) (string, bool, error) {
 	v, ok, err := d.Memory.PutIfMatch(ctx, key, body, guard)
-	var m manifest
-	if ok && strings.HasSuffix(key, "leader.json") && json.Unmarshal(body, &m) == nil && m.Snapshot.Batch > 1 && m.Owner != (store.ID{}) {
+	if m, leader := leaderManifest(key, body); ok && leader && m.Snapshot.Batch > 1 && m.Owner != (store.ID{}) {
 		d.lost = true
 		return "", false, store.ErrOutcomeUnknown
 	}
@@ -588,10 +649,8 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 	}
 	st.corrupt = false
 	checkExport(t, p, Point{TXID: before.Snapshot.Head.Pos.TXID + 1}, time.Now(), 1)
-	for _, key := range []string{before.Latest.key(k, before.Generation), before.Snapshot.key(k, before.Generation)} {
-		if _, _, err := st.Get(ctx, key); err != nil {
-			t.Fatal("lost original", err)
-		}
+	if _, _, err := st.Get(ctx, before.Snapshot.key(k, before.Generation)); err != nil {
+		t.Fatal("lost original", err)
 	}
 	if err := st.DeleteImmutable(ctx, indexKey(snapshot.Snapshot.key(k, before.Generation))); err != nil {
 		t.Fatal(err)
@@ -637,6 +696,7 @@ func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
 	r.Batch, r.ParentHash = 65536, digest(nil)
 	s.m.Latest = r
 	encoded, _ := json.Marshal(r)
+	s.m.Journal = []journalEntry{{Ref: r}}
 	s.m.Snapshot.Batch, s.m.Snapshot.SourceHash, s.m.Snapshot.ParentHash = r.Batch, digest(encoded), digest(nil)
 	s.version, err = p.transition(ctx, s.key, &s.m, s.version)
 	if err != nil {
@@ -684,7 +744,6 @@ func TestSignedR2(t *testing.T) {
 	cfg := Config{
 		Store:    storeCfg,
 		LeaseTTL: 20 * time.Second,
-		Format:   FormatConfig{EnablePITR: true, DisableJournal: true},
 	}
 	p, err := Open(ctx, cfg)
 	if err != nil {
@@ -703,10 +762,14 @@ func TestSignedR2(t *testing.T) {
 	checkExport(t, p, Point{TXID: before.Latest.Head.Pos.TXID}, time.Now(), 1)
 	at := confirmedAt(t, p, before.Latest)
 	checkExport(t, p, Point{Time: at}, at.Add(time.Second), 1)
+	superseded := before.Snapshot.key(k, before.Generation)
+	if _, _, err := p.data.Get(ctx, superseded); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.collect(ctx, time.Now().Add(retention+time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p.data.Get(ctx, before.Latest.key(k, before.Generation)); !errors.Is(err, store.ErrNotFound) {
+	if _, _, err := p.data.Get(ctx, superseded); !errors.Is(err, store.ErrNotFound) {
 		t.Fatal("not collected", err)
 	}
 	cold := manager(t, p, 1)

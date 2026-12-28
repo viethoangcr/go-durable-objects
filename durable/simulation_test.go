@@ -202,7 +202,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			old := r.owner
 			m := old.m
 			m.Transition = store.NewID()
-			if _, err := putJSON(ctx, mem, old.key.Leader(), m, old.version); !errors.Is(err, ErrFenced) {
+			if _, err := putManifest(ctx, mem, old.key.Leader(), m, old.version); !errors.Is(err, ErrFenced) {
 				t.Fatal("late CAS committed", err)
 			}
 			stale++

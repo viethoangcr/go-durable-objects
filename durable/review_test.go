@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,7 @@ import (
 func TestPublishAndReleaseAllowsReacquire(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 16)
+	p := openJournalTestPublisher(t, ctx, mem)
 	defer p.Close()
 
 	reg := actor.Registry{
@@ -57,7 +58,7 @@ func TestPublishAndReleaseAllowsReacquire(t *testing.T) {
 func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 16)
+	p := openJournalTestPublisher(t, ctx, mem)
 	defer p.Close()
 
 	reg := actor.Registry{
@@ -98,11 +99,15 @@ func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 	}
 	sess := val.(*session)
 	sess.mu.Lock()
-	if err := sess.compact(ctx); err != nil {
+	if err := sess.compact(ctx, false); err != nil {
 		sess.mu.Unlock()
 		t.Fatalf("compact: %v", err)
 	}
+	held := sess.prepared != nil && sess.m.Snapshot.Batch == 1
 	sess.mu.Unlock()
+	if !held {
+		t.Fatal("expected the next write to install the snapshot")
+	}
 
 	// Write 5 more batches after compaction (k40 installs the prepared snapshot
 	// when shareCompactionCAS is active) so manifest has post-snapshot journal entries.
@@ -122,10 +127,21 @@ func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 	if !m.Evict(key) {
 		t.Fatal("expected evict")
 	}
+	man, _, err := p.read(ctx, ak)
+	if err != nil || man.PrevSeg == nil || man.PrevSeg.EndTXID > uint64(snapTXID) {
+		t.Fatalf("expected a sealed segment under the snapshot: %+v %v", man.PrevSeg, err)
+	}
+	covered := man.PrevSeg.key(ak, man.Generation)
+	if _, _, err := mem.Get(ctx, covered); err != nil {
+		t.Fatal(err)
+	}
 	// Run retention GC at now + 8 days so the compacted snapshot is eligible.
 	future := time.Now().Add(8 * 24 * time.Hour)
 	if err := p.collect(ctx, future); err != nil {
 		t.Fatalf("collect failed on compacted v2 actor: %v", err)
+	}
+	if _, _, err := mem.Get(ctx, covered); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("covered segment not collected", err)
 	}
 	// Cold restore after GC must succeed even if pre-snapshot .seg objects were deleted.
 	if _, err := m.Invoke(ctx, &actor.Request{
@@ -147,7 +163,7 @@ func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 func TestV2ParentHashVerification(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 16)
+	p := openJournalTestPublisher(t, ctx, mem)
 	defer p.Close()
 
 	reg := actor.Registry{
@@ -202,7 +218,7 @@ func TestV2ParentHashVerification(t *testing.T) {
 func TestTakeoverPreservesExistingAck(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
-	p := openJournalTestPublisher(t, ctx, mem, true, true, 16)
+	p := openJournalTestPublisher(t, ctx, mem)
 	defer p.Close()
 	p.idleConfirmDelay = 0 // emit .ack manually below
 
@@ -261,8 +277,6 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.enableJournal = true
-	p.enableInline = true
 	p.clockError = r2ClockError
 	defer p.Close()
 
@@ -316,18 +330,12 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 	}
 }
 
-func openJournalTestPublisher(t *testing.T, ctx context.Context, mem *storetest.Memory, journal, inline bool, shards int) *Publisher {
+func openJournalTestPublisher(t *testing.T, ctx context.Context, mem *storetest.Memory) *Publisher {
 	t.Helper()
 	p, err := startPeer(ctx, mem, mem, "v1/", 15*time.Second, Peer{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.enableJournal = journal
-	p.enableInline = journal && inline
-	p.alarmShards = shards
-	p.minCompactBytes = 1 << 20
-	p.minCompactObjects = 32
-	p.shareCompactionCAS = true
 	p.clockError = r2ClockError
 	p.ratio = 1
 	return p

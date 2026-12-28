@@ -117,7 +117,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 						s.mu.Lock()
 						defer s.mu.Unlock()
 						if s.due() {
-							if err := s.compact(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
+							if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
 								p.tel.Log().Warn("snapshot failed", "error", err)
 							}
 						}
@@ -222,7 +222,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 		return ErrFenced
 	}
 	if s.full() {
-		return s.compact(ctx)
+		return s.compact(ctx, true)
 	}
 	return nil
 }
@@ -230,7 +230,9 @@ func (s *session) makeRoom(ctx context.Context) error {
 // compact enters and leaves with s.mu held. Freeze one confirmed boundary,
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
-func (s *session) compact(ctx context.Context) (err error) {
+// With install, the pointer moves in its own CAS even when ShareCompactionCAS
+// would leave it to the next write.
+func (s *session) compact(ctx context.Context, install bool) (err error) {
 	ctx, done := s.p.tel.Start(ctx, "compact")
 	defer func() { done(err) }()
 	if s.compacting != nil || s.image == nil || s.closed || s.released || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
@@ -292,9 +294,9 @@ func (s *session) compact(ctx context.Context) (err error) {
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}
-	if frozen.Latest.Started == 0 || (s.p.shareCompactionCAS && !s.full()) {
+	if frozen.Latest.Started == 0 || (s.p.shareCompactionCAS && !install && !s.full()) {
 		// Do not upgrade on a read, warmup, failed turn or exact retry.
-		// When ShareCompactionCAS is active (and not at the hard replay barrier),
+		// When ShareCompactionCAS is active (and no caller needs the snapshot now),
 		// hold the verified snapshot candidate for the next mutation CAS (saves 1 PUT).
 		cp := r
 		s.prepared = &cp

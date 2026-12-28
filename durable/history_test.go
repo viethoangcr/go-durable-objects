@@ -2,7 +2,6 @@ package durable
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"os"
 	"path/filepath"
@@ -79,6 +78,15 @@ func current(t *testing.T, p *Publisher) (manifest, store.ActorKey) {
 	return m, k
 }
 
+// leaderManifest decodes body when key is an actor's leader.json.
+func leaderManifest(key string, body []byte) (manifest, bool) {
+	if !strings.HasSuffix(key, "/leader.json") {
+		return manifest{}, false
+	}
+	m, err := decodeManifest(body)
+	return m, err == nil
+}
+
 func TestSchemaAndRecreation(t *testing.T) {
 	ctx := t.Context()
 	mem := storetest.New(time.Now)
@@ -149,12 +157,22 @@ func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 	mem := storetest.New(time.Now)
 	p := node(t, mem, 20*time.Second)
 	m := manager(t, p, 1)
-	expect(t, m, "one", "1")
-	expect(t, m, "two", "2")
+	// One sealed segment, then inline batches, then one external batch.
+	for i := 1; i <= 34; i++ {
+		p.enableInline = i < 34
+		n := strconv.Itoa(i)
+		expect(t, m, n, n)
+	}
 	m.Close()
 	before, k := current(t, p)
-	last := before.Latest.key(k, before.Generation)
-	for _, key := range []string{before.Snapshot.key(k, before.Generation), parentKey(last), last} {
+	if before.PrevSeg == nil || before.Journal[len(before.Journal)-1].Inline {
+		t.Fatal("expected a segment and an external batch", before)
+	}
+	for _, key := range []string{
+		before.Snapshot.key(k, before.Generation),
+		before.PrevSeg.key(k, before.Generation),
+		before.Latest.key(k, before.Generation),
+	} {
 		for _, missing := range []bool{true, false} {
 			q := node(t, damaged{mem, key, missing}, 20*time.Second)
 			path := dbPath(t)
@@ -165,12 +183,12 @@ func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 				t.Fatalf("partial restore left files: %v, %v", files, err)
 			}
 			after, _ := current(t, p)
-			if after.Owner != (store.ID{}) || after.Latest != before.Latest || after.Snapshot != before.Snapshot {
+			if after.Owner != (store.ID{}) || after.Latest != before.Latest || after.Snapshot != before.Snapshot || *after.PrevSeg != *before.PrevSeg {
 				t.Fatalf("damaged committed pointers on restore error: %+v", after)
 			}
 		}
 	}
-	expect(t, manager(t, p, 1), "", "2")
+	expect(t, manager(t, p, 1), "", "34")
 }
 
 // Hold the response after the manifest commits, giving a successor time to
@@ -183,7 +201,7 @@ type lost struct {
 }
 
 func (s *lost) Get(ctx context.Context, key string) ([]byte, string, error) {
-	if s.broken && strings.HasPrefix(key, "data/") && strings.HasSuffix(key, ".json") {
+	if s.broken && strings.HasPrefix(key, "data/") && strings.HasSuffix(key, ".seg") {
 		return nil, "", store.ErrNotFound
 	}
 	return s.Store.Get(ctx, key)
@@ -191,8 +209,7 @@ func (s *lost) Get(ctx context.Context, key string) ([]byte, string, error) {
 
 func (s *lost) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
 	next, ok, err := s.Store.PutIfMatch(ctx, key, data, v)
-	var m manifest
-	if ok && strings.HasSuffix(key, "leader.json") && json.Unmarshal(data, &m) == nil && m.Latest.Batch == 2 {
+	if m, leader := leaderManifest(key, data); ok && leader && m.Latest.Batch == 2 {
 		close(s.applied)
 		<-s.resume
 		return "", false, store.ErrOutcomeUnknown
@@ -201,8 +218,9 @@ func (s *lost) PutIfMatch(ctx context.Context, key string, data []byte, v string
 }
 
 func TestCommittedThenSuperseded(t *testing.T) {
-	for _, broken := range []bool{false, true} {
-		t.Run("missing-link="+strconv.FormatBool(broken), func(t *testing.T) {
+	for _, proof := range []string{"journal", "segment", "missing-segment"} {
+		t.Run(proof, func(t *testing.T) {
+			broken := proof == "missing-segment"
 			mem := storetest.New(time.Now)
 			st := &lost{Store: mem, applied: make(chan struct{}), resume: make(chan struct{}), broken: broken}
 			resume := sync.OnceFunc(func() { close(st.resume) })
@@ -225,13 +243,26 @@ func TestCommittedThenSuperseded(t *testing.T) {
 			m, k := current(t, p)
 			_, v, _ := mem.Get(ctx, k.Leader())
 			m.Owner, m.Transition = store.ID{}, store.NewID()
-			if _, err := putJSON(ctx, mem, k.Leader(), m, v); err != nil {
+			if _, err := putManifest(ctx, mem, k.Leader(), m, v); err != nil {
 				t.Fatal(err)
 			}
 			q := node(t, mem, 20*time.Second)
 			q.ratio = 1
 			second := manager(t, q, 1)
 			expect(t, second, "next", "2")
+			total := 2
+			if proof != "journal" {
+				// Seal the original batch out of the manifest.
+				for total < 33 {
+					total++
+					n := strconv.Itoa(total)
+					expect(t, second, n, n)
+				}
+			}
+			after, _ := current(t, q)
+			if sealed := after.PrevSeg != nil && after.Journal[0].Ref.Batch > 2; sealed != (proof != "journal") {
+				t.Fatal("unexpected location of the original batch", after)
+			}
 			if err := compact(ctx, resident(t, q)); err != nil {
 				t.Fatal(err)
 			}
@@ -244,7 +275,7 @@ func TestCommittedThenSuperseded(t *testing.T) {
 				t.Fatal("former owner served a stale read", err)
 			}
 			expect(t, second, "original", "1")
-			expect(t, second, "", "2")
+			expect(t, second, "", strconv.Itoa(total))
 		})
 	}
 }
@@ -284,8 +315,7 @@ type rejected struct {
 }
 
 func (r *rejected) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
-	var m manifest
-	if strings.HasSuffix(key, "leader.json") && json.Unmarshal(data, &m) == nil && m.Latest.Batch == 2 {
+	if m, leader := leaderManifest(key, data); leader && m.Latest.Batch == 2 {
 		if r.unknown {
 			r.unknown = false
 			return "", false, store.ErrOutcomeUnknown

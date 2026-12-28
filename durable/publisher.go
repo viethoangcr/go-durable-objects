@@ -246,7 +246,11 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 		releases:            make(chan struct{}, 256),
 		alarmShards:         16,
 		alarmRepairInterval: time.Minute,
-		minCompactBytes:     128 << 10,
+		minCompactBytes:     1 << 20,
+		minCompactObjects:   32,
+		shareCompactionCAS:  true,
+		enableJournal:       true,
+		enableInline:        true,
 	}
 	if err := p.lease.start(ctx); err != nil {
 		return nil, err
