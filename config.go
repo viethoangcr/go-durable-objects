@@ -45,7 +45,10 @@ type ClusterOptions struct {
 	PeerListener net.Listener
 	// PeerTLSDir is the directory containing ca.crt, tls.crt, and tls.key for peer mTLS.
 	PeerTLSDir string
-	// BinaryVersion is an optional release label advertised to peers for handoff preference.
+	// BinaryVersion is an optional release label advertised to peers. A draining
+	// replica hands actors to the highest one: semantic versions compare by
+	// precedence ("v0.10.0" is above "v0.9.0", and plain numbers work too) and
+	// rank above other labels, which compare as text. Use one scheme throughout.
 	BinaryVersion string
 	// StickyLocalPlacement enables opt-in local-first cold placement behind an
 	// actor-consistent L7 proxy.
@@ -253,8 +256,8 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 			},
 			Format: durable.FormatConfig{
 				EnablePITR:       rt.Storage.PITREnabled,
-				EnableJournal:    rt.Storage.JournalEnabled,
-				EnableInline:     rt.Storage.JournalInline,
+				DisableJournal:   !rt.Storage.JournalEnabled,
+				DisableInline:    !rt.Storage.JournalInline,
 				IdleConfirmDelay: rt.Storage.JournalIdleConfirm,
 			},
 			Alarms: durable.AlarmConfig{

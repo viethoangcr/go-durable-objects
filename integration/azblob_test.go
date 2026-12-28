@@ -228,7 +228,7 @@ func TestAzureDurableIntegration(t *testing.T) {
 				AccountKey: azuriteKey,
 			},
 			LeaseTTL: 15 * time.Second,
-			Format:   durable.FormatConfig{EnablePITR: true},
+			Format:   durable.FormatConfig{EnablePITR: true, DisableJournal: true},
 		}
 		reg := demo.Registry()
 		pub1, err := durable.Open(ctx, cfg)

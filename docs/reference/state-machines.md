@@ -635,7 +635,7 @@ stateDiagram-v2
 
 - Every transition stamps a fresh `Transition` nonce and uses strict
   `If-None-Match: *` or `If-Match: <etag>`. New generations pick `Format=2`
-  only when `EnableJournal` is set; existing manifests keep their format.
+  unless `DisableJournal` is set; existing manifests keep their format.
 - `EmptyOwned` stays empty across `OpenFresh` reads and `OpenFresh` `Warm`
   calls (without `OpenFresh`, activation publishes batch 1 immediately).
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets

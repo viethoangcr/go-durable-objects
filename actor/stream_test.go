@@ -264,7 +264,7 @@ func TestHibernationAndTagIsolation(t *testing.T) {
 		reads.Add(1)
 		return nil
 	}}
-	m := manager(t, streamFixture(), pub, Options{Cache: CacheOptions{IdleDBClose: 10 * time.Millisecond, IdleEvict: 30 * time.Millisecond}})
+	m := manager(t, streamFixture(), pub, Options{Cache: CacheOptions{IdleDBClose: 10 * time.Millisecond, IdleEvict: 30 * time.Millisecond}, Eviction: EvictionConfig{Policy: "static"}})
 	a, b := subscribe(t, m, 0, "blue"), subscribe(t, m, 0, "green")
 	until(t, m, func() bool { return m.open == 0 && time.Since(a.actor.last) > m.opts.Cache.IdleEvict })
 	if m.Evict(a.key) {

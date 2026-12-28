@@ -1,6 +1,6 @@
 # RFC: Idle-Actor Eviction Policies — Comparative Evaluation & Selection Guide
 
-> **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline and library zero-value default) · 2026-12-20
+> **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
 > **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)
 > **Reproducible Suite:** `EVICTION_SIM_FULL=1 CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`
 
@@ -302,7 +302,7 @@ flowchart TD
 | **Pure follow-the-sun full cohort rotation (uniform small DBs, no cyclic loops)** | **`sieve`** | #1 on abrupt cohort swaps (`95.02%` W+H, `15.0 ms` p95), minimal memory overhead. |
 | **Batch polling / reconciliation loops over fixed fleets larger than RAM** | **`wtinylfu`** or **`adaptive`** | Highest loop hit rate (`67.95%` vs `0%` for `static`/`sieve`). |
 | **One-shot webhook / payment ingestion floods** | **`adaptive`** or **`cost_s3fifo`** | Filters 75% one-hit wonders out of main cache (`23.68%` / `23.53%`); **avoid `hyperbolic`** (`11.15%`). |
-| **Conservative rollout / baseline benchmarking** | **`static`** | Legacy baseline (library zero-value default; server env default is `adaptive`); preserves fixed timers and worst-case `1–2 GiB` restore reservations. |
+| **Conservative rollout / baseline benchmarking** | **`static`** | Legacy baseline; preserves fixed timers and worst-case `1–2 GiB` restore reservations. |
 
 ### Enabling in Production
 

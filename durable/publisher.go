@@ -1,4 +1,5 @@
-// Package durable publishes SQLite actor batches to Cloudflare R2.
+// Package durable publishes SQLite actor batches to object storage: Cloudflare
+// R2, Amazon S3 or Azure Blob.
 package durable
 
 import (
@@ -25,11 +26,20 @@ type CompactionConfig struct {
 	ShareCAS   bool
 }
 
-// FormatConfig controls durable manifest format and write-path rollout flags.
+// FormatConfig controls the durable manifest format and write-path rollout. The
+// zero value writes the v2 journal with inline deltas, like the godo server.
+// These flags affect writes only; every format stays readable.
 type FormatConfig struct {
-	EnablePITR       bool // opt in only after all readers support the new format
-	EnableJournal    bool // opt in to v2 binary-framed manifest + .seg seals
-	EnableInline     bool // inline small LTX deltas in manifest trailer (with EnableJournal)
+	EnablePITR bool // opt in only after all readers support the new format
+	// DisableJournal writes the legacy v1 format instead of the v2 binary-framed
+	// manifest and .seg seals. Set it while older binaries that cannot read v2
+	// share the prefix. Existing actors keep their format either way, but with
+	// the journal enabled, v1 actors gain PITR history on their next write.
+	DisableJournal bool
+	// DisableInline stores small LTX deltas as separate objects instead of in
+	// the v2 manifest. It has no effect with DisableJournal.
+	DisableInline bool
+	// IdleConfirmDelay delays confirming an idle v2 journal boundary (default 2s).
 	IdleConfirmDelay time.Duration
 }
 
@@ -103,7 +113,7 @@ func (c *Config) defaults() {
 	if c.Alarms.RepairInterval == 0 {
 		c.Alarms.RepairInterval = time.Minute
 	}
-	if c.Format.IdleConfirmDelay == 0 && c.Format.EnableJournal {
+	if c.Format.IdleConfirmDelay == 0 && !c.Format.DisableJournal {
 		c.Format.IdleConfirmDelay = 2 * time.Second
 	}
 }
@@ -183,9 +193,9 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	p.legacyWrites = !cfg.Format.EnablePITR && !cfg.Format.EnableJournal
-	p.enableJournal = cfg.Format.EnableJournal
-	p.enableInline = cfg.Format.EnableJournal && cfg.Format.EnableInline
+	p.legacyWrites = !cfg.Format.EnablePITR && cfg.Format.DisableJournal
+	p.enableJournal = !cfg.Format.DisableJournal
+	p.enableInline = p.enableJournal && !cfg.Format.DisableInline
 	p.alarmShards = cfg.Alarms.Shards
 	p.alarmRepairInterval = cfg.Alarms.RepairInterval
 	p.idleConfirmDelay = cfg.Format.IdleConfirmDelay
@@ -197,17 +207,17 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	}
 	p.minCompactBytes = cfg.Compaction.MinBytes
 	if p.minCompactBytes == 0 {
-		if cfg.Format.EnableJournal {
+		if p.enableJournal {
 			p.minCompactBytes = 1 << 20
 		} else {
 			p.minCompactBytes = 128 << 10
 		}
 	}
 	p.minCompactObjects = cfg.Compaction.MinObjects
-	if p.minCompactObjects == 0 && cfg.Format.EnableJournal {
+	if p.minCompactObjects == 0 && p.enableJournal {
 		p.minCompactObjects = 32
 	}
-	p.shareCompactionCAS = cfg.Compaction.ShareCAS || cfg.Format.EnableJournal
+	p.shareCompactionCAS = cfg.Compaction.ShareCAS || p.enableJournal
 	p.clockError = r2ClockError
 	p.runMaintenance(cfg.Compaction.Ratio)
 	return p, nil

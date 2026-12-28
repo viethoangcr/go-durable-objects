@@ -437,10 +437,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			},
 			Peer:     durable.Peer{Address: ln.Addr().String(), MaxSchema: 1, Binary: "v2"},
 			LeaseTTL: 20 * time.Second,
-			Format: durable.FormatConfig{
-				EnableJournal: true,
-				EnableInline:  true,
-			},
 			Alarms: durable.AlarmConfig{
 				Shards:         1,
 				RepairInterval: time.Hour,

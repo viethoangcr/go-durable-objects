@@ -684,7 +684,7 @@ func TestSignedR2(t *testing.T) {
 	cfg := Config{
 		Store:    storeCfg,
 		LeaseTTL: 20 * time.Second,
-		Format:   FormatConfig{EnablePITR: true},
+		Format:   FormatConfig{EnablePITR: true, DisableJournal: true},
 	}
 	p, err := Open(ctx, cfg)
 	if err != nil {

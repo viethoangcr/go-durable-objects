@@ -701,6 +701,17 @@ func TestAdaptiveTwoStageRestoreReservation(t *testing.T) {
 	}
 }
 
+func TestDefaultEvictionPolicyIsAdaptive(t *testing.T) {
+	m, err := NewManager(adaptiveCounterRegistry(), NewVolatile(1<<20), Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.opts.Eviction.Policy != eviction.PolicyAdaptive || m.evictCtrl == nil {
+		t.Fatalf("default policy %q, controller %v", m.opts.Eviction.Policy, m.evictCtrl)
+	}
+}
+
 func TestInvalidEvictionConfigRejected(t *testing.T) {
 	pub := NewVolatile(64 << 20)
 	for _, opts := range []Options{

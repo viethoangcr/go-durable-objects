@@ -65,7 +65,7 @@ credentials—then scale horizontally by adding replicas.
 | `ALARM_SHARDS=16`, `ALARM_REPAIR_INTERVAL_S=3600` | `16` / `3600` | Keeps all shards active across upgrades. For low alarm volume, set `ALARM_SHARDS=1` across the fleet. Empty legacy shards are rechecked every 15 seconds for late hints. |
 | `LEASE_TTL_S=20`, `IDLE_DB_CLOSE_DELAY_S=15` | `20` / `15` | Cluster lease TTL (must match across all pods). `IDLE_DB_CLOSE_DELAY_S` applies only when `EVICTION_POLICY=static`. |
 
-*(Go library embedders constructing `actor.Options` or `durable.Config` directly keep legacy zero-value defaults unless explicitly configured.)*
+*(Go library embedders constructing `actor.Options` or `durable.Config` directly get the same storage format and eviction policy, but [smaller limits](embedding.md#defaults-library-and-server) unless they set them.)*
 
 ---
 

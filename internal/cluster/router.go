@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"golang.org/x/mod/semver"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -237,6 +239,28 @@ func preferredSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Pee
 	return best
 }
 
+// compareRelease orders release labels. Semantic versions, with or without the
+// leading "v", compare by precedence and rank above any other label. The rest
+// compare as text. The order is total, so the choice never depends on map
+// iteration.
+func compareRelease(a, b string) int {
+	va, vb := releaseVersion(a), releaseVersion(b)
+	if va == "" && vb == "" {
+		return strings.Compare(a, b)
+	}
+	return semver.Compare(va, vb) // an invalid version, here "", is lowest
+}
+
+func releaseVersion(label string) string {
+	if !strings.HasPrefix(label, "v") {
+		label = "v" + label
+	}
+	if !semver.IsValid(label) {
+		return ""
+	}
+	return label
+}
+
 // Prefer a higher release on handoff only. Normal placement spreads load
 // across all capable nodes independently of map iteration order.
 func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
@@ -256,11 +280,8 @@ func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema ui
 			if exclude != (store.ID{}) {
 				pSchema, _ := p.SchemaFor(key.Namespace)
 				bestSchema, _ := best.SchemaFor(key.Namespace)
-				switch {
-				case p.Binary != best.Binary:
-					wins = p.Binary > best.Binary
-				case pSchema != bestSchema:
-					wins = pSchema > bestSchema
+				if c := cmp.Or(compareRelease(p.Binary, best.Binary), cmp.Compare(pSchema, bestSchema)); c != 0 {
+					wins = c > 0
 				}
 			}
 			if !wins {

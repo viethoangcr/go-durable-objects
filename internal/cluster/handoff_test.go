@@ -43,6 +43,7 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		m, err := actor.NewManager(reg, pub, actor.Options{
 			Dir:       t.TempDir(),
 			Admission: actor.AdmissionOptions{MaxWait: 15 * time.Second, ActivationTimeout: 6 * time.Hour},
+			Eviction:  actor.EvictionConfig{Policy: "static"}, // two warm restores at a time
 		})
 		if err != nil {
 			t.Fatal(err)

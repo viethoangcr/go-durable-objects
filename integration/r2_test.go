@@ -94,16 +94,20 @@ func TestS3DurableIntegration(t *testing.T) {
 func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.StoreConfig, listFn func(context.Context, string) ([]store.ObjectMeta, error)) {
 	t.Helper()
 	for _, tc := range []struct {
-		name string
-		pitr bool
-	}{{"legacy", false}, {"pitr", true}} {
+		name   string
+		format durable.FormatConfig
+	}{
+		{"legacy", durable.FormatConfig{DisableJournal: true}},
+		{"pitr", durable.FormatConfig{EnablePITR: true, DisableJournal: true}},
+		{"journal", durable.FormatConfig{}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			prefix := tc.name + "/v1/"
 			cfg := durable.Config{
 				Store:    makeStore(prefix),
 				LeaseTTL: 20 * time.Second,
-				Format:   durable.FormatConfig{EnablePITR: tc.pitr},
+				Format:   tc.format,
 			}
 			reg := demo.Registry()
 			demo.EnableAlarms(reg)
@@ -156,13 +160,17 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 			if err != nil {
 				t.Fatal(err)
 			}
-			var leader, log bool
+			var leader, snapshot, delta bool
 			for _, object := range objects {
 				leader = leader || strings.HasPrefix(object.Key, "meta/do/") && strings.HasSuffix(object.Key, "/leader.json")
-				log = log || strings.HasPrefix(object.Key, "data/do/") && strings.HasSuffix(object.Key, ".ltx")
+				if strings.HasPrefix(object.Key, "data/do/") && strings.HasSuffix(object.Key, ".ltx") {
+					first := strings.Contains(object.Key, "/snapshot/")
+					snapshot, delta = snapshot || first, delta || !first
+				}
 			}
-			if !leader || !log {
-				t.Fatalf("bucket layout missing leader/log: leader=%v log=%v objects=%v", leader, log, objects)
+			// The journal keeps small deltas inside the manifest.
+			if !leader || !snapshot || delta != tc.format.DisableJournal {
+				t.Fatalf("unexpected bucket layout: leader=%v snapshot=%v delta=%v objects=%v", leader, snapshot, delta, objects)
 			}
 			closeOpen()
 

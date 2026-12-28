@@ -134,8 +134,12 @@ type Session interface {
 
 // CacheOptions configures actor residency, idle DB closing, and disk budgets.
 type CacheOptions struct {
-	MaxActors   int
-	MaxOpenDBs  int
+	MaxActors  int
+	MaxOpenDBs int
+	// IdleDBClose (default 15s) and IdleEvict (default twice IdleDBClose) are
+	// the idle timers of the static eviction policy. Other policies use them
+	// only to raise their own idle floors when not under pressure; see
+	// EvictionConfig.AbundantEvictAge.
 	IdleDBClose time.Duration
 	IdleEvict   time.Duration
 	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
@@ -143,8 +147,8 @@ type CacheOptions struct {
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
-	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
-	// static mode, or 16 MiB Stage-1 default in non-static eviction modes).
+	// (0 reserves 16 MiB at Stage 1, or the conservative ltxlog.MaxPages *
+	// ltxlog.PageSize with the static eviction policy).
 	RestoreReserveBytes int64
 }
 
@@ -255,7 +259,7 @@ func (o *Options) defaults() {
 		o.Admission.ActivationTimeout = 15 * time.Minute
 	}
 	if o.Eviction.Policy == "" {
-		o.Eviction.Policy = eviction.PolicyStatic
+		o.Eviction.Policy = eviction.PolicyAdaptive
 	}
 	d := eviction.DefaultConfig()
 	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {

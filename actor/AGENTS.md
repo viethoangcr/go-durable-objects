@@ -28,7 +28,7 @@ disk cache, resumable streams, and alarms.
    - `errCaptureBudget` must flush queued `pending.files` before exiting (`len(pending.results) == 0 && len(pending.files) == 0`).
    - Clean reads in write-behind namespaces must not arm the write-behind flush timer.
 4. **Lease-bounded reads:** Never bypass `s.Validate` for `RequireDurable: true` or `alarmHint != ""` reads; always invoke `ValidateLocal` (0 RTTs) when the session supports it.
-5. **Backward-compatible defaults:** Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`1 GiB`) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
+5. **Library defaults:** An empty `Eviction.Policy` means `adaptive`, like the server. Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`16 MiB`, or `1 GiB` with the `static` policy) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
 
 ## Recipe: Adding a New `actor.Options` Field
 
