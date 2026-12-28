@@ -105,8 +105,17 @@ CI runs `shellcheck scripts/*.sh`, `actionlint`, and `./scripts/verify.sh vuln`
 (govulncheck) in addition to `./scripts/verify.sh`. The script accepts `lint`
 or `test` to run one stage for parallel jobs. The `library` job tests the root
 module alone on the minimum and the latest stable Go. Pull requests run lint,
-test, library, integration and `kind-smoke` (running `./scripts/test-kind.sh single`); pushes to `main`, manual runs and
-PRs labeled `full-ci` run the full kind matrix. Run `./scripts/coverage.sh`
+test, library, integration and `kind-smoke` (running
+`./scripts/test-kind.sh single`); pushes to `main`, nightly and manual runs, and
+PRs labeled `full-ci` run the full kind matrix.
+
+Dependabot PRs for Go, npm and Docker merge themselves once the checks required
+on `main` pass, except major versions. Major versions and GitHub Actions updates
+need a manual merge. An auto-merge does not start a CI run on `main`: the nightly
+run covers it, or start one with `gh workflow run ci.yml --ref main` before a
+release, which requires green CI on the exact commit.
+
+Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override
 with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
 packages (root, `actor/`, `client/`, `cmd/`, `durable/`, and `internal/`). Tests in

@@ -5,6 +5,9 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
+  # Dependabot auto-merges use GITHUB_TOKEN, which does not trigger a push run.
+  schedule:
+    - cron: '23 2 * * *'
   workflow_dispatch:
 
 permissions:
