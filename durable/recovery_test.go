@@ -3,7 +3,6 @@ package durable
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"strings"
 	"sync/atomic"
@@ -84,9 +83,7 @@ func (s *uncertain) PutIfMatch(ctx context.Context, key string, data []byte, v s
 		return "", false, store.ErrThrottled
 	}
 	next, ok, err := s.Store.PutIfMatch(ctx, key, data, v)
-	var m manifest
-	if ok && strings.HasSuffix(key, "leader.json") && json.Unmarshal(data, &m) == nil &&
-		m.Latest.Batch == 2 && s.lose.Swap(false) {
+	if m, leader := leaderManifest(key, data); ok && leader && m.Latest.Batch == 2 && s.lose.Swap(false) {
 		s.failReads.Store(2)
 		return "", false, store.ErrOutcomeUnknown
 	}

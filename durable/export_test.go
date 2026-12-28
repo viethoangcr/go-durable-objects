@@ -17,8 +17,6 @@ import (
 func journalNode(t *testing.T, st store.Store, clockError time.Duration) *Publisher {
 	t.Helper()
 	p := node(t, st, 20*time.Second)
-	p.enableJournal, p.enableInline, p.shareCompactionCAS = true, true, true
-	p.minCompactBytes, p.minCompactObjects = 1<<20, 32
 	p.ratio, p.clockError = 1, clockError
 	return p
 }

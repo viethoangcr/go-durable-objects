@@ -43,7 +43,7 @@ func StartTestPeer(ctx context.Context, data, control store.Store, prefix string
 	if enableJournal {
 		// Disable background idle-ack timers in synctest simulations: emitIdleAck
 		// fires via time.AfterFunc and acquires s.mu while latencyStore sleeps on
-		// virtual timers, which freezes synctest virtual time (see review_test.go:207).
+		// virtual timers, which freezes synctest virtual time (see TestTakeoverPreservesExistingAck).
 		p.idleConfirmDelay = 0
 		p.minCompactBytes = 1 << 20
 		p.minCompactObjects = 32

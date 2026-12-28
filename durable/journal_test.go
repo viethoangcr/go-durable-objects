@@ -30,13 +30,6 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.legacyWrites = false
-	p.enableJournal = true
-	p.enableInline = true
-	p.shareCompactionCAS = true
-	p.minCompactBytes = 1 << 20
-	p.minCompactObjects = 32
-	p.clockError = 0
 	defer p.Close()
 
 	reg := actor.Registry{"counter": {
@@ -509,11 +502,6 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.legacyWrites = false
-	p.enableJournal = true
-	p.enableInline = true
-	p.minCompactBytes = 1 << 20
-	p.minCompactObjects = 32
 	defer p.Close()
 
 	ak, _ := store.NewActorKey("v1/", "counter", "antithrash")

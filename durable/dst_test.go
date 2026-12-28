@@ -183,11 +183,6 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				p.legacyWrites = false
-				p.enableJournal = true
-				p.enableInline = true
-				p.shareCompactionCAS = true
-				p.minCompactBytes = 1 << 20
 				p.minCompactObjects = 16
 				p.clockError = 0
 				m, err := actor.NewManager(dstRegistry(), p, actor.Options{

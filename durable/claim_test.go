@@ -2,7 +2,6 @@ package durable
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -37,8 +36,8 @@ func (d *delayedClaim) put(ctx context.Context, key string, body []byte, v strin
 		return d.Store.PutIfMatch(ctx, key, body, v)
 	}
 	if key == d.key {
-		var m manifest
-		if err := json.Unmarshal(body, &m); err != nil {
+		m, err := decodeManifest(body)
+		if err != nil {
 			return "", false, err
 		}
 		if m.Owner != (store.ID{}) {
