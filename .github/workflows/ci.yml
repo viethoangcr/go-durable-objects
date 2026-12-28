@@ -14,7 +14,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # A push must not replace a waiting nightly or manual run: only those run the package job.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -73,8 +74,6 @@ jobs:
       - run: python3 -I -B scripts/kind/test_rolling.py
       - run: python3 -I -B scripts/kind/test_failover.py
       - run: python3 -B -m unittest discover -s scripts/bench -v
-      - run: ./scripts/test-consumer.sh
-      - run: ./scripts/test-starter.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -83,6 +82,24 @@ jobs:
       - run: node --test examples/inventory-upstream/server.test.ts
       - run: node --test scripts/r2/netem.test.mjs
       - run: ./scripts/test-r2.sh
+
+  # Slow, and a release repeats it on the exact commit, so pull requests skip it.
+  package:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+      - run: ./scripts/test-consumer.sh
+      - run: ./scripts/test-starter.sh
 
   library:
     name: library (${{ matrix.name }})

@@ -105,18 +105,28 @@ race tests with a 60% statement coverage baseline, the `internal/store` tests on
 CI runs `shellcheck scripts/*.sh`, `actionlint`, and `./scripts/verify.sh vuln`
 (govulncheck) in addition to `./scripts/verify.sh`. The script accepts `lint`
 or `test` to run one stage for parallel jobs. The `library` job tests the root
-module alone on the minimum and the latest stable Go. `ci.yml` runs lint, test,
-library and integration without label triggers; `kind.yml` runs `kind-smoke`
-(running `./scripts/test-kind.sh single`) and the full kind matrix. Pull requests
-run lint, test, library, integration and `kind-smoke`; pushes to `main`, nightly
-and manual runs, and PRs labeled `full-ci` run the full kind matrix.
+module alone on the minimum and the latest stable Go.
+
+| Job | Workflow | Pull request | Merge to `main` | Nightly and manual |
+| --- | --- | --- | --- | --- |
+| lint, test, library, integration | `ci.yml` | yes | yes | yes |
+| `package`: `test-consumer.sh` and `test-starter.sh module` | `ci.yml` | no | no | yes |
+| `kind-smoke`: `./scripts/test-kind.sh single` | `kind.yml` | yes, unless labeled `full-ci` | no | no |
+| full kind matrix | `kind.yml` | only if labeled `full-ci` | no | yes |
+
+Label a pull request `full-ci` if it changes stored data, publication, the actor
+loop, routing or the kind suites, and wait for the matrix before merging: it is not a
+required check, so GitHub does not stop you. Run `./scripts/test-consumer.sh` or
+`./scripts/test-starter.sh` yourself if it changes module dependencies, the public
+API, `examples/inventory` or the starter.
 
 Dependabot PRs for Go, npm and Docker merge themselves once the checks required
 on `main` pass and the branch is up to date with `main`, except major versions.
 Major versions and GitHub Actions updates need a manual merge. An auto-merge does
-not start a CI run on `main`: the nightly run covers it, or run both
-`gh workflow run ci.yml --ref main` and `gh workflow run kind.yml --ref main`
-before a release, which requires green runs of both workflows on the exact commit.
+not start a CI run on `main`; the nightly run covers it, including the `package`
+job. A release requires green runs of both workflows on the exact commit: start
+any that is missing with `gh workflow run ci.yml --ref main` or
+`gh workflow run kind.yml --ref main`.
 
 Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override

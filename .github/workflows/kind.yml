@@ -5,9 +5,8 @@ name: Kind
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: [main]
-  # Dependabot auto-merges use GITHUB_TOKEN, which does not trigger a push run.
+  # Merges to main do not start a run. The nightly run covers them, and a release
+  # needs a green run on its exact commit.
   schedule:
     - cron: '23 2 * * *'
   workflow_dispatch:

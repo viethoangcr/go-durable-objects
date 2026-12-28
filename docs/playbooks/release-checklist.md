@@ -32,9 +32,9 @@ proxy keeps it permanently, so the workflow publishes only after `check` and
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 - [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
   or for a candidate the version it leads to.
-- [ ] `ci.yml` and `kind.yml` ran on the latest `main` commit. A Dependabot
-  auto-merge does not start a run: run both `gh workflow run ci.yml --ref main`
-  and `gh workflow run kind.yml --ref main`.
+- [ ] `ci.yml` and `kind.yml` ran on the latest `main` commit. A merge does not start
+  `kind.yml`, and a Dependabot auto-merge starts neither: use
+  `gh workflow run kind.yml --ref main` and `gh workflow run ci.yml --ref main`.
 - [ ] For v1.0.0, the
   [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
 
