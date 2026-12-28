@@ -6,7 +6,8 @@ disk cache, resumable streams, and alarms.
 
 ## File Map
 
-- `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`, `Publisher`, `Session`).
+- `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`).
+- `publisher.go` — `Publisher`, `Session` and their optional capabilities, resolved once per manager or activation.
 - `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `DrainErr`, provisional byte accounting.
 - `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, `OpenFresh` preview.
 - `gate.go` — Turn loop, group-commit batching, output gate, `LeaseBoundedReads`, checkpointing, `PublishAndRelease` handoff.

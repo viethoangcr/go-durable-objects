@@ -430,6 +430,7 @@ func TestAlarmRollbackReclaimsBroadcastBudget(t *testing.T) {
 type blockedAlarmRouter struct{ started chan struct{} }
 
 func (r blockedAlarmRouter) OwnsAlarmShard(int) bool { return true }
+func (r blockedAlarmRouter) OwnsGC() bool            { return true }
 func (r blockedAlarmRouter) DispatchAlarm(ctx context.Context, _ actor.Key, _ string) error {
 	close(r.started)
 	<-ctx.Done()

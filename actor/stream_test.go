@@ -64,6 +64,7 @@ type fencedPublisher struct {
 }
 
 func (p *fencedPublisher) Done() <-chan struct{} { return p.done }
+func (*fencedPublisher) Live() bool              { return true }
 
 type testWire struct {
 	in  chan *Frame

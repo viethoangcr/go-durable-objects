@@ -623,6 +623,7 @@ type fencedPublisher struct {
 }
 
 func (f *fencedPublisher) Done() <-chan struct{} { return f.done }
+func (*fencedPublisher) Live() bool              { return true }
 
 func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	// Unknown namespace in WriteBehindWindows fails Start cleanly.

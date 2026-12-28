@@ -37,8 +37,7 @@ func (m *Manager) live() bool {
 		return false
 	default:
 	}
-	p, ok := m.pub.(interface{ Live() bool })
-	return !ok || p.Live()
+	return m.caps.lease == nil || m.caps.lease.Live()
 }
 
 func (m *Manager) subscribe(ctx context.Context, f *Frame, epoch uint64) (Endpoint, error) {

@@ -88,7 +88,7 @@ func (a *instance) claimSlot() bool {
 // A durable publisher may maintain a second, folded LTX image. Reserve it
 // before restore and growth, and keep it charged while SQLite is closed.
 func (a *instance) withImage(size int64) int64 {
-	if p, ok := a.m.pub.(interface{ CachesImage() bool }); ok && p.CachesImage() {
+	if p := a.m.caps.images; p != nil && p.CachesImage() {
 		return 2 * size
 	}
 	return size

@@ -24,10 +24,6 @@ type AlarmHandler func(context.Context, AlarmInfo) (AlarmTurn, error)
 // AlarmTurn is the short transaction returned by an AlarmHandler.
 type AlarmTurn func(context.Context, *Turn) error
 
-type alarmPublisher interface {
-	AcquireAlarm(context.Context, Key, string, uint32, string) (Session, Head, error)
-}
-
 type alarmState struct {
 	actor    *instance
 	head     *Head
@@ -94,7 +90,7 @@ func (t *Turn) schedule(ctx context.Context, at time.Time, retries int) error {
 		return err
 	}
 	shards := 16
-	if s, ok := a.m.pub.(interface{ AlarmShards() int }); ok {
+	if s := a.m.caps.alarms; s != nil {
 		if n := s.AlarmShards(); n > 0 && n <= 16 {
 			shards = n
 		}

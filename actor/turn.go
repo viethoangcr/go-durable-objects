@@ -87,8 +87,9 @@ func (a *instance) run() {
 		restoredBytes = fi.Size()
 	}
 	var epoch uint64
-	if owned, ok := session.(interface{ Epoch() uint64 }); ok {
-		epoch = owned.Epoch()
+	caps := sessionCapsOf(session)
+	if caps.owned != nil {
+		epoch = caps.owned.Epoch()
 	}
 	a.m.mu.Lock()
 	a.evictEntry.RestoreMS = restoreMS
@@ -100,8 +101,8 @@ func (a *instance) run() {
 		a.epoch = epoch
 	}
 	a.m.mu.Unlock()
-	if gen, ok := session.(interface{ AlarmGeneration() store.ID }); ok {
-		a.generation = gen.AlarmGeneration()
+	if caps.owned != nil {
+		a.generation = caps.owned.AlarmGeneration()
 	}
 	defer func() {
 		a.stopAlarm(failure)
@@ -184,7 +185,7 @@ func (a *instance) run() {
 	a.releaseWarmSlot()
 	active := db
 	db = nil // loop owns this and any reopened handles
-	failure = a.loop(path, active, session, head)
+	failure = a.loop(path, active, session, caps, head)
 }
 
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {
@@ -412,8 +413,8 @@ func (a *instance) acquire(ctx context.Context, path string, schema uint32) (Ses
 	if a.coldHint == "" {
 		return a.m.pub.Acquire(ctx, a.key, path, schema)
 	}
-	p, ok := a.m.pub.(alarmPublisher)
-	if !ok {
+	p := a.m.caps.alarms
+	if p == nil {
 		return nil, Head{}, ErrUnavailable
 	}
 	return p.AcquireAlarm(ctx, a.key, path, schema, a.coldHint)

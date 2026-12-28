@@ -35,17 +35,7 @@ type batch struct {
 	provisional   bool
 }
 
-type publishReleaser interface {
-	PublishAndRelease(ctx context.Context, base, next Head, data []byte) error
-}
-
-// localValidator is an optional Session capability: Validate without a remote
-// check. Without it, lease-bounded reads use Validate.
-type localValidator interface {
-	ValidateLocal(expected Head) error
-}
-
-func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session) (err error) {
+func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session, caps sessionCaps) (err error) {
 	name := "publish"
 	if len(b.files) == 0 {
 		name = "validate"
@@ -58,8 +48,8 @@ func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session
 	ctx, cancel := context.WithDeadline(ctx, b.deadline)
 	defer cancel()
 	if len(b.files) == 0 {
-		if lv, ok := s.(localValidator); ok && b.leaseBounded {
-			return lv.ValidateLocal(b.base)
+		if caps.local != nil && b.leaseBounded {
+			return caps.local.ValidateLocal(b.base)
 		}
 		return s.Validate(ctx, b.base)
 	}
@@ -73,15 +63,13 @@ func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session
 		}
 		payload = data.Bytes()
 	}
-	if b.release {
-		if pr, ok := s.(publishReleaser); ok {
-			return pr.PublishAndRelease(ctx, b.base, b.next, payload)
-		}
+	if b.release && caps.final != nil {
+		return caps.final.PublishAndRelease(ctx, b.base, b.next, payload)
 	}
 	return s.Publish(ctx, b.base, b.next, payload)
 }
 
-func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) error {
+func (a *instance) loop(path string, db *sqlite.DB, session Session, caps sessionCaps, head Head) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	var publishing chan error
 	defer func() {
@@ -101,11 +89,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 	var earlyFlush bool
 	wb := newWBState(a)
 	defer wb.clearDirty()
-	maint, _ := session.(interface {
-		WriteBarrier() bool
-		PrepareWrite(context.Context) error
-	})
-	local, _ := session.(localValidator)
+	maint, local := caps.writes, caps.local
 	var barrier bool
 	for inbox != nil || pending != nil || flight != nil {
 		// A continuous backlog can otherwise leave the acknowledged position
@@ -140,7 +124,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 			}
 			publishing = make(chan error, 1)
 			go func(b *batch, done chan<- error) {
-				err := b.publish(ctx, a.m.tel, session)
+				err := b.publish(ctx, a.m.tel, session, caps)
 				if err == nil && !a.m.live() {
 					err = ErrUnavailable
 				}

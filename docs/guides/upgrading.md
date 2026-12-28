@@ -85,6 +85,19 @@ Format: durable.FormatConfig{EnableJournal: true, EnableInline: true},
 one, so `v0.10.0` now ranks above `v0.9.0`. Other labels still compare as text, and
 rank below semantic versions.
 
+**Optional capabilities are named interfaces.** This matters only if you write your own
+`actor.Publisher`, `actor.Session` or `durable.AlarmRouter`:
+
+- `actor` looks for `LeaseWatcher` (`Live` and `Done`), `AlarmPublisher` (`AcquireAlarm`
+  and `AlarmShards`), `OwnedSession` (`Epoch` and `AlarmGeneration`) and
+  `WritePreparer` (`WriteBarrier` and `PrepareWrite`). A type with only one method of a
+  pair loses that feature, so implement both. `godo` also watches the lease only of a
+  `LeaseWatcher`. See [optional capabilities](embedding.md#optional-capabilities).
+- `AlarmGeneration` now returns `[16]byte` instead of an internal type, so your session
+  can support alarms.
+- `durable.AlarmRouter` requires `OwnsGC() bool`. Return `true` if this node should
+  collect garbage, as it did without the method.
+
 **`durable.StoreConfig` is now an interface** (#79). Replace the single struct and its
 `Scheme` with the type for your backend:
 

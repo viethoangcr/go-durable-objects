@@ -32,6 +32,9 @@ type testDirectory struct {
 
 func (d testDirectory) Self() durable.Peer { return durable.Peer{Node: store.ID{3}} }
 func (d testDirectory) Ready() bool        { return true }
+func (d testDirectory) AnnounceCordon(context.Context) error {
+	return nil
+}
 func (d testDirectory) Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
 	return map[store.ID]durable.Peer{d.old.Node: d.old, d.current.Node: d.current}, nil
 }
@@ -233,7 +236,8 @@ func (d localDirectory) Self() durable.Peer { return d.current }
 type epochPublisher struct{ actor.Publisher }
 type epochSession struct{ actor.Session }
 
-func (epochSession) Epoch() uint64 { return 8 }
+func (epochSession) Epoch() uint64             { return 8 }
+func (epochSession) AlarmGeneration() [16]byte { return [16]byte{} }
 func (p epochPublisher) Acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32) (actor.Session, actor.Head, error) {
 	s, head, err := p.Publisher.Acquire(ctx, key, path, maxSchema)
 	return epochSession{s}, head, err
