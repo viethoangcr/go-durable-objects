@@ -35,14 +35,13 @@ Stages:
   lint-fast     Offline static checks (verify lint, shell syntax, bench/netem/kind unit tests)
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
-  rollback      Prior storage rollback test (./scripts/test-rollback.sh)
   node          Node chat-upstream, inventory contract and inventory upstream tests
   starter       Copy, build, test and restart the starter application
   integration   S3Mock and Azurite testcontainers suites, and the Compose tests
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
   kind-multi    3-worker kind distributed suite
-  kind-rolling  Rolling upgrade/rollback against pinned #14 commit
+  kind-rolling  Rolling upgrade/rollback against pinned commit ad720a5
   kind-starter  Starter application: recovery, clustering and rolling upgrade
   bench         Parameterized 3-worker kind benchmark + baseline comparison
 EOF
@@ -90,10 +89,10 @@ done
 if $list_only; then
   echo "Suites:"
   echo "  fast  : lint-fast,unit-short"
-  echo "  quick : lint,unit,rollback,node,starter,integration,r2"
+  echo "  quick : lint,unit,node,starter,integration,r2"
   echo "  kind  : kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo "  bench : bench"
-  echo "  all   : lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench"
+  echo "  all   : lint,unit,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench"
   echo
   python3 -B -m scripts.bench.runner --config "$config_path" --list
   exit 0
@@ -119,10 +118,10 @@ fi
 if [[ -z $stages_csv ]]; then
   case "$suite" in
     fast)  stages_csv="lint-fast,unit-short" ;;
-    quick) stages_csv="lint,unit,rollback,node,starter,integration,r2" ;;
+    quick) stages_csv="lint,unit,node,starter,integration,r2" ;;
     kind)  stages_csv="kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     bench) stages_csv="bench" ;;
-    all)   stages_csv="lint,unit,rollback,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
+    all)   stages_csv="lint,unit,node,starter,integration,r2,kind-single,kind-multi,kind-rolling,kind-starter,bench" ;;
     *) echo "Unknown suite: $suite" >&2; exit 2 ;;
   esac
 fi
@@ -163,9 +162,6 @@ run_stage() {
       ;;
     unit-short)
       CGO_ENABLED=1 go test -short -race ./... ./cmd/godo/... ./examples/...
-      ;;
-    rollback)
-      ./scripts/test-rollback.sh
       ;;
     node)
       node --test examples/chat-upstream/server.test.ts

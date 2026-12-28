@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseManifest } from "./barrier.mjs";
 import { NetemController, classifyOp, mulberry32, sampleLogNormal } from "./netem.mjs";
 
 function quantile(arr, q) {
@@ -74,4 +75,15 @@ test("NetemController blackout, faults, and reset", () => {
   assert.equal(cleared.enabled, false);
   assert.equal(cleared.profile, "local");
   assert.equal(cleared.errors_503, 0);
+});
+
+test("parseManifest reads plain JSON and a JSON line before a binary trailer", () => {
+  const head = { owner: "o", latest: { batch: 2 } };
+  const line = Buffer.from(JSON.stringify(head));
+  assert.deepEqual(parseManifest(line), head);
+  assert.deepEqual(parseManifest(Buffer.concat([line, Buffer.from("\n")])), head);
+  // The trailer is not UTF-8 and may itself contain newlines.
+  const trailer = Buffer.from([10, 0, 0, 0, 4, 0xff, 10, 0x7b, 0]);
+  assert.deepEqual(parseManifest(Buffer.concat([line, trailer])), head);
+  assert.throws(() => parseManifest(Buffer.from("not json\n")), SyntaxError);
 });

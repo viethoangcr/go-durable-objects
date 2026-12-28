@@ -22,6 +22,16 @@ function readJSONBody(req) {
   });
 }
 
+// A v2 manifest is one JSON line followed by a binary trailer.
+export function parseManifest(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const nl = raw.indexOf(10);
+    return JSON.parse(nl === -1 ? raw : raw.subarray(0, nl));
+  }
+}
+
 export function serveFixture(port, bucket) {
   const netem = new NetemController();
   let waiter;
@@ -166,14 +176,7 @@ export function serveFixture(port, bucket) {
     const upstream = http.request({ hostname: "127.0.0.1", port, method, headers, path }, (reply) => {
       if (target && reply.statusCode === 200) accepted[method]++;
       if (observe && reply.statusCode === 200) {
-        const raw = Buffer.concat(chunks);
-        let value;
-        try {
-          value = JSON.parse(raw);
-        } catch {
-          const nl = raw.indexOf(10);
-          value = JSON.parse(nl === -1 ? raw : raw.subarray(0, nl));
-        }
+        const value = parseManifest(Buffer.concat(chunks));
         if (member) {
           nodes[value.node] = value;
           renewed[value.node] = start;
@@ -225,7 +228,7 @@ export function serveFixture(port, bucket) {
         return;
       }
       if (hot && reply.statusCode === 200 && !res.destroyed) {
-        const { latest, owner, epoch } = JSON.parse(Buffer.concat(chunks));
+        const { latest, owner, epoch } = parseManifest(Buffer.concat(chunks));
         // A snapshot CAS can retain an existing head with newer trailing logs.
         const changed = hotHead !== latest.operation;
         hotHead = latest.operation;
@@ -272,7 +275,7 @@ export function serveFixture(port, bucket) {
     // conditional claim reaches Miniflare. Never fabricate the CAS result.
     if (observe && headers["if-none-match"] && key.endsWith("/cmFjZQ/leader.json")) {
       req.on("end", async () => {
-        claims.push(JSON.parse(Buffer.concat(chunks)).owner);
+        claims.push(parseManifest(Buffer.concat(chunks)).owner);
         if (claims.length === 2) release();
         await Promise.race([race, new Promise(resolve => setTimeout(resolve, 4000))]);
         upstream.end(Buffer.concat(chunks));

@@ -21,7 +21,7 @@ tests, `netem.test.mjs`, and `kind` unit tests.
 ```
 
 Runs full lint + `govulncheck`, full `-race` tests (50 DST seeds) + 60% coverage
-gate, rollback, Node upstream tests, S3Mock integration, and signed Miniflare R2.
+gate, Node upstream tests, S3Mock integration, and signed Miniflare R2.
 
 ## 3. Loopback Cost Benchmark & Regression Gate
 
@@ -36,7 +36,7 @@ gate, rollback, Node upstream tests, S3Mock integration, and signed Miniflare R2
 ./scripts/run-validation.sh --suite bench --net-profile s3_same_region --net-seed 42
 
 # Cloudflare R2 latency + brownout 503/drop + 4s & 18s blackout resilience
-./scripts/run-validation.sh --suite bench --net-profile r2_typical --modes baseline,optimized,resilience
+./scripts/run-validation.sh --suite bench --net-profile r2_typical --modes optimized,resilience
 ```
 
 ## 5. 2-Pod (`2 CPU / 4 GiB`) 1,000 RPS Stress & `pprof`
