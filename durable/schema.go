@@ -10,20 +10,17 @@ import (
 )
 
 // NamespaceSchema advertises one namespace's supported migration version,
-// durability mode, routing mode, and deterministic cumulative migration-chain
-// digests.
+// deterministic cumulative migration-chain digests and whether it is RAM-only.
 type NamespaceSchema struct {
-	MaxSchema  uint32   `json:"max_schema_version"`
-	History    []string `json:"history,omitempty"`
-	Ephemeral  bool     `json:"ephemeral,omitempty"`
-	Rendezvous bool     `json:"rendezvous,omitempty"`
+	MaxSchema uint32   `json:"max_schema_version"`
+	History   []string `json:"history,omitempty"`
+	Ephemeral bool     `json:"ephemeral,omitempty"`
 }
 
-// Equal reports whether s and other declare identical version, mode, routing,
-// and history digests.
+// Equal reports whether s and other declare identical version, history digests
+// and durability.
 func (s NamespaceSchema) Equal(other NamespaceSchema) bool {
-	return s.MaxSchema == other.MaxSchema && s.Ephemeral == other.Ephemeral &&
-		s.Rendezvous == other.Rendezvous && slices.Equal(s.History, other.History)
+	return s.MaxSchema == other.MaxSchema && s.Ephemeral == other.Ephemeral && slices.Equal(s.History, other.History)
 }
 
 // Clone returns a copy of s with an independent History slice.
@@ -37,10 +34,9 @@ func (s NamespaceSchema) valid() bool {
 }
 
 // CompatibleWith reports whether s can serve requiredSchema without diverging
-// from expected's migration history, durability mode, or routing mode.
+// from expected's migration history or durability.
 func (s NamespaceSchema) CompatibleWith(requiredSchema uint32, expected NamespaceSchema) bool {
-	if !s.valid() || !expected.valid() || s.Ephemeral != expected.Ephemeral ||
-		s.Rendezvous != expected.Rendezvous || s.MaxSchema < requiredSchema {
+	if !s.valid() || !expected.valid() || s.Ephemeral != expected.Ephemeral || s.MaxSchema < requiredSchema {
 		return false
 	}
 	n := min(len(s.History), len(expected.History))
@@ -71,10 +67,9 @@ func RegistrySchemas(reg actor.Registry) map[string]NamespaceSchema {
 			}
 		}
 		out[ns] = NamespaceSchema{
-			MaxSchema:  uint32(len(def.Migrations)),
-			History:    history,
-			Ephemeral:  def.Ephemeral,
-			Rendezvous: def.RendezvousRouting,
+			MaxSchema: uint32(len(def.Migrations)),
+			History:   history,
+			Ephemeral: def.Ephemeral,
 		}
 	}
 	return out

@@ -84,8 +84,6 @@ type HandoffRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	ActorId       string                 `protobuf:"bytes,2,opt,name=actor_id,json=actorId,proto3" json:"actor_id,omitempty"`
-	HandoffKey    string                 `protobuf:"bytes,3,opt,name=handoff_key,json=handoffKey,proto3" json:"handoff_key,omitempty"`
-	Schema        uint32                 `protobuf:"varint,4,opt,name=schema,proto3" json:"schema,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -132,20 +130,6 @@ func (x *HandoffRequest) GetActorId() string {
 		return x.ActorId
 	}
 	return ""
-}
-
-func (x *HandoffRequest) GetHandoffKey() string {
-	if x != nil {
-		return x.HandoffKey
-	}
-	return ""
-}
-
-func (x *HandoffRequest) GetSchema() uint32 {
-	if x != nil {
-		return x.Schema
-	}
-	return 0
 }
 
 type InvokeRequest struct {
@@ -424,13 +408,10 @@ const file_proto_actor_v1_actor_proto_rawDesc = "" +
 	"\fAlarmRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
 	"\bactor_id\x18\x02 \x01(\tR\aactorId\x12\x12\n" +
-	"\x04hint\x18\x03 \x01(\tR\x04hint\"\x82\x01\n" +
+	"\x04hint\x18\x03 \x01(\tR\x04hint\"I\n" +
 	"\x0eHandoffRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
-	"\bactor_id\x18\x02 \x01(\tR\aactorId\x12\x1f\n" +
-	"\vhandoff_key\x18\x03 \x01(\tR\n" +
-	"handoffKey\x12\x16\n" +
-	"\x06schema\x18\x04 \x01(\rR\x06schema\"\xa3\x02\n" +
+	"\bactor_id\x18\x02 \x01(\tR\aactorId\"\xa3\x02\n" +
 	"\rInvokeRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
 	"\bactor_id\x18\x02 \x01(\tR\aactorId\x12\x16\n" +
@@ -465,13 +446,12 @@ const file_proto_actor_v1_actor_proto_rawDesc = "" +
 	"\bhead_seq\x18\f \x01(\x04R\aheadSeq2\x8b\x01\n" +
 	"\fActorService\x12;\n" +
 	"\x06Invoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12>\n" +
-	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\xde\x02\n" +
+	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\xa2\x02\n" +
 	"\x14InternalActorService\x12B\n" +
 	"\rForwardInvoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12E\n" +
 	"\rForwardStream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x01\x12=\n" +
 	"\aHandoff\x12\x18.actor.v1.HandoffRequest\x1a\x18.actor.v1.InvokeResponse\x12@\n" +
-	"\fTriggerAlarm\x12\x16.actor.v1.AlarmRequest\x1a\x18.actor.v1.InvokeResponse\x12:\n" +
-	"\x04Sync\x12\x18.actor.v1.HandoffRequest\x1a\x18.actor.v1.InvokeResponseBBZ@github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1b\x06proto3"
+	"\fTriggerAlarm\x12\x16.actor.v1.AlarmRequest\x1a\x18.actor.v1.InvokeResponseBBZ@github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1b\x06proto3"
 
 var (
 	file_proto_actor_v1_actor_proto_rawDescOnce sync.Once
@@ -504,16 +484,14 @@ var file_proto_actor_v1_actor_proto_depIdxs = []int32{
 	4, // 5: actor.v1.InternalActorService.ForwardStream:input_type -> actor.v1.StreamMessage
 	1, // 6: actor.v1.InternalActorService.Handoff:input_type -> actor.v1.HandoffRequest
 	0, // 7: actor.v1.InternalActorService.TriggerAlarm:input_type -> actor.v1.AlarmRequest
-	1, // 8: actor.v1.InternalActorService.Sync:input_type -> actor.v1.HandoffRequest
-	3, // 9: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
-	4, // 10: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
-	3, // 11: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
-	4, // 12: actor.v1.InternalActorService.ForwardStream:output_type -> actor.v1.StreamMessage
-	3, // 13: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
-	3, // 14: actor.v1.InternalActorService.TriggerAlarm:output_type -> actor.v1.InvokeResponse
-	3, // 15: actor.v1.InternalActorService.Sync:output_type -> actor.v1.InvokeResponse
-	9, // [9:16] is the sub-list for method output_type
-	2, // [2:9] is the sub-list for method input_type
+	3, // 8: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
+	4, // 9: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
+	3, // 10: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
+	4, // 11: actor.v1.InternalActorService.ForwardStream:output_type -> actor.v1.StreamMessage
+	3, // 12: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
+	3, // 13: actor.v1.InternalActorService.TriggerAlarm:output_type -> actor.v1.InvokeResponse
+	8, // [8:14] is the sub-list for method output_type
+	2, // [2:8] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name

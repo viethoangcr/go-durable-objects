@@ -70,7 +70,6 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
-│   ├── handoff/<ns-hash>/<b64-id>/<nonce>.bin # single-use temporary ephemeral handoff blob (deleted on take; GC > 15m)
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (v1 JSON or v2 binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -80,33 +79,8 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```
 
 `DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
-valid `meta/handoff/` blobs, and valid `.cordoned` or `.draining` notices —
-never `leader.json` or live `.json` heartbeats.
-
-## Write-behind manual sync & ephemeral handoff blobs
-
-* **Manual sync on write-behind namespaces:** When `WRITE_BEHIND_WINDOWS` (or
-  `Definition.WriteBehindWindow`) is enabled, intermediate turns buffer
-  provisionally (including turns that emit `Turn.EmitEphemeral` frames) with
-  0 object-store PUTs. Force an immediate compacted LTX + manifest CAS flush at
-  the end of a multi-step task via `Turn.RequireDurable()`,
-  `App.Sync(ctx, key)` / `Manager.Sync(ctx, key)`, or the HTTP `X-Actor-Sync:
-  true` / gRPC `x-actor-sync: true` header (`actor.WithRequireDurable`). Sync
-  headers travel outside `InvokeRequest.Metadata` so `_do_requests` idempotency
-  fingerprints stay identical across retries. Calling `Sync` on a clean or
-  non-resident durable actor costs 0 storage requests.
-* **Ephemeral handoff blobs (`meta/handoff/`):** Ephemeral namespaces
-  (`Definition.Ephemeral: true`) perform **0 per-turn object-storage calls**
-  (default `RendezvousRouting: false` uses a lazy `leader.json` claim/release
-  via `AcquireEphemeral` with 0 LTX writes; opt-in `RendezvousRouting: true`
-  makes 0 storage calls on activations too). Only during graceful `SIGTERM`
-  drain, stateful ephemeral actors (disk SQLite or pure-RAM namespaces with
-  explicit `Snapshot`/`Restore`) upload a single-use blob under `meta/handoff/`,
-  pass its key to the successor via `Handoff`, and the successor deletes it
-  immediately after restore (`TakeEphemeralHandoff`). Periodic `collect` sweeps
-  any orphaned handoff blobs older than 15 minutes. Secret-safe
-  `actor.EphemeralKV` namespaces (`Snapshot: nil`) never write handoff blobs.
-  See [rfcs/ephemeral-actors.md](../rfcs/ephemeral-actors.md).
+and valid `.cordoned` or `.draining` notices — never `leader.json` or live `.json`
+heartbeats.
 
 ## Offline export and retention
 

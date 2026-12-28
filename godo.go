@@ -457,44 +457,6 @@ func (a *App) Invoke(ctx context.Context, req *actor.Request) (_ *actor.Response
 	return mgr.Invoke(ctx, req)
 }
 
-// Sync flushes any buffered provisional write-behind mutations for key through
-// the durable CAS output gate. In cluster mode it routes to the current warm
-// owner. It returns nil with zero storage calls when key is clean or idle, and
-// actor.ErrInvalid on ephemeral namespaces.
-func (a *App) Sync(ctx context.Context, key actor.Key) error {
-	a.mu.Lock()
-	mgr := a.manager
-	router := a.router
-	started := a.started
-	a.mu.Unlock()
-	if !started || mgr == nil {
-		return ErrNotStarted
-	}
-	if a.shuttingDown.Load() || a.failure() != nil {
-		return actor.ErrUnavailable
-	}
-	if router != nil {
-		return router.SyncActor(ctx, key)
-	}
-	return mgr.Sync(ctx, key)
-}
-
-// BroadcastEphemeral dispatches a zero-sequence frame directly to currently
-// connected local subscribers of key without touching SQLite or object storage.
-func (a *App) BroadcastEphemeral(key actor.Key, tag, kind string, payload []byte) error {
-	a.mu.Lock()
-	mgr := a.manager
-	started := a.started
-	a.mu.Unlock()
-	if !started || mgr == nil {
-		return ErrNotStarted
-	}
-	if a.shuttingDown.Load() || a.failure() != nil {
-		return actor.ErrUnavailable
-	}
-	return mgr.BroadcastEphemeral(key, tag, kind, payload)
-}
-
 // HTTPHandler returns the actor HTTP/WebSocket handler (wrapped by
 // ServerOptions.HTTPWrap when set). It returns nil before Start succeeds.
 func (a *App) HTTPHandler() http.Handler {

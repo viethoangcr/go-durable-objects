@@ -181,18 +181,6 @@ func (a *instance) run() {
 		}
 	}
 	cancel()
-	if a.def.NewState != nil {
-		a.state = a.def.NewState(a.key)
-	}
-	actCtx, actCancel := context.WithCancel(context.Background())
-	defer actCancel()
-	if err := a.runLifecycleActivate(actCtx); err != nil {
-		return
-	}
-	defer func() {
-		actCancel()
-		a.runLifecycleDeactivate()
-	}()
 	a.releaseWarmSlot()
 	active := db
 	db = nil // loop owns this and any reopened handles
@@ -223,17 +211,14 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	defer cancel()
 	next = base
 	out := capture{actor: a, call: c}
-	var turn Turn
-	turn.key = a.key
-	turn.state = a.state
-	turn.manager = a.m
+	turn := Turn{key: a.key}
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}
 	if a.def.Streams != nil {
-		turn.emitEphemeral = func(n int) bool { return a.reserve(c, n) }
+		turn.reserveEphemeral = func(n int) bool { return a.reserve(c, n) }
 		if !c.method.ReadOnly {
-			turn.reserveEvent = func(n int) bool { return a.reserve(c, n) }
+			turn.reserveEvent = turn.reserveEphemeral
 		}
 	}
 	invoke := func(tx sqlite.Tx) error {
@@ -263,7 +248,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrOverloaded
 		}
 		// The handler or its effect may retain and mutate the original.
-		r.response, r.effects, r.ephemeralEvents, r.requireDurable = proto.CloneOf(response), turn.effects, turn.ephemeralEvents, turn.requireDurable
+		r.response, r.effects, r.ephemeral = proto.CloneOf(response), turn.effects, turn.ephemeral
 		return nil
 	}
 	if c.method.ReadOnly {

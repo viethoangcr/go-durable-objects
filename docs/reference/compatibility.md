@@ -136,6 +136,11 @@ the reply as durable, and streams cannot show it. Update callers first, or set
 schema are always durable. See
 [provisional results](../guides/operation-contract.md#provisional-results).
 
+**Ephemeral is fixed per namespace.** An actor with durable history is refused if
+its namespace becomes [ephemeral](../guides/embedding.md#ephemeral-actors). Older
+servers cannot tell the modes apart, so finish upgrading every replica before
+adding an ephemeral namespace.
+
 ### SQLite migrations
 
 - Append migrations; never edit, reorder or remove a deployed one.
@@ -163,19 +168,6 @@ schema are always durable. See
 
 Changes to these formats follow
 [storage format changes](../playbooks/storage-format-changes.md).
-
-### Cluster rolling-upgrade compatibility
-
-- **Per-namespace mode & schema (`durable.NamespaceSchema`):** Peer heartbeats
-  advertise `max_schema_version`, migration-chain `history` digests,
-  `ephemeral` (`omitempty`), and `rendezvous` (`omitempty`) per namespace.
-  Peers reject routing, streaming, and handoffs across durable/ephemeral or
-  lazy-claim/Rendezvous mode mismatches or divergent migration histories.
-- **Peer gRPC protocol (`proto/actor/v1/actor.proto`):** `HandoffRequest` adds
-  optional proto3 fields `handoff_key` (field 3) and `schema` (field 4) for
-  ephemeral blob handoff while remaining wire-compatible with durable handoffs.
-  `InternalActorService.Sync` is used only when callers invoke `App.Sync` /
-  `Router.SyncActor` against a remote warm durable owner.
 
 ### Rollback
 

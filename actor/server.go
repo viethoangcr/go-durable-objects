@@ -67,9 +67,6 @@ func (s Server) withTimeout(ctx context.Context) (context.Context, context.Cance
 func (s Server) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	call, cancel := s.withTimeout(s.Manager.tel.Incoming(ctx))
 	defer cancel()
-	if vals := metadata.ValueFromIncomingContext(ctx, "x-actor-sync"); len(vals) > 0 && (vals[0] == "true" || vals[0] == "1") {
-		call = WithRequireDurable(call)
-	}
 	call, err := s.authenticate(call, func() Credentials { return grpcCredentials(ctx) })
 	if err == nil {
 		err = s.authorize(call, Operation{Transport: TransportGRPC, Action: ActionInvoke,
@@ -100,9 +97,6 @@ func (s Server) HTTP() http.Handler {
 func (s Server) invokeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := s.withTimeout(s.Manager.tel.Extract(r.Context(), r.Header))
 	defer cancel()
-	if syncHdr := r.Header.Get("X-Actor-Sync"); syncHdr == "true" || syncHdr == "1" {
-		ctx = WithRequireDurable(ctx)
-	}
 	if raw := r.Header.Get("X-Request-Timeout-Ms"); raw != "" {
 		ms, err := strconv.ParseUint(raw, 10, 32)
 		if err != nil || ms == 0 {

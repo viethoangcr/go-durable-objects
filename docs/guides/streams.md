@@ -54,6 +54,8 @@ on the **first frame only**. A gRPC client may half-close after subscribing.
   `tag` targets subscribers with that timeline or an additional matching
   entry in `tags`; an empty audience reaches all streams in this actor,
   including the sender. Use this for presence and typing.
+* Handlers send the same kind of zero-sequence message with
+  [`Turn.EmitEphemeral`](#ephemeral-events-from-handlers).
 * `ping` echoes the payload in `pong`. `attach` replaces connection-local
   `attachment` bytes and returns `attached` with the new bytes. These and
   ephemeral messages use neither the actor mailbox nor storage. Restore
@@ -109,6 +111,22 @@ generation. A single per-actor publisher dispatches immutable events in
 batch and turn order **after** successful manifest publication. Neither
 caller cancellation nor an idempotent replay triggers another broadcast.
 
+### Ephemeral events from handlers
+
+`Turn.EmitEphemeral(tag, kind, payload)` sends an event with no sequence number to
+the streams connected at that moment. It writes nothing, so an event missed during
+a disconnect is gone. Events leave with the turn's reply: after publication, or
+after the local commit when a write-behind reply is provisional. Unlike
+`EmitBroadcast`, it does not make such a reply durable, so a crash can lose the
+write that clients were already told about. A failed turn or an idempotent replay
+sends nothing.
+
+In an [ephemeral namespace](embedding.md#ephemeral-actors) this is the only way for
+a handler to send events. `head_seq` is always zero there, and a nonzero `after_seq`
+is rejected.
+
+### Replay and limits
+
 Registration precedes the snapshot read. Replay uses gated, ordered pages
 of 16 rows up to that fixed boundary; the live queue absorbs concurrent
 commits and the reader skips overlap. Missing sequences disconnect the
@@ -126,43 +144,6 @@ tags of 128 bytes each. Each owner queue is bounded by 64 frames and 256 KiB
 of encoded messages, plus one replay page and transport buffers. Full queues
 disconnect only the slow subscriber. Size the pod for all buffers and tune
 the admission cap before scaling.
-
-### Server-side ephemeral broadcasts & ephemeral namespaces
-
-Handlers on both durable and ephemeral namespaces can emit zero-sequence
-(`seq == 0`) frames without touching `_do_events` or object storage:
-
-* **`Turn.EmitEphemeral(tag, kind, payload)`** dispatches a `Seq: 0` frame to
-  matching tagged subscribers. On durable synchronous turns, frames dispatch
-  after manifest publication succeeds (never on rollback). On durable
-  write-behind provisional turns, `EmitEphemeral` dispatches after local SQLite
-  commit without forcing an immediate object-store flush (ideal for streaming
-  live token/progress updates before a final `Turn.RequireDurable()` or
-  `App.Sync` flush). On ephemeral turns, frames dispatch when the handler
-  returns `nil`.
-* **`Manager.BroadcastEphemeral(key, tag, kind, payload)`** (also exposed as
-  `App.BroadcastEphemeral` and `LifecycleContext.BroadcastEphemeral`) pushes
-  directly to currently connected local subscribers without entering the actor
-  mailbox or opening SQLite.
-* **Ephemeral namespaces (`Definition{Ephemeral: true, Streams: &actor.StreamConfig{}}`)**
-  attach live streams with `HeadSeq: 0` and reject `AfterSeq > 0` with
-  `ErrInvalid`. They execute with zero per-turn object-storage calls; by default
-  (`RendezvousRouting: false`) they use lazy `leader.json` claims so they keep
-  `STICKY_LOCAL_PLACEMENT=1` (`1.00×` stream slots per client), while opt-in
-  `RendezvousRouting: true` skips `leader.json` entirely (`0` store calls).
-
-### Scaling knobs (`MaxStreams`, `streamShards`, `maxStreamPeers`)
-
-In multi-replica mode (`internal/cluster/peer.go`), peer stream proxying uses
-`streamShards = 4` HTTP/2 connections per remote peer (hashed by
-`namespace/actor_id`) and caps total active/detached peer stream pools at
-`maxStreamPeers = 64` (retiring idle pools once at least half are in use). Each
-pod's total admitted streams—including both owner-side and proxy-side legs—are
-bounded by `Options.Admission.MaxStreams` (`MAX_STREAMS_PER_POD`). When
-scaling beyond a single pod's stream budget, front `godo` with stateless
-multiplexing gateways (1 stream per active room per gateway) or shard rooms
-across ephemeral relay namespaces, and pair with sticky L7 routing below to
-eliminate duplicate proxy legs.
 
 In multi-replica deployments, clients and multiplexing gateways can optionally
 send `x-actor-key: <namespace>/<actor_id>` behind a consistent-hash L7 proxy

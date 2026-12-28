@@ -32,7 +32,6 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
 | **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go` |
-| **2. Runtime** | [Ephemeral actor & Transfer-Before-Drain handoff](#28-ephemeral-actor--transfer-before-drain-handoff) | `actor/ephemeral.go`, `actor/ephemeral_kv.go`, `internal/cluster/router.go`, `durable/handoff.go` |
 | **3. Storage** | [Manifest generation & v2 journal placement](#31-manifest-generation--v2-journal-placement) | `durable/publisher.go`, `durable/publish_v2.go`, `durable/journal.go` |
 | **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish_v1.go` |
 | **3. Storage** | [PITR observation receipt](#33-pitr-observation-receipt) | `durable/confirmation.go`, `durable/publish_v2.go`, `durable/compact.go` |
@@ -77,23 +76,18 @@ stateDiagram-v2
   `cmd/godo` server exits when that fires outside normal shutdown.
 - **Clustered failure guard:** A failed renewal with remaining time
   `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly.
-- **Cordon & Drain:** `Router.Cordon` immediately rejects cold placements and
-  handoffs (while allowing already-resident `RendezvousRouting` ephemeral keys
-  and pinned durable/lazy-claim epochs to continue). During `Router.DrainErr`,
-  opt-in `RendezvousRouting` ephemeral actors run **Transfer-Before-Drain**
-  (`DrainRendezvousEphemeral` → blob handoff → `handedOff[key]` redirect)
-  *before* `BeginDrain` writes `.draining` and sets `Draining=true`. After
-  `BeginDrain`, default lazy-claim ephemeral actors release `leader.json` and
-  transfer stateful snapshots (`DrainEphemeral`), followed by durable actor
-  releases and handoffs. The `.cordoned` notice is advisory and does not change
-  the heartbeat or block routing to a pinned owner epoch. `Discover` sweeps
-  both immutable notices after `10×TTL`.
-- **Durable drain:** After `BeginDrain`, the manager releases resident durable
-  actors before sending best-effort handoffs. A definite pre-dispatch rejection
-  from a draining, cordoned, or saturated successor allows a retry against
-  another eligible peer within the same five-second budget. If
-  `AnnounceDrain(true)` sees pending actor release retries, it returns an error
-  and leaves the node in `Draining` until retries finish or the lease expires.
+- **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.
+  The `.cordoned` notice is advisory and does not change the heartbeat or
+  block routing to a pinned owner epoch. After endpoint removal and public
+  shutdown, `BeginDrain` writes `.draining` and sets `Draining=true` in the
+  heartbeat. It still announces full drain if the cordon write failed.
+  `Discover` sweeps both immutable notices after `10×TTL`.
+- **Drain:** The manager releases resident actors before sending best-effort
+  handoffs. A definite pre-dispatch rejection from a draining, cordoned, or
+  saturated successor allows a retry against another eligible peer within the
+  same five-second budget. If `AnnounceDrain(true)` sees pending actor release
+  retries, it returns an error and leaves the node in `Draining` until retries
+  finish or the lease expires.
 - **Termination:** `FailedStart` returns an error from `Open` without closing
   `Done`. Both `Stopped` and `Fenced` close `Done`, which drains streams and
   rejects new calls and publications.
@@ -333,19 +327,8 @@ stateDiagram-v2
 ```
 
 - **Provisional eligibility (`canProvisional`):** Requires a live manager, no missed flush deadline,
-  unchanged schema and alarm hint, no durable stream events (`EmitBroadcast`) or
-  `AfterCommit` effects, no handler error, `!Method.RequireDurable`,
-  `!WithRequireDurable(ctx)` (`X-Actor-Sync` / `x-actor-sync`), no dynamic
-  `Turn.RequireDurable()`, and `< MaxDirtyActors` when clean. Server-side
-  `Turn.EmitEphemeral` frames **are** permitted on provisional turns and
-  dispatch immediately after local SQLite commit without forcing a flush.
-- **Manual sync barrier (`Manager.Sync` / `Router.SyncActor` / `App.Sync`):**
-  On a clean or absent durable actor, `Sync` returns `nil` with zero storage
-  calls. When dirty, it enqueues an internal `syncOnly` barrier that forces
-  `flush = nil` on any `pending` batch or joins `syncWaiters` for an already
-  in-flight `publishing` batch, replying only after CAS confirmation without an
-  extra `Validate` GET. Calling `Sync` or `WithRequireDurable` on an ephemeral
-  namespace returns `ErrInvalid`.
+  unchanged schema and alarm hint, no stream events or `AfterCommit` effects,
+  no handler error, `!RequireDurable`, and `< MaxDirtyActors` when clean.
 - **Timers & caps:** The first dirty mutation sets `wb.deadline = now + window`
   and schedules a flush `min(1s, window/5)` before that deadline, with up to
   `min(500ms, window/10)` of additional jitter toward earlier flushes. Later mutations
@@ -624,54 +607,6 @@ stateDiagram-v2
   front; Tier 2 prefers already-`WarmDormant` (`!Open`) entries before `Hot` ones.
   `gdsf` and `hyperbolic` use policy-native sampled scoring over the entry ring
   instead of SIEVE queues.
-
-### 2.8 Ephemeral actor & graceful handoff
-
-Ephemeral namespaces (`Definition.Ephemeral: true`) run `instance.runEphemeral()`
-with zero LTX capture or per-turn object-storage calls. By default
-(`RendezvousRouting: false`), clustered deployments acquire a lazy `leader.json`
-owner/epoch lease (`AcquireEphemeral`) on activation and release it on exit;
-opt-in `RendezvousRouting: true` skips `Publisher` calls altogether. When
-`Migrations` is non-empty, each incarnation owns a local SQLite working copy
-(`sqlite.OpenLocal` under a unique `actor-*` temp dir) that participates in
-Tier-1 `IdleDBClose`; when `Migrations` is empty, it stays purely in RAM
-(`open=false`, `disk=0`).
-
-```mermaid
-stateDiagram-v2
-    [*] --> Activating: Invoke, Subscribe (AfterSeq=0), or InstallEphemeral
-    Activating --> Active: AcquireEphemeral (default) + OpenLocal/Restore + OnActivate OK
-    Activating --> Evicted: claim, open, restore, or OnActivate error
-    Active --> IdleClosed: IdleDBClose / T1 demote (SQL-backed only, CloseLocal)
-    IdleClosed --> Active: warm reopen from emptyDir (0 store calls)
-    Active --> Draining: IdleTTL, Evict, Abort, or Drain
-    IdleClosed --> Draining: IdleTTL, Evict, or Drain
-    Draining --> HandedOff: CloseLocal/Snapshot + release lease -> PutEphemeralHandoff -> Handoff OK
-    Draining --> Evicted: no snapshot, EphemeralKV, Abort, or no successor
-    HandedOff --> Redirecting: RendezvousRouting only (handedOff[key] until AnnounceDrain)
-    HandedOff --> Evicted: default lazy-claim (successor owns epoch N+1 in leader.json)
-    Redirecting --> Evicted: pod exits after AnnounceDrain(true)
-    Evicted --> [*]
-```
-
-- **Lifecycle hooks & teardown order:** `OnActivate` runs outside SQLite before
-  serving turns. On exit, `runEphemeral` cancels the activation context, stops
-  `streamHub`, exports `db.sqlite` (after `CloseLocal()` truncates WAL) or
-  calls `Snapshot(state)` when `captureHandoff` is set and `!aborted`, runs
-  `OnDeactivate` (5s timeout, panic-safe), removes `actor-*` via
-  `os.RemoveAll(dir)`, releases the lazy `leader.json` lease (`session.Close`)
-  when `RendezvousRouting == false`, and finally runs `finish()` to remove
-  `m.actors[key]` and close `a.done`.
-- **Two handoff phases in `Router.DrainErr`:** Opt-in `RendezvousRouting`
-  actors run Transfer-Before-Drain (`DrainRendezvousEphemeral`) while Cordoned
-  before `BeginDrain` and redirect via `handedOff` until exit; default
-  lazy-claim ephemeral actors drain after `BeginDrain` (`DrainEphemeral`),
-  releasing `leader.json` so the successor verifies `Owner == zero` and claims
-  epoch `N+1` in `InstallEphemeral`.
-- **Privacy & conflict guards:** `EphemeralKV` (`Migrations == nil`,
-  `Snapshot == nil`) skips handoff blobs completely and zeroes all value slices
-  via `clear(...)` in `OnDeactivate`. `InstallEphemeral` returns `ErrConflict`
-  if the successor already has a live incarnation for `key`.
 
 ---
 

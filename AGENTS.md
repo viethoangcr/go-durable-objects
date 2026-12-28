@@ -27,8 +27,7 @@ Other suites are in `docs/guides/testing.md`. Go tools are pinned in `tools/go.m
 
 - Never hand-edit `proto/actor/v1/*.pb.go`; edit `actor.proto` and run `./scripts/proto.sh`.
 - No external I/O inside actor turns. Use `Turn.AfterCommit` for best-effort work; persist an outbox for crash-safe delivery.
-- Preserve idempotency: keys are scoped to one actor generation, bound to the complete request fingerprint, and retries reuse the same key and bytes. Transport flags such as `X-Actor-Sync` never go in `Request.Metadata`, which is part of the fingerprint.
-- Ephemeral namespaces make no per-turn object-storage calls. `actor.EphemeralKV` data must never reach SQLite, disk, handoff blobs, logs or metric labels.
+- Preserve idempotency: keys are scoped to one actor generation, bound to the complete request fingerprint, and retries reuse the same key and bytes.
 - Preserve manifest CAS, lease fencing, generation boundaries, recovery chains and PITR retention rules. Ambiguous outcomes and lost responses are intentional.
 - Keep local volatile mode (`-local`, `actor.NewVolatile`) separate; durable-only features must reject it clearly.
 - Config structs (`internal/config.Runtime`, `godo.Config`, `actor.Options`, `durable.Config`) use 1-level subsystem structs; never add unrelated flat top-level fields.

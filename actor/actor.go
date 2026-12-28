@@ -59,8 +59,7 @@ type Key struct{ Namespace, ID string }
 // reserved. Do not mutate the registry or methods once the manager starts.
 type Registry map[string]Definition
 
-// Definition describes a namespace's durability mode, migrations, methods,
-// streams, lifecycle hooks, and alarm.
+// Definition describes a namespace's migrations, methods, streams and alarm.
 type Definition struct {
 	Migrations []string
 	Methods    map[string]Method
@@ -74,69 +73,20 @@ type Definition struct {
 	// retained for replay; zero retains keys for the entire generation.
 	IdempotencyWindow time.Duration
 
-	// Ephemeral opts this namespace out of object-storage turn streaming and
-	// LTX capture. If Migrations is non-empty, each actor uses a local SQLite
-	// file under Options.Dir (supporting Tier-1 IdleDBClose); if Migrations is
-	// empty, it runs purely in RAM with zero SQLite/disk I/O. By default
-	// (RendezvousRouting == false), clustered mode still uses lazy leader.json
-	// lease claims on activation/release for hard CAS fencing, L7 sticky
-	// routing, and zero HPA/rolling-restart rebalance windows, with zero
-	// per-turn object-storage calls. State disappears after IdleTTL (or
-	// Options.Cache.IdleEvict) and is lost on unplanned crashes.
+	// Ephemeral keeps this namespace's actors in memory only: no SQLite, no
+	// disk and no storage calls per turn. State is lost on eviction, restart
+	// or crash. In a cluster, activation and release still update the actor's
+	// leader.json, so one node owns it at a time. Turn.SQL is nil, a handler
+	// error does not undo changes to Turn.State, and idempotency keys are
+	// optional and ignored, so a repeated request runs again. It excludes
+	// migrations, alarms, write-behind and idempotency windows.
 	Ephemeral bool
-	// RendezvousRouting opts an Ephemeral namespace out of leader.json lease
-	// claims in favor of pure Rendezvous hashing (0 object-storage calls on
-	// activation, turns, and failover). Intended for high-churn, short-lived
-	// actors (< ~50 requests/actor) where activation latency and zero store
-	// metadata matter more than L7 stickiness or hard split-brain fencing.
-	// Rejected by NewManager when Ephemeral is false.
-	RendezvousRouting bool
-	// IdleTTL optionally overrides Options.Cache.IdleEvict for this namespace.
-	// On ephemeral namespaces, the actor disappears after IdleTTL of inactivity
-	// and starts fresh on the next invocation.
+	// IdleTTL is how long an unused Ephemeral actor without streams keeps its
+	// state. Memory or actor-count pressure can evict it sooner. Zero uses
+	// the eviction policy's idle limit.
 	IdleTTL time.Duration
-	// NewState initializes optional incarnation-scoped in-memory state.
+	// NewState builds an Ephemeral actor's initial Turn.State on activation.
 	NewState func(Key) any
-	// Snapshot and Restore optionally serialize/restore NewState across
-	// graceful rolling-restart handoffs on pure-RAM ephemeral namespaces.
-	// Leave nil for secret-bearing or purely transient state that must never
-	// be written to handoff storage.
-	Snapshot func(state any) ([]byte, error)
-	Restore  func(key Key, data []byte) (any, error)
-	// OnActivate and OnDeactivate run outside SQLite transactions on
-	// incarnation startup and teardown (eviction, drain, or abort).
-	OnActivate   func(context.Context, LifecycleContext) error
-	OnDeactivate func(context.Context, LifecycleContext)
-}
-
-func (d Definition) usesSQLite() bool {
-	return !d.Ephemeral || len(d.Migrations) > 0
-}
-
-// LifecycleContext carries incarnation metadata and owner-local stream helpers
-// passed to Definition.OnActivate and Definition.OnDeactivate.
-type LifecycleContext struct {
-	Key     Key
-	State   any
-	manager *Manager
-}
-
-// BroadcastEphemeral dispatches a zero-sequence frame to currently connected
-// subscribers of this actor without touching SQLite or object storage.
-func (c LifecycleContext) BroadcastEphemeral(tag, kind string, payload []byte) error {
-	if c.manager == nil {
-		return ErrUnavailable
-	}
-	return c.manager.BroadcastEphemeral(c.Key, tag, kind, payload)
-}
-
-// Streams snapshots currently connected local stream tags and attachments for
-// this actor. An empty tag returns all connected streams.
-func (c LifecycleContext) Streams(tag string) []StreamInfo {
-	if c.manager == nil {
-		return nil
-	}
-	return c.manager.GetStreams(c.Key, tag)
 }
 
 // Method routes one method name to its handler and retry semantics.
@@ -147,79 +97,30 @@ type Method struct {
 	RequireDurable   bool // force durable CAS gate even in write-behind namespaces
 	Handle           func(context.Context, *Turn, *Request) (*Response, error)
 	alarmHint        string // internal only; never selected by an InvokeRequest
-	syncOnly         bool   // internal only; flushes buffered write-behind commits
 }
 
 // Turn is the transaction context passed to one method handler. It must be
 // used only for the lifetime of the handler.
 type Turn struct {
-	SQL             SQL
-	key             Key
-	state           any
-	ephemeral       bool
-	manager         *Manager
-	effects         []func(context.Context) error
-	events          []*Frame
-	ephemeralEvents []*Frame
-	reserveEvent    func(int) bool
-	emitEphemeral   func(int) bool
-	aborted         bool
-	requireDurable  bool
-	alarm           *alarmState
+	SQL          SQL
+	effects      []func(context.Context) error
+	events       []*Frame
+	reserveEvent func(int) bool
+	key          Key
+	state        any
+	ephemeral    []*Frame
+	// reserveEphemeral is nil unless the namespace has streams.
+	reserveEphemeral func(int) bool
+	aborted          bool
+	alarm            *alarmState
 }
 
-// Key returns the identity of the actor executing this turn.
+// Key returns the actor running this turn.
 func (t *Turn) Key() Key { return t.key }
 
-// State returns the incarnation-scoped in-memory state initialized by
-// Definition.NewState (or restored via Definition.Restore), or nil if unset.
+// State returns the value built by Definition.NewState, or nil. Only the
+// current turn may use it.
 func (t *Turn) State() any { return t.state }
-
-// StateAs returns the typed incarnation-scoped state from t when present and
-// assignable to T.
-func StateAs[T any](t *Turn) (T, bool) {
-	if t == nil || t.state == nil {
-		var zero T
-		return zero, false
-	}
-	v, ok := t.state.(T)
-	return v, ok
-}
-
-// Streams snapshots currently connected local stream tags and attachments for
-// this actor. An empty tag returns all connected streams.
-func (t *Turn) Streams(tag string) []StreamInfo {
-	if t.manager == nil {
-		return nil
-	}
-	return t.manager.GetStreams(t.key, tag)
-}
-
-// RequireDurable forces the current turn and any preceding buffered
-// write-behind mutations to flush through the durable CAS output gate before
-// replying. It returns ErrInvalid on ephemeral namespaces.
-func (t *Turn) RequireDurable() error {
-	if t.ephemeral {
-		return ErrInvalid
-	}
-	t.requireDurable = true
-	return nil
-}
-
-type requireDurableKey struct{}
-
-// WithRequireDurable marks ctx so the invoked durable turn flushes through the
-// durable CAS gate even in a write-behind namespace, without mutating request
-// metadata or idempotency fingerprints.
-func WithRequireDurable(ctx context.Context) context.Context {
-	return context.WithValue(ctx, requireDurableKey{}, true)
-}
-
-// RequireDurableFromContext reports whether ctx requests a durable CAS flush.
-func RequireDurableFromContext(ctx context.Context) bool {
-	v, _ := ctx.Value(requireDurableKey{}).(bool)
-	return v
-}
 
 // Abort rolls back the current turn and evicts this incarnation.
 func (t *Turn) Abort() {

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"hash/maphash"
 	"maps"
 	"os"
@@ -53,101 +54,67 @@ type Manager struct {
 }
 
 type instance struct {
-	m              *Manager
-	key            Key
-	def            Definition
-	inbox          chan *call
-	done           chan struct{}
-	ready          chan error
-	calls          map[*call]int // protected by Manager.mu, through publication
-	callers        int           // pins the actor through post-commit effects
-	bytes          int
-	closed         bool
-	last           time.Time
-	disk           int64
-	actualDisk     int64
-	open           bool
-	closing        bool
-	closeDB        chan struct{}
-	flushWB        chan struct{}
-	epoch, hits    uint64
-	evictEntry     eviction.Entry
-	admitted       bool
-	hub            streamHub
-	coldHint       string
-	warmSlot       bool // owned by run until activation succeeds or cleanup finishes
-	coldSlot       bool // owned by run until Stage-2 growth reserve or cleanup finishes
-	generation     store.ID
-	alarmWork      *alarmWork // protected by Manager.mu
-	releasing      atomic.Bool
-	dirty          atomic.Bool
-	dirtySince     atomic.Int64
-	state          any
-	seedData       []byte
-	seedSchema     uint32
-	captureHandoff atomic.Bool
-	handoffData    []byte
-	handoffSchema  uint32
+	m           *Manager
+	key         Key
+	def         Definition
+	inbox       chan *call
+	done        chan struct{}
+	calls       map[*call]int // protected by Manager.mu, through publication
+	callers     int           // pins the actor through post-commit effects
+	bytes       int
+	closed      bool
+	last        time.Time
+	disk        int64
+	actualDisk  int64
+	open        bool
+	closing     bool
+	closeDB     chan struct{}
+	flushWB     chan struct{}
+	epoch, hits uint64
+	evictEntry  eviction.Entry
+	admitted    bool
+	hub         streamHub
+	coldHint    string
+	warmSlot    bool // owned by run until activation succeeds or cleanup finishes
+	coldSlot    bool // owned by run until Stage-2 growth reserve or cleanup finishes
+	generation  store.ID
+	alarmWork   *alarmWork // protected by Manager.mu
+	releasing   atomic.Bool
+	dirty       atomic.Bool
+	dirtySince  atomic.Int64
 }
 
 type call struct {
-	actor          *instance
-	ctx            context.Context
-	req            *Request
-	method         Method
-	expires        time.Time
-	claimed        atomic.Bool
-	result         chan result
-	stream         *subscription
-	warm           bool
-	requireDurable bool
-	ran            bool // the handler started; read only after a result arrives
+	actor   *instance
+	ctx     context.Context
+	req     *Request
+	method  Method
+	expires time.Time
+	claimed atomic.Bool
+	result  chan result
+	stream  *subscription
+	warm    bool
+	ran     bool // the handler started; read only after a result arrives
 }
 
 type result struct {
-	response        *Response
-	err             error
-	effects         []func(context.Context) error
-	events          []*Frame
-	ephemeralEvents []*Frame
-	requireDurable  bool
+	response *Response
+	err      error
+	effects  []func(context.Context) error
+	events   []*Frame
+	// ephemeral frames go out with the reply, durable or provisional.
+	ephemeral []*Frame
 }
 
 // NewManager validates the registry and options and starts background sweeps.
 func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error) {
 	opts.defaults()
 	for ns, def := range registry {
+		if err := def.validateEphemeral(); err != nil {
+			return nil, fmt.Errorf("namespace %q: %w", ns, err)
+		}
 		if cfg := def.Streams; cfg != nil && !cfg.valid() {
 			return nil, errors.New("invalid auto-response frame types")
-		}
-		if def.IdleTTL < 0 {
-			return nil, errors.New("idle TTL cannot be negative for namespace " + ns)
-		}
-		if def.Ephemeral {
-			if def.Alarm != nil {
-				return nil, errors.New("ephemeral namespace cannot configure alarms: " + ns)
-			}
-			if def.WriteBehindWindow > 0 {
-				return nil, errors.New("ephemeral namespace cannot configure write-behind: " + ns)
-			}
-			if def.IdempotencyWindow > 0 {
-				return nil, errors.New("ephemeral namespace cannot configure idempotency window: " + ns)
-			}
-			if (def.Snapshot != nil) != (def.Restore != nil) {
-				return nil, errors.New("ephemeral namespace must configure both Snapshot and Restore or neither: " + ns)
-			}
-			for mName, m := range def.Methods {
-				if m.RequireDurable || m.LeaseBoundedRead {
-					return nil, errors.New("ephemeral method cannot set durable options: " + ns + "." + mName)
-				}
-			}
-		} else {
-			if def.RendezvousRouting {
-				return nil, errors.New("durable namespace cannot enable RendezvousRouting: " + ns)
-			}
-			if def.Snapshot != nil || def.Restore != nil {
-				return nil, errors.New("durable namespace cannot configure ephemeral Snapshot/Restore: " + ns)
-			}
 		}
 	}
 	evictCfg := opts.Eviction.toInternal()
@@ -251,189 +218,6 @@ func (m *Manager) LocalEpoch(key Key) (uint64, bool) {
 	return epoch, epoch != 0
 }
 
-// HasResident reports whether key currently has an active, non-closed local
-// incarnation on this manager (durable or ephemeral).
-func (m *Manager) HasResident(key Key) bool {
-	m.mu.Lock()
-	a := m.actors[key]
-	ok := a != nil && !a.closed
-	m.mu.Unlock()
-	return ok
-}
-
-// Sync flushes any buffered provisional write-behind mutations for key through
-// the durable CAS output gate and waits for confirmation. It returns nil with
-// zero storage calls when key is clean or not resident locally, and ErrInvalid
-// on ephemeral namespaces.
-func (m *Manager) Sync(ctx context.Context, key Key) error {
-	if err := m.validateKey(ctx, key); err != nil {
-		return err
-	}
-	def, ok := m.registry[key.Namespace]
-	if !ok {
-		return ErrNotFound
-	}
-	if def.Ephemeral {
-		return ErrInvalid
-	}
-	m.mu.Lock()
-	a := m.actors[key]
-	if a == nil || a.closed || !a.dirty.Load() {
-		m.mu.Unlock()
-		return nil
-	}
-	epoch := a.epoch
-	m.mu.Unlock()
-	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
-	c := &call{
-		ctx:            ctx,
-		method:         Method{ReadOnly: true, RequireDurable: true, syncOnly: true},
-		requireDurable: true,
-	}
-	_, err := m.runCall(key, req, c, epoch)
-	if errors.Is(err, ErrMoved) {
-		return nil
-	}
-	return err
-}
-
-// InstallEphemeral activates a new local ephemeral actor pre-seeded with
-// snapshot bytes received from a draining peer. It returns ErrConflict if key
-// is already resident locally.
-func (m *Manager) InstallEphemeral(ctx context.Context, key Key, snapshot []byte, schema uint32) error {
-	if err := m.validateKey(ctx, key); err != nil {
-		return err
-	}
-	def, ok := m.registry[key.Namespace]
-	if !ok {
-		return ErrNotFound
-	}
-	if !def.Ephemeral {
-		return ErrInvalid
-	}
-	if !m.live() {
-		return ErrUnavailable
-	}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return ErrUnavailable
-	}
-	if existing := m.actors[key]; existing != nil && !existing.closed {
-		m.mu.Unlock()
-		return ErrConflict
-	}
-	if m.evictCtrl != nil && m.evictCtrl.IsMemSaturated(eviction.OSSample{}) {
-		m.reclaimSlot(false)
-		m.mu.Unlock()
-		return ErrOverloaded
-	}
-	if len(m.actors) >= m.opts.Cache.MaxActors {
-		m.reclaimSlot(false)
-		m.mu.Unlock()
-		return ErrOverloaded
-	}
-	now := m.evictionNow()
-	ready := make(chan error, 1)
-	a := &instance{
-		m:          m,
-		key:        key,
-		def:        def,
-		done:       make(chan struct{}),
-		ready:      ready,
-		closeDB:    make(chan struct{}, 1),
-		flushWB:    make(chan struct{}, 1),
-		inbox:      make(chan *call, m.opts.Admission.MaxRequests),
-		calls:      make(map[*call]int),
-		seedData:   slices.Clone(snapshot),
-		seedSchema: schema,
-	}
-	if def.usesSQLite() {
-		if !a.claimEphemeralDBSlot() {
-			m.mu.Unlock()
-			return ErrOverloaded
-		}
-	}
-	a.last = now
-	a.evictEntry = eviction.Entry{
-		ID:         m.actorEvictID(key),
-		Payload:    a,
-		Open:       a.open,
-		AdmitTime:  now,
-		LastAccess: now,
-	}
-	a.admitted = true
-	m.actors[key] = a
-	m.tel.ResidentActors.Set(float64(len(m.actors)))
-	m.evictPolicy.OnAdmit(&a.evictEntry, now)
-	m.tel.ActorReopens.WithLabelValues("from_cold").Inc()
-	m.wg.Add(1)
-	go a.runEphemeral()
-	m.mu.Unlock()
-
-	select {
-	case err := <-ready:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// DrainRendezvousEphemeral quiesces all currently resident Rendezvous-routed
-// ephemeral actors hottest-first, captures handoff snapshots for those that
-// support state export, and invokes handoff before returning.
-func (m *Manager) DrainRendezvousEphemeral(handoff func(Key, []byte, uint32)) {
-	m.drainEphemeral(func(a *instance) bool {
-		return a.def.Ephemeral && a.def.RendezvousRouting
-	}, handoff)
-}
-
-// DrainEphemeral quiesces all currently resident ephemeral actors hottest-first,
-// captures handoff snapshots for those that support state export (SQLite-backed
-// or Snapshot/Restore), and invokes handoff for each exported actor before
-// returning. Pure-RAM actors without Snapshot are drained with zero callbacks.
-func (m *Manager) DrainEphemeral(handoff func(Key, []byte, uint32)) {
-	m.drainEphemeral(func(a *instance) bool {
-		return a.def.Ephemeral
-	}, handoff)
-}
-
-func (m *Manager) drainEphemeral(match func(*instance) bool, handoff func(Key, []byte, uint32)) {
-	m.mu.Lock()
-	var ephemeral []*instance
-	for _, a := range m.actors {
-		if !a.closed && match(a) {
-			ephemeral = append(ephemeral, a)
-		}
-	}
-	slices.SortFunc(ephemeral, func(a, b *instance) int { return cmp.Compare(b.hits, a.hits) })
-	m.mu.Unlock()
-	if len(ephemeral) == 0 {
-		return
-	}
-	var releases sync.WaitGroup
-	limit := make(chan struct{}, 32)
-	for _, a := range ephemeral {
-		limit <- struct{}{}
-		m.mu.Lock()
-		if handoff != nil && (a.def.usesSQLite() || a.def.Snapshot != nil) {
-			a.captureHandoff.Store(true)
-		}
-		a.releasing.Store(true)
-		a.drain()
-		m.mu.Unlock()
-		releases.Go(func() {
-			defer func() { <-limit }()
-			<-a.done
-			if handoff != nil && len(a.handoffData) > 0 {
-				handoff(a.key, a.handoffData, a.handoffSchema)
-				a.handoffData = nil
-			}
-		})
-	}
-	releases.Wait()
-}
-
 // Invoke runs one actor request through local activation and ownership checks.
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
 	return m.InvokeAt(ctx, req, 0)
@@ -453,21 +237,15 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 	if req.GetMethod() == "" {
 		return nil, ErrInvalid
 	}
-	def, ok := m.registry[key.Namespace]
-	if !ok {
-		return nil, ErrNotFound
-	}
+	def := m.registry[key.Namespace]
 	method := def.Methods[req.Method]
 	if method.Handle == nil {
 		return nil, ErrNotFound
 	}
-	if def.Ephemeral && RequireDurableFromContext(ctx) {
-		return nil, ErrInvalid
-	}
 	if !def.Ephemeral && !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, ErrInvalid
 	}
-	c := &call{ctx: ctx, method: method, stream: stream, requireDurable: RequireDurableFromContext(ctx)}
+	c := &call{ctx: ctx, method: method, stream: stream}
 	res, err := m.runCall(key, req, c, epoch)
 	if errors.Is(err, ErrOverloaded) && !c.ran {
 		m.tel.Rejections.WithLabelValues("overloaded").Inc()
@@ -492,7 +270,7 @@ func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error
 		return ErrNotFound
 	}
 	if def.Ephemeral {
-		return ErrInvalid
+		return ErrInvalid // there is no state to restore
 	}
 	// Two 2 GiB restore reservations leave room for a foreground cold
 	// activation under the default 7 GiB disk budget.
@@ -521,12 +299,7 @@ func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error
 }
 
 func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Method, epoch uint64, stream *subscription) (*Response, error) {
-	return m.runCall(key, req, &call{
-		ctx:            ctx,
-		method:         method,
-		stream:         stream,
-		requireDurable: RequireDurableFromContext(ctx),
-	}, epoch)
+	return m.runCall(key, req, &call{ctx: ctx, method: method, stream: stream}, epoch)
 }
 
 func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Response, error) {
@@ -638,11 +411,7 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		a = &instance{m: m, key: key, def: def, done: make(chan struct{}), coldHint: c.method.alarmHint,
 			closeDB: make(chan struct{}, 1), flushWB: make(chan struct{}, 1),
 			inbox: make(chan *call, m.opts.Admission.MaxRequests), calls: make(map[*call]int)}
-		if def.Ephemeral {
-			if def.usesSQLite() && !a.claimEphemeralDBSlot() {
-				return ErrOverloaded
-			}
-		} else if !a.claimSlot() {
+		if !def.Ephemeral && !a.claimSlot() {
 			if coldSlot {
 				<-m.coldRestores
 			}
@@ -687,12 +456,8 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	if len(a.calls) >= m.opts.Admission.MaxRequests || size > m.opts.Admission.MaxBytes-a.bytes {
 		return ErrOverloaded
 	}
-	if !a.open && a.def.usesSQLite() {
-		if a.def.Ephemeral {
-			if !a.claimEphemeralDBSlot() {
-				return ErrOverloaded
-			}
-		} else if !a.claimSlot() {
+	if !a.open && !a.def.Ephemeral {
+		if !a.claimSlot() {
 			return ErrOverloaded
 		}
 		wasWarmReopen = true
@@ -756,6 +521,15 @@ func (a *instance) reply(c *call, r result) {
 	a.evictEntry.LastAccess = now
 	a.m.mu.Unlock()
 	c.result <- r
+}
+
+// replyNow completes a call that needs no publication, sending its ephemeral
+// frames first.
+func (a *instance) replyNow(c *call, r result) {
+	for _, event := range r.ephemeral {
+		a.hub.broadcast(event)
+	}
+	a.reply(c, r)
 }
 
 // replyProvisional completes caller c while retaining retain bytes of
@@ -890,7 +664,7 @@ func (m *Manager) DrainErr(handoff func(Key)) error {
 		releases.Go(func() {
 			defer func() { <-limit }()
 			<-a.done
-			if handoff != nil && !a.def.Ephemeral && a.epoch != 0 {
+			if handoff != nil && a.epoch != 0 && !a.def.Ephemeral {
 				handoffMu.Lock()
 				handoffNeeded[i] = true
 				handoffMu.Unlock()

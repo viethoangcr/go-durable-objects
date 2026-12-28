@@ -58,24 +58,21 @@ func (t *Turn) EmitBroadcast(ctx context.Context, tag, kind string, payload []by
 	return event.Seq, nil
 }
 
-// EmitEphemeral queues a zero-sequence broadcast frame to matching tagged
-// subscribers without writing _do_events or object storage. On durable
-// synchronous turns, frames dispatch only after successful publication; on
-// provisional write-behind turns, frames dispatch after local SQLite commit
-// without forcing an immediate object-store flush; on ephemeral turns, frames
-// dispatch when the handler returns nil.
+// EmitEphemeral sends a frame without a sequence number to the streams
+// connected to this actor that match tag; an empty tag matches all. Nothing is
+// stored, so a disconnected or slow client misses it. Frames go out when the
+// turn's reply does: after publication, or after the local commit for a
+// provisional write-behind reply, which it does not make durable. A failed turn
+// sends nothing.
 func (t *Turn) EmitEphemeral(tag, kind string, payload []byte) error {
-	if t.emitEphemeral == nil {
+	if t.reserveEphemeral == nil || !validTag(tag) || kind == "" || len(kind) > 128 ||
+		!utf8.ValidString(kind) || len(payload) > maxPayload {
 		return ErrInvalid
 	}
-	event, err := validateEphemeralFrame(tag, kind, payload)
-	if err != nil {
-		return err
-	}
-	if !t.emitEphemeral(256 + len(tag) + len(kind) + len(payload)) {
+	if !t.reserveEphemeral(256 + len(tag) + len(kind) + len(payload)) {
 		return ErrOverloaded
 	}
-	t.ephemeralEvents = append(t.ephemeralEvents, event)
+	t.ephemeral = append(t.ephemeral, &Frame{Tag: tag, Type: kind, Payload: bytes.Clone(payload)})
 	return nil
 }
 
@@ -83,25 +80,16 @@ func (t *Turn) EmitEphemeral(tag, kind string, payload []byte) error {
 // Each bounded page passes the normal strong-read gate. Never read past the
 // first snapshot, even when writes keep arriving during a long replay.
 func (s *subscription) readPage(epoch uint64, first bool) error {
-	if s.manager.registry[s.key.Namespace].Ephemeral {
-		if !first {
-			return nil
-		}
-		if s.cursor != 0 {
-			return ErrInvalid
-		}
-		attach := Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
-			return nil, nil
-		}}
-		req := &Request{Namespace: s.key.Namespace, ActorId: s.key.ID}
-		if _, err := s.manager.invoke(s.ctx, s.key, req, attach, epoch, s); err != nil {
-			return err
-		}
-		s.page, s.head = nil, 0
-		return nil
-	}
 	head, after := s.head, s.cursor
 	var page []*Frame
+	if s.manager.registry[s.key.Namespace].Ephemeral {
+		if after != 0 {
+			return ErrInvalid // nothing is stored to replay
+		}
+		attach := Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return nil, nil }}
+		_, err := s.manager.invoke(s.ctx, s.key, &Request{Namespace: s.key.Namespace, ActorId: s.key.ID}, attach, epoch, s)
+		return err
+	}
 	read := Method{ReadOnly: true, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		if first {
 			var exists bool

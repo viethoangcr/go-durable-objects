@@ -65,46 +65,6 @@ type subscription struct {
 
 func validTag(tag string) bool { return len(tag) <= 128 && utf8.ValidString(tag) }
 
-func validateEphemeralFrame(tag, kind string, payload []byte) (*Frame, error) {
-	if !validTag(tag) || kind == "" || len(kind) > 128 || !utf8.ValidString(kind) || len(payload) > maxPayload {
-		return nil, ErrInvalid
-	}
-	f := &Frame{Tag: tag, Type: kind, Payload: bytes.Clone(payload)}
-	if proto.Size(f) > maxFrame {
-		return nil, ErrInvalid
-	}
-	return f, nil
-}
-
-// BroadcastEphemeral dispatches a zero-sequence frame directly to currently
-// connected local subscribers of key without entering the actor mailbox or
-// touching SQLite or object storage. Returns nil if key is not currently
-// resident locally.
-func (m *Manager) BroadcastEphemeral(key Key, tag, kind string, payload []byte) error {
-	if err := m.validateKey(context.Background(), key); err != nil {
-		return err
-	}
-	def, ok := m.registry[key.Namespace]
-	if !ok || def.Streams == nil {
-		return ErrNotFound
-	}
-	f, err := validateEphemeralFrame(tag, kind, payload)
-	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	a := m.actors[key]
-	if a != nil && a.closed {
-		a = nil
-	}
-	m.mu.Unlock()
-	if a == nil {
-		return nil
-	}
-	a.hub.broadcast(f)
-	return nil
-}
-
 func (h *streamHub) accept(s *subscription) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
