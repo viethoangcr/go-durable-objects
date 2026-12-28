@@ -21,7 +21,7 @@ expect 'lint test library integration' client/client.go
 expect 'lint test library' actor/actor_test.go
 expect 'lint test integration kind-smoke kind-failover' deploy/single.yaml examples/inventory/Dockerfile
 # Everything else, including a file nobody has classified, runs every job.
-for path in actor/actor.go go.mod examples/go.mod scripts/kind/probe/main.go \
+for path in actor/actor.go go.mod examples/go.mod examples/cmd/godo/main.go scripts/kind/probe/main.go \
   scripts/ci-changes.sh .github/workflows/ci.yml new-directory/file ''; do
   expect "$all" "$path"
 done

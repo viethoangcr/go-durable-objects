@@ -27,16 +27,16 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | `durable/` | Object-storage publisher: node leases, peer discovery, publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish.go`, `journal_publish.go`, `restore.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `confirmation.go`, `lease.go`, `scanner.go` |
 | `godotest/` | Public test harness: real turns over an in-memory store, stream and alarm helpers, fault hooks, and an in-memory S3 endpoint for durable recovery tests. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |
 | `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), pressure-aware cold placement, singleflight owner lookup, mTLS peer forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
-| `internal/config/` | Runtime env var parsing, strict `0`/`1` booleans, `-local` rejection, and shared R2/S3/Azure credential loading (`POD_IP`, `COUNTER_SCHEMA` and OTel vars are parsed by `cmd/godo` / `internal/telemetry`). | `config.go`, `runtime.go` |
+| `internal/config/` | Runtime env var parsing, strict `0`/`1` booleans, `-local` rejection, and shared R2/S3/Azure credential loading (`POD_IP`, `COUNTER_SCHEMA` and OTel vars are parsed by `examples/cmd/godo` / `internal/telemetry`). | `config.go`, `runtime.go` |
 | `internal/eviction/` | Dimension-routed pressure controller (EWMA + hysteresis) and 8 pluggable Tier-1/Tier-2 eviction policies (`static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `s3fifo`, `wtinylfu`, `sieve`, `gdsf`, `hyperbolic`). | `pressure.go`, `policy.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go`, `gdsf.go`, `queues.go` |
 | `internal/sqlite/` | CGO SQLite wrapper (`WAL`, `wal_autocheckpoint=0`, `MaxOpenConns=1`) + pure-Go `-shm`/`-wal` frame tail capture. | `db.go`, `wal.go` |
 | `internal/ltxlog/` | Rolling XOR page checksums, LZ4 LTX v3 encoding (`superfly/ltx`), bounds-checked restore. | `tracker.go`, `restore.go` |
 | `internal/store/` | Strict conditional `Store` interface, `PutIfSettled`, Prometheus instrumentation, provider factory (`r2`, `s3store`, `azblob`), and `storetest` fakes. | `store.go`, `settle.go`, `keys.go`, `instrument.go`, `factory/`, `storetest/` |
 | `internal/telemetry/` | Per-runtime logger, Prometheus collectors and OpenTelemetry tracing; nil settings fall back to the process defaults. | `telemetry.go`, `grpc.go` |
-| `cmd/godo/` & `cmd/doctl/` | Server entrypoint (HTTP `:8080`, gRPC `:9090`, peer mTLS `:7000`, metrics/pprof `:7001`) and offline read-only export CLI. | `cmd/godo/main.go`, `cmd/godo/server.go`, `cmd/godo/examples.go`, `cmd/doctl/main.go` |
+| `examples/cmd/godo/` & `cmd/doctl/` | Server entrypoint (HTTP `:8080`, gRPC `:9090`, peer mTLS `:7000`, metrics/pprof `:7001`) and offline read-only export CLI. | `examples/cmd/godo/main.go`, `examples/cmd/godo/server.go`, `examples/cmd/godo/examples.go`, `cmd/doctl/main.go` |
 
-`cmd/godo/`, `examples/` and `integration/` are separate Go modules that depend
-on the root library module through local `replace` directives, never the
+`examples/` and `integration/` are separate Go modules that depend on the root
+library module through local `replace` directives, never the
 reverse. `tools/` is an independent tooling module with no dependency on the
 root. See [compatibility](reference/compatibility.md#modules).
 

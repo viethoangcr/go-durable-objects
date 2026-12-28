@@ -10,7 +10,7 @@ its own PR approved by the maintainer.
 
 ## Modules
 
-- `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`. `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate modules; the root must **never** require them, including in tests.
+- `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`. `examples/` (including the server, `examples/cmd/godo`), `integration/` and `tools/` are separate modules; the root must **never** require them, including in tests.
 - `./...` stops at module boundaries. Add new modules to `go.work`, which `scripts/modules.sh` reads for the verification scripts, and to `.github/dependabot.yml`.
 - After changing a dependency, run `GOWORK=off go mod tidy` in every module.
 - `client/` must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`; it is the only supported client (other languages follow `docs/guides/clients.md`).

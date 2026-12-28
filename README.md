@@ -27,7 +27,7 @@ Requires Go 1.27 or newer and a C compiler. The minimum follows the
 A `protoc` toolchain is only needed when regenerating the protocol contract.
 
 ```sh
-CGO_ENABLED=1 go run ./cmd/godo -local
+CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
 
 `-local` uses a volatile in-memory publisher and binds loopback. Stopping the
@@ -105,7 +105,7 @@ outcome with the identical request and key. Admission overload returns HTTP
 
 Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` and the
 `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` credentials, then run
-`CGO_ENABLED=1 go run ./cmd/godo` without flags. The runtime verifies the
+`CGO_ENABLED=1 go run ./examples/cmd/godo` without flags. The runtime verifies the
 bucket before opening listeners and stores actors under an exclusive cluster
 prefix.
 
@@ -195,14 +195,14 @@ Additional suites are described in [testing](docs/guides/testing.md):
 
 ## Repository layout
 
-The root is the published library module. `cmd/godo`, `examples`, `integration`
-and `tools` are separate modules that keep their dependencies out of it.
+The root is the published library module. `examples` (which includes the server),
+`integration` and `tools` are separate modules that keep their dependencies out of it.
 `go.work` joins all but `tools`, so commands run from the root. `./...` still
 stops at module boundaries: name the others, such as `./examples/...`.
 
 | Path | Contents |
 | --- | --- |
-| [`cmd/godo`](cmd/godo/main.go) | Server, examples and Kubernetes entrypoint |
+| [`examples/cmd/godo`](examples/cmd/godo/main.go) | Server with the bundled examples and Kubernetes entrypoint |
 | [`cmd/doctl`](cmd/doctl/main.go) | Offline read-only object-storage export CLI |
 | [`examples/agents/cmd/acp`](examples/agents/cmd/acp/main.go) | ACP bridge example |
 | [`actor`](actor) | Actor runtime, registry, turns, streams and alarms |

@@ -1,4 +1,4 @@
-// Package demo provides the counter and chatroom actors served by cmd/godo.
+// Package demo provides the counter and chatroom actors served by examples/cmd/godo.
 package demo
 
 import (

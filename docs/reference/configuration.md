@@ -3,7 +3,7 @@
 Most runtime environment variables are parsed and validated centrally in `internal/config`
 (split by subsystem across `config.go`, `runtime.go`, `catalog.go`, `store.go`, `actor.go`,
 `eviction.go`, `storage.go`, `alarms.go`, and `diagnostics.go`). `POD_IP` and
-`COUNTER_SCHEMA` are handled by `cmd/godo`; OTel variables are handled by
+`COUNTER_SCHEMA` are handled by `examples/cmd/godo`; OTel variables are handled by
 `internal/telemetry` and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
 values; out-of-range integers fail fast on startup.
 
@@ -16,7 +16,7 @@ logger, metrics registry or tracer have no environment variables. Set them in Go
 through `godo.Config`; see
 [transports and authorization](../guides/transports-and-auth.md).
 
-> **Volatile `-local` mode:** Starting `cmd/godo -local` uses an in-memory
+> **Volatile `-local` mode:** Starting `examples/cmd/godo -local` uses an in-memory
 > publisher and rejects every durable-only environment variable listed below.
 
 ## 1. Bucket & Provider Credentials
@@ -102,7 +102,7 @@ All alarm settings are durable-only.
 ## 7. Diagnostics, Cluster & Examples
 
 `PPROF_ENABLED`, `STICKY_LOCAL_PLACEMENT`, `POD_IP` and `COUNTER_SCHEMA` are
-honored only by `cmd/godo -pod` (`COUNTER_SCHEMA` also requires `POD_IP` to be
+honored only by `examples/cmd/godo -pod` (`COUNTER_SCHEMA` also requires `POD_IP` to be
 set). Non-pod mode has no health listener and ignores `POD_IP` and
 `COUNTER_SCHEMA`.
 

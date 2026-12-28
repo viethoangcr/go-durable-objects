@@ -73,7 +73,7 @@ stateDiagram-v2
   success never revives an expired boot. `Ready()` requires `> 1s` left;
   `Live()` requires `> 0s`. The App lease watchdog (`cluster.go`) fails the app
   and invokes `OnLeaseLoss` on expiry or a scheduler pause `≥ 3×TTL`; the
-  `cmd/godo` server exits when that fires outside normal shutdown.
+  `examples/cmd/godo` server exits when that fires outside normal shutdown.
 - **Clustered failure guard:** A failed renewal with remaining time
   `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly.
 - **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.

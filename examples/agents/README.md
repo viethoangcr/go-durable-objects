@@ -4,7 +4,7 @@ Run from the repository root with Go and a C compiler. No API key, model
 download or cloud account is needed. Start the volatile server:
 
 ```sh
-go run ./cmd/godo -local
+go run ./examples/cmd/godo -local
 ```
 
 In another terminal:

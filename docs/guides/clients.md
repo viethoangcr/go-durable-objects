@@ -147,7 +147,7 @@ acknowledge it; then read `Cursor`.
 One connection follows one `(namespace, actor ID, tag)`, so each followed actor
 costs a file descriptor on both sides.
 
-- **Streams per pod.** `MAX_STREAMS_PER_POD` defaults to 1024 in `cmd/godo` and
+- **Streams per pod.** `MAX_STREAMS_PER_POD` defaults to 1024 in `examples/cmd/godo` and
   accepts 16 to 100000. Embedders set `Options.Admission.MaxStreams`, default 256,
   which local mode always uses unless set in code.
 - **Proxy legs count.** In a cluster, a stream that lands on another replica uses

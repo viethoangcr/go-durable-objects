@@ -9,7 +9,7 @@ durable event and one idempotency receipt.
 From the repository root with Go 1.27.5 and a C compiler:
 
 ```sh
-CGO_ENABLED=1 go run ./cmd/godo -local
+CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
 
 Open [harbor.md](http://127.0.0.1:8080/editor/?doc=harbor) in two windows.

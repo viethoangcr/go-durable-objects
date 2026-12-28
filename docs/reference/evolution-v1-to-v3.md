@@ -82,7 +82,7 @@ Traditional stateless microservices push all mutable state into a central databa
 | `internal/sqlite/` | CGO SQLite wrapper (`db.go`) + pure-Go WAL tail reader (`wal.go`) that extracts committed 4 KiB pages without C VFS hooks. |
 | `internal/ltxlog/` | Rolling XOR checksum tracker, LZ4-compressed LTX v3 encoder (`tracker.go`), and bounds-checked decoder/restore (`restore.go`). |
 | `internal/store/` | Portable `Store` contract with strict CAS, status/service-code classification, `PutIfSettled` recovery, and adapters for Cloudflare R2, AWS S3, and Azure Blob. |
-| `cmd/godo/` | HTTP (`:8080`), gRPC (`:9090`), WebSocket, peer mTLS, Prometheus metrics/pprof (`:7001`), and bundled examples entrypoint. |
+| `examples/cmd/godo/` | HTTP (`:8080`), gRPC (`:9090`), WebSocket, peer mTLS, Prometheus metrics/pprof (`:7001`), and bundled examples entrypoint. |
 | `cmd/doctl/` | Offline read-only CLI for exporting latest or historical (`--at-txid`, `--at-time`) actor SQLite snapshots directly from object storage. |
 
 ```mermaid

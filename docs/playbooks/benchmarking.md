@@ -10,8 +10,8 @@ against [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json).
 ./scripts/run-validation.sh --suite fast
 ```
 
-Runs static lint, shell checks, `go test -short -race` in the root, `cmd/godo`
-and `examples` modules (not `integration`; 5 DST seeds), Python bench unit
+Runs static lint, shell checks, `go test -short -race` in the root and
+`examples` modules (not `integration`; 5 DST seeds), Python bench unit
 tests, `netem.test.mjs`, and `kind` unit tests.
 
 ## 2. Full Quick Suite (No `kind` Cluster)

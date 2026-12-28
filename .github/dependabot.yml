@@ -3,7 +3,6 @@ updates:
   - package-ecosystem: gomod
     directories: # one group spans all modules, because they share requirements
       - "/"
-      - "/cmd/godo"
       - "/examples"
       - "/integration"
       - "/tools"
