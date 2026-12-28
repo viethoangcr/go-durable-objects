@@ -120,8 +120,9 @@ jobs:
           printf '%s\n' "$RELEASE_TAG_SSH_KEY" > "$key"
           known="$RUNNER_TEMP/known_hosts"
           printf 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n' > "$known"
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known"
-          git push git@github.com:$GITHUB_REPOSITORY.git "$GITHUB_SHA:refs/tags/$VERSION"
+          printf -v GIT_SSH_COMMAND 'ssh -i %q -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' "$key" "$known"
+          export GIT_SSH_COMMAND
+          git push "git@github.com:$GITHUB_REPOSITORY.git" "$GITHUB_SHA:refs/tags/$VERSION"
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
