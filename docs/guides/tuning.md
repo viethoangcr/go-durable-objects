@@ -19,8 +19,8 @@ For exact environment-variable types, defaults, and valid ranges, see
 > **Volatile `-local` mode:** Starting `cmd/godo -local` rejects all
 > durable-only environment variables (including `BUCKET_URL`, `JOURNAL_*`,
 > `OPEN_FRESH`, `LEASE_BOUNDED_READS`, `EVICTION_*`, `WRITE_BEHIND_WINDOWS`,
-> `MAX_DIRTY_ACTORS_PER_POD`, `MAX_CONCURRENT_UPLOADS`, `PITR_ENABLED`,
-> `COMPACTION_MIN_KIB`, `COMPACTION_MIN_OBJECTS`, `COMPACTION_SHARE_CAS`,
+> `MAX_DIRTY_ACTORS_PER_POD`, `MAX_CONCURRENT_UPLOADS`,
+> `COMPACTION_MIN_KIB`, `COMPACTION_MIN_OBJECTS`,
 > `STICKY_LOCAL_PLACEMENT`, `ALARMS_ENABLED`, and `ALARM_*`). Use this guide for
 > durable object-storage deployments (`r2://`, `s3://`, `az://`).
 
@@ -31,7 +31,7 @@ For exact environment-variable types, defaults, and valid ranges, see
 ```mermaid
 flowchart TD
     Start["What is your primary constraint?"]
-    Start -->|"Strict compliance / strong reads"| Strong["Preset G: Strong Durable<br/>LEASE_BOUNDED_READS=0, PITR active (v2 journal)<br/>EVICTION_POLICY=adaptive"]
+    Start -->|"Strict compliance / strong reads"| Strong["Preset G: Strong Durable<br/>LEASE_BOUNDED_READS=0<br/>EVICTION_POLICY=adaptive"]
     Start -->|"Sub-ms writes (can tolerate async window)"| WB["Preset D: Write-Behind Buffered<br/>WRITE_BEHIND_WINDOWS (counter: 2s), MAX_DIRTY_ACTORS_PER_POD=2048<br/>EVICTION_POLICY=adaptive"]
     Start -->|"Extreme DB size skew (10x-100x) on tight disk"| Skew["Preset F: Heterogeneous Size/Cost<br/>EVICTION_POLICY=gdsf<br/>ACTOR_RESTORE_RESERVE_MIB=16"]
     Start -->|"High read/mixed throughput (general SaaS)"| SaaS["Presets A/B: Balanced SaaS<br/>LEASE_BOUNDED_READS=1, JOURNAL_INLINE=1<br/>EVICTION_POLICY=adaptive"]
@@ -48,12 +48,9 @@ These settings are **`godo`'s out-of-the-box durable server defaults** (in
 strict synchronous durability, you only need `BUCKET_URL` and provider
 credentials—then scale horizontally by adding replicas.
 
-*(Existing clusters upgrading from pre-v2 binaries should keep
-`JOURNAL_ENABLED=0` until all pods run v2-compatible readers.)*
-
 | Setting | Default | Purpose & measured impact |
 | --- | --- | --- |
-| `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1` | On | Embeds small compressed LTX deltas (`<= 12 KiB`) directly inside `leader.json` (`1` conditional PUT per commit instead of separate `.ltx` + `.json` + manifest PUTs). Cuts write PUTs up to `3×`; keeps `T6` at **`$0.53/1M ops`**. |
+| `JOURNAL_INLINE=1` | On | Embeds small compressed LTX deltas (`<= 12 KiB`) directly inside `leader.json` (`1` conditional PUT per commit instead of an `.ltx` PUT plus the manifest PUT). Benchmark `T6` measured **`$0.53/1M ops`**. |
 | `OPEN_FRESH=1` | On | Defers creating `_do_requests` until an actor's first write, skipping baseline snapshot PUTs on cold read-only actors. |
 | `LEASE_BOUNDED_READS=1` | On | Serves clean reads locally while the pod's monotonic lease is valid, skipping per-read `GET leader.json` and the `GroupWindow` wait (read-your-writes preserved). Cuts warm read `p50` from **`10.7–11.1 ms` → `0.41–0.65 ms`**. |
 | `EVICTION_POLICY=adaptive` | `adaptive` | Two-tier pressure routing (`Hot → WarmDormant` at `0` PUTs, `WarmDormant → Evicted` at `1` PUT) + W-TinyLFU + disk-pressure cost-density. **`-38%` R2/S3 cost** and **`0.00%` `429`s** vs `static` in matrix; **`6.6×` higher RPS** than `static` on Miniflare `E1`/`E2`. |
@@ -168,11 +165,9 @@ when explicitly raised). Adjust only when observing specific pressure:
   - **Single-node / throttled / local S3 emulators (e.g., Miniflare):** cap at
     **`48`**. Setting `128` across 3 pods (`384` concurrent PUTs) starved
     single-threaded Miniflare enough to time out lease heartbeats.
-- **`PITR_ENABLED=1`:** Only opts legacy/v1 writes (`JOURNAL_ENABLED=0`) into the
-  PITR-capable format. With the default v2 journal, historical point-in-time
-  exports (`doctl export --at-txid` / timestamp recovery) are already available.
-  **Roll out compatible readers first** — once v2/PITR history is written it
-  cannot be downgraded to older binaries.
+- **Point-in-time recovery:** Always on; there is no setting. `doctl export
+  --at-txid` or `--at-time` reads any retained published state from the last
+  seven days.
 - **`COMPACTION_RATIO`:** Default `1` keeps restore chains shortest (lowest cold
   restore latency); raise to `2`–`4` only if you want fewer background
   compaction PUTs and can tolerate slightly longer cold-restore GET chains.
@@ -194,7 +189,7 @@ and `LEASE_TTL_S=20`. Measured throughput numbers are from our **3-pod × `1 CPU
 | **D** | **Write-heavy buffered (20/80)** | `adaptive` | `1` | `10` | `{"counter":"2s"}` | `512` | `64–128` | `4096` / `1000` (`MAX_DIRTY_ACTORS_PER_POD=2048`) | `5,805 RPS`, `0.67 ms` p50 steady (`$0.99/1M`) |
 | **E** | **High-cardinality / tight cap** | `adaptive` | `1` | `10` | off | `512` | `64–128` | `512` / `500` | `5,602 RPS`, `2,017 PUT/s` (`$1.86/1M`) |
 | **F** | **Extreme DB size skew** (small + 30–50 MiB) | `gdsf` | `1` | `10` | off | `256–512` | `64–128` | sized to RAM/disk | Best on `S3` (`75.24%` W+H, `$3.45/M` R2) |
-| **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window; v2 journal already provides PITR history |
+| **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window; PITR history is always kept |
 | **H** | **Webhook / one-shot flood (75%+ unique)** | `adaptive` or `cost_s3fifo` | `1` | `10` | off (`OPEN_FRESH=1`) | `256` | `64–128` | `4096` / `1000` | Protects hot core (`23.7%` W+H vs `11.2%` `hyperbolic`) |
 | **I** | **Real-time chat / high-stream gateway** | `adaptive` | `1` | `10` | off (`ACTOR_GROWTH_RESERVE_MIB=2`) | `512` | `64–128` | `16384` / `2500` (`MAX_STREAMS_PER_POD=32768`, `DISK_HIGH_MIB=32768`, `MAX_TOTAL_PENDING_MIB=256`) | Multiplexes room fan-out via stateless WS gateways; size pod RAM (`4 GiB+`), `emptyDir`, and `nofile` accordingly |
 
@@ -246,7 +241,7 @@ and `LEASE_TTL_S=20`. Measured throughput numbers are from our **3-pod × `1 CPU
 | Pods restart (lease self-fence) during write bursts | `MAX_CONCURRENT_UPLOADS` overwhelming a single-node/throttled store | Lower `MAX_CONCURRENT_UPLOADS` (e.g., `48` or `32`) so lease heartbeats are never starved. |
 | `429`s under heavy write-behind traffic | Dirty actors pinning `MaxOpenDBs` handles | Switch to `EVICTION_POLICY=adaptive` (enables early-flush) and set `MAX_DIRTY_ACTORS_PER_POD` (e.g. `1024–2048`). |
 | High S3 `GET` bill on read-heavy workloads | `LEASE_BOUNDED_READS=0` or cold-restore thrashing | Enable `LEASE_BOUNDED_READS=1` + `EVICTION_POLICY=adaptive` (and verify `OPEN_FRESH=1`). |
-| High S3 `PUT` bill on small mutations | Legacy v1 manifest format (`JOURNAL_ENABLED=0`) | Roll out v2 readers, then set `JOURNAL_ENABLED=1` and `JOURNAL_INLINE=1`. |
+| High S3 `PUT` bill on small mutations | `JOURNAL_INLINE=0` stores every delta as a separate object | Set `JOURNAL_INLINE=1` (the default). |
 | High S3 `LIST` bill while idle | Too many alarm shards polling | Set `ALARM_SHARDS=1` and `ALARM_REPAIR_INTERVAL_S=3600` when alarms are unused or low-volume. |
 | Cyclic actors hit `0%` warm cache | `EVICTION_POLICY=static` or `sieve` on loop > capacity | Switch to `EVICTION_POLICY=adaptive` (or `wtinylfu`). |
 | One-shot webhook floods evict hot actors | `EVICTION_POLICY=hyperbolic` or `static` | Switch to `EVICTION_POLICY=adaptive` or `cost_s3fifo`. |

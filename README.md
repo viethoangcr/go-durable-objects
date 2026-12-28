@@ -110,7 +110,7 @@ bucket before opening listeners and stores actors under an exclusive cluster
 prefix.
 
 See [storage and recovery](docs/guides/storage.md) for R2, S3 and Azure Blob
-setup, leases, group commit, v2 binary journal, offline `doctl export`,
+setup, leases, group commit, binary journal, offline `doctl export`,
 point-in-time retention, compaction, admission bounds and the working-copy disk
 cache. Export a past or current actor state offline with:
 

@@ -147,8 +147,7 @@ and [operations](https://github.com/viethoangcr/go-durable-objects/blob/main/doc
 - **Servers are not ready.** Check access to storage, credentials and clocks. Never
   edit or delete objects under the prefix to free an actor.
 - **Bad data.** Export the state as below and correct it with an ordinary operation.
-  Past states from the last seven days are available through the default v2 journal;
-  keep `JOURNAL_ENABLED=1` (the default) before you need them.
+  Past states from the last seven days can be exported; no setting is needed.
 - **A deleted bucket or prefix** is not recoverable by godo. Keep separate backups.
 
 ### Export drill
