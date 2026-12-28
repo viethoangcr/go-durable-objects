@@ -3,7 +3,9 @@ package durable
 import (
 	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,5 +201,172 @@ func TestRejectUnrestorableDelta(t *testing.T) {
 		if m, _ := current(t, p); m.Latest.Head != head {
 			t.Fatal("changed durable head")
 		}
+	}
+}
+
+// A manifest whose journal and segments do not reach back to the snapshot must
+// fail to restore: skipping the missing batches would lose committed writes.
+func TestRestoreRejectsJournalGap(t *testing.T) {
+	for name, drop := range map[string]func(*manifest){
+		"first entries": func(m *manifest) { m.Journal = m.Journal[len(m.Journal)-2:] },
+		"whole journal": func(m *manifest) { m.Journal = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			mem := storetest.New(time.Now)
+			p := node(t, mem, 20*time.Second)
+			m := manager(t, p, 1)
+			for i := range 5 {
+				expect(t, m, strconv.Itoa(i), strconv.Itoa(i+1))
+			}
+			m.Close()
+			leader, k := current(t, p)
+			if leader.PrevSeg != nil || len(leader.Journal) < 4 || leader.Snapshot.Batch != 1 {
+				t.Fatalf("unexpected history: %+v", leader)
+			}
+			_, version, err := mem.Get(t.Context(), k.Leader())
+			if err != nil {
+				t.Fatal(err)
+			}
+			drop(&leader)
+			body, err := encodeManifest(leader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok, err := mem.PutIfMatch(t.Context(), k.Leader(), body, version); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			_, _, err = p.Acquire(t.Context(), testKey, dbPath(t), 1)
+			if err == nil || !strings.Contains(err.Error(), "gap in journal recovery chain") {
+				t.Fatalf("got error %v, want a gap", err)
+			}
+		})
+	}
+}
+
+// Decoding checks the hash chain inside the journal and inside a segment. Only
+// restore can check it where they meet each other and the snapshot.
+func TestRestoreRejectsBrokenChain(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		before, after                 int // writes around a compaction
+		want                          string
+		dropSnapshotBatch, compaction bool
+	}{
+		{name: "journal to first batch", before: 5, dropSnapshotBatch: true, want: "snapshot parent hash mismatch"},
+		{name: "journal to snapshot", before: 5, compaction: true, after: 3, want: "snapshot source hash mismatch"},
+		{name: "journal to segment", before: maxJournalEntries + 5, want: "broken journal parent hash chain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			mem := storetest.New(time.Now)
+			p := node(t, mem, 20*time.Second)
+			p.ratio = 1 // keep the image that compaction needs
+			m := manager(t, p, 1)
+			n := 0
+			write := func(count int) {
+				for range count {
+					n++
+					expect(t, m, strconv.Itoa(n), strconv.Itoa(n))
+				}
+			}
+			write(tc.before)
+			if tc.compaction {
+				if err := compact(ctx, resident(t, p)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tc.after)
+			m.Close()
+			leader, k := current(t, p)
+			if tc.dropSnapshotBatch || tc.compaction {
+				for leader.Journal[0].Ref.Batch <= leader.Snapshot.Batch {
+					leader.Journal = leader.Journal[1:]
+				}
+			}
+			if len(leader.Journal) == 0 || (leader.PrevSeg != nil) != (tc.before > maxJournalEntries) {
+				t.Fatalf("unexpected history: %+v", leader)
+			}
+			// Break the first link, and hash the later ones again to match.
+			parent := strings.Repeat("0", 64)
+			for i := range leader.Journal {
+				leader.Journal[i].Ref.ParentHash = parent
+				body, err := json.Marshal(leader.Journal[i].Ref)
+				if err != nil {
+					t.Fatal(err)
+				}
+				parent = digest(body)
+			}
+			leader.Latest = leader.Journal[len(leader.Journal)-1].Ref
+			_, version, err := mem.Get(ctx, k.Leader())
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := encodeManifest(leader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := decodeManifest(body); err != nil {
+				t.Fatal("decoding must not see the broken link:", err)
+			}
+			if _, ok, err := mem.PutIfMatch(ctx, k.Leader(), body, version); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			_, _, err = p.Acquire(ctx, testKey, dbPath(t), 1)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got error %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A cold start must read every batch after the snapshot back from the journal
+// and its segments, up to the longest tail the runtime allows.
+func TestRestoreThroughSegments(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		writes      int
+		inline      bool
+		minSegments int
+		maxSegments int
+	}{
+		{"journal only", 5, true, 0, 0},
+		{"one segment", maxJournalEntries + 5, true, 1, 1},
+		{"one segment, external", maxJournalEntries + 5, false, 1, 1},
+		{"several segments", 4 * maxJournalEntries, true, 3, 512},
+		{"several segments, external", 4 * maxJournalEntries, false, 3, 512},
+		{"full tail", 512, true, 10, 512},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			p := node(t, storetest.New(time.Now), 20*time.Second)
+			p.enableInline = tc.inline
+			p.ratio = 1 // a full tail must be compacted before a replay
+			m := manager(t, p, 1)
+			for i := 1; i <= tc.writes; i++ {
+				expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
+			}
+			m.Close()
+			leader, k := current(t, p)
+			segments := 0
+			for ptr := leader.PrevSeg; ptr != nil; segments++ {
+				seg, err := p.readSegment(ctx, k, leader.Generation, *ptr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ptr = seg.Index.PrevSeg
+			}
+			if leader.Snapshot.Batch != 1 || leader.Latest.Batch != uint64(tc.writes)+1 || segments < tc.minSegments || segments > tc.maxSegments {
+				t.Fatalf("snapshot %d, latest %d, %d segments", leader.Snapshot.Batch, leader.Latest.Batch, segments)
+			}
+			cold := manager(t, p, 1)
+			expect(t, cold, "", strconv.Itoa(tc.writes))
+			// Every batch left its idempotency record.
+			for i := 1; i <= tc.writes; i++ {
+				expect(t, cold, strconv.Itoa(i), strconv.Itoa(i))
+			}
+			if after, _ := current(t, p); after.Latest != leader.Latest {
+				t.Fatal("a replay wrote a batch")
+			}
+		})
 	}
 }
