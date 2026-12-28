@@ -120,11 +120,15 @@ change fails the export.
   of inactivity. Historical TXIDs have a seven-day window.
 * `--at-time` selects the last boundary **confirmed by** the RFC3339 time
   within the last seven days, including a still-current value written before
-  the window. Each new-format batch costs one extra create-only `.ack` PUT
-  after the publication CAS. Its timestamp records observation of success,
+  the window. On v2, the next write, a release or the idle `.ack` stores the
+  time of the newest batch. Each v1 batch costs one extra create-only `.ack`
+  PUT after the publication CAS. The timestamp records observation of success,
   not the exact instant the store applied the CAS. During a delayed reply
   the preceding confirmed state can be returned. Missing or damaged evidence
-  fails time selection and prevents advancing collection through that gap.
+  fails time selection, except that on v2 a time before the unproven batch
+  started selects an earlier batch. So a busy actor can be exported at any
+  time before its newest batch started. Missing or damaged evidence also
+  prevents advancing collection through that gap.
   Cold strong reads need only the verified head and ownership guard. A
   retry can repair a missing receipt using a later observation. Repair is
   mandatory before advancing the head or compacting it. **At 512 deltas
