@@ -239,6 +239,7 @@ func ParseDataKey(key string) (DataKey, bool) {
 		}
 	default:
 		expected = d.Actor.Log(d.Generation, d.Epoch, tx, operation)
+		// The v1 format wrote .json links. They remain in retired generations.
 		if ext == "json" || ext == "ack" {
 			expected = strings.TrimSuffix(expected, "ltx") + ext
 		}

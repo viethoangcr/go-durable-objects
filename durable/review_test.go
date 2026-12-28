@@ -109,8 +109,8 @@ func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 		t.Fatal("expected the next write to install the snapshot")
 	}
 
-	// Write 5 more batches after compaction (k40 installs the prepared snapshot
-	// when shareCompactionCAS is active) so manifest has post-snapshot journal entries.
+	// Write 5 more batches after compaction (k40 installs the prepared snapshot)
+	// so manifest has post-snapshot journal entries.
 	for i := 40; i < 45; i++ {
 		if _, err := m.Invoke(ctx, &actor.Request{
 			Namespace: key.Namespace, ActorId: key.ID, Method: "inc", IdempotencyKey: fmt.Sprintf("k%d", i),
@@ -273,7 +273,7 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 			return storetest.Apply
 		},
 	}
-	p, err := startPeer(ctx, faults, faults, "v1/", 15*time.Second, Peer{}, nil)
+	p, err := start(ctx, faults, faults, "v1/", 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestFaultStoreAmbiguousPublishSettlesAndRecovers(t *testing.T) {
 
 func openJournalTestPublisher(t *testing.T, ctx context.Context, mem *storetest.Memory) *Publisher {
 	t.Helper()
-	p, err := startPeer(ctx, mem, mem, "v1/", 15*time.Second, Peer{}, nil)
+	p, err := start(ctx, mem, mem, "v1/", 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

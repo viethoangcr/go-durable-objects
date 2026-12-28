@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -18,28 +19,21 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-// CompactionConfig tunes background LTX compaction thresholds and CAS sharing.
+// CompactionConfig sets when background compaction replaces an actor's batches
+// with a snapshot. A zero field takes its default.
 type CompactionConfig struct {
-	Ratio      float64
-	MinBytes   int64
-	MinObjects int
-	ShareCAS   bool
+	Ratio      float64 // batch bytes per snapshot byte, 1..4 (default 1)
+	MinBytes   int64   // batch bytes below which Ratio does not apply (default 1 MiB)
+	MinObjects int     // batch and segment objects (default 32)
 }
 
-// FormatConfig controls the durable manifest format and write-path rollout. The
-// zero value writes the v2 journal with inline deltas, like the godo server.
-// These flags affect writes only; every format stays readable.
+// FormatConfig tunes how batches are stored. The zero value matches the godo
+// server. It affects writes only: every combination can read the others.
 type FormatConfig struct {
-	EnablePITR bool // opt in only after all readers support the new format
-	// DisableJournal writes the legacy v1 format instead of the v2 binary-framed
-	// manifest and .seg seals. Set it while older binaries that cannot read v2
-	// share the prefix. Existing actors keep their format either way, but with
-	// the journal enabled, v1 actors gain PITR history on their next write.
-	DisableJournal bool
 	// DisableInline stores small LTX deltas as separate objects instead of in
-	// the v2 manifest. It has no effect with DisableJournal.
+	// the manifest.
 	DisableInline bool
-	// IdleConfirmDelay delays confirming an idle v2 journal boundary (default 2s).
+	// IdleConfirmDelay delays confirming an idle journal boundary (default 2s).
 	IdleConfirmDelay time.Duration
 }
 
@@ -84,12 +78,9 @@ type Publisher struct {
 	ratio               float64
 	minCompactBytes     int64
 	minCompactObjects   int
-	shareCompactionCAS  bool
 	maintenance         context.CancelFunc
 	workers             sync.WaitGroup
 	budget              stagingBudget
-	legacyWrites        bool
-	enableJournal       bool
 	enableInline        bool
 	alarmShards         int
 	alarmRepairInterval time.Duration
@@ -107,14 +98,26 @@ func (c *Config) defaults() {
 	if c.Compaction.Ratio == 0 {
 		c.Compaction.Ratio = 1
 	}
+	if c.Compaction.MinBytes == 0 {
+		c.Compaction.MinBytes = 1 << 20
+	}
+	if c.Compaction.MinObjects == 0 {
+		c.Compaction.MinObjects = 32
+	}
 	if c.Alarms.Shards == 0 {
 		c.Alarms.Shards = 16
 	}
 	if c.Alarms.RepairInterval == 0 {
 		c.Alarms.RepairInterval = time.Minute
 	}
-	if c.Format.IdleConfirmDelay == 0 && !c.Format.DisableJournal {
+	if c.Format.IdleConfirmDelay == 0 {
 		c.Format.IdleConfirmDelay = 2 * time.Second
+	}
+	if c.Limits.MaxUploads == 0 {
+		c.Limits.MaxUploads = 16
+	}
+	if c.Limits.MaxRestores == 0 {
+		c.Limits.MaxRestores = 4
 	}
 }
 
@@ -189,46 +192,29 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	}
 	data.SetTelemetry(tel)
 	control.SetTelemetry(tel)
-	p, err := startPeer(ctx, data, control, cfg.Store.storePrefix(), cfg.LeaseTTL, cfg.Peer, tel)
+	p, err := startPeer(ctx, data, control, cfg.Store.storePrefix(), cfg, tel)
 	if err != nil {
 		return nil, err
 	}
-	p.legacyWrites = !cfg.Format.EnablePITR && cfg.Format.DisableJournal
-	p.enableJournal = !cfg.Format.DisableJournal
-	p.enableInline = p.enableJournal && !cfg.Format.DisableInline
-	p.alarmShards = cfg.Alarms.Shards
-	p.alarmRepairInterval = cfg.Alarms.RepairInterval
-	p.idleConfirmDelay = cfg.Format.IdleConfirmDelay
-	if cfg.Limits.MaxUploads > 0 {
-		p.uploads = make(chan struct{}, cfg.Limits.MaxUploads)
-	}
-	if cfg.Limits.MaxRestores > 0 {
-		p.restores = make(chan struct{}, cfg.Limits.MaxRestores)
-	}
-	p.minCompactBytes = cfg.Compaction.MinBytes
-	if p.minCompactBytes == 0 {
-		if p.enableJournal {
-			p.minCompactBytes = 1 << 20
-		} else {
-			p.minCompactBytes = 128 << 10
-		}
-	}
-	p.minCompactObjects = cfg.Compaction.MinObjects
-	if p.minCompactObjects == 0 && p.enableJournal {
-		p.minCompactObjects = 32
-	}
-	p.shareCompactionCAS = cfg.Compaction.ShareCAS || p.enableJournal
 	p.clockError = r2ClockError
 	p.runMaintenance(cfg.Compaction.Ratio)
 	return p, nil
 }
 
-func start(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration) (*Publisher, error) {
-	return startPeer(ctx, data, control, prefix, ttl, Peer{}, nil)
+// apply sets the tuning in cfg, whose defaults must already be filled in.
+func (p *Publisher) apply(cfg Config) {
+	p.enableInline = !cfg.Format.DisableInline
+	p.idleConfirmDelay = cfg.Format.IdleConfirmDelay
+	p.minCompactBytes = cfg.Compaction.MinBytes
+	p.minCompactObjects = cfg.Compaction.MinObjects
+	p.alarmShards = cfg.Alarms.Shards
+	p.alarmRepairInterval = cfg.Alarms.RepairInterval
+	p.uploads = make(chan struct{}, cfg.Limits.MaxUploads)
+	p.restores = make(chan struct{}, cfg.Limits.MaxRestores)
 }
 
-func startPeer(ctx context.Context, data, control store.Store, prefix string, ttl time.Duration, peer Peer, tel *telemetry.Telemetry) (*Publisher, error) {
-	if err := validateLeaseTTL(ttl); err != nil {
+func startPeer(ctx context.Context, data, control store.Store, prefix string, cfg Config, tel *telemetry.Telemetry) (*Publisher, error) {
+	if err := validateLeaseTTL(cfg.LeaseTTL); err != nil {
 		return nil, err
 	}
 	if _, err := store.NewActorKey(prefix, "x", "x"); err != nil {
@@ -236,22 +222,14 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, tt
 	}
 	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
-		retiredHints:        make(chan string, 256),
-		data:                data,
-		tel:                 tel,
-		prefix:              prefix,
-		lease:               lease{store: control, ttl: ttl, self: peer, tel: tel},
-		restores:            make(chan struct{}, 4),
-		uploads:             make(chan struct{}, 16),
-		releases:            make(chan struct{}, 256),
-		alarmShards:         16,
-		alarmRepairInterval: time.Minute,
-		minCompactBytes:     1 << 20,
-		minCompactObjects:   32,
-		shareCompactionCAS:  true,
-		enableJournal:       true,
-		enableInline:        true,
+		retiredHints: make(chan string, 256),
+		data:         data,
+		tel:          tel,
+		prefix:       prefix,
+		lease:        lease{store: control, ttl: cfg.LeaseTTL, self: cfg.Peer, tel: tel},
+		releases:     make(chan struct{}, 256),
 	}
+	p.apply(cfg)
 	if err := p.lease.start(ctx); err != nil {
 		return nil, err
 	}
@@ -275,7 +253,7 @@ func (p *Publisher) Close() {
 }
 
 type manifest struct {
-	Format     int            `json:"format,omitzero"` // 0 = legacy v1 JSON, 2 = binary-framed journal
+	Format     int            `json:"format,omitzero"` // always manifestFormatV2; v1 had no such field
 	Transition store.ID       `json:"transition_id"`
 	Generation store.ID       `json:"generation"`
 	Owner      store.ID       `json:"owner"`
@@ -337,8 +315,11 @@ func (p *Publisher) read(ctx context.Context, k store.ActorKey) (manifest, strin
 		return manifest{}, "", err
 	}
 	m, err := decodeManifest(body)
-	if err != nil || v == "" {
-		return manifest{}, "", errors.New("invalid actor manifest")
+	if err != nil {
+		return manifest{}, "", fmt.Errorf("invalid actor manifest: %w", err)
+	}
+	if v == "" {
+		return manifest{}, "", errors.New("actor manifest has no version")
 	}
 	if key := m.Latest.Head.Alarm; key != "" {
 		h, ok := store.ParseHint(key)
@@ -407,7 +388,6 @@ func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, max
 		err = s.cache(ctx, path)
 	}
 	// Strong reads need the verified head and ownership guard only.
-	// Repair time receipts before advancing the head or snapshot instead.
 	// Fresh empty actors just won claim()'s manifest CAS with no restore;
 	// skip the redundant post-claim Validate GET.
 	if err == nil && !head.Pos.IsZero() {
@@ -435,15 +415,12 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	}
 	prior := cloneManifest(m)
 	if m.Deleted || err != nil {
-		m = manifest{Generation: store.NewID(), Epoch: m.Epoch}
-		if p.enableJournal {
-			m.Format = manifestFormatV2
-		}
-	} else if m.Format == manifestFormatV2 && len(m.Journal) > 0 {
+		m = manifest{Format: manifestFormatV2, Generation: store.NewID(), Epoch: m.Epoch}
+	} else if len(m.Journal) > 0 {
 		// On takeover, preserve any existing idle .ack observation timestamp;
 		// only stamp wall-clock now when no prior confirmation exists.
 		last := &m.Journal[len(m.Journal)-1]
-		if last.Ref.Started != 0 && last.Observed == 0 {
+		if last.Observed == 0 {
 			obs, obsErr := p.observation(ctx, k, m.Generation, last.Ref)
 			switch {
 			case obsErr == nil:
@@ -478,7 +455,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 		return nil, err
 	}
 	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}
-	if m.Format == manifestFormatV2 && len(m.Journal) > 0 {
+	if len(m.Journal) > 0 {
 		last := m.Journal[len(m.Journal)-1]
 		if last.Observed != 0 {
 			s.confirmed = last.Observed
@@ -502,7 +479,7 @@ type session struct {
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
-	prepared                *reference // unpublished bridge or staged compaction snapshot
+	prepared                *reference // staged snapshot that the next write installs
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
@@ -644,7 +621,7 @@ func (s *session) release(ctx context.Context) error {
 	// A fresh ownerless PUT consumes even an absent or already released guard.
 	m := cloneManifest(s.m)
 	m.Owner = store.ID{}
-	if m.Format == manifestFormatV2 && len(m.Journal) > 0 && s.confirmed != 0 {
+	if len(m.Journal) > 0 && s.confirmed != 0 {
 		last := &m.Journal[len(m.Journal)-1]
 		if last.Observed == 0 && s.confirmed >= last.Ref.Started {
 			last.Observed = s.confirmed

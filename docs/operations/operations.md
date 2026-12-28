@@ -129,7 +129,7 @@ and `OTEL_TRACES_SAMPLER_ARG`. Without an endpoint trace export is off.
 Metrics and spans use bounded operation names, never actor IDs or payloads.
 
 - `godo_operation_seconds` labels are `operation` and `outcome=ok|error`.
-  Compare `invoke`, `forward`, `validate`, `publish`, `receipt`, `compact`,
+  Compare `invoke`, `forward`, `validate`, `publish`, `compact`,
   `lease.renew`, `stream`, `alarm.scan`, `alarm.repair`, `alarm.dispatch`
   and `alarm`. These are internal attempts. Compare logical successes and
   stream replay cursors with an external ledger.
@@ -156,12 +156,15 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   offset, certificate trust and CPU throttling. Restore access and allow
   normal takeover. Never edit `leader.json`, delete heartbeats or bypass
   epoch checks. Keep UTC within one second on all hosts.
-- During `.ack` failure, a successful manifest CAS remains committed.
-  Time export can fail closed. Strong reads can still validate. At 512
-  deltas or the byte limit, required compaction runs before idempotency
-  lookup, so even an exact mutation retry can fail. Repair receipt access,
-  retry the **same** key, verify the head and re-run export. Never fabricate
-  a receipt or shorten retention to unblock a writer.
+- An `.ack` holds the commit time of an idle actor's newest batch. If writing it
+  fails, the batch stays committed, and reads and writes continue. Only
+  `doctl export --at-time` can fail, for a time after that batch started, until
+  the actor's next write, release or takeover stores a time. Never write an
+  `.ack` by hand.
+- At 512 deltas or the byte limit, required compaction runs before the
+  idempotency lookup, so during a storage outage even an exact mutation retry
+  can fail. Restore storage access, then retry the **same** key. Never shorten
+  retention to unblock a writer.
 - Alert on `increase(godo_alarm_events_total{event="exhausted"}[5m]) > 0`,
   scanner/repair errors or missing rounds, and increasing
   `godo_alarm_lag_seconds`. Check `retry`, `peer`, `repaired` and

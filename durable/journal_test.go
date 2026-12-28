@@ -540,36 +540,14 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 	nextHead := seeded.Latest.Head
 	nextHead.Pos.TXID++
 	spillData := bytes.Repeat([]byte("compressible-spill-payload-"), 64)
-	if err := sess.publishV2Locked(ctx, cloneManifest(seeded), nil, seeded.Latest.Head, nextHead, spillData, false); err != nil {
-		t.Fatalf("publishV2Locked antithrash: %v", err)
+	if err := sess.publishLocked(ctx, cloneManifest(seeded), nil, seeded.Latest.Head, nextHead, spillData, false); err != nil {
+		t.Fatalf("publishLocked antithrash: %v", err)
 	}
 	if sess.m.PrevSeg != nil {
 		t.Fatalf("expected anti-thrash spill instead of sealing, got PrevSeg=%+v", sess.m.PrevSeg)
 	}
 	if got := sess.m.Journal[len(sess.m.Journal)-1].Inline; got {
 		t.Fatal("expected spilled entry to have Inline=false")
-	}
-
-	// Confirm encodeManifest and json.Marshal match identically for v1 manifests
-	// including HTML-significant characters.
-	v1 := manifest{
-		Transition: store.NewID(),
-		Generation: store.NewID(),
-		Owner:      store.NewID(),
-		Epoch:      1,
-	}
-	v1.Latest.Head.Alarm = "a<b>c&d"
-	v1.Snapshot = v1.Latest
-	wantV1, err := json.Marshal(v1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotV1, err := encodeManifest(v1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(gotV1, wantV1) {
-		t.Fatalf("v1 canonical mismatch:\n got: %s\nwant: %s", gotV1, wantV1)
 	}
 
 	// Confirm custom v2 header serializer matches json.Marshal byte-for-byte
@@ -614,16 +592,15 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 
 func TestManifestJSONGolden(t *testing.T) {
 	head := actor.Head{Pos: ltx.Pos{TXID: 7, PostApplyChecksum: ltx.ChecksumFlag | 9}, Schema: 1}
-	ref := reference{
+	populated := reference{
 		Operation: store.ID{4},
 		Epoch:     1,
 		Batch:     1,
 		Head:      head,
 		DataHash:  strings.Repeat("a", 64),
+		Started:   1700000000000000000,
+		Size:      42,
 	}
-	populated := ref
-	populated.Started = 1700000000000000000
-	populated.Size = 42
 	prevSeg := &segRef{
 		Operation: store.ID{5},
 		Epoch:     3,
@@ -632,18 +609,16 @@ func TestManifestJSONGolden(t *testing.T) {
 		SHA256:    strings.Repeat("b", 64),
 		Size:      4096,
 	}
-	v1Zero := manifest{
+	v2Populated := manifest{
+		Format:     manifestFormatV2,
 		Transition: store.ID{1},
 		Generation: store.ID{2},
 		Owner:      store.ID{3},
 		Epoch:      1,
-		Snapshot:   ref,
-		Latest:     ref,
+		Snapshot:   populated,
+		Latest:     populated,
+		PrevSeg:    prevSeg,
 	}
-	v1Populated := v1Zero
-	v1Populated.Snapshot, v1Populated.Latest, v1Populated.PrevSeg = populated, populated, prevSeg
-	v2Populated := v1Populated
-	v2Populated.Format = manifestFormatV2
 	const v1ZeroJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""}}`
 	const v1PopulatedJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
 	const v2PopulatedJSON = `{"format":2,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
@@ -652,8 +627,6 @@ func TestManifestJSONGolden(t *testing.T) {
 		m    manifest
 		want string
 	}{
-		{"v1_zero", v1Zero, v1ZeroJSON},
-		{"v1_populated", v1Populated, v1PopulatedJSON},
 		{"v2_populated", v2Populated, v2PopulatedJSON},
 	}
 	for _, tc := range cases {
@@ -674,6 +647,56 @@ func TestManifestJSONGolden(t *testing.T) {
 				t.Fatalf("decodeManifest round trip mismatch: %+v", decoded)
 			}
 		})
+	}
+	// The v1 documents of the same states, which no code can write any more.
+	for name, body := range map[string]string{"v1_zero": v1ZeroJSON, "v1_populated": v1PopulatedJSON} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeManifest([]byte(body))
+			rejectV1(t, err)
+			_, err = decodeManifest([]byte(body + "\n"))
+			rejectV1(t, err)
+		})
+	}
+	v1 := v2Populated
+	v1.Format = 0
+	if _, err := encodeManifest(v1); err == nil {
+		t.Fatal("encoded a v1 manifest")
+	}
+	if _, err := manifestEncodedSize(v1); err == nil {
+		t.Fatal("measured a v1 manifest")
+	}
+	if v1.valid() {
+		t.Fatal("a v1 manifest is valid")
+	}
+}
+
+// A batch without a start time has no lower bound for export by time, so no
+// manifest, segment or snapshot link may carry one.
+func TestReferenceNeedsStartTime(t *testing.T) {
+	m := makeBenchManifestV2(4)
+	r := m.Latest
+	if !r.valid() {
+		t.Fatal("expected a valid reference")
+	}
+	r.Started = 0
+	if r.valid() {
+		t.Fatal("accepted a batch without a start time")
+	}
+	m.Latest = r
+	m.Journal[len(m.Journal)-1].Ref = r
+	body, err := encodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeManifest(body); err == nil {
+		t.Fatal("decoded a manifest with an undated batch")
+	}
+	segment, err := encodeSegment(segmentIndex{}, m.Journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeSegment(segment, ""); err == nil {
+		t.Fatal("decoded a segment with an undated batch")
 	}
 }
 

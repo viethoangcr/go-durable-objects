@@ -80,11 +80,7 @@ type boolSpec struct {
 }
 
 func (s boolSpec) parse(getenv func(string) string) (bool, error) {
-	return s.parseDefault(getenv, s.def)
-}
-
-func (s boolSpec) parseDefault(getenv func(string) string, def bool) (bool, error) {
-	return parseBool(s.name, getenv(s.name), def)
+	return parseBool(s.name, getenv(s.name), s.def)
 }
 
 func (s boolSpec) doc(subsystem string) SettingDoc {

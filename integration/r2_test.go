@@ -97,9 +97,8 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 		name   string
 		format durable.FormatConfig
 	}{
-		{"legacy", durable.FormatConfig{DisableJournal: true}},
-		{"pitr", durable.FormatConfig{EnablePITR: true, DisableJournal: true}},
 		{"journal", durable.FormatConfig{}},
+		{"external-deltas", durable.FormatConfig{DisableInline: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -168,8 +167,8 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 					snapshot, delta = snapshot || first, delta || !first
 				}
 			}
-			// The journal keeps small deltas inside the manifest.
-			if !leader || !snapshot || delta != tc.format.DisableJournal {
+			// By default, small deltas are kept inside the manifest.
+			if !leader || !snapshot || delta != tc.format.DisableInline {
 				t.Fatalf("unexpected bucket layout: leader=%v snapshot=%v delta=%v objects=%v", leader, snapshot, delta, objects)
 			}
 			closeOpen()

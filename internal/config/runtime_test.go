@@ -59,8 +59,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("defaults: %v", err)
 	}
 	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Hour ||
-		!rt.Storage.JournalEnabled || !rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
-		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 || rt.Storage.CompactionShareCAS ||
+		!rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
+		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 ||
 		rt.Storage.MaxConcurrentUploads != 64 ||
 		!rt.Actor.OpenFresh || !rt.Actor.LeaseBoundedReads ||
 		rt.Actor.MaxActorsPerPod != 4096 || rt.Actor.MaxRequestsPerActor != 512 ||
@@ -78,7 +78,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	}
 
 	legacy := map[string]string{
-		"JOURNAL_ENABLED":          "0",
+		"JOURNAL_INLINE":           "0",
 		"OPEN_FRESH":               "0",
 		"LEASE_BOUNDED_READS":      "0",
 		"EVICTION_POLICY":          "static",
@@ -92,7 +92,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy overrides: %v", err)
 	}
-	if rt.Storage.JournalEnabled || rt.Storage.JournalInline ||
+	if rt.Storage.JournalInline ||
 		rt.Actor.OpenFresh || rt.Actor.LeaseBoundedReads ||
 		rt.Eviction.Policy != "static" ||
 		rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Minute ||
@@ -102,11 +102,10 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	}
 
 	env := map[string]string{
-		"JOURNAL_ENABLED":                  "1",
+		"JOURNAL_INLINE":                   "1",
 		"JOURNAL_IDLE_CONFIRM_MS":          "1500",
 		"COMPACTION_MIN_KIB":               "2048",
 		"COMPACTION_MIN_OBJECTS":           "64",
-		"COMPACTION_SHARE_CAS":             "1",
 		"OPEN_FRESH":                       "1",
 		"LEASE_BOUNDED_READS":              "1",
 		"ALARM_SHARDS":                     "4",
@@ -142,7 +141,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("overrides: %v", err)
 	}
 	if !rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 1500*time.Millisecond ||
-		rt.Storage.CompactionMinBytes != 2048<<10 || rt.Storage.CompactionMinObjects != 64 || !rt.Storage.CompactionShareCAS ||
+		rt.Storage.CompactionMinBytes != 2048<<10 || rt.Storage.CompactionMinObjects != 64 ||
 		rt.Storage.MaxConcurrentUploads != 48 ||
 		rt.Alarms.Shards != 4 || rt.Alarms.RepairInterval != 2*time.Minute ||
 		rt.Actor.MaxDirtyActorsPerPod != 128 || rt.Actor.MaxActorsPerPod != 8192 ||
@@ -174,9 +173,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	for _, tc := range []struct{ k, v string }{
 		{"OPEN_FRESH", "true"},
 		{"LEASE_BOUNDED_READS", "yes"},
-		{"JOURNAL_ENABLED", "2"},
+		{"JOURNAL_INLINE", "2"},
 		{"JOURNAL_INLINE", "false"},
-		{"PITR_ENABLED", "true"},
 		{"ALARMS_ENABLED", "true"},
 		{"PPROF_ENABLED", "true"},
 		{"ALARM_SHARDS", "0"},
@@ -207,7 +205,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"COMPACTION_MIN_KIB", "2000000"},
 		{"COMPACTION_MIN_OBJECTS", "0"},
 		{"COMPACTION_MIN_OBJECTS", "20000"},
-		{"COMPACTION_SHARE_CAS", "true"},
 		{"MAX_CONCURRENT_UPLOADS", "0"},
 		{"MAX_CONCURRENT_UPLOADS", "1000"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},

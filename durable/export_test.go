@@ -116,7 +116,6 @@ func TestExportTimeBeforeUnprovenHead(t *testing.T) {
 			}
 		},
 		"snapshot of the head": func(h *history) {
-			h.p.shareCompactionCAS = false
 			write(h, 3, 3*time.Second)
 			snapshot(h)
 			m, k := current(h.T, h.p)

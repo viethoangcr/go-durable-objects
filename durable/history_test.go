@@ -191,12 +191,13 @@ func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 	expect(t, manager(t, p, 1), "", "34")
 }
 
-// Hold the response after the manifest commits, giving a successor time to
-// publish another batch before settlement can read the original operation.
+// Hold the response to the manifest CAS, applied or dropped, giving a successor
+// time to publish another batch before settlement can read the operation.
 type lost struct {
 	store.Store
-	applied chan struct{}
+	sent    chan struct{}
 	resume  chan struct{}
+	dropped bool
 	broken  bool
 }
 
@@ -208,21 +209,34 @@ func (s *lost) Get(ctx context.Context, key string) ([]byte, string, error) {
 }
 
 func (s *lost) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
-	next, ok, err := s.Store.PutIfMatch(ctx, key, data, v)
-	if m, leader := leaderManifest(key, data); ok && leader && m.Latest.Batch == 2 {
-		close(s.applied)
-		<-s.resume
-		return "", false, store.ErrOutcomeUnknown
+	m, leader := leaderManifest(key, data)
+	held := leader && m.Latest.Batch == 2
+	if !held || !s.dropped {
+		next, ok, err := s.Store.PutIfMatch(ctx, key, data, v)
+		if !held || !ok {
+			return next, ok, err
+		}
 	}
-	return next, ok, err
+	close(s.sent)
+	<-s.resume
+	return "", false, store.ErrOutcomeUnknown
 }
 
 func TestCommittedThenSuperseded(t *testing.T) {
-	for _, proof := range []string{"journal", "segment", "missing-segment"} {
-		t.Run(proof, func(t *testing.T) {
-			broken := proof == "missing-segment"
+	for _, tc := range []struct {
+		name                    string
+		sealed, broken, dropped bool
+	}{
+		{name: "journal"},
+		{name: "segment", sealed: true},
+		{name: "missing-segment", sealed: true, broken: true},
+		// The successor's own second batch must not stand in for the lost one.
+		{name: "dropped-journal", dropped: true},
+		{name: "dropped-segment", sealed: true, dropped: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			mem := storetest.New(time.Now)
-			st := &lost{Store: mem, applied: make(chan struct{}), resume: make(chan struct{}), broken: broken}
+			st := &lost{Store: mem, sent: make(chan struct{}), resume: make(chan struct{}), broken: tc.broken, dropped: tc.dropped}
 			resume := sync.OnceFunc(func() { close(st.resume) })
 			defer resume()
 			p := node(t, st, 20*time.Second)
@@ -233,9 +247,13 @@ func TestCommittedThenSuperseded(t *testing.T) {
 				result <- err
 			}()
 			select {
-			case <-st.applied:
+			case <-st.sent:
 			case err := <-result:
 				t.Fatal("commit not reached", err)
+			}
+			committed := 1
+			if tc.dropped {
+				committed = 0
 			}
 			// Simulate an intervening release; the actor has not yet seen
 			// the lost response and must never adopt the successor's guard.
@@ -249,10 +267,10 @@ func TestCommittedThenSuperseded(t *testing.T) {
 			q := node(t, mem, 20*time.Second)
 			q.ratio = 1
 			second := manager(t, q, 1)
-			expect(t, second, "next", "2")
-			total := 2
-			if proof != "journal" {
-				// Seal the original batch out of the manifest.
+			total := committed + 1
+			expect(t, second, "next", strconv.Itoa(total))
+			if tc.sealed {
+				// Seal the second batch out of the manifest.
 				for total < 33 {
 					total++
 					n := strconv.Itoa(total)
@@ -260,21 +278,26 @@ func TestCommittedThenSuperseded(t *testing.T) {
 				}
 			}
 			after, _ := current(t, q)
-			if sealed := after.PrevSeg != nil && after.Journal[0].Ref.Batch > 2; sealed != (proof != "journal") {
-				t.Fatal("unexpected location of the original batch", after)
+			if sealed := after.PrevSeg != nil && after.Journal[0].Ref.Batch > 2; sealed != tc.sealed {
+				t.Fatal("unexpected location of the second batch", after)
 			}
 			if err := compact(ctx, resident(t, q)); err != nil {
 				t.Fatal(err)
 			}
 			resume()
 			err := <-result
-			if (broken && !errors.Is(err, actor.ErrUnavailable)) || (!broken && err != nil) {
+			if unknown := tc.broken || tc.dropped; (unknown && !errors.Is(err, actor.ErrUnavailable)) || (!unknown && err != nil) {
 				t.Fatalf("unexpected settlement: %v", err)
 			}
 			if _, err := invoke(t, first, ""); !errors.Is(err, actor.ErrUnavailable) {
 				t.Fatal("former owner served a stale read", err)
 			}
-			expect(t, second, "original", "1")
+			if tc.dropped {
+				total++
+				expect(t, second, "original", strconv.Itoa(total))
+			} else {
+				expect(t, second, "original", "1")
+			}
 			expect(t, second, "", strconv.Itoa(total))
 		})
 	}

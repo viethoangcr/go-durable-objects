@@ -1,8 +1,15 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/viethoangcr/go-durable-objects/godotest"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 func TestExportArguments(t *testing.T) {
@@ -20,5 +27,41 @@ func TestExportArguments(t *testing.T) {
 	_, at, _, err = parse(strings.Fields("export room a/b --at-time 2026-12-14T03:00:00.123456789+07:00 -o db.sqlite"))
 	if err != nil || at.Time.Nanosecond() != 123456789 {
 		t.Fatal(at, err)
+	}
+}
+
+// An operator who points doctl at a v0.1.0-rc.1 bucket in the v1 format must see
+// the reason, not "not found".
+func TestExportRejectsV1(t *testing.T) {
+	const manifest = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"00000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""}}`
+	server := httptest.NewServer(godotest.NewBucket())
+	defer server.Close()
+	key, err := store.NewActorKey("v1/", "counter", "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL+"/test/v1/"+key.Leader(), strings.NewReader(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("If-None-Match", "*")
+	res, err := server.Client().Do(req)
+	if err != nil || res.StatusCode != http.StatusOK {
+		t.Fatal(res, err)
+	}
+	res.Body.Close()
+	for name, value := range map[string]string{
+		"BUCKET_URL": "s3://test", "AWS_REGION": "us-east-1", "AWS_ENDPOINT_URL_S3": server.URL,
+		"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test", "AWS_SESSION_TOKEN": "",
+	} {
+		t.Setenv(name, value)
+	}
+	out := filepath.Join(t.TempDir(), "out.sqlite")
+	err = run(t.Context(), []string{"export", "counter", "demo", "-o", out})
+	if err == nil || !strings.Contains(err.Error(), "unsupported manifest format 0") {
+		t.Fatalf("got error %v, want unsupported manifest format 0", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("rejected export wrote a file", err)
 	}
 }

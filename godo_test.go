@@ -132,7 +132,7 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	for name, set := range map[string]func(*Config){
 		"credentials":      func(c *Config) { c.Storage.Store = durable.S3Config{SessionToken: "test-token"} },
 		"lease":            func(c *Config) { c.Storage.LeaseTTL = time.Second },
-		"compaction":       func(c *Config) { c.Storage.Compaction.ShareCAS = true },
+		"compaction":       func(c *Config) { c.Storage.Compaction.MinObjects = 1 },
 		"alarm shards":     func(c *Config) { c.Alarms.Shards = 2 },
 		"actor durability": func(c *Config) { c.Actor.Durability.MaxDirtyActors = -1 },
 		"bucket prefix":    func(c *Config) { c.Actor.BucketPrefix = "prefix/" },
@@ -173,11 +173,11 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 	}
 
 	// LocalConfigFromEnv rejects durable-only env vars.
-	t.Setenv("JOURNAL_ENABLED", "1")
+	t.Setenv("JOURNAL_INLINE", "1")
 	if _, err := LocalConfigFromEnv(); err == nil {
-		t.Fatal("expected LocalConfigFromEnv to reject JOURNAL_ENABLED")
+		t.Fatal("expected LocalConfigFromEnv to reject JOURNAL_INLINE")
 	}
-	t.Setenv("JOURNAL_ENABLED", "")
+	t.Setenv("JOURNAL_INLINE", "")
 
 	// ConfigFromEnv loads valid durable env vars cleanly.
 	t.Setenv("BUCKET_URL", "s3://orders-bucket/prod")

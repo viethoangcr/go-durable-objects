@@ -6,9 +6,10 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling`).
 
 ## Rules
 
-1. **Preserve canonical v1 decoding:** Any reader in `durable/` must continue
-   decoding v1 (`Format == 0`) manifests, `.ltx`/`.json`/`.ack` chains, and
-   legacy snapshots without requiring bucket migration.
+1. **Reject unknown formats:** Only format 2 exists. `decodeManifest` must return
+   an error for any other value, including a missing one (v1), and callers must
+   never take that error for a missing actor. A new format number needs a release
+   that reads it before any release writes it.
 2. **Additive optional fields first:** When adding a JSON field to `manifest`,
    `reference`, `snapshotLink`, or `journalEntry`, use `omitzero` for numbers,
    bools and pointers, and `omitempty` for strings, slices and maps, so older
@@ -25,7 +26,7 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling`).
    - `internal/store/keys.go` (`ParseDataKey` / `ParseHint` / `ParseDrainNotice`)
    - `DeleteImmutable` allowlists in `r2`, `s3store`, and `azblob`
    - `durable/retention.go` (`collect` / `floor`)
-   - `durable/export.go` (`boundary` / `collectV2Entries`)
+   - `durable/export.go` (`boundary` / `collectEntries`)
    - Regression tests covering **compact → GC (`now + 8d`) → cold restore →
      `doctl export` (latest, `--at-txid`, `--at-time`)**.
 

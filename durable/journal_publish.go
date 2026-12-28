@@ -12,7 +12,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-func (s *session) publishV2Locked(ctx context.Context, m manifest, tracker *ltxlog.Tracker, base, next actor.Head, data []byte, release bool) error {
+func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog.Tracker, base, next actor.Head, data []byte, release bool) error {
 	pctx := telemetry.WithPurpose(ctx, "publish")
 	// Warm value-bound ref hashes on our exclusively owned copy so validation is O(N) once.
 	if err := m.warmRefHashes(); err != nil {

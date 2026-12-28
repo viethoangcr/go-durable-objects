@@ -28,52 +28,19 @@ func confirmationHash(r reference, observed int64) string {
 	return digest(strconv.AppendInt(body, observed, 10))
 }
 
-// A timestamp in the CAS body necessarily predates the commit. Record a
-// separate immutable observation only AFTER positive proof of publication.
-func (s *session) confirm(ctx context.Context, start time.Time) (err error) {
-	ctx, done := s.p.tel.Start(ctx, "receipt")
-	defer func() { done(err) }()
-	r := s.m.Latest
-	now := time.Now()
-	observed := max(r.Started, now.UnixNano(), start.Add(now.Sub(start)).UnixNano())
-	proof := confirmation{observed, confirmationHash(r, observed)}
-	key := confirmationKey(r.key(s.key, s.m.Generation))
-	if _, err := putJSON(ctx, s.p.data, key, proof, ""); err != nil {
-		if !errors.Is(err, ErrFenced) {
-			return err
-		}
-		// A successor may have observed the same commit first.
-		observed, err = s.p.observation(ctx, s.key, s.m.Generation, r)
-		if err != nil {
-			return err
-		}
-	}
-	s.confirmed = observed
-	return nil
-}
-
+// observation reads the .ack of r: a time recorded only AFTER positive proof of
+// publication. A timestamp in the CAS body necessarily predates the commit.
 func (p *Publisher) observation(ctx context.Context, k store.ActorKey, gen store.ID, r reference) (int64, error) {
 	data, _, err := p.data.Get(ctx, confirmationKey(r.key(k, gen)))
 	if err != nil {
 		return 0, err
 	}
 	var proof confirmation
-	if r.Started == 0 || json.Unmarshal(data, &proof) != nil || proof.Observed < r.Started ||
+	if json.Unmarshal(data, &proof) != nil || proof.Observed < r.Started ||
 		proof.Hash != confirmationHash(r, proof.Observed) {
 		return 0, errors.New("invalid publication confirmation")
 	}
 	return proof.Observed, nil
-}
-
-// Recover a crash between the CAS and acknowledgement conservatively. The
-// new owner's observation is an upper bound, never backdated to the attempt.
-func (s *session) observeHead(ctx context.Context) error {
-	t, err := s.p.observation(ctx, s.key, s.m.Generation, s.m.Latest)
-	if errors.Is(err, store.ErrNotFound) {
-		return s.confirm(ctx, time.Now())
-	}
-	s.confirmed = t
-	return err
 }
 
 func (p *Publisher) confirmedBy(ctx context.Context, k store.ActorKey, gen store.ID, r reference) (time.Time, error) {

@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,8 +17,8 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-// Pre-compaction manifests may contain this many references. New writes
-// enforce a much shorter replay tail, not a lifetime batch count.
+// Readers accept at most this many batches since the snapshot. Writers enforce
+// a much shorter replay tail. Neither bounds an actor's lifetime batch count.
 const maxSegment = 65536
 
 type reference struct {
@@ -41,7 +40,7 @@ func digest(data []byte) string {
 
 func (r reference) valid() bool {
 	return r.Operation != (store.ID{}) && r.Epoch != 0 && r.Batch > 0 &&
-		r.Started >= 0 && r.Size >= 0 && r.Size <= r.limit() &&
+		r.Started > 0 && r.Size >= 0 && r.Size <= r.limit() &&
 		(r.SourceHash == "" || r.Batch > 1 && len(r.SourceHash) == 64 && r.Size > 0) &&
 		uint64(r.Head.Pos.TXID) >= r.Batch && r.Head.Pos.PostApplyChecksum&ltx.ChecksumFlag != 0 &&
 		len(r.DataHash) == 64 && ((r.Batch == 1 && r.ParentHash == "") || (r.Batch > 1 && len(r.ParentHash) == 64))
@@ -68,10 +67,7 @@ func (m manifest) valid() bool {
 		(m.Deleted && m.Owner != (store.ID{})) {
 		return false
 	}
-	if m.Format != 0 && m.Format != manifestFormatV2 {
-		return false
-	}
-	if m.Format == manifestFormatV2 && !m.validJournal() {
+	if m.Format != manifestFormatV2 || !m.validJournal() {
 		return false
 	}
 	if m.Latest == (reference{}) {
@@ -93,25 +89,6 @@ func (r reference) key(k store.ActorKey, generation store.ID) string {
 		return k.Snapshot(generation, r.Epoch, tx, r.Operation)
 	}
 	return k.Log(generation, r.Epoch, tx, r.Operation)
-}
-
-// Each log has an immutable, hash-bound pointer to its predecessor. Keep
-// the .ltx bytes directly consumable by standard LTX tools.
-func parentKey(key string) string { return strings.TrimSuffix(key, ".ltx") + ".json" }
-
-func (p *Publisher) parent(ctx context.Context, k store.ActorKey, generation store.ID, r reference) (reference, error) {
-	body, _, err := p.data.Get(ctx, parentKey(r.key(k, generation)))
-	if err != nil {
-		return reference{}, err
-	}
-	var prev reference
-	if digest(body) != r.ParentHash || json.Unmarshal(body, &prev) != nil || !prev.valid() ||
-		prev.SourceHash != "" || prev.Batch+1 != r.Batch || prev.Epoch > r.Epoch || prev.Head.Schema > r.Head.Schema ||
-		prev.Started != 0 && prev.Started >= r.Started ||
-		prev.Head.Pos.TXID >= r.Head.Pos.TXID {
-		return reference{}, errors.New("invalid committed history link")
-	}
-	return prev, nil
 }
 
 type streamingStore interface {
@@ -215,37 +192,27 @@ func (s *session) committed(ctx context.Context, want reference) bool {
 	if err != nil || m.Generation != s.m.Generation {
 		return false
 	}
-	if m.Format == manifestFormatV2 {
-		for _, e := range m.Journal {
-			if e.Ref == want {
-				return true
-			}
+	for _, e := range m.Journal {
+		if e.Ref == want {
+			return true
 		}
-		segPtr := m.PrevSeg
-		horizon := time.Now().Add(-retention).UnixNano()
-		for segPtr != nil && segPtr.MaxBatch >= want.Batch {
-			seg, err := s.p.readSegment(ctx, s.key, m.Generation, *segPtr)
-			if err != nil {
-				return false
-			}
-			for _, e := range seg.Index.Entries {
-				if e.Ref == want {
-					return true
-				}
-				if e.Ref.Started != 0 && e.Ref.Started < horizon && e.Ref.Batch < want.Batch {
-					return false
-				}
-			}
-			segPtr = seg.Index.PrevSeg
-		}
-		return false
 	}
-	r := m.Latest
-	for r.Batch > want.Batch {
-		r, err = s.p.parent(ctx, s.key, m.Generation, r)
+	segPtr := m.PrevSeg
+	horizon := time.Now().Add(-retention).UnixNano()
+	for segPtr != nil && segPtr.MaxBatch >= want.Batch {
+		seg, err := s.p.readSegment(ctx, s.key, m.Generation, *segPtr)
 		if err != nil {
 			return false
 		}
+		for _, e := range seg.Index.Entries {
+			if e.Ref == want {
+				return true
+			}
+			if e.Ref.Started < horizon && e.Ref.Batch < want.Batch {
+				return false
+			}
+		}
+		segPtr = seg.Index.PrevSeg
 	}
-	return r == want
+	return false
 }
