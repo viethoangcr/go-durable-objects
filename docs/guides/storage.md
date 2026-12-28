@@ -15,7 +15,7 @@ all durable-only environment flags.
 > / `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`). For Azure Blob, set
 > `BUCKET_URL=az://container[/prefix]` with `AZURE_STORAGE_ACCOUNT` and
 > `AZURE_STORAGE_KEY` (or `AZURE_STORAGE_TOKEN`) and optional
-> `AZURE_STORAGE_SERVICE_ENDPOINT`. For v2 binary journal, `.seg` seals,
+> `AZURE_STORAGE_SERVICE_ENDPOINT`. For the binary journal, `.seg` seals,
 > `LeaseBoundedReads`, `OpenFresh`, and opt-in `WRITE_BEHIND_WINDOWS`, see
 > [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md).
 
@@ -131,10 +131,9 @@ change fails the export.
 * With delete permission on immutable actor data, collection runs after one
   hour and daily thereafter. LIST supplies candidates only. Keep the newest
   verified snapshot at or before the window start and every necessary delta
-  since then. Keep live-generation predecessor receipts for ambiguous
-  outcomes. A tombstone retires its generation immediately; subsequent
+  since then. A tombstone retires its generation immediately; subsequent
   passes can collect late uploads. Exact-key deletes may repeat. Collection
-  is best effort: unproven orphans, receipts, interrupted scans, soft deletes
+  is best effort: unproven orphans, `.ack` files, interrupted scans, soft deletes
   and independent backups have **no physical erasure deadline**.
 
 ## Current bounds
@@ -163,7 +162,8 @@ and less than 256 MiB. When one more batch could reach either bound, the
 actor drains the in-flight group and validates leading reads separately.
 Required maintenance then has its own activation timeout before the first
 write starts the pending clock. Batch numbers continue across snapshots.
-Activation reads one snapshot and one link and LTX per trailing delta.
+Activation reads one snapshot, the `.seg` segments after it, and one `.ltx` for
+each trailing delta stored outside the manifest and segments.
 Historical export skips older segments via one index per crossed snapshot.
 The command allows 6h for cold activation by default
 (`ACTIVATION_TIMEOUT_S`, default `21600`;

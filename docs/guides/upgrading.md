@@ -61,6 +61,8 @@ is no conversion.
   environment. They are ignored.
 - Remove `EnablePITR` and `EnableJournal` from `durable.FormatConfig`, and `ShareCAS`
   from `durable.CompactionConfig`. What they enabled is always on.
+- Remove `operation="receipt"` of `godo_operation_seconds` from dashboards and alerts.
+  Only v1 writes recorded it.
 
 **Library defaults now match the server's.** This changes behavior only if you build
 `durable.Config` or `actor.Options` yourself:
