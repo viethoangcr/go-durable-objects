@@ -1,0 +1,16 @@
+# Function complexity limits for the root module, without tests. verify.sh lint runs them.
+# Each limit is the highest value in the code today. It may only go down.
+ignoreGeneratedHeader = false
+severity = "error"
+confidence = 0.8
+# revive exits 0 on findings unless these are set.
+errorCode = 1
+warningCode = 1
+
+[rule.cognitive-complexity]
+arguments = [58]
+exclude = ["TEST"]
+
+[rule.cyclomatic]
+arguments = [42]
+exclude = ["TEST"]

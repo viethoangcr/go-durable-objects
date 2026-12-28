@@ -208,6 +208,7 @@ func sendOp(ctx context.Context, client *http.Client, target, actor, method, ide
 	return resp.StatusCode, 0, false, nil
 }
 
+//revive:disable-next-line:cognitive-complexity One-off benchmark driver that is not shipped; its score would loosen the limit for the runtime.
 func run(ctx context.Context, cfg config) summary {
 	client := newClient(cfg)
 	defer client.CloseIdleConnections()

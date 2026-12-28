@@ -3,7 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export KIND_EXPERIMENTAL_PROVIDER=docker
-[[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
+# shellcheck source=/dev/null
+. scripts/kind/version
+[[ $(kind version) == "kind $KIND_VERSION "* ]] || { echo "need kind $KIND_VERSION" >&2; exit 1; }
 umask 077
 name=godo-bench-$(openssl rand -hex 6)
 tmp=$(mktemp -d)

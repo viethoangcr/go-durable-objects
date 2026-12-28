@@ -161,7 +161,13 @@ run_stage() {
       CGO_ENABLED=1 ./scripts/verify.sh test
       ;;
     unit-short)
-      CGO_ENABLED=1 go test -short -race ./... ./cmd/godo/... ./examples/...
+      local modules dir packages=()
+      # set -e is off here: run_stage is called as an if condition.
+      modules=$(./scripts/modules.sh build) || return
+      for dir in $modules; do
+        packages+=("$dir/...")
+      done
+      CGO_ENABLED=1 go test -short -race "${packages[@]}"
       ;;
     node)
       node --test examples/chat-upstream/server.test.ts

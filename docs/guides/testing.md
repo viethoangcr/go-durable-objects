@@ -97,6 +97,7 @@ The Go protobuf plugins and linters are pinned as Go tools in `tools/go.mod`.
 Generate with `./scripts/proto.sh` after editing the contract.
 `./scripts/verify.sh` covers every Go module. It checks generated files,
 formatting, module tidiness, vet, staticcheck, revive exported-comment rules,
+the root module's function complexity limits (`complexity.toml`),
 race tests with a 60% statement coverage baseline, the `internal/store` tests on
 32-bit x86 (compiled but not run unless the host is linux/amd64), and the build.
 
@@ -187,10 +188,11 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 
 ## Reproduce the failure test without cloud credentials
 
-Run `./scripts/test-kind.sh single` with Linux, Docker, kind v0.33.0,
-kubectl 1.37, Python 3, OpenSSL and GNU coreutils. The PR workflow runs the
-same full test. The script builds both images, creates a uniquely named kind
-cluster with a dedicated kubeconfig, and binds a random loopback port. An
+Run `./scripts/test-kind.sh single` with Linux, Docker, the kind
+release in `scripts/kind/version`, kubectl 1.37, Python 3, OpenSSL and GNU
+coreutils. The PR workflow runs the same full test. The script builds both
+images, creates a uniquely named kind cluster with a dedicated kubeconfig, and
+binds a random loopback port. An
 independent Miniflare pod serves signed HTTPS with fresh fixture credentials
 and a per-run certificate. Its lifetime spans both application failures.
 
@@ -319,7 +321,7 @@ and compare benchmark metrics against the checked-in baseline in
 
 ```sh
 ./scripts/run-validation.sh --list                     # show suites, stages, modes, scenarios, params
-./scripts/run-validation.sh --suite fast               # <15s offline lint + -short -race (5 DST seeds)
+./scripts/run-validation.sh --suite fast               # ~1 min offline lint + -short -race (5 DST seeds)
 ./scripts/run-validation.sh --suite quick              # lint, unit, node, starter, integration, r2
 ./scripts/run-validation.sh --suite bench              # 3-worker kind benchmark + baseline comparison
 ./scripts/run-validation.sh --suite bench \

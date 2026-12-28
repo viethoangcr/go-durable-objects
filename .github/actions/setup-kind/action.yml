@@ -1,0 +1,18 @@
+name: Install kind and kubectl
+description: Installs the pinned kind and kubectl into the runner's PATH. Needs a checkout.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        . "$GITHUB_WORKSPACE/scripts/kind/version"
+        : "${KIND_VERSION:?}" "${KIND_SHA256:?}"
+        curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o kind "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+        curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o kubectl https://dl.k8s.io/release/v1.37.4/bin/linux/amd64/kubectl
+        sha256sum --strict -c <<EOF
+        $KIND_SHA256  kind
+        dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8  kubectl
+        EOF
+        chmod +x kind kubectl
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"

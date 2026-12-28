@@ -6,7 +6,10 @@ min=${COVERAGE_MIN:-60}
 packages=("$@")
 if (( ${#packages[@]} == 0 )); then
   # ./... stops at module boundaries; go.work resolves the nested modules.
-  packages=(./... ./cmd/godo/... ./examples/...)
+  modules=$(./scripts/modules.sh build)
+  for dir in $modules; do
+    packages+=("$dir/...")
+  done
 fi
 
 profile=$(mktemp)

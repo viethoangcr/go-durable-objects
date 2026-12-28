@@ -1,0 +1,4 @@
+# The kind release used by CI (.github/actions/setup-kind) and checked by the kind scripts.
+# Change the checksum of kind-linux-amd64 together with the version.
+KIND_VERSION=v0.33.0
+KIND_SHA256=aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d

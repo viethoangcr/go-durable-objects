@@ -49,7 +49,9 @@ if $list_only; then
   exit 0
 fi
 
-[[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
+# shellcheck source=/dev/null
+. scripts/kind/version
+[[ $(kind version) == "kind $KIND_VERSION "* ]] || { echo "need kind $KIND_VERSION" >&2; exit 1; }
 if (( workers < 1 )); then echo '--workers must be >= 1' >&2; exit 2; fi
 
 umask 077

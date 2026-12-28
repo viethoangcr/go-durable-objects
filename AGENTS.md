@@ -11,7 +11,7 @@ its own PR approved by the maintainer.
 ## Modules
 
 - `/` is the published library: `godo`, `actor`, `client`, `durable`, `godotest`, `proto`, `internal/*`, `cmd/doctl` and `scripts/*`. `cmd/godo/`, `examples/`, `integration/` and `tools/` are separate modules; the root must **never** require them, including in tests.
-- `./...` stops at module boundaries: name each module, and add new modules to `go.work`, `scripts/verify.sh`, `scripts/coverage.sh`, `scripts/run-validation.sh` and `.github/dependabot.yml`.
+- `./...` stops at module boundaries. Add new modules to `go.work`, which `scripts/modules.sh` reads for the verification scripts, and to `.github/dependabot.yml`.
 - After changing a dependency, run `GOWORK=off go mod tidy` in every module.
 - `client/` must build with `CGO_ENABLED=0` and never import `actor`, `durable` or `internal/*`; it is the only supported client (other languages follow `docs/guides/clients.md`).
 - `godotest/` uses only root-module dependencies.
@@ -21,7 +21,7 @@ its own PR approved by the maintainer.
 Native SQLite needs CGO and a C compiler. Run from the repo root:
 
 ```sh
-./scripts/run-validation.sh --suite fast # <15s offline inner loop
+./scripts/run-validation.sh --suite fast # ~1 min offline inner loop
 CGO_ENABLED=1 ./scripts/verify.sh        # format, lint, test, build
 ./scripts/proto.sh                       # regenerate protobuf
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
