@@ -39,9 +39,8 @@ in `_do_requests` inside the same SQLite transaction.
   `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
   new-key mutation advances a cutoff watermark (`now - window`) in
   `_do_request_watermark` and deletes up to 16 expired rows from `_do_requests`
-  and `_do_request_meta`. Keys stored while the window was 0 are never pruned.
-  A retry older than the window may replay or run again, depending on whether
-  its row is gone yet. To choose a window, see
+  and `_do_request_meta`. Keys stored while the window was 0 are never pruned, so
+  set it before actors grow. To choose a window, see
   [limits of a key](operation-contract.md#retries).
 - **Error mapping:** Reusing a key for a different request returns HTTP 409 /
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome

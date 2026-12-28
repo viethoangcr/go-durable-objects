@@ -58,8 +58,10 @@ Spread replicas across workers with enough capacity for a rolling surge.
   deleted](storage.md#object-storage-key-layout), so `meta/nodes/` grows with
   every restart and rollout. A discovery round needs one LIST request per 1,000
   keys, in every pod every TTL/6: with the default 20s TTL, about 26,000 rounds
-  per pod per day. Each round must also finish within TTL/6, or it fails and the
-  pod keeps its previous peer list.
+  per pod per day. Each round must also finish within TTL/6, or it fails, logs
+  `peer discovery failed`, and the pod keeps its previous peer list. Do not
+  delete old records to save requests: an actor whose last owner has no
+  heartbeat record cannot be taken over.
 * Distributed `godo` charges each successful heartbeat from the **start** of
   its PUT. With TTL 20s (allowed 15–60s), admission closes at 14s and a
   separate goroutine calls `os.Exit(1)` at 15s (TTL minus 6s and 5s).
@@ -89,7 +91,8 @@ Spread replicas across workers with enough capacity for a rolling surge.
   Each pool serves one owner pod. A stream that would need a 65th is
   refused as overload (`ResourceExhausted` or close 1013), and the router does
   not retry it; calls are unaffected. Idle pools are closed only while 32 or
-  more exist, so some of the 64 can be idle.
+  more exist, so some of the 64 can be idle. The limit is fixed and matters
+  only above about 65 pods, counting the extra pods of a rollout.
   If LIST omits a boot, it immediately
   leaves placement. Its detached connection closes only after all borrowers
   finish; an authoritative route can still reach the owner.
