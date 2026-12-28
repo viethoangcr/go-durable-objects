@@ -105,7 +105,7 @@ CI runs `shellcheck scripts/*.sh`, `actionlint`, and `./scripts/verify.sh vuln`
 (govulncheck) in addition to `./scripts/verify.sh`. The script accepts `lint`
 or `test` to run one stage for parallel jobs. The `library` job tests the root
 module alone on the minimum and the latest stable Go. Pull requests run lint,
-test, library, integration and `kind-single`; pushes to `main`, manual runs and
+test, library, integration and `kind-smoke` (running `./scripts/test-kind.sh single`); pushes to `main`, manual runs and
 PRs labeled `full-ci` run the full kind matrix. Run `./scripts/coverage.sh`
 directly to create a race coverage report and enforce the baseline (override
 with `COVERAGE_MIN=...`). The coverage percentage counts only service runtime
@@ -126,7 +126,8 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   credentials, including invalid signature rejection, startup probe, restart,
   replay, snapshot publication, retention, deletion and offline SQLite export.
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
-  S3Mock (`s3://`/`r2://`) and Azurite (`az://`) suites for both legacy and
+  S3Mock (exercising the shared S3 API through `durable.R2Config`) and Azurite
+  (`az://`) suites for both legacy and
   PITR storage formats: probes, conditional writes, recovery (including
   ungraceful owner-loss takeover on Azurite), alarms, streams, export and
   deletion.
@@ -288,8 +289,9 @@ A search that exceeds one minute fails as undecided, never as a pass.
 ## Reproducible validation and cost benchmark suite
 
 Use `./scripts/run-validation.sh` to rerun every automated and manual check
-(static lint, race coverage, rollback, Node upstream tests, S3Mock integration,
-Miniflare R2, `kind` single/multi/rolling, and the parameterized cost benchmark)
+(static lint, race coverage, rollback, Node upstream tests, starter tests,
+S3Mock integration, Miniflare R2, `kind` single/multi/rolling and starter, and the
+parameterized cost benchmark)
 and compare benchmark metrics against the checked-in baseline in
 `scripts/bench/baseline.json`.
 

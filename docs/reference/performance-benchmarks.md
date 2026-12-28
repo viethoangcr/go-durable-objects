@@ -48,14 +48,14 @@ This section defines every term and mechanism referenced in this report so the d
 - **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (server default `512`, range `16..4096`; library zero value `128`). Requests beyond this cap fail fast with HTTP `429`.
 - **Two-phase `DrainErr`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
 - **Eviction policies (`EVICTION_POLICY`):**
-  - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore).
+  - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore, doubled to `2 GiB` when the folded image is cached).
   - `sieve`: Scan-resistant FIFO-based eviction using a single visited bit and moving hand pointer.
   - `adaptive` (`cost_wtinylfu`): Dimension-routed pressure controller (`mem`, `fd`, `disk` watermarks) paired with W-TinyLFU frequency admission and restore-cost weighting.
-- **Traffic distributions (`loadgen_ramp`):**
+- **Traffic distributions (`loadgen`, `scripts/bench/loadgen/main.go`):**
   - `zipf` (`s=1.15`): Skewed SaaS distribution where the single hottest actor (`actor-0000`) receives **`~12–14%`** of all cluster traffic.
   - `tiered`: `80%` of requests hit the hot `5%` of actors, `15%` hit the warm `20%`, and `5%` hit the cold `75%` (designed to stress eviction).
   - `uniform`: Requests spread evenly across all actors (measures horizontal multi-actor cluster ceiling without hot-actor write serialization).
-- **Load generation model:** Closed-loop `concurrency` goroutines (`c=160..1024`). When `target_rps > 0`, arrivals are paced; when `target_rps = 0` (`*_sat` stages), workers send continuously back-to-back to find peak cluster saturation. After every stage, `loadgen_ramp` verifies acknowledged counter totals and idempotency replays (`verify=True`).
+- **Load generation model:** Closed-loop `concurrency` goroutines (`c=160..1024`). When `target_rps > 0`, arrivals are paced; when `target_rps = 0` (`*_sat` stages), workers send continuously back-to-back to find peak cluster saturation. After every stage, `loadgen` verifies acknowledged counter totals and idempotency replays (`verify=True`).
 - **`pprof` metrics:**
   - `CPU %`: Percentage of the container's `1 CPU` cgroup limit sampled over an 8-second window during the profiled stage.
   - `alloc_space`: Cumulative bytes allocated by the pod process from startup through the end of the profiled stage (measures GC pressure).
@@ -68,7 +68,7 @@ This section defines every term and mechanism referenced in this report so the d
 
 ```mermaid
 flowchart LR
-    LG["loadgen_ramp<br/>(closed-loop HTTP, c=160..1024)"] --> SVC["kind NodePort :30080<br/>(client Service)"]
+    LG["loadgen<br/>(closed-loop HTTP, c=160..1024)"] --> SVC["kind NodePort :30080<br/>(client Service)"]
     SVC --> P1["godo pod 1<br/>1 CPU / 2 GiB"]
     SVC --> P2["godo pod 2<br/>1 CPU / 2 GiB"]
     SVC --> P3["godo pod 3<br/>1 CPU / 2 GiB"]
@@ -92,21 +92,27 @@ flowchart LR
 
 ### Live 3-Pod Load-Test Scenarios (15s per stage, `s3_same_region`)
 
+> The T1–T6/E1–E4 catalog below is the PR #45 scratch-harness catalog retained for
+> the historical measurements in this report. The checked-in
+> `scripts/bench/config.json` now defines modes `baseline`, `baseline_batched`,
+> `optimized`, `optimized_batched`, `write_behind`, `resilience`, `stress`,
+> `stress_warm_reads`, `stress_write_behind`, and `stress_saturation`.
+
 | ID | Workload | Distribution | Read / Write | Key Config Overrides | Ramp Stages (`target RPS`, `actors`, `concurrency`) |
 | --- | --- | --- | --- | --- | --- |
 | **`T1_read_heavy_s3`** | Read-heavy SaaS | `zipf (1.15)` | `90% / 10%` | `GROUP_COMMIT_WINDOW_MS=10` | `s1(500,800,192)` → `s2(1000,2000,320)` → `s3(2000,3000,512)*` → `s4_sat(max,3000,768)` |
 | **`T2_mixed_saas_s3`** | Mixed SaaS | `zipf (1.15)` | `70% / 30%` | `GROUP_COMMIT_WINDOW_MS=10` | `s1(350,800,192)` → `s2(700,2000,320)` → `s3(1200,3000,512)*` → `s4_sat(max,3000,768)` |
 | **`T3a_write_heavy_durable_s3`** | Write-heavy durable | `zipf (1.15)` | `20% / 80%` | `GROUP_COMMIT_WINDOW_MS=15` | `s1(300,800,192)` → `s2(600,2000,320)` → `s3_sat(max,3000,512)` |
-| **`T3b_write_heavy_wb_s3`** | Write-heavy buffered | `zipf (1.15)` | `20% / 80%` | `WRITE_BEHIND_WINDOWS={"counter":"2s"}`, `MAX_DIRTY=2048` | `s1(300,800,192)` → `s2(600,2000,320)` → `s3(1200,3000,512)*` → `s4_sat(max,3000,768)` |
-| **`E1_evict_static`** | Static eviction baseline (Miniflare) | `tiered` | `70% / 30%` | `EVICTION_POLICY=static`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(150,300,64)` → `s2(350,1000,160)` → `s3(600,2500,256)` → `s4_sat(max,4000,384)` |
-| **`E2_evict_adaptive`** | Eviction under pressure | `tiered` | `70% / 30%` | `EVICTION_POLICY=adaptive`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)*` |
-| **`E4_evict_sieve`** | Eviction comparison | `tiered` | `70% / 30%` | `EVICTION_POLICY=sieve`, `MAX_ACTORS=512`, `MAX_OPEN_DBS=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)` |
+| **`T3b_write_heavy_wb_s3`** | Write-heavy buffered | `zipf (1.15)` | `20% / 80%` | `WRITE_BEHIND_WINDOWS={"counter":"2s"}`, `MAX_DIRTY_ACTORS_PER_POD=2048` | `s1(300,800,192)` → `s2(600,2000,320)` → `s3(1200,3000,512)*` → `s4_sat(max,3000,768)` |
+| **`E1_evict_static`** | Static eviction baseline (Miniflare) | `tiered` | `70% / 30%` | `EVICTION_POLICY=static`, `MAX_ACTORS_PER_POD=512`, `MAX_OPEN_DBS_PER_POD=500` | `s1(150,300,64)` → `s2(350,1000,160)` → `s3(600,2500,256)` → `s4_sat(max,4000,384)` |
+| **`E2_evict_adaptive`** | Eviction under pressure | `tiered` | `70% / 30%` | `EVICTION_POLICY=adaptive`, `MAX_ACTORS_PER_POD=512`, `MAX_OPEN_DBS_PER_POD=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)*` |
+| **`E4_evict_sieve`** | Eviction comparison | `tiered` | `70% / 30%` | `EVICTION_POLICY=sieve`, `MAX_ACTORS_PER_POD=512`, `MAX_OPEN_DBS_PER_POD=500` | `s1(350,1000,160)` → `s2(600,2500,256)` → `s3_sat(max,4000,384)` |
 | **`T5_uniform_mixed_s3`** | Horizontal cluster (mixed) | `uniform` | `70% / 30%` | Warm all 1,500 actors on `s1` (`warmup_s=8`) | `s1(1000,1500,320)` → `s2(2000,1500,512)` → `s3(3500,1500,768)*` → `s4_sat(max,1500,1024)` |
 | **`T6_uniform_read_heavy_s3`** | Horizontal cluster (reads) | `uniform` | `90% / 10%` | Warm all 1,500 actors on `s1` (`warmup_s=8`) | `s1(1500,1500,384)` → `s2(3000,1500,640)` → `s3(5000,1500,896)*` → `s4_sat(max,1500,1024)` |
 
 *\*8-second live `pprof` (CPU, `alloc_space`, `inuse_space`, `goroutine`) captured on pod 0.*
 
-Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive` (except `E4`). On `gos3mock`, `MAX_CONCURRENT_UPLOADS=128` and `MAX_REQUESTS_PER_ACTOR=512` were passed; `main @ 206a97c` ignores those two new env vars and runs with its built-in defaults (`uploads=16`, `restores=4`, `MaxRequests=128`).
+Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive` (except `E1` with `static` and `E4` with `sieve`). On `gos3mock`, `MAX_CONCURRENT_UPLOADS=128` and `MAX_REQUESTS_PER_ACTOR=512` were passed; `main @ 206a97c` ignores those two new env vars and runs with its built-in defaults (`uploads=16`, `restores=4`, `MaxRequests=128`).
 
 ### Deterministic HPA Simulation Suite (`durable/hpa_simulation_test.go`, `synctest`)
 
@@ -135,7 +141,7 @@ Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `
 ### Round 2 — Buffer Pooling, Shallow Cloning & Configurable Concurrency (`8ce9b79`, `4e4fe43`)
 1. **Shallow manifest cloning & single-alloc trailer framing** ([journal.go](../../durable/journal.go), [publish_v2.go](../../durable/publish_v2.go)): `slices.Clone(m.Journal)` instead of deep `bytes.Clone`ing immutable `rawData`; eliminated double `cloneManifest` in `publishV2Locked`.
 2. **Pooled LTX encoder, decoder, compactor & WAL capture** ([restore.go](../../internal/ltxlog/restore.go), [tracker.go](../../internal/ltxlog/tracker.go), [compact.go](../../internal/ltxlog/compact.go), [wal.go](../../internal/sqlite/wal.go)): added `bufioReaderPool`, `pageBufPool`, `walBufPool`, and pooled `ltxlog.Compact` (byte-for-byte identical to `ltx.NewCompactor`).
-3. **Configurable limits** ([publisher.go](../../durable/publisher.go), [runtime.go](../../internal/config/runtime.go), [main.go](../../cmd/godo/main.go), [server.go](../../cmd/godo/server.go), [configuration.md](configuration.md)): added `MAX_CONCURRENT_UPLOADS` (default `64`, range `1..512`, durable-only), `MAX_REQUESTS_PER_ACTOR` (default `128`, range `16..4096`), and `durable.Config.MaxConcurrentRestores` (default `32`, range `1..256`).
+3. **Configurable limits** ([publisher.go](../../durable/publisher.go), [`internal/config`](../../internal/config), [configuration.md](configuration.md)): `MAX_CONCURRENT_UPLOADS` (default `64`, range `1..512`, durable-only), `MAX_REQUESTS_PER_ACTOR` (server default `512`; library zero value `128`; range `16..4096`), and `durable.Config.Limits.MaxRestores` (server default `32`, explicit values capped at `256`; library default `4`).
 
 ### Round 3 — Zero-Alloc `encodeManifest`, Pooled CAS Reuse & Cached `refHash` (`d68db27`)
 1. **Zero-reflection canonical v2 header serializer** ([journal.go](../../durable/journal.go)): `appendJSONReference` / `appendJSONSegRef` / `appendJSONJournalEntry` with `json.Marshal` fallback for escaped strings; verified byte-for-byte identical to `json.Marshal`.
@@ -261,12 +267,12 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 Shared baseline for **all** scenarios:
 `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive`.
 
-| Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS` / `MAX_OPEN_DBS` | Measured Peak (`R3`, `gos3mock`) |
+| Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`R3`, `gos3mock`) |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Read-heavy (90/10)** | `10` | `512` | `64`–`128` | off | `4096` / `1000` | **`6,880` Zipf / `15,705` uniform RPS (`$0.53–$0.79/1M`)** |
 | **Mixed SaaS (70/30)** | `10` | `512` | `64`–`128` | off | `4096` / `1000` | **`5,819` Zipf / `9,321` uniform RPS (`$1.31–$1.58/1M`)** |
 | **Write-heavy durable (20/80)** | `15` | `512` | `64`–`128` | off | `4096` / `1000` | **`3,454 RPS`, `0.03%` err, `1,894 PUT/s` (`$2.80/1M`)** |
-| **Write-heavy buffered (20/80)** | `10` | `512` | `64`–`128` | `{"counter":"2s"}` | `4096` / `1000` (`MAX_DIRTY=2048`) | **`5,805 RPS`, `1.29%` err (`$0.99/1M`)** |
+| **Write-heavy buffered (20/80)** | `10` | `512` | `64`–`128` | `{"counter":"2s"}` | `4096` / `1000` (`MAX_DIRTY_ACTORS_PER_POD=2048`) | **`5,805 RPS`, `1.29%` err (`$0.99/1M`)** |
 | **Eviction-bound / High-cardinality** | `10` | `512` | `64`–`128` | off | `512` / `500` (`EVICTION_POLICY=adaptive`) | **`5,602 RPS`, `2,017 PUT/s` (`$1.86/1M`)** |
 
 *Use `MAX_CONCURRENT_UPLOADS=48` on single-node/local S3 emulators (like Miniflare) to prevent heartbeat starvation; use `64–128` on real AWS S3/R2/Azure Blob. Lower `MAX_REQUESTS_PER_ACTOR` to `128–256` if you prefer fast `429` shedding over tail queueing.*
@@ -277,5 +283,5 @@ Shared baseline for **all** scenarios:
 
 1. **Client-side consistent-hash / sticky-session routing (Issue #33):** Eliminates `~67%` inter-pod gRPC forwarding hops — directly reducing `Syscall6` CPU (`18.6%–22.1%`), `grpc` `operateHeaders` allocations (`2.6%–3.1%`), and `p99` hop latency.
 2. **Eliminate remaining `slices.Clone([]journalEntry)` on `publish_v1.go:47` (`~3%` of `alloc_space`):** Avoid cloning the entire journal slice header on read-only/fast paths or reuse a session-owned scratch slice.
-3. **Graceful termination & pressure-aware cold placement (Issue #43):** Expose `godo_pressure_score` / KEDA scaling examples and `x-node-saturated` spillover placement so HPA scales *before* `429`s trigger.
+3. **Graceful termination & pressure-aware cold placement (Issue #43):** `godo_pressure_score` and `x-node-saturated` spillover placement are now implemented; add KEDA/HPA scaling examples so scaling triggers *before* `429`s arrive.
 4. **S3 SDK overhead (`s3.addProtocolFinalizerMiddlewares`, `http.Header.Clone`):** Mostly bounded by `aws-sdk-go-v2`; meaningful only above `10k+` S3 PUT/s per pod.

@@ -153,8 +153,8 @@ flowchart TB
 #### How `godo` embeds `superfly/ltx` directly
 
 1. **Synchronous pure-Go WAL tail capture (`internal/sqlite/db.go`, `internal/sqlite/wal.go`):** Opens each actor SQLite DB with `journal_mode=WAL`, `wal_autocheckpoint=0`, `cache_spill=OFF`, `page_size=4096`, and `SetMaxOpenConns(1)`. Right after `tx.Commit()`, ~120 lines of pure Go validate both `WalIndexHdr` copies in `-shm`, `pread` only the newly committed frames from `-wal`, and keep the last frame per dirty page. Rolled-back frames past `mxFrame` are ignored automatically with zero C VFS shims. `PRAGMA wal_checkpoint(TRUNCATE)` runs **only** after the manifest CAS confirms durability.
-2. **Rolling XOR checksum & LTX v3 encoding (`internal/ltxlog/tracker.go`):** Maintains the per-page `ltx.Checksum` slice (at most 2 MiB for a 1 GiB actor at 4 KiB pages) and rolling XOR sum, emitting standard LTX v3 buffers via `ltx.NewEncoder`.
-3. **In-memory group-commit compaction (`actor/gate.go`):** When multiple turns batch into one publication group, `ltx.NewCompactor` merges their LTX buffers in memory into a single delta (`MinTXID..MaxTXID`), deduplicating pages touched multiple times within the group before upload.
+2. **Rolling XOR checksum & LTX v3 encoding (`internal/ltxlog/tracker.go`):** Maintains the per-page `ltx.Checksum` slice (at most 2 MiB for a 1 GiB actor at 4 KiB pages) and rolling XOR sum, emitting standard LTX v3 buffers through the pooled encoder in `internal/ltxlog/encoder.go`.
+3. **In-memory group-commit compaction (`actor/gate.go`):** When multiple turns batch into one publication group, `ltxlog.Compact` merges their LTX buffers in memory into a single delta (`MinTXID..MaxTXID`), deduplicating pages touched multiple times within the group before upload.
 4. **Verified restore & folded compaction images (`internal/ltxlog/restore.go`, `durable/compact.go`):** On restore, `ltx.NewDecoder` validates LZ4 v3 block lengths (preventing corrupted headers from triggering huge allocations) and verifies every `PostApplyChecksum`. During live execution, `durable/compact.go` folds every *published* batch into a private unlinked image (`s.image`), so background compaction streams full snapshots via `Tracker.Snapshot()` without touching the live speculative SQLite file.
 
 ```mermaid
@@ -167,7 +167,7 @@ flowchart TB
 
     subgraph LTX["2. superfly/ltx Pipeline"]
         direction LR
-        L1["Tracker.Encode()<br/>LZ4 LTX v3 + rolling XOR"] --> L2["ltx.NewCompactor()<br/>merge N turns -> 1 delta"]
+        L1["Tracker.Encode()<br/>LZ4 LTX v3 + rolling XOR"] --> L2["ltxlog.Compact()<br/>merge N turns -> 1 delta"]
         L2 --> L3["Folded s.image<br/>verified batches only"]
     end
 
@@ -245,10 +245,10 @@ Version 2 eliminated unnecessary round trips and object-storage operations while
 5. **`LeaseBoundedReads`:**
    - Under an active local node lease (bounded by passive HTTP `Date`-header clock-skew monitoring, `r2ClockError = 1s`), warm clean reads skip `GET leader.json` entirely — dropping reads to **0 store GETs** on the hot path (~0.07 GETs/read amortized across initial route lookup).
 6. **Opt-in `WriteBehindWindow` (`X-Actor-Provisional: true`):**
-   - Configured per namespace (`WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`; default `0s` = fully durable). Allows provisional replies after local SQLite commit checked against the live monotonic lease (`p.Live()`, **0 object-store RTTs**), flushing atomically on deadline, pressure, or `SIGTERM` via `PublishAndRelease`. A crash during healthy operation can lose at most the last `X` seconds of provisional writes; only the published prefix enters recovery or PITR.
+   - Configured per namespace (`WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`; default `0s` = fully durable). Allows provisional replies after local SQLite commit checked against the live monotonic lease (`p.Live()`, **0 object-store RTTs**), flushing atomically on deadline, pressure, or `SIGTERM` via `PublishAndRelease`. The window is a flush target, not a hard loss bound: a crash can lose provisional writes since the last publication, and stalled or failed flushes can extend that beyond `X` seconds. Only the published prefix enters recovery or PITR.
 7. **Parallel pre-CAS staging, early-stop alarm `Walk`, compaction break-even & multi-cloud factory:**
    - `ALARM_SHARDS=1` + `ALARM_REPAIR_INTERVAL_S=3600` cuts idle alarm LISTs by **94%** and pod goroutines by **42.9%**.
-   - Compaction break-even rule: an ordinary PITR compaction costs 3 PUTs + 2 GETs and needs `>= 40` avoided restore GETs on R2/S3 (`49` on Azure) to break even; fixing the old `128 KiB` floor avoids compacting 10× too early at a net loss.
+   - Compaction triggers use `COMPACTION_MIN_KIB` (default `1 MiB` for the v2 journal, `128 KiB` for v1), `COMPACTION_MIN_OBJECTS` (`32` in v2, off in v1), and `COMPACTION_RATIO` times snapshot bytes; the earlier provider-specific GET break-even estimate was analytical rationale, not a shipped runtime rule.
    - Unified provider factory supporting `r2://`, `s3://`, and `az://` with strict status+code classification (handling R2 `409` on concurrent conditional writes, S3 `409 ConditionalRequestConflict`, Azure `409`/`412` and ETag normalization) and Prometheus metrics (`godo_store_requests_total`, `godo_store_bytes_total`, `godo_clock_skew_seconds`).
 
 ### 3.3 Version 3 — High-RPS & High-Density Pod Scaling
@@ -261,8 +261,8 @@ When we moved from single-actor microbenchmarks to a **2-pod (`2 CPU / 4 GiB`), 
 3. **Worst-case `2 GiB` restore & `32 MiB` growth reservations:** Inside `7 GiB` `DiskHigh`, reserving `2 GiB` per concurrent cold restore capped each pod to **`3` concurrent restores** (`6` across 2 pods).
    - **Fix (`internal/sqlite/db.go`, `actor/`, `cmd/godo/main.go`):** Exposed backward-compatible flags (keeping defaults unchanged for `single.py` and `actor/cache_test.go`):
      - `ACTOR_GROWTH_RESERVE_MIB` (`2..32`, default `32`)
-     - `ACTOR_RESTORE_RESERVE_MIB` (`4..1024`, default `1024`)
-     - `MAX_ACTORS_PER_POD` (`256..100000`, default `256`)
+     - `ACTOR_RESTORE_RESERVE_MIB` (`4..1024`, default `0` auto: `1 GiB` in `static`, `16 MiB` in non-static)
+     - `MAX_ACTORS_PER_POD` (`256..100000`, default `4096`; library `actor.Options` zero value remains `256`)
 4. **Aggressive `IDLE_DB_CLOSE_DELAY_S=5` (`10s` eviction):** Evicting Zipf tail actors every 10s forced constant cold restores and `put_match:release` churn (`435–540` releases per 20s). Raising `IDLE_DB_CLOSE_DELAY_S=60` dropped releases to **`0`**.
 
 **Result & discovery from live `pprof` on `2 CPU / 4 GiB` pods:**
@@ -361,23 +361,23 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 
 | Scenario | `godo` v1 (PITR) | Original 16 KiB Draft | `godo` v2/v3 Revised (PITR) | `workerd` (`12d79f4`, no PITR) |
 | --- | --- | --- | --- | --- |
-| **1M warm durable mutations (1/group)** | `4 PUT + 1 GET` · 5 RTT<br>**$18.36 R2** / $20.40 S3 / $25.40 Az | `2.25 PUT + 1.25 GET` · 3 RTT<br>**$10.58 R2** / $11.75 S3 / $14.56 Az | **`1.0625 PUT + 0.0625 GET` · 1 RTT**<br>**$4.80 R2** / $5.34 S3 / $6.67 Az | `1 PUT + 1 GET` · 2 RTT<br>**$4.86 R2** / $5.40 S3 / $6.65 Az |
-| **1M hot durable mutations (5/group)** | `0.80 PUT + 1.00 GET` · 5 RTT+win<br>**$3.96 R2** / $4.40 S3 / $5.40 Az | `0.45 PUT + 1.05 GET` · 3 RTT+win<br>**$2.40 R2** / $2.67 S3 / $3.23 Az | **`0.2125 PUT + 0.0125 GET` · 1 RTT+win**<br>**$0.96 R2** / $1.07 S3 / $1.33 Az | `0.20 PUT + 0.20 GET` · 2 RTT<br>**$0.97 R2** / $1.08 S3 / $1.33 Az |
+| **1M warm durable mutations (1/group)** | `4 PUT + 1 GET` · 5 RTT<br>**$18.36 R2** / $20.40 S3 / $26.50 Az | `2.25 PUT + 1.25 GET` · 3 RTT<br>**$10.58 R2** / $11.75 S3 / $15.25 Az | **`1.0625 PUT + 0.0625 GET` · 1 RTT**<br>**$4.80 R2** / $5.34 S3 / $6.94 Az | `1 PUT + 1 GET` · 2 RTT<br>**$4.86 R2** / $5.40 S3 / $7.00 Az |
+| **1M hot durable mutations (5/group)** | `0.80 PUT + 1.00 GET` · 5 RTT+win<br>**$3.96 R2** / $4.40 S3 / $5.70 Az | `0.45 PUT + 1.05 GET` · 3 RTT+win<br>**$2.40 R2** / $2.67 S3 / $3.45 Az | **`0.2125 PUT + 0.0125 GET` · 1 RTT+win**<br>**$0.96 R2** / $1.07 S3 / $1.39 Az | `0.20 PUT + 0.20 GET` · 2 RTT<br>**$0.97 R2** / $1.08 S3 / $1.40 Az |
 | **1M write-behind mutations (40/flush)** | N/A | `0.10 PUT + 2.00 GET` · 2 RTT<br>**$1.17 R2** | **`0.027–0.052 PUT` · 0 RTT (<1 ms)**<br>**$0.12–$0.23 R2** | N/A |
-| **1M warm sequential reads** | `2 GET` · 2 RTT<br>**$0.72 R2** / $0.80 S3 / $0.80 Az | `2 GET` · 2 RTT<br>**$0.72 R2** | **Strong:** `1 GET` (**$0.36 R2**)<br>**Lease-bounded:** `0 GET` (**$0.00**) | **`0 GET` · 0 RTT (<1 ms)**<br>**$0.00** |
+| **1M warm sequential reads** | `2 GET` · 2 RTT<br>**$0.72 R2** / $0.80 S3 / $1.00 Az | `2 GET` · 2 RTT<br>**$0.72 R2** | **Strong:** `1 GET` (**$0.36 R2**)<br>**Lease-bounded:** `0 GET` (**$0.00**) | **`0 GET` · 0 RTT (<1 ms)**<br>**$0.00** |
 | **1M cold brand-new actor 1st reads** | `4 PUT + 3 GET` · ~7 RTT<br>**$19.08 R2** | `3 PUT + 3 GET` · ~6 RTT<br>**$14.58 R2** | **`0–1 PUT` (`OpenFresh`)**<br>**$0.36 R2** (`Preview`) / ~$4.86 (claim) | `1 PUT + 1 GET` (`open_fresh`)<br>**$4.86 R2** |
-| **1M cold brand-new actor 1st writes** | `8 PUT + 2–3 GET` · ~11 RTT<br>**$36.72 R2** | `5 PUT + 2–3 GET` · ~8 RTT<br>**$23.22 R2** | **`2 PUT + 1 GET` · ~3 RTT**<br>**$9.36 R2** / $10.40 S3 / $12.90 Az | `2 PUT + 2 GET` · 4 RTT<br>**$9.72 R2** / $10.80 S3 / $13.30 Az |
-| **1M cold restores (snap + 100 deltas)** | `1 PUT + 203 GET` · ~204 RTT<br>**$77.58 R2** | `1 PUT + 70 GET` · ~25 RTT<br>**$29.70 R2** | **`1 PUT + 9 GET` · ~4–9 RTT**<br>**$7.74 R2** / $8.60 S3 / $9.85 Az | Cross-node: `3 PUT + 4 LIST + 102 GET` (**$68.22 R2**)<br>Dormant: **$0.00** |
-| **Idle 3-pod / 100k-actor fleet (per month)** | `2.33M PUT + 14.94M LIST + 4.324B GET`<br>**~$1,634 R2** | **~$50–$85 R2** | **`2.33M PUT + 2.85M LIST + 3.0M GET`**<br>**~$24.39 R2** / $27.10 S3 / $33.58 Az | `2.59M PUT + 2.59M LIST + 7.78M GET`<br>**~$26.11 R2** |
+| **1M cold brand-new actor 1st writes** | `8 PUT + 2–3 GET` · ~11 RTT<br>**$36.72 R2** | `5 PUT + 2–3 GET` · ~8 RTT<br>**$23.22 R2** | **`2 PUT + 1 GET` · ~3 RTT**<br>**$9.36 R2** / $10.40 S3 / $13.50 Az | `2 PUT + 2 GET` · 4 RTT<br>**$9.72 R2** / $10.80 S3 / $14.00 Az |
+| **1M cold restores (snap + 100 deltas)** | `1 PUT + 203 GET` · ~204 RTT<br>**$77.58 R2** | `1 PUT + 70 GET` · ~25 RTT<br>**$29.70 R2** | **`1 PUT + 9 GET` · ~4–9 RTT**<br>**$7.74 R2** / $8.60 S3 / $11.00 Az | Cross-node: `3 PUT + 4 LIST + 102 GET` (**$68.22 R2**)<br>Dormant: **$0.00** |
+| **Idle 3-pod / 100k-actor fleet (per month)** | `2.33M PUT + 14.94M LIST + 4.324B GET`<br>**~$1,634 R2** | **~$50–$85 R2** | **`2.33M PUT + 2.85M LIST + 3.0M GET`**<br>**~$24.39 R2** / $27.10 S3 / $35.17 Az | `2.59M PUT + 2.59M LIST + 7.78M GET`<br>**~$26.11 R2** |
 
 ### 4.4 What `godo` Adopted from `workerd` vs. Intentionally Rejected
 
 - **Adopted:**
   1. `OpenFresh` empty-actor creation (no baseline snapshot upload for empty DBs).
   2. Passive HTTP `Date`-header clock-skew monitoring at 0 extra RPCs (protects the 1s PITR UTC bound).
-  3. Provider-aware `409`/`429` classification and `~1s` contended settle pause on R2 (vs `50–100 ms` on S3/Azure).
+  3. Provider-aware `409`/`429` classification and a `100 ms` contended settle pause on R2 (vs `50 ms` on S3/Azure).
   4. Deferred alarm postponement (only new or earlier wakes block commits).
-  5. Deterministic simulation testing (`durable/simulation_test.go`) controlling `Apply` / `FailBefore` / `FailAfter` / `Unknown` verdicts.
+  5. Deterministic simulation testing (`durable/simulation_test.go`, `durable/dst_test.go`) with injected faults; reusable `Apply` / `FailBefore` / `FailAfter` / `Unknown` verdicts live in `storetest.FaultStore` (`internal/store/storetest/fault.go`).
   6. Dormant local caching (motivating `WarmDormant` in the [Adaptive Eviction RFC](../rfcs/adaptive-eviction.md)).
 - **Intentionally kept different:**
   - `godo` retains authoritative `leader.json` CAS fencing (suffix-loss proof), 7-day PITR history chains, transactional `_do_requests` idempotency, and linear peer discovery (`LIST meta/nodes/`) instead of $O(N^2)$ polling.
@@ -394,7 +394,7 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 #### Layer 1 — Static Checks, Unit Tests, Race Coverage, DST & Fuzzing
 
 - **Static & race suite (`scripts/verify.sh`, `scripts/coverage.sh`):** Runs `gofmt`, `go mod tidy`, protobuf drift check (`scripts/proto.sh`), `go vet`, `staticcheck`, `revive` (exported comment rules via `revive.toml`), `CGO_ENABLED=1 go test -race ./...`, a 60% statement coverage floor, and binary build. Supports `lint` and `test` stages separately.
-- **Deterministic Simulation Tests (DST):** `go test ./durable -run TestDistributedSimulation` and `TestJournalV2DeterministicSimulation` execute 50 seeded virtual-time scenarios across 3 processes and 8 actors with injected faults (`8%` pre-apply `503`, `4%` lost response, `4%` post-apply `503`), lease renewal stalls, and removed alarm hints.
+- **Deterministic Simulation Tests (DST):** `go test ./durable -run TestDistributedSimulation` executes 50 seeded virtual-time scenarios (5 under `-short`) across 3 processes and 8 actors with injected faults (`8%` pre-apply `503`, `4%` lost response, `4%` post-apply `503`), lease renewal stalls, and removed alarm hints. `TestJournalV2DeterministicSimulation` separately runs four seeded v2 journal scenarios (60 steps each).
 - **Fuzz targets:** `FuzzParseBucket` (`./internal/config`), `FuzzParseDataKey` (`./internal/store`), `FuzzCursorApply`, and `FuzzStreamFrameJSON` (`./actor`).
 - **Benchmark harness & proxy unit tests:** `python3 -B -m unittest discover -s scripts/bench -v` (`scripts/bench/test_bench.py`) verifies config completeness, cost math, and regression thresholds; `node --test scripts/r2/netem.test.mjs` verifies deterministic log-normal latency sampling and blackout controls.
 
@@ -552,7 +552,7 @@ Driven by [`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)
 | **v3** *(2C/4G, restore 16 MiB, idle 60s)* | **`stress` (70/30 R/W)** | **zipf / `5,000` (`1,106` hit) / `512`** | **269.40** | **5,389** | **6.08%** | 1,443.3 / 4,397.3 / 5,654.6 | **3,004** | **0** | 1.43 | **$3.61** |
 
 - Separate read vs write percentiles in v3 `stress`: Read `1,129.32 / 3,909.08 / 5,286.80 ms`; Write `1,779.36 / 5,357.33 / 6,503.34 ms`; `avg_journal_group_size = 1.54`; `store_puts_per_write = 2.45` (cold claims + first writes); `0` transport errors; `16/16` exact idempotent replays passed.
-- **Note on v3 `stress_write_behind`:** Rolling directly from `1,106` open actors in `stress` into `5,000` Zipf actors in `stress_write_behind` caused post-run check `stress_write_behind-st-0001` to return HTTP `429`, demonstrating why static bounds need the pressure-aware eviction in [adaptive-eviction-proposal.md](../rfcs/adaptive-eviction.md).
+- **Note on v3 `stress_write_behind`:** Rolling directly from `1,106` open actors in `stress` into `5,000` Zipf actors in `stress_write_behind` caused post-run check `stress_write_behind-st-0001` to return HTTP `429`, demonstrating why static bounds need the pressure-aware eviction in [adaptive-eviction.md](../rfcs/adaptive-eviction.md).
 
 #### Live Go `pprof` Profiles (8-Second Sample on One `2 CPU / 4 GiB` Pod)
 

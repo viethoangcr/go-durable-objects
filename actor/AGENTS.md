@@ -34,5 +34,5 @@ disk cache, resumable streams, and alarms.
 
 1. Add the field and exported doc comment to the matching scoped sub-struct in `actor/actor.go` (`CacheOptions`, `AdmissionOptions`, `DurabilityOptions`) or `actor/eviction.go` (`EvictionConfig`) + default in `Options.defaults()`.
 2. Add env parsing, validation, and catalog metadata in the matching subsystem file under `internal/config/` (`actor.go`, `eviction.go`, `storage.go`, `alarms.go`, or a new subsystem file wired into `runtime.go` and `catalog.go` — never flat on `config.Runtime`). Set `durableOnly: true` on durable-only specs so `DurableOnlyEnvVars` and `godo -help-config` stay in sync automatically.
-3. Wire it in `cmd/godo/main.go`.
+3. Wire the mapping in root `config.go` (`fromRuntime`); touch `cmd/godo/main.go` only if the field also needs CLI-level behavior.
 4. Add unit/regression tests in `internal/config/runtime_test.go` and `actor/`.

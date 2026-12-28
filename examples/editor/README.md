@@ -113,6 +113,7 @@ upgrades. Names are labels; enforce identity and document access there.
 With [Playwright and Chrome](../chat/README.md#browser-checks) installed:
 
 ```sh
+export CHROME="$(command -v chromium || command -v google-chrome)"
 # Against the running local server; optionally set EDITOR_SCREENSHOTS.
 python3 -I -B scripts/kind/editor.py 127.0.0.1:8080
 # Standalone with the repository's kind prerequisites:

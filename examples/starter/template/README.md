@@ -58,11 +58,11 @@ Server:
 
 | Setting | Default | |
 | --- | --- | --- |
-| `-local` | off | Development only. Refuses every storage setting |
+| `-local` | off | Development only. Refuses `BUCKET_URL` and other durable-only settings |
 | `-http`, `-health` | `127.0.0.1:8080`, `127.0.0.1:7001` | The image listens on all interfaces. `-health` serves `/ready` and `/metrics` |
-| `BUCKET_URL` | required | `r2://`, `s3://` or `az://`, then `bucket/prefix`. Give each deployment its own prefix |
+| `BUCKET_URL` | required | `r2://` or `s3://` then `bucket/prefix`, or `az://` then `container/prefix`. Give each deployment its own prefix |
 | `R2_*`, `AWS_*`, `AZURE_STORAGE_*` | | Credentials for that provider |
-| `CACHE_DIR` | temporary directory | Working copies. **Deleted at every start**, so use a directory of its own |
+| `CACHE_DIR` | temporary directory | Working copies. When set, the directory is **deleted at every start**, so use a directory of its own; the default uses the system temp directory with per-actor cleanup on exit |
 | `POD_IP` | unset | Turns on clustering; peers use port 7000 and certificates in `/peer` |
 
 Tuning variables such as `LEASE_TTL_S` are in the

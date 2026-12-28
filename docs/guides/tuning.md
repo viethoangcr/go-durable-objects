@@ -17,11 +17,12 @@ For exact environment-variable types, defaults, and valid ranges, see
 [Configuration & Environment Variables](../reference/configuration.md).
 
 > **Volatile `-local` mode:** Starting `cmd/godo -local` rejects all
-> durable-only environment variables (`JOURNAL_*`, `OPEN_FRESH`,
-> `LEASE_BOUNDED_READS`, `EVICTION_*`, `WRITE_BEHIND_WINDOWS`,
+> durable-only environment variables (including `BUCKET_URL`, `JOURNAL_*`,
+> `OPEN_FRESH`, `LEASE_BOUNDED_READS`, `EVICTION_*`, `WRITE_BEHIND_WINDOWS`,
 > `MAX_DIRTY_ACTORS_PER_POD`, `MAX_CONCURRENT_UPLOADS`, `PITR_ENABLED`,
-> `ALARM_*`). Use this guide for durable object-storage deployments (`r2://`,
-> `s3://`, `az://`).
+> `COMPACTION_MIN_KIB`, `COMPACTION_MIN_OBJECTS`, `COMPACTION_SHARE_CAS`,
+> `STICKY_LOCAL_PLACEMENT`, `ALARMS_ENABLED`, and `ALARM_*`). Use this guide for
+> durable object-storage deployments (`r2://`, `s3://`, `az://`).
 
 ---
 
@@ -30,8 +31,8 @@ For exact environment-variable types, defaults, and valid ranges, see
 ```mermaid
 flowchart TD
     Start["What is your primary constraint?"]
-    Start -->|"Strict compliance / strong reads"| Strong["Preset G: Strong Durable<br/>LEASE_BOUNDED_READS=0, PITR_ENABLED=1<br/>EVICTION_POLICY=adaptive"]
-    Start -->|"Sub-ms writes (can tolerate async window)"| WB["Preset D: Write-Behind Buffered<br/>WRITE_BEHIND_WINDOWS=2s, MAX_DIRTY=2048<br/>EVICTION_POLICY=adaptive"]
+    Start -->|"Strict compliance / strong reads"| Strong["Preset G: Strong Durable<br/>LEASE_BOUNDED_READS=0, PITR active (v2 journal)<br/>EVICTION_POLICY=adaptive"]
+    Start -->|"Sub-ms writes (can tolerate async window)"| WB["Preset D: Write-Behind Buffered<br/>WRITE_BEHIND_WINDOWS (counter: 2s), MAX_DIRTY_ACTORS_PER_POD=2048<br/>EVICTION_POLICY=adaptive"]
     Start -->|"Extreme DB size skew (10x-100x) on tight disk"| Skew["Preset F: Heterogeneous Size/Cost<br/>EVICTION_POLICY=gdsf<br/>ACTOR_RESTORE_RESERVE_MIB=16"]
     Start -->|"High read/mixed throughput (general SaaS)"| SaaS["Presets A/B: Balanced SaaS<br/>LEASE_BOUNDED_READS=1, JOURNAL_INLINE=1<br/>EVICTION_POLICY=adaptive"]
     Start -->|"Simpler ops + abrupt cohort phase shifts"| Simple["EVICTION_POLICY=cost_s3fifo<br/>(no sketch or decay tuning)"]
@@ -64,7 +65,7 @@ credentials—then scale horizontally by adding replicas.
 | `ALARM_SHARDS=16`, `ALARM_REPAIR_INTERVAL_S=3600` | `16` / `3600` | Keeps all shards active across upgrades. For low alarm volume, set `ALARM_SHARDS=1` across the fleet. Empty legacy shards are rechecked every 15 seconds for late hints. |
 | `LEASE_TTL_S=20`, `IDLE_DB_CLOSE_DELAY_S=15` | `20` / `15` | Cluster lease TTL (must match across all pods). `IDLE_DB_CLOSE_DELAY_S` applies only when `EVICTION_POLICY=static`. |
 
-*(Go library embedders constructing `actor.Options` or `durable.Config` directly keep legacy zero-value defaults unless explicitly configured.)*
+*(Go library embedders constructing `actor.Options` or `durable.Config` directly get the same storage format and eviction policy, but [smaller limits](embedding.md#defaults-library-and-server) unless they set them.)*
 
 ---
 
@@ -101,7 +102,9 @@ dirty write-behind actors** before open DB handles starve.
 
 Defaults work well for most deployments (`MEM` `55/85`, `FD` `50/85`, `DISK`
 `60/85`, `EVICTION_SAMPLE_K=8`, `EVICTION_MAX_CONCURRENT_RESTORES=0` →
-auto `max(16, MaxOpenDBs/4)`). Adjust only when observing specific pressure:
+auto `max(16, MaxOpenDBs/4)` in non-static policies; the server publisher's
+restore channel also caps concurrent restores at `32` by default and `256`
+when explicitly raised). Adjust only when observing specific pressure:
 
 - **Noisy neighbors or sharp memory spikes:** lower `EVICTION_MEM_LOW_PCT=45` /
   `EVICTION_MEM_HIGH_PCT=80` to begin Tier-2 shedding earlier before the `92%`
@@ -165,10 +168,11 @@ auto `max(16, MaxOpenDBs/4)`). Adjust only when observing specific pressure:
   - **Single-node / throttled / local S3 emulators (e.g., Miniflare):** cap at
     **`48`**. Setting `128` across 3 pods (`384` concurrent PUTs) starved
     single-threaded Miniflare enough to time out lease heartbeats.
-- **`PITR_ENABLED=1`:** Enable when you need historical point-in-time exports
-  (`doctl export --at-txid` / timestamp recovery). **Roll out compatible
-  readers first** — once enabled and written, histories cannot be downgraded to
-  pre-PITR binaries.
+- **`PITR_ENABLED=1`:** Only opts legacy/v1 writes (`JOURNAL_ENABLED=0`) into the
+  PITR-capable format. With the default v2 journal, historical point-in-time
+  exports (`doctl export --at-txid` / timestamp recovery) are already available.
+  **Roll out compatible readers first** — once v2/PITR history is written it
+  cannot be downgraded to older binaries.
 - **`COMPACTION_RATIO`:** Default `1` keeps restore chains shortest (lowest cold
   restore latency); raise to `2`–`4` only if you want fewer background
   compaction PUTs and can tolerate slightly longer cold-restore GET chains.
@@ -182,17 +186,17 @@ All presets assume the provider credentials from
 and `LEASE_TTL_S=20`. Measured throughput numbers are from our **3-pod × `1 CPU / 2 GiB`
 `gos3mock` (`s3_same_region`)** suite (`Round 3 / d68db27`).
 
-| Preset | Workload | `EVICTION_POLICY` | `LEASE_BOUNDED_READS` | `GROUP_COMMIT_WINDOW_MS` | `WRITE_BEHIND_WINDOWS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `MAX_ACTORS` / `MAX_OPEN_DBS` | Measured Peak (`gos3mock`) |
+| Preset | Workload | `EVICTION_POLICY` | `LEASE_BOUNDED_READS` | `GROUP_COMMIT_WINDOW_MS` | `WRITE_BEHIND_WINDOWS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`gos3mock`) |
 | --- | --- | --- | :---: | :---: | --- | :---: | :---: | --- | --- |
 | **A** | **Read-heavy SaaS (90/10)** | `adaptive` | `1` | `10` | off | `512` | `64–128` | `4096` / `1000` | `6,880` Zipf / `15,705` uniform RPS (`$0.53–$0.79/1M`) |
 | **B** | **Mixed SaaS (70/30)** | `adaptive` | `1` | `10` | off | `512` | `64–128` | `4096` / `1000` | `5,819` Zipf / `9,321` uniform RPS (`$1.31–$1.58/1M`) |
 | **C** | **Write-heavy durable (20/80)** | `adaptive` | `1` | `15` | off | `512` | `64–128` | `4096` / `1000` | `3,454 RPS`, `0.03%` err, `1,894 PUT/s` (`$2.80/1M`) |
-| **D** | **Write-heavy buffered (20/80)** | `adaptive` | `1` | `10` | `{"counter":"2s"}` | `512` | `64–128` | `4096` / `1000` (`MAX_DIRTY=2048`) | `5,805 RPS`, `0.67 ms` p50 steady (`$0.99/1M`) |
+| **D** | **Write-heavy buffered (20/80)** | `adaptive` | `1` | `10` | `{"counter":"2s"}` | `512` | `64–128` | `4096` / `1000` (`MAX_DIRTY_ACTORS_PER_POD=2048`) | `5,805 RPS`, `0.67 ms` p50 steady (`$0.99/1M`) |
 | **E** | **High-cardinality / tight cap** | `adaptive` | `1` | `10` | off | `512` | `64–128` | `512` / `500` | `5,602 RPS`, `2,017 PUT/s` (`$1.86/1M`) |
 | **F** | **Extreme DB size skew** (small + 30–50 MiB) | `gdsf` | `1` | `10` | off | `256–512` | `64–128` | sized to RAM/disk | Best on `S3` (`75.24%` W+H, `$3.45/M` R2) |
-| **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off (`PITR_ENABLED=1`) | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window |
+| **G** | **Strict compliance / strong reads** | `adaptive` | `0` | `10` | off | `128–256` | `64–128` | `4096` / `1000` | Live manifest GET per read; zero provisional window; v2 journal already provides PITR history |
 | **H** | **Webhook / one-shot flood (75%+ unique)** | `adaptive` or `cost_s3fifo` | `1` | `10` | off (`OPEN_FRESH=1`) | `256` | `64–128` | `4096` / `1000` | Protects hot core (`23.7%` W+H vs `11.2%` `hyperbolic`) |
-| **I** | **Real-time chat / high-stream gateway** | `adaptive` | `1` | `10` | off (`ACTOR_GROWTH_RESERVE_MIB=2`) | `512` | `64–128` | `16384` / `2500` (`MAX_STREAMS=32768`, `DISK_HIGH_MIB=32768`, `MAX_TOTAL_PENDING_MIB=256`) | Multiplexes room fan-out via stateless WS gateways; size pod RAM (`4 GiB+`), `emptyDir`, and `nofile` accordingly |
+| **I** | **Real-time chat / high-stream gateway** | `adaptive` | `1` | `10` | off (`ACTOR_GROWTH_RESERVE_MIB=2`) | `512` | `64–128` | `16384` / `2500` (`MAX_STREAMS_PER_POD=32768`, `DISK_HIGH_MIB=32768`, `MAX_TOTAL_PENDING_MIB=256`) | Multiplexes room fan-out via stateless WS gateways; size pod RAM (`4 GiB+`), `emptyDir`, and `nofile` accordingly |
 
 > **Preset B (Mixed SaaS 70/30)** uses the server defaults for the settings in
 > the table. The measured runs used `ACTOR_GROWTH_RESERVE_MIB=2`,
