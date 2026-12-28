@@ -87,6 +87,18 @@ func TestWriteBehindProvisionalAndAtomicDrain(t *testing.T) {
 	if sess.publishes.Load() != pubsBefore {
 		t.Fatalf("expected 0 flushes during accumulation, got %d", sess.publishes.Load()-pubsBefore)
 	}
+	// A durable read saves every earlier provisional write in one publication.
+	r, err := m.Invoke(ctx, &Request{Namespace: "telemetry", ActorId: "a1", Method: "sync_get"})
+	if err != nil || string(r.Payload) != "6" || r.GetMetadata()["provisional"] != "" {
+		t.Fatalf("durable read: %v %v", r, err)
+	}
+	if n := sess.publishes.Load() - pubsBefore; n != 1 || sess.head.Pos.TXID < 6 {
+		t.Fatalf("durable read made %d publications up to TXID %d", n, sess.head.Pos.TXID)
+	}
+	r, err = m.Invoke(ctx, &Request{Namespace: "telemetry", ActorId: "a1", Method: "inc", IdempotencyKey: "k7"})
+	if err != nil || r.GetMetadata()["provisional"] != "true" {
+		t.Fatalf("inc after durable read: %v %v", r, err)
+	}
 	// Clean drain must flush pending writes via atomic PublishAndRelease.
 	if err := m.DrainErr(nil); err != nil {
 		t.Fatalf("clean drain failed: %v", err)
@@ -94,7 +106,7 @@ func TestWriteBehindProvisionalAndAtomicDrain(t *testing.T) {
 	if sess.releases.Load() == 0 {
 		t.Fatal("expected PublishAndRelease on dirty drain")
 	}
-	if sess.head.Pos.TXID < 6 {
-		t.Fatalf("expected durable head >= 6 after clean drain, got %d", sess.head.Pos.TXID)
+	if sess.head.Pos.TXID < 7 {
+		t.Fatalf("expected durable head >= 7 after clean drain, got %d", sess.head.Pos.TXID)
 	}
 }
