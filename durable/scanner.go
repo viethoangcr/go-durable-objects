@@ -141,12 +141,8 @@ func (s *alarmScanner) scan(ctx context.Context) error {
 }
 
 func (s *alarmScanner) scanLegacy(ctx context.Context) (empty bool, err error) {
-	st, ok := s.pub.data.(collector)
-	if !ok {
-		return true, nil
-	}
 	hasAny := false
-	err = st.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(s.shard), func(store.ObjectMeta) error {
+	err = s.pub.data.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(s.shard), func(store.ObjectMeta) error {
 		hasAny = true
 		return store.ErrStopWalk
 	})

@@ -321,13 +321,10 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 	}
 	peers := map[store.ID]Peer{p.lease.node: p.Self()}
 	notices := make(map[string]bool)
-	del, canDel := p.data.(interface {
-		DeleteImmutable(context.Context, string) error
-	})
 	for _, item := range items {
 		if _, ok := store.ParseDrainNotice(item.Key); ok {
-			if canDel && time.Since(item.LastModified).Abs() > 10*p.lease.ttl {
-				_ = del.DeleteImmutable(ctx, item.Key)
+			if time.Since(item.LastModified).Abs() > 10*p.lease.ttl {
+				_ = p.data.DeleteImmutable(ctx, item.Key)
 				continue
 			}
 			notices[item.Key] = true

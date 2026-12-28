@@ -39,8 +39,12 @@ type Options struct {
 	Ambiguous409Unknown bool // R2 concurrent 409 without ConditionalRequestConflict -> ErrOutcomeUnknown
 }
 
-// Client implements store.Store, streaming Open, PutSnapshot, Walk,
-// DeleteImmutable, ClockSkew, and ContentionPause over an S3-compatible API.
+var (
+	_ store.Store  = (*Client)(nil)
+	_ store.Opener = (*Client)(nil)
+)
+
+// Client implements store.Store, store.Opener, ClockSkew, and ContentionPause over an S3-compatible API.
 type Client struct {
 	s3                  *s3.Client
 	provider            string

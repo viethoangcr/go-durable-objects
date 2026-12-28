@@ -5,7 +5,7 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 
 ## File Map
 
-- `store.go` — Core `Store` interface, sentinel errors (`ErrNotFound`, `ErrOutcomeUnknown`, `ErrThrottled`), size limits (`MaxBatchBytes`, `MaxSnapshotBytes`).
+- `store.go` — `Store` interface (reads, conditional writes, `List`, `Walk`, `DeleteImmutable`, `PutSnapshot`), optional `Opener`, sentinel errors (`ErrNotFound`, `ErrOutcomeUnknown`, `ErrThrottled`), size limits (`MaxBatchBytes`, `MaxSnapshotBytes`).
 - `settle.go` — `PutIfSettled` ambiguous-outcome recovery with provider-aware `ContentionPause`.
 - `keys.go` — Actor key encoding, `ParseLeader`, `ParseDataKey`, `AlarmSharded`/`HintSharded`/`ParseHint`, `ParseDrainNotice`.
 - `probe.go` — Startup capability & conditional-write probe.
@@ -22,10 +22,10 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
    - R2 / S3: `412` or `409 ConditionalRequestConflict` (and `404 NoSuchKey` on S3 `PutIfMatch`); never mask `404 NoSuchBucket` or `403 AccessDenied` as conflict or `ErrNotFound`.
    - Azure: `409 BlobAlreadyExists` (create) and `412 ConditionNotMet` (replace); normalize quoted ETags.
 3. **`DeleteImmutable` allowlist:** Permit **only** `data/do/`, valid `ParseHint(key)`, and valid `ParseDrainNotice(key)` (`meta/nodes/<uuid>.draining` or `.cordoned`). Never allow deleting `leader.json` or live `meta/nodes/<uuid>.json` heartbeats.
-4. **Test embedding rule:** Never add `Open()` directly to `*storetest.Memory` (it would bypass `Get()` overrides in structs embedding `*Memory`); use `storetest.Streaming` or `storetest.FaultStore` when streaming `Open()` is needed.
+4. **Test embedding rule:** Never add `Open()` directly to `*storetest.Memory` (it would bypass `Get()` overrides in structs embedding `*Memory`); use `storetest.Streaming` or `storetest.FaultStore` when streaming `Open()` is needed. A struct that embeds `store.Store` or `*Memory` passes `Walk`, `DeleteImmutable` and `PutSnapshot` straight through: override them too if it injects faults, delays or counts.
 
 ## Recipe: Adding a New Cloud Storage Adapter
 
-1. Add a new package under `internal/store/<provider>/` implementing `Store`, `Open`, `PutSnapshot`, `Walk` (honoring `ErrStopWalk`), `DeleteImmutable`, `ContentionPause`, and passive HTTP `Date` `ClockSkew`.
+1. Add a new package under `internal/store/<provider>/` implementing `Store` (`Walk` honors `ErrStopWalk`), `Opener`, `ContentionPause`, and passive HTTP `Date` `ClockSkew`.
 2. Register the scheme in `internal/config/config.go` (`parseBucket`), `internal/config/store.go` (`loadStore` and `storeSettingDocs`), `internal/store/factory/factory.go` (`Open<Provider>`), and `durable/store_config.go` (`<Provider>Config`).
 3. Add unit tests covering conditional conflicts, ambiguous errors, pagination/`ErrStopWalk`, `DeleteImmutable` allowlist, and `factory.Open<Provider>`.

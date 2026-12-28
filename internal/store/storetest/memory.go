@@ -22,6 +22,8 @@ type object struct {
 	modified time.Time
 }
 
+var _ store.Store = (*Memory)(nil)
+
 type Memory struct {
 	mu      sync.Mutex
 	objects map[string]object
@@ -51,7 +53,7 @@ func (m *Memory) Get(ctx context.Context, key string) ([]byte, string, error) {
 // Open() onto structs that embed *Memory to intercept Get().
 type Streaming struct{ *Memory }
 
-// Open streams an object body matching store's streamingStore interface.
+// Open streams an object body matching store.Opener.
 func (s Streaming) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	body, version, err := s.Get(ctx, key)
 	if err != nil {

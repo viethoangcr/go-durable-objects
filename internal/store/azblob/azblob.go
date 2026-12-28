@@ -37,6 +37,11 @@ type Config struct {
 	BearerToken string // Microsoft Entra ID bearer token.
 }
 
+var (
+	_ store.Store  = (*Client)(nil)
+	_ store.Opener = (*Client)(nil)
+)
+
 // Client implements store.Store over Azure Block Blobs via single-request Put Blob.
 type Client struct {
 	httpClient *http.Client

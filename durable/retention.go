@@ -8,11 +8,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
-type collector interface {
-	Walk(context.Context, string, func(store.ObjectMeta) error) error
-	DeleteImmutable(context.Context, string) error
-}
-
 // Neither a fast reader nor a fast collector may shorten the window.
 func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
 	return now.Add(-retention - p.clockError)
@@ -21,15 +16,11 @@ func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
 func (p *Publisher) collect(ctx context.Context, now time.Time) error {
-	st, ok := p.data.(collector)
-	if !ok {
-		return errors.New("store lacks immutable collection support")
-	}
 	var actor store.ActorKey
 	var m manifest
 	var floor uint64
 	var failure error
-	err := st.Walk(ctx, "data/do/", func(item store.ObjectMeta) error {
+	err := p.data.Walk(ctx, "data/do/", func(item store.ObjectMeta) error {
 		d, ok := store.ParseDataKey(item.Key)
 		if !ok {
 			return nil
@@ -63,7 +54,7 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 		orphan := d.Epoch < m.Epoch && d.Generation == m.Generation &&
 			d.TXID > uint64(frontier.Head.Pos.TXID)
 		if retired || covered || orphan {
-			if err := st.DeleteImmutable(ctx, item.Key); err != nil {
+			if err := p.data.DeleteImmutable(ctx, item.Key); err != nil {
 				return err
 			}
 		}

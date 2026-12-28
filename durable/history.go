@@ -91,12 +91,8 @@ func (r reference) key(k store.ActorKey, generation store.ID) string {
 	return k.Log(generation, r.Epoch, tx, r.Operation)
 }
 
-type streamingStore interface {
-	Open(context.Context, string) (io.ReadCloser, string, error)
-}
-
 func (p *Publisher) openBatch(ctx context.Context, key string) (io.ReadCloser, error) {
-	if st, ok := p.data.(streamingStore); ok {
+	if st, ok := p.data.(store.Opener); ok {
 		r, _, err := st.Open(ctx, key)
 		return r, err
 	}

@@ -310,17 +310,9 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-type snapshotStore interface {
-	PutSnapshot(context.Context, string, io.ReadSeeker, int64) (bool, error)
-}
-
 func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte) error {
-	st, ok := s.p.data.(snapshotStore)
-	if !ok {
-		return errors.New("store lacks streaming snapshot support")
-	}
 	key := r.key(s.key, generation)
-	applied, err := st.PutSnapshot(ctx, key, out, r.Size)
+	applied, err := s.p.data.PutSnapshot(ctx, key, out, r.Size)
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
 		return err
 	}

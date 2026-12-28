@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -16,6 +17,11 @@ type Counts struct {
 	Gets, Puts, Lists, Deletes uint64
 	BytesRead, BytesWritten    uint64
 }
+
+var (
+	_ Store  = (*InstrumentedStore)(nil)
+	_ Opener = (*InstrumentedStore)(nil)
+)
 
 // InstrumentedStore wraps a Store with Prometheus metrics and atomic counters.
 type InstrumentedStore struct {
@@ -107,14 +113,16 @@ func (s *InstrumentedStore) Get(ctx context.Context, key string) ([]byte, string
 	return body, v, err
 }
 
-// Open forwards streaming GETs when supported by the underlying store.
+// Open streams a GET. If the underlying store is not an Opener, it buffers the
+// object through Get.
 func (s *InstrumentedStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
-	type opener interface {
-		Open(context.Context, string) (io.ReadCloser, string, error)
-	}
-	st, ok := s.inner.(opener)
+	st, ok := s.inner.(Opener)
 	if !ok {
-		return nil, "", errors.New("store lacks streaming read support")
+		body, v, err := s.Get(ctx, key)
+		if err != nil {
+			return nil, "", err
+		}
+		return io.NopCloser(bytes.NewReader(body)), v, nil
 	}
 	start := time.Now()
 	s.gets.Add(1)
@@ -174,22 +182,15 @@ func (s *InstrumentedStore) PutIfMatch(ctx context.Context, key string, body []b
 	return v, ok, err
 }
 
-// PutSnapshot forwards streaming snapshot uploads when supported.
+// PutSnapshot records a create-only streaming snapshot upload.
 func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
-	type snapshotter interface {
-		PutSnapshot(context.Context, string, io.ReadSeeker, int64) (bool, error)
-	}
-	st, ok := s.inner.(snapshotter)
-	if !ok {
-		return false, errors.New("store lacks streaming snapshot support")
-	}
 	start := time.Now()
 	s.puts.Add(1)
 	if size > 0 {
 		s.bytesWritten.Add(uint64(size))
 		s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
 	}
-	applied, err := st.PutSnapshot(ctx, key, body, size)
+	applied, err := s.inner.PutSnapshot(ctx, key, body, size)
 	outcome := ""
 	if err == nil && !applied {
 		outcome = "conflict"
@@ -207,46 +208,20 @@ func (s *InstrumentedStore) List(ctx context.Context, prefix string) ([]ObjectMe
 	return items, err
 }
 
-// Walk forwards prefix walking when supported by the underlying store.
+// Walk records a prefix walk as one LIST operation.
 func (s *InstrumentedStore) Walk(ctx context.Context, prefix string, visit func(ObjectMeta) error) error {
-	type walker interface {
-		Walk(context.Context, string, func(ObjectMeta) error) error
-	}
-	st, ok := s.inner.(walker)
-	if !ok {
-		items, err := s.List(ctx, prefix)
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if err := visit(item); err != nil {
-				if errors.Is(err, ErrStopWalk) {
-					return nil
-				}
-				return err
-			}
-		}
-		return nil
-	}
 	start := time.Now()
 	s.lists.Add(1)
-	err := st.Walk(ctx, prefix, visit)
+	err := s.inner.Walk(ctx, prefix, visit)
 	s.record(ctx, "walk", start, err, "")
 	return err
 }
 
-// DeleteImmutable forwards exact-key immutable deletion when supported.
+// DeleteImmutable records an exact-key immutable deletion.
 func (s *InstrumentedStore) DeleteImmutable(ctx context.Context, key string) error {
-	type deleter interface {
-		DeleteImmutable(context.Context, string) error
-	}
-	st, ok := s.inner.(deleter)
-	if !ok {
-		return errors.New("store lacks immutable delete support")
-	}
 	start := time.Now()
 	s.deletes.Add(1)
-	err := st.DeleteImmutable(ctx, key)
+	err := s.inner.DeleteImmutable(ctx, key)
 	s.record(ctx, "delete", start, err, "")
 	return err
 }

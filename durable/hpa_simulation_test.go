@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -173,6 +174,14 @@ func (s *latencyStore) List(ctx context.Context, prefix string) ([]store.ObjectM
 		return nil, err
 	}
 	return s.mem.List(ctx, prefix)
+}
+
+func (s *latencyStore) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	s.putsTotal.Add(1)
+	if err := s.sleep(ctx, s.putDelay); err != nil {
+		return false, err
+	}
+	return s.mem.PutSnapshot(ctx, key, body, size)
 }
 
 func (s *latencyStore) DeleteImmutable(ctx context.Context, key string) error {

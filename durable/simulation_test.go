@@ -35,14 +35,6 @@ type faultStore struct {
 	counts  [3]int
 }
 
-func (s *faultStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	return s.Store.(collector).Walk(ctx, prefix, visit)
-}
-
-func (s *faultStore) DeleteImmutable(ctx context.Context, key string) error {
-	return s.Store.(collector).DeleteImmutable(ctx, key)
-}
-
 func (s *faultStore) inject(enabled bool) {
 	s.mu.Lock()
 	s.enabled = enabled
