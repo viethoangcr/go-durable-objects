@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/superfly/ltx"
@@ -291,6 +292,98 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 		t.Fatal(head, err)
 	}
 	cold.Close(ctx)
+}
+
+func TestCompactionDue(t *testing.T) {
+	const mib = 1 << 20
+	for _, tc := range []struct {
+		name     string
+		ratio    float64
+		tail     uint64 // batches after the snapshot
+		objects  int
+		snapshot int64
+		logs     int64
+		want     bool
+	}{
+		{"below every limit", 1, 1, 31, 0, mib - 1, false},
+		{"objects", 1, 1, 32, 0, 0, true},
+		{"minimum bytes", 1, 1, 1, 0, mib, true},
+		{"below the snapshot size", 1, 1, 1, 4 * mib, 4*mib - 1, false},
+		{"snapshot size", 1, 1, 1, 4 * mib, 4 * mib, true},
+		{"below the ratio", 2, 1, 1, 4 * mib, 8*mib - 1, false},
+		{"ratio", 2, 1, 1, 4 * mib, 8 * mib, true},
+		{"below the hard limits", 1, 511, 1, 1024 * mib, 240*mib - 1, false},
+		{"batches", 1, 512, 1, 1024 * mib, 0, true},
+		{"log bytes", 1, 1, 1, 1024 * mib, 240 * mib, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := node(t, storetest.New(time.Now), 20*time.Second)
+			p.ratio = tc.ratio
+			expect(t, manager(t, p, 1), "one", "1")
+			s := resident(t, p)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			latest := s.m.Latest
+			s.m.Latest.Batch = s.m.Snapshot.Batch + tc.tail
+			s.objectCount, s.snapshotBytes, s.logBytes = tc.objects, tc.snapshot, tc.logs
+			if got := s.due(); got != tc.want {
+				t.Errorf("due = %t, want %t", got, tc.want)
+			}
+			s.prepared = &latest
+			if s.due() {
+				t.Error("due again while a snapshot waits for the next write")
+			}
+			s.prepared, s.m.Latest = nil, latest
+		})
+	}
+}
+
+// Whatever the thresholds, an actor without a batch has nothing to compact.
+func TestCompactionNotDueBeforeFirstWrite(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio, p.minCompactBytes = 1, -1
+	ss, _, err := p.Acquire(t.Context(), testKey, dbPath(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close(t.Context())
+	if ss.(*session).due() {
+		t.Fatal("empty actor is due")
+	}
+}
+
+// Maintenance costs no manifest PUT: the next write installs its snapshot.
+func TestMaintenanceHoldsSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := node(t, storetest.New(time.Now), 20*time.Second)
+		p.minCompactObjects, p.enableInline = 3, false
+		p.runMaintenance(1)
+		m := manager(t, p, 1)
+		expect(t, m, "one", "1")
+		time.Sleep(3 * time.Second)
+		s := resident(t, p)
+		held := func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.prepared != nil
+		}
+		if held() {
+			t.Fatal("compacted below the object limit")
+		}
+		expect(t, m, "two", "2")
+		before, _ := current(t, p)
+		time.Sleep(3 * time.Second)
+		if !held() {
+			t.Fatal("no snapshot at the object limit")
+		}
+		if after, _ := current(t, p); !manifestsEqual(after, before) {
+			t.Fatal("maintenance moved the manifest", after)
+		}
+		expect(t, m, "three", "3")
+		if after, _ := current(t, p); !after.Snapshot.covers(before.Latest) || held() {
+			t.Fatal("next write did not install the snapshot", after)
+		}
+	})
 }
 
 type slowSnapshot struct {
