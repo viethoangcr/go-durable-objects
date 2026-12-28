@@ -175,6 +175,7 @@ type DurabilityOptions struct {
 	// OpenFresh skips eager _do_requests baseline upload on empty actors.
 	OpenFresh bool
 	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
+	// A Session without a ValidateLocal(Head) error method still gets Validate calls.
 	LeaseBoundedReads bool
 	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
 	MaxDirtyActors int

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -92,6 +93,53 @@ func testLeaseBoundedReads(t *testing.T) {
 	sess.localErr = ErrUnavailable
 	if _, err := m.Invoke(t.Context(), &Request{Namespace: "kv", ActorId: "a", Method: "get"}); err == nil {
 		t.Fatal("expected failed ValidateLocal to reject read")
+	}
+}
+
+// ValidateLocal is optional. Without it, a lease-bounded read must still be
+// fenced by Validate, on an idle actor and behind a write in flight.
+func TestLeaseBoundedReadsWithoutValidateLocal(t *testing.T) {
+	for _, writing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("writing=%t", writing), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var validations atomic.Int32
+				var fenced atomic.Bool
+				p := &instrumented{Publisher: NewVolatile(16 << 20)}
+				p.validate = func(context.Context, Head) error {
+					validations.Add(1)
+					if fenced.Load() {
+						return ErrUnavailable
+					}
+					return nil
+				}
+				m := manager(t, fixture(), p, Options{Durability: DurabilityOptions{LeaseBoundedReads: true}})
+				expect(t, m, "add", "a", "1")
+				expect(t, m, "get", "", "1")
+				if n := validations.Load(); n != 1 {
+					t.Errorf("read made %d Validate calls, want 1", n)
+				}
+
+				fenced.Store(true)
+				release := make(chan struct{})
+				var write <-chan result
+				if writing {
+					p.publish = func(context.Context, Head, Head) error { <-release; return nil }
+					write = invokeAsync(t.Context(), m, request("add", "b"))
+					synctest.Wait() // the write is publishing
+				}
+				read := invokeAsync(t.Context(), m, request("get", ""))
+				synctest.Wait() // the read ran and waits for the write, if any
+				close(release)
+				if r := <-read; !errors.Is(r.err, ErrUnavailable) {
+					t.Errorf("fenced read = %q, %v; want ErrUnavailable", r.response.GetPayload(), r.err)
+				}
+				if writing {
+					if r := <-write; r.err != nil {
+						t.Errorf("published write: %v", r.err)
+					}
+				}
+			})
+		})
 	}
 }
 
