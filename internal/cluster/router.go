@@ -29,6 +29,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+const (
+	routeTTL      = 30 * time.Second
+	callTimeout   = 30 * time.Second // covers every attempt of one call
+	routeAttempts = 5
+)
+
 type route struct {
 	peer  durable.Peer
 	epoch uint64
@@ -301,7 +307,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 	wrong := r.wrong[cached.peer.Node]
 	r.mu.Unlock()
 	isSelf := cached.peer.Node == r.pub.Self().Node
-	if ok && !refresh && !wrong && (isSelf || (present && !cachedPeer.Draining)) && time.Since(cached.at) < 30*time.Second {
+	if ok && !refresh && !wrong && (isSelf || (present && !cachedPeer.Draining)) && time.Since(cached.at) < routeTTL {
 		return cached, nil
 	}
 	id, epoch, schema, err := r.ownerShared(ctx, key)
@@ -398,7 +404,7 @@ func (r *Router) cacheRouteLocked(key actor.Key, target route) {
 	if len(r.routes) >= maxRouteEntries {
 		now := time.Now()
 		for k, v := range r.routes {
-			if now.Sub(v.at) >= 30*time.Second {
+			if now.Sub(v.at) >= routeTTL {
 				delete(r.routes, k)
 			}
 		}
@@ -443,90 +449,131 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 	if !method.ReadOnly && req.IdempotencyKey == "" {
 		return nil, actor.ErrInvalid
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	failed := make(map[store.ID]bool)
-	unknown := false
-	for attempt, spillovers := 0, 0; ; {
-		if !r.pub.Ready() || r.draining.Load() {
-			return nil, actor.ErrUnavailable
+	var response *actor.Response
+	unknown := false // an earlier attempt may have run
+	err := r.withOwner(ctx, key, routePolicy{
+		retry:       func(err error) bool { return retry(err, method) },
+		coldFailure: r.observeFailed,
+	}, func(target route) (err error) {
+		self := target.peer.Node == r.pub.Self().Node
+		if self {
+			response, err = r.dispatch(ctx, req, target.epoch, target.epoch == 0)
+		} else {
+			response, err = r.forward(ctx, req, target)
 		}
-		target, err := r.resolve(ctx, key, attempt > 0, failed)
-		var response *actor.Response
-		if err == nil {
-			switch {
-			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch):
-				err = errColdPlacementRejected
-			case target.peer.Node == r.pub.Self().Node:
-				response, err = r.dispatch(ctx, req, target.epoch, target.epoch == 0)
-			default:
-				response, err = r.forward(ctx, req, target)
-			}
+		if err != nil {
 			if errors.Is(err, actor.ErrUnavailable) && !errors.Is(err, actor.ErrMoved) {
 				unknown = true
 			}
+			return err
+		}
+		if target.epoch == 0 && self {
+			if ep, ok := r.manager.LocalEpoch(key); ok {
+				target.epoch = ep
+			}
+		}
+		if target.epoch != 0 {
+			r.mu.Lock()
+			r.cacheRouteLocked(key, route{peer: target.peer, epoch: target.epoch, at: time.Now()})
+			r.mu.Unlock()
+		}
+		return nil
+	})
+	switch {
+	case err == nil:
+		return response, nil
+	case unknown, errors.Is(err, actor.ErrMoved), errors.Is(err, actor.ErrUnavailable):
+		// Rejection on a later attempt cannot settle a lost response.
+		return nil, actor.ErrUnavailable
+	case errors.Is(err, store.ErrThrottled):
+		return nil, actor.ErrOverloaded
+	case errors.Is(err, actor.ErrInvalid), errors.Is(err, actor.ErrConflict), errors.Is(err, actor.ErrNotFound), errors.Is(err, actor.ErrOverloaded):
+		return nil, err
+	default:
+		return nil, actor.ErrUnavailable
+	}
+}
+
+// observeFailed reads the heartbeat of a cold candidate that failed a call. It
+// returns an error only if the store is overloaded, which ends the call.
+func (r *Router) observeFailed(ctx context.Context, id store.ID) error {
+	peer, _, err := r.pub.Observe(ctx, id)
+	if errors.Is(err, actor.ErrOverloaded) || errors.Is(err, store.ErrThrottled) {
+		return actor.ErrOverloaded
+	}
+	if err == nil && peer.Draining {
+		r.mu.Lock()
+		r.markDrainingLocked(id)
+		r.mu.Unlock()
+	}
+	return nil
+}
+
+// routePolicy holds what calls and streams do differently after a failed attempt.
+type routePolicy struct {
+	// retry reports whether an ErrMoved or ErrUnavailable attempt may be sent
+	// again. ErrUnavailable may mean that the attempt ran.
+	retry func(error) bool
+	// skipSelf also excludes this node after it fails a cold placement.
+	skipSelf bool
+	// coldFailure runs once a node that failed a cold placement is excluded.
+	// An error ends the loop. Nil only excludes the node.
+	coldFailure func(context.Context, store.ID) error
+}
+
+// withOwner resolves key and calls try with the route until try succeeds, fails
+// for good or uses every attempt. It returns the last error for the caller to
+// map. A cold placement rejected before dispatch does not use an attempt.
+func (r *Router) withOwner(ctx context.Context, key actor.Key, p routePolicy, try func(route) error) error {
+	failed := make(map[store.ID]bool)
+	for attempt, spillovers := 0, 0; ; {
+		if !r.pub.Ready() || r.draining.Load() {
+			return actor.ErrUnavailable
+		}
+		target, err := r.resolve(ctx, key, attempt > 0, failed)
+		if err == nil {
+			if target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch) {
+				err = errColdPlacementRejected
+			} else {
+				err = try(target)
+			}
 		}
 		if err == nil {
-			if target.epoch == 0 && target.peer.Node == r.pub.Self().Node {
-				if ep, ok := r.manager.LocalEpoch(key); ok {
-					target.epoch = ep
-				}
-			}
-			if target.epoch != 0 {
-				r.mu.Lock()
-				r.cacheRouteLocked(key, route{peer: target.peer, epoch: target.epoch, at: time.Now()})
-				r.mu.Unlock()
-			}
-			return response, nil
+			return nil
 		}
 		if errors.Is(err, errColdPlacementRejected) {
 			if !r.spilloverAllowed(ctx, spillovers) {
-				return nil, actor.ErrUnavailable
+				return actor.ErrUnavailable
 			}
 			spillovers++
 			continue
 		}
 		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {
-			// Rejection on a later attempt cannot settle a lost response.
-			if unknown {
-				return nil, actor.ErrUnavailable
-			}
-			if errors.Is(err, store.ErrThrottled) {
-				return nil, actor.ErrOverloaded
-			}
-			if errors.Is(err, actor.ErrInvalid) || errors.Is(err, actor.ErrConflict) || errors.Is(err, actor.ErrNotFound) || errors.Is(err, actor.ErrOverloaded) {
-				return nil, err
-			}
-			return nil, actor.ErrUnavailable
+			return err
 		}
 		r.mu.Lock()
 		delete(r.routes, key)
 		r.mu.Unlock()
-		if attempt >= 4 || !retry(err, method) {
-			return nil, actor.ErrUnavailable
+		if attempt == routeAttempts-1 || !p.retry(err) {
+			return err
 		}
-		if target.epoch == 0 && target.peer.Node != (store.ID{}) && target.peer.Node != r.pub.Self().Node {
+		self := target.peer.Node == r.pub.Self().Node
+		if target.epoch == 0 && target.peer.Node != (store.ID{}) && (p.skipSelf || !self) {
 			// Skip this cold candidate only. A real owner on the next
 			// manifest read still wins, even if this attempt timed out.
-			id := target.peer.Node
-			failed[id] = true
-			peer, _, e := r.pub.Observe(ctx, id)
-			if errors.Is(e, actor.ErrOverloaded) || errors.Is(e, store.ErrThrottled) {
-				if unknown {
-					return nil, actor.ErrUnavailable
+			failed[target.peer.Node] = true
+			if p.coldFailure != nil {
+				if err := p.coldFailure(ctx, target.peer.Node); err != nil {
+					return err
 				}
-				return nil, actor.ErrOverloaded
-			}
-			if e == nil && peer.Draining {
-				r.mu.Lock()
-				r.markDrainingLocked(id)
-				r.mu.Unlock()
 			}
 		}
 		delay := 250 * time.Millisecond << attempt
 		select {
 		case <-ctx.Done():
-			return nil, actor.ErrUnavailable
+			return actor.ErrUnavailable
 		case <-time.After(delay + r.Jitter(delay)):
 		}
 		attempt++

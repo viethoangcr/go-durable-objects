@@ -155,7 +155,8 @@ stateDiagram-v2
   `Router.Invoke` still returns `ErrUnavailable` rather than falsely claiming
   non-delivery.
 - **Retry policy:** `ErrMoved` retries for any method; `ErrUnavailable` retries
-  only when `Method.Retryable` is true; `ErrOverloaded` never retries. Backoff
+  only when `Method.Retryable` is true, or for a stream, whose handshake is
+  read-only; `ErrOverloaded` never retries. Backoff
   is `250ms × 2^attempt` plus jitter. `ResourceExhausted` without the
   `overloaded` trailer returns `ErrUnavailable` immediately (from the peer
   transport-limit error) without retry or route deletion.

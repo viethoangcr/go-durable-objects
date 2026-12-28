@@ -225,6 +225,9 @@ func TestForwardingPolicy(t *testing.T) {
 			if tc.name == "reused IP" && (r.conns[d.old.Node] != nil || r.conns[d.current.Node] == nil) {
 				t.Fatal("retired wrong connection")
 			}
+			if _, cached := r.routes[key]; tc.name == "ambiguous" && cached {
+				t.Fatal("kept the route of a lost owner")
+			}
 		})
 	}
 }

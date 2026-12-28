@@ -51,61 +51,31 @@ func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) er
 // client; never replay a buffered client mutation on a different owner.
 func (r *Router) Stream(ctx context.Context, first *actor.Frame, local func(uint64) (actor.Endpoint, error)) (actor.Endpoint, error) {
 	key := actor.Key{Namespace: first.Namespace, ID: first.ActorId}
-	failed := make(map[store.ID]bool)
-	for attempt, spillovers := 0, 0; attempt < 5; {
-		if !r.pub.Ready() || r.draining.Load() {
-			return nil, actor.ErrUnavailable
+	var endpoint actor.Endpoint
+	err := r.withOwner(ctx, key, routePolicy{
+		retry:    func(err error) bool { return !errors.Is(err, store.ErrThrottled) },
+		skipSelf: true,
+	}, func(target route) (err error) {
+		if target.peer.Node != r.pub.Self().Node {
+			endpoint, err = r.proxy(ctx, first, target)
+			return err
 		}
-		target, err := r.resolve(ctx, key, attempt > 0, failed)
-		var endpoint actor.Endpoint
+		epoch, err := r.localEpoch(ctx, key, target.epoch)
 		if err == nil {
-			switch {
-			case target.peer.Node == r.pub.Self().Node && r.rejectsLocalCold(target.epoch):
-				err = errColdPlacementRejected
-			case target.peer.Node == r.pub.Self().Node:
-				var epoch uint64
-				epoch, err = r.localEpoch(ctx, key, target.epoch)
-				if err == nil {
-					endpoint, err = local(epoch)
-				}
-			default:
-				endpoint, err = r.proxy(ctx, first, target)
-			}
+			endpoint, err = local(epoch)
 		}
-		if err == nil {
-			return endpoint, nil
-		}
-		if errors.Is(err, errColdPlacementRejected) {
-			if !r.spilloverAllowed(ctx, spillovers) {
-				return nil, actor.ErrUnavailable
-			}
-			spillovers++
-			continue
-		}
-		if errors.Is(err, store.ErrThrottled) {
-			return nil, actor.ErrOverloaded
-		}
-		if !errors.Is(err, actor.ErrMoved) && !errors.Is(err, actor.ErrUnavailable) {
-			return nil, err
-		}
-		r.mu.Lock()
-		delete(r.routes, key)
-		r.mu.Unlock()
-		if target.epoch == 0 && target.peer.Node != (store.ID{}) {
-			failed[target.peer.Node] = true
-		}
-		if attempt == 4 {
-			break
-		}
-		delay := 250 * time.Millisecond << attempt
-		select {
-		case <-ctx.Done():
-			return nil, actor.ErrUnavailable
-		case <-time.After(delay + r.Jitter(delay)):
-		}
-		attempt++
+		return err
+	})
+	switch {
+	case err == nil:
+		return endpoint, nil
+	case errors.Is(err, store.ErrThrottled):
+		return nil, actor.ErrOverloaded
+	case errors.Is(err, actor.ErrMoved), errors.Is(err, actor.ErrUnavailable):
+		return nil, actor.ErrUnavailable
+	default:
+		return nil, err
 	}
-	return nil, actor.ErrUnavailable
 }
 
 type proxyStream struct {
