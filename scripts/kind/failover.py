@@ -637,6 +637,7 @@ def main():
                 "owner": final_st["actors"][ACTOR]["owner"][:8],
                 "epoch": final_st["actors"][ACTOR]["epoch"],
                 "generation": final_st["actors"][ACTOR].get("generation"),
+                "format": final_st["actors"][ACTOR].get("format", 0),
             },
         }
         all_results["consistency"] = consistency
@@ -655,6 +656,7 @@ def main():
         for chk in replay_checks:
             assert chk["got"] == chk["expected"], chk
         assert final_st["actors"][ACTOR]["epoch"] >= 4, final_st["actors"][ACTOR]
+        assert final_st["actors"][ACTOR].get("format") == 2, final_st["actors"][ACTOR]
 
 
 if __name__ == "__main__":

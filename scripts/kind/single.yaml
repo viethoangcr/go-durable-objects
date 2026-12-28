@@ -35,12 +35,6 @@ spec:
           env:
             - {name: SSL_CERT_FILE, value: /trust/ca.crt}
             - {name: ALARMS_ENABLED, value: "1"}
-            # Pin settings the suites depend on: single.py expects a baseline
-            # batch at TXID 1, multi.py expects a blocked GET to fail a warm
-            # read, and fleet.py expects fixed idle-close sweeps.
-            - {name: OPEN_FRESH, value: "0"}
-            - {name: LEASE_BOUNDED_READS, value: "0"}
-            - {name: EVICTION_POLICY, value: "static"}
             - {name: ALARM_SHARDS, value: "16"}
             - {name: ALARM_REPAIR_INTERVAL_S, value: "60"}
             - {name: GROUP_COMMIT_WINDOW_MS, value: "10"}

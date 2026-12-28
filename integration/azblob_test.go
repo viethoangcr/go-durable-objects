@@ -192,7 +192,7 @@ func TestAzureDurableIntegration(t *testing.T) {
 
 	t.Run("durable", func(t *testing.T) {
 		t.Parallel()
-		runDurableIntegration(t, func(prefix string) durable.StoreConfig {
+		runDurableIntegration(t, "", func(prefix string) durable.StoreConfig {
 			return durable.AzureBlobConfig{
 				Endpoint:   endpoint,
 				Account:    azuriteAccount,
@@ -229,12 +229,22 @@ func TestAzureDurableIntegration(t *testing.T) {
 			},
 			LeaseTTL: 15 * time.Second,
 		}
+		opts := func() actor.Options {
+			return actor.Options{
+				BucketPrefix: prefix,
+				Dir:          t.TempDir(),
+				Durability: actor.DurabilityOptions{
+					OpenFresh:         true,
+					LeaseBoundedReads: true,
+				},
+			}
+		}
 		reg := demo.Registry()
 		pub1, err := durable.Open(ctx, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		manager1, err := actor.NewManager(reg, pub1, actor.Options{BucketPrefix: prefix, Dir: t.TempDir()})
+		manager1, err := actor.NewManager(reg, pub1, opts())
 		if err != nil {
 			pub1.Close()
 			t.Fatal(err)
@@ -254,7 +264,7 @@ func TestAzureDurableIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer pub2.Close()
-		manager2, err := actor.NewManager(reg, pub2, actor.Options{BucketPrefix: prefix, Dir: t.TempDir()})
+		manager2, err := actor.NewManager(reg, pub2, opts())
 		if err != nil {
 			t.Fatal(err)
 		}

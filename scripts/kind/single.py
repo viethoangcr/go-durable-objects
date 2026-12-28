@@ -3,6 +3,7 @@ import collections
 import concurrent.futures
 import http.client
 import json
+import os
 from pathlib import Path
 import random
 import sys
@@ -117,9 +118,10 @@ def fault(replace):
 
     held = barrier("arm")
     assert held and held["pending"], "no successful mutation CAS outstanding; refusing fault"
-    # One baseline transaction, then one TXID per increment. This identifies
-    # a specific lost response, independently of the ledger's expected values.
-    last = int(held["txid"], 16) - 1
+    # With OPEN_FRESH=0, TXID 1 is the empty _do_requests baseline so counter = TXID - 1.
+    # With OPEN_FRESH=1 (default), TXID 1 is the first increment so counter = TXID.
+    open_fresh = os.environ.get("OPEN_FRESH", "1") != "0"
+    last = int(held["txid"], 16) - (0 if open_fresh else 1)
     print("holding successful manifest response", held, "counter", last)
     start = time.monotonic()
     if not replace:

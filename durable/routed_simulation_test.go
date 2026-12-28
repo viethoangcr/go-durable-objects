@@ -147,7 +147,14 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 	for _, p := range pubs {
 		migrations := []string{"CREATE TABLE ledger(value TEXT); INSERT INTO ledger VALUES('')", "CREATE INDEX by_value ON ledger(value)"}
 		reg := actor.Registry{"sim": {Alarm: alarm, Migrations: migrations[:p.Self().MaxSchema], Methods: map[string]actor.Method{"add": add, "get": get}}}
-		m, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), Cache: actor.CacheOptions{IdleDBClose: time.Hour}})
+		m, err := actor.NewManager(reg, p, actor.Options{
+			Dir:   t.TempDir(),
+			Cache: actor.CacheOptions{IdleDBClose: time.Hour},
+			Durability: actor.DurabilityOptions{
+				OpenFresh:         true,
+				LeaseBoundedReads: true,
+			},
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,7 +222,21 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		}
 	}
 
-	overlap(t, seed, attempts, &net, pubs, rooms[:2], inject)
+	// Exercise OpenFresh cold preview on a brand-new actor before concurrent
+	// writes transition it from EmptyOwned to batch 1 under faults.
+	fresh := durable.SimulationRoom{Key: actor.Key{Namespace: "sim", ID: "fresh"}}
+	caller := net.routers[pubs[0].Self().Address]
+	resp, err := invoke(ctx, attempts, "fresh-cold", caller, &actor.Request{
+		Namespace: fresh.Key.Namespace, ActorId: fresh.Key.ID, Method: "get",
+	})
+	if err != nil || len(resp.GetPayload()) != 0 {
+		t.Fatalf("fresh OpenFresh cold read: payload=%q err=%v", resp.GetPayload(), err)
+	}
+	if _, _, schema, err := pubs[0].Owner(ctx, fresh.Key); err != nil || schema != 0 {
+		t.Fatalf("fresh OpenFresh read must not commit baseline schema: schema=%d err=%v", schema, err)
+	}
+
+	overlap(t, seed, attempts, &net, pubs, []durable.SimulationRoom{rooms[0], rooms[1], fresh}, inject)
 }
 
 // invoke records one attempt by client. Attempts with the same idempotency key

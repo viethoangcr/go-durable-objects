@@ -23,6 +23,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/examples/demo"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/r2"
+	"github.com/viethoangcr/go-durable-objects/internal/store/s3store"
 	"google.golang.org/protobuf/encoding/protojson"
 	"net/http/httptest"
 )
@@ -74,24 +75,55 @@ func startS3Mock(t *testing.T) string {
 
 func TestS3DurableIntegration(t *testing.T) {
 	endpoint := startS3Mock(t)
-	runDurableIntegration(t, func(prefix string) durable.StoreConfig {
-		return durable.R2Config{
-			Endpoint:        endpoint,
-			Bucket:          s3MockBucket,
-			Prefix:          prefix,
-			AccessKeyID:     s3MockAccessID,
-			SecretAccessKey: s3MockSecret,
-		}
-	}, func(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
-		client, err := r2.New(endpoint, s3MockBucket, prefix, s3MockAccessID, s3MockSecret)
-		if err != nil {
-			return nil, err
-		}
-		return client.List(ctx, "")
+
+	t.Run("r2", func(t *testing.T) {
+		t.Parallel()
+		runDurableIntegration(t, "r2-", func(prefix string) durable.StoreConfig {
+			return durable.R2Config{
+				Endpoint:        endpoint,
+				Bucket:          s3MockBucket,
+				Prefix:          prefix,
+				AccessKeyID:     s3MockAccessID,
+				SecretAccessKey: s3MockSecret,
+			}
+		}, func(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
+			client, err := r2.New(endpoint, s3MockBucket, prefix, s3MockAccessID, s3MockSecret)
+			if err != nil {
+				return nil, err
+			}
+			return client.List(ctx, "")
+		})
+	})
+
+	t.Run("s3", func(t *testing.T) {
+		t.Parallel()
+		runDurableIntegration(t, "s3-", func(prefix string) durable.StoreConfig {
+			return durable.S3Config{
+				Endpoint:        endpoint,
+				Region:          "us-east-1",
+				Bucket:          s3MockBucket,
+				Prefix:          prefix,
+				AccessKeyID:     s3MockAccessID,
+				SecretAccessKey: s3MockSecret,
+			}
+		}, func(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
+			client, err := s3store.New(s3store.Config{
+				Endpoint:        endpoint,
+				Region:          "us-east-1",
+				Bucket:          s3MockBucket,
+				Prefix:          prefix,
+				AccessKeyID:     s3MockAccessID,
+				SecretAccessKey: s3MockSecret,
+			})
+			if err != nil {
+				return nil, err
+			}
+			return client.List(ctx, "")
+		})
 	})
 }
 
-func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.StoreConfig, listFn func(context.Context, string) ([]store.ObjectMeta, error)) {
+func runDurableIntegration(t *testing.T, prefixBase string, makeStore func(prefix string) durable.StoreConfig, listFn func(context.Context, string) ([]store.ObjectMeta, error)) {
 	t.Helper()
 	for _, tc := range []struct {
 		name   string
@@ -102,7 +134,7 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			prefix := tc.name + "/v1/"
+			prefix := prefixBase + tc.name + "/v1/"
 			cfg := durable.Config{
 				Store:    makeStore(prefix),
 				LeaseTTL: 20 * time.Second,
@@ -119,7 +151,14 @@ func runDurableIntegration(t *testing.T, makeStore func(prefix string) durable.S
 				if err != nil {
 					t.Fatal(err)
 				}
-				manager, err = actor.NewManager(reg, pub, actor.Options{BucketPrefix: prefix, Dir: t.TempDir()})
+				manager, err = actor.NewManager(reg, pub, actor.Options{
+					BucketPrefix: prefix,
+					Dir:          t.TempDir(),
+					Durability: actor.DurabilityOptions{
+						OpenFresh:         !tc.format.DisableInline,
+						LeaseBoundedReads: !tc.format.DisableInline,
+					},
+				})
 				if err != nil {
 					t.Fatal(err)
 				}

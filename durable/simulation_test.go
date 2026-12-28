@@ -129,11 +129,13 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 	dir := t.TempDir()
 	var skew atomic.Int64
 	mem := storetest.New(func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
-	data := &faultStore{Store: mem, random: random, enabled: true}
+	data := &faultStore{Store: mem, random: rand.New(rand.NewPCG(seed, 101)), enabled: true}
 	var pods [3]replica
 	boot := func(i int, schema uint32) {
 		control := &stalled{Store: mem, renew: make(chan struct{})}
-		p, err := startPeer(ctx, data, control, "v1/", testConfig(15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema}), nil)
+		cfg := testConfig(15*time.Second, Peer{Address: fmt.Sprintf("pod-%d:7000", i), MaxSchema: schema})
+		cfg.Format.IdleConfirmDelay = 2 * time.Second
+		p, err := startPeer(ctx, data, control, "v1/", cfg, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +160,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 		}
 	}()
 	step := 0
-	takeovers, writes, refused, stale := 0, 0, 0, 0
+	takeovers, writes, inlineWrites, refused, stale := 0, 0, 0, 0, 0
 	closeRoom := func(r *room, release bool) {
 		if r.db == nil {
 			return
@@ -186,7 +188,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			t.Fatalf("step %d: regressed epoch/schema/head: %d %+v after %d %+v", step, current.Epoch(), head, r.epoch, r.ack)
 		}
 		if r.owner != nil {
-			if r.owner.p.Live() || r.owner.Validate(ctx, r.head) == nil {
+			if r.owner.p.Live() || r.owner.Validate(ctx, r.head) == nil || r.owner.ValidateLocal(r.head) == nil {
 				t.Fatal("live owner displaced or stale read")
 			}
 			// Deliver a delayed manifest PUT on the former owner's real
@@ -268,6 +270,9 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			next.Schema < r.ack.Schema || !strings.HasPrefix(history, r.history) {
 			t.Fatalf("step %d: invalid acknowledgment, epoch %d manifest %+v", step, r.epoch, m)
 		}
+		if len(m.Journal) > 0 && m.Journal[len(m.Journal)-1].Inline {
+			inlineWrites++
+		}
 		r.ack, r.head, r.history, r.entries = next, next, history, Entries(history)
 		returned(r.entries, linearizability.OK)
 		writes++
@@ -317,7 +322,13 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 				write(r)
 			} else {
 				returned := attempts.Call(p.Self().Address, r.key.ID, "")
-				if err := r.owner.Validate(ctx, r.head); err != nil {
+				var err error
+				if step%2 == 0 {
+					err = r.owner.ValidateLocal(r.head)
+				} else {
+					err = r.owner.Validate(ctx, r.head)
+				}
+				if err != nil {
 					t.Fatal("owner read", err)
 				}
 				returned(r.entries, linearizability.OK)
@@ -327,8 +338,8 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 		synctest.Wait()
 	}
 	data.inject(false)
-	if writes == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
-		t.Fatalf("insufficient fault coverage: writes %d restores %d schema refusals %d stale %d faults %v", writes, takeovers, refused, stale, data.counts)
+	if writes == 0 || inlineWrites == 0 || takeovers == 0 || refused == 0 || stale == 0 || data.counts[0]*data.counts[1]*data.counts[2] == 0 {
+		t.Fatalf("insufficient fault coverage: writes %d inline %d restores %d schema refusals %d stale %d faults %v", writes, inlineWrites, takeovers, refused, stale, data.counts)
 	}
 	// Simultaneous process loss. No releases or pre-observation: route
 	// resolution itself must establish takeover eligibility after restart.
