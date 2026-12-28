@@ -14,7 +14,7 @@ labels: bug
 ## Environment
 - Go version:
 - Storage backend (`-local` / `r2://` / `s3://` / `az://`):
-- Relevant env flags (`JOURNAL_ENABLED`, `LEASE_BOUNDED_READS`, `WRITE_BEHIND_WINDOWS`, etc.):
+- Relevant env flags (`JOURNAL_INLINE`, `LEASE_BOUNDED_READS`, `WRITE_BEHIND_WINDOWS`, etc.):
 
 ## Evidence / Logs
 <!-- Error output, `doctl export` checks, or failing test command. Never include credentials. -->

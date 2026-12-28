@@ -5,7 +5,7 @@ object-storage records rather than explicit `status` enums. This reference
 documents the implicit state machines **not** already drawn in:
 
 - [`docs/architecture.md`](../architecture.md) — coarse actor residency
-  (`Cold → Activating → Hot ↔ IdleClosed → Draining`) and the v2 publication
+  (`Cold → Activating → Hot ↔ IdleClosed → Draining`) and the publication
   pipeline (`Speculate → Provisional/GroupWait → Flush → CAS`).
 - [`docs/reference/evolution-v1-to-v3.md`](evolution-v1-to-v3.md) — two-tier
   eviction lifecycle and storage pipeline.
@@ -32,9 +32,9 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
 | **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go` |
-| **3. Storage** | [Manifest generation & v2 journal placement](#31-manifest-generation--v2-journal-placement) | `durable/publisher.go`, `durable/publish_v2.go`, `durable/journal.go` |
-| **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish_v1.go` |
-| **3. Storage** | [PITR observation receipt](#33-pitr-observation-receipt) | `durable/confirmation.go`, `durable/publish_v2.go`, `durable/compact.go` |
+| **3. Storage** | [Manifest generation & journal placement](#31-manifest-generation--journal-placement) | `durable/publisher.go`, `durable/journal_publish.go`, `durable/journal.go` |
+| **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish.go`, `durable/journal_publish.go` |
+| **3. Storage** | [PITR observation receipt](#33-pitr-observation-receipt) | `durable/confirmation.go`, `durable/journal_publish.go`, `durable/publisher.go`, `durable/compact.go` |
 | **3. Storage** | [Conditional write settlement (`PutIfSettled`)](#34-conditional-write-settlement-putifsettled) | `internal/store/settle.go` |
 
 ---
@@ -612,7 +612,7 @@ stateDiagram-v2
 
 ## 3. Storage
 
-### 3.1 Manifest generation & v2 journal placement
+### 3.1 Manifest generation & journal placement
 
 #### Manifest, generation & deletion (`leader.json`)
 
@@ -634,8 +634,8 @@ stateDiagram-v2
 ```
 
 - Every transition stamps a fresh `Transition` nonce and uses strict
-  `If-None-Match: *` or `If-Match: <etag>`. New generations pick `Format=2`
-  unless `DisableJournal` is set; existing manifests keep their format.
+  `If-None-Match: *` or `If-Match: <etag>`. Every manifest has `Format=2`; any
+  other value is rejected with an error, never treated as absent.
 - `EmptyOwned` stays empty across `OpenFresh` reads and `OpenFresh` `Warm`
   calls (without `OpenFresh`, activation publishes batch 1 immediately).
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets
@@ -644,7 +644,7 @@ stateDiagram-v2
   generation is a no-op. Alarm claims reject tombstoned or mismatched-hint
   manifests.
 
-#### v2 journal entry placement (`Format=2`)
+#### Journal entry placement
 
 ```mermaid
 stateDiagram-v2
@@ -660,6 +660,7 @@ stateDiagram-v2
 
 - Inline entries use zstd only when raw size `≥ 256` bytes and compression
   saves `> 16` bytes.
+- With `JOURNAL_INLINE=0` (`Format.DisableInline`) every batch is external.
 - When appending a new entry would exceed 64 KiB or 32 entries:
   - If the new entry is inline and fewer than 4 entries are open, it spills
     externally instead of sealing (anti-thrash).
@@ -707,9 +708,8 @@ stateDiagram-v2
 
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
-  verified snapshot for the next mutation CAS when `Latest.Started == 0`
-  (legacy upgrade) or when `ShareCompactionCAS` is active and not at the hard
-  512-delta / 240 MiB barrier.
+  verified snapshot for the next publish to install. At the hard 512-delta /
+  240 MiB barrier, compaction installs it with its own CAS.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.
@@ -723,31 +723,28 @@ stateDiagram-v2
 
 ### 3.3 PITR observation receipt
 
-For timestamped batches (`Started != 0`), `Started` is only a lower fence;
+Each batch records `Started` before its CAS. That is only a lower bound;
 time-based PITR requires an observation recorded **after** CAS succeeds.
 
 ```mermaid
 stateDiagram-v2
     direction LR
     [*] --> InMemory: CAS OK (observed = max(Started, now))
-    InMemory --> InMemory: v1 .ack fails (confirmed=0)
+    InMemory --> InMemory: idle .ack PUT fails
     InMemory --> Persisted: next CAS, release, compact, .ack, or takeover
     Persisted --> Persisted: later takeovers preserve Observed
 ```
 
 | Path | How `observed_ns` is persisted |
 | --- | --- |
-| **v2 steady state** | Piggybacked on the next manifest CAS or `PublishAndRelease` (0 extra PUTs). |
-| **v2 idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by next publish or `Close`). |
-| **v2 compaction** | Copied into `snapshotLink.Observed`. |
-| **v1 upgraded** | Immediate create-only `.ack` PUT after CAS; failure resets `confirmed = 0` and is repaired before advancing head or compacting. |
-| **Takeover (`claim`)** | Preserves existing `.ack` if present; otherwise stamps `max(Started, now)` as a conservative upper bound. |
+| **Next publish or release** | Stamped on the newest open journal entry in the manifest CAS (0 extra PUTs). The batch written by `PublishAndRelease` gets its time at the next takeover. |
+| **Idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). A failed PUT is not retried. |
+| **Compaction** | Copied into `snapshotLink.Observed`. |
+| **Takeover (`claim`)** | Uses the time in an existing `.ack`; if there is none, stamps `max(Started, now)` as a conservative upper bound. Any other failure to read it fails the claim. |
 
-- Missing receipts block `--at-time` export (on v2, only from the time the
-  unproven batch started) and GC floor advancement through
-  the gap, but never block strong reads. At the 512-delta / 240 MiB barrier,
-  required compaction precedes idempotency lookup, so an `.ack` outage can
-  block even an exact mutation retry until receipt access returns.
+- A missing observation blocks `--at-time` export, only for times after the
+  unproven batch started, and can stop the GC floor from advancing. It never
+  blocks reads or writes.
 
 ### 3.4 Conditional write settlement (`PutIfSettled`)
 

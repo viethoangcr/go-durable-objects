@@ -15,6 +15,9 @@ disk cache, resumable streams, and alarms.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
+- `events.go` — `Turn.EmitBroadcast` / `EmitEphemeral` and the client-side `Cursor`.
+- `hub.go` — `StreamConfig`, stream tags and the per-actor subscriber hub.
+- `volatile.go` — `NewVolatile`, the bounded in-memory publisher for local mode and tests.
 - `auth.go` — Client `AuthOptions` hooks, identities, per-frame stream authorization, and denial metrics.
 
 ## Invariants

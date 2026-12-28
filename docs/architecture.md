@@ -13,8 +13,8 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | **Epoch** | Monotonically increasing ownership counter on `leader.json`, incremented on every claim or tombstone. Used to fence stale pods and peer routes. |
 | **Batch / TXID** | A `TXID` is one committed SQLite LTX transaction; a `Batch` is one published group-commit delta (which may merge multiple turns). Historical PITR boundaries align to published batch ends. |
 | **Head** | `(ltx.Pos, Schema, Alarm)` — the committed database checksum/TXID position, SQLite `user_version`, and projected alarm hint key. |
-| **Manifest (`leader.json`)** | The sole CAS-fenced authority for an actor's owner, epoch, generation, snapshot pointer, and (in v2) inline journal trailer. |
-| **LTX & `.seg`** | `superfly/ltx` v3 page-level deltas with rolling XOR checksums. In v2, small deltas inline in `leader.json` and roll over into single-object `"GSEG"` `.seg` seals. |
+| **Manifest (`leader.json`)** | The sole CAS-fenced authority for an actor's owner, epoch, generation, snapshot pointer, and inline journal trailer. |
+| **LTX & `.seg`** | `superfly/ltx` v3 page-level deltas with rolling XOR checksums. Small deltas inline in `leader.json` and roll over into single-object `"GSEG"` `.seg` seals. |
 | **WarmDormant** | Resident actor whose SQLite handle is closed (`0` FDs, `0` PUTs to demote) while local file and lease ownership remain (`~2–5 ms` local reopen, `0` GETs). |
 | **Fencing** | Rejecting operations from a pod whose monotonic node lease expired or whose manifest CAS guard (`If-Match`) no longer matches. |
 
@@ -24,7 +24,7 @@ exclusively on object storage (Cloudflare R2, Amazon S3, or Azure Blob).
 | --- | --- | --- |
 | `actor/` | Actor registry, serialized SQLite turns, group-commit output gate, opt-in write-behind, admission/disk cache, streams, alarms, HTTP/gRPC/WebSocket handlers and client auth hooks. | `server.go`, `auth.go`, `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go` |
 | `client/` | CGO-free HTTP and WebSocket client for upstream services: retries with the same key and bytes, unknown outcomes, resumable streams. | `client.go`, `errors.go`, `stream.go` |
-| `durable/` | Object-storage publisher: node leases, peer discovery, v1/v2 publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish_v1.go`, `publish_v2.go`, `restore_v1.go`, `restore_v2.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `lease.go`, `scanner.go` |
+| `durable/` | Object-storage publisher: node leases, peer discovery, publish & restore, 64 KiB binary-framed manifest + `.seg` seals, compaction, retention GC, offline `doctl` export. | `publisher.go`, `history.go`, `publish.go`, `journal_publish.go`, `restore.go`, `journal.go`, `compact.go`, `retention.go`, `export.go`, `confirmation.go`, `lease.go`, `scanner.go` |
 | `godotest/` | Public test harness: real turns over an in-memory store, stream and alarm helpers, fault hooks, and an in-memory S3 endpoint for durable recovery tests. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |
 | `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), pressure-aware cold placement, singleflight owner lookup, mTLS peer forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
 | `internal/config/` | Runtime env var parsing, strict `0`/`1` booleans, `-local` rejection, and shared R2/S3/Azure credential loading (`POD_IP`, `COUNTER_SCHEMA` and OTel vars are parsed by `cmd/godo` / `internal/telemetry`). | `config.go`, `runtime.go` |
@@ -51,7 +51,7 @@ flowchart TB
     Manager --> Loop["actor.instance.loop<br/>serialized SQLite turn + output gate"]
     Loop --> SQLite["internal/sqlite<br/>WAL commit + pure-Go tail capture"]
     SQLite --> LTX["internal/ltxlog<br/>LTX v3 + rolling XOR"]
-    LTX --> Pub["durable.Publisher<br/>v2 inline CAS + .seg seals + leases"]
+    LTX --> Pub["durable.Publisher<br/>inline CAS + .seg seals + leases"]
     Pub --> Store["internal/store<br/>R2 / AWS S3 / Azure Blob"]
     Doctl["cmd/doctl<br/>offline read-only"] -.-> Store
 ```
@@ -91,7 +91,7 @@ stateDiagram-v2
     Draining --> [*]: PublishAndRelease + Close (deletes p.active)
 ```
 
-### Publication Path (`v2` Binary-Framed Journal)
+### Publication Path (Binary-Framed Journal)
 
 ```mermaid
 stateDiagram-v2
@@ -102,8 +102,10 @@ stateDiagram-v2
     GroupWait --> Flush: window elapsed / checkpoint / drain
     Flush --> InlineCAS: fits in 64 KiB manifest & <= 32 entries (1 PUT)
     Flush --> SealThenCAS: tail full -> PUT .seg, then CAS leader.json
+    Flush --> ExternalThenCAS: batch 1, >12 KiB or spill -> PUT .ltx, then CAS
     InlineCAS --> Committed: CAS OK -> record observed_ns in memory
     SealThenCAS --> Committed: CAS OK -> record observed_ns in memory
+    ExternalThenCAS --> Committed: CAS OK -> record observed_ns in memory
     Committed --> IdleAck: idleConfirmDelay elapsed -> 1 debounced .ack
     Committed --> [*]
 ```

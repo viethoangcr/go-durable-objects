@@ -1,5 +1,7 @@
 # `godo` Full Performance & Optimization Report (`main` → Round 1 → Round 2 → Round 3)
 
+> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist.
+
 > [!IMPORTANT]
 > **Self-contained benchmark & optimization report** for [PR #45](https://github.com/viethoangcr/go-durable-objects/pull/45) (branch `perf/hot-path-and-drain-optimizations`), related to [Issue #43](https://github.com/viethoangcr/go-durable-objects/issues/43) (HPA scaling & graceful scale-down handoff) and [Issue #33](https://github.com/viethoangcr/go-durable-objects/issues/33) (sticky-session routing). For earlier `v1 → v2 → v3` benchmarks, see [evolution-v1-to-v3.md](evolution-v1-to-v3.md).
 > All primary apples-to-apples numbers were collected on disposable **3-pod × `1 CPU / 2 GiB`** `kind` clusters talking to a 64-shard concurrent Go HTTPS S3 mock (**`gos3mock`**) with **`s3_same_region`** log-normal latency (`GET avg=26.5ms`, `PUT avg=42.0ms`, `LIST avg=55–65ms`, seed `42`). Every single stage across **Baseline (`main @ 206a97c`)**, **Round 2 (`71e9e1d`)**, and **Round 3 / Current (`d68db27`)** completed with **0 pod restarts, 0 OOMKills, and `verify=True`**.

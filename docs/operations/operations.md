@@ -24,18 +24,13 @@ and a keyed write, read and identical retry through each ingress. Verify
 worker spread, certificate expiry and space for a rolling surge before
 draining a pod. Monitor the replacement through activation and stream replay.
 
-1. Deploy compatible readers everywhere first. New clusters use the v2 journal
-   by default (`JOURNAL_ENABLED=1`), which carries PITR timestamps and `.ack`
-   receipts; `PITR_ENABLED` only opts legacy v1 writes (`JOURNAL_ENABLED=0`)
-   into that format. Keep `JOURNAL_ENABLED=0` (and `PITR_ENABLED=0`) while any
-   pre-v2/pre-PITR binary can serve the prefix; once all readers support v2,
-   enable `JOURNAL_ENABLED=1` (and `PITR_ENABLED=1` if keeping v1 writes) and
-   roll all pods before relying on the history. `ALARMS_ENABLED` defaults off;
-   set it to `1` and roll all pods before routing schedules. For a fresh prefix
-   enable both from boot. Do not route schedules while some pods lack the
-   handler or scanner. Disabling alarms pauses delivery; pending work survives.
-   Old binaries reject manifests containing alarm references or upgraded PITR
-   history. Roll back only to compatible readers.
+1. Before upgrading a bucket that `v0.1.0-rc.1` wrote to, check for actors in
+   the removed v1 format
+   ([upgrading](../guides/upgrading.md#v010-rc1-to-v010)). `ALARMS_ENABLED`
+   defaults off; set it to `1` and roll all pods before routing schedules. For
+   a fresh prefix enable it from boot. Do not route schedules while some pods
+   lack the handler or scanner. Disabling alarms pauses delivery; pending work
+   survives.
 2. Keep counter schema at `1` until the migration is intentional. Keep
    compatible owners for all committed schemas. New mutations, **including
    alarm completion and retry turns**, can migrate SQLite. Roll back a

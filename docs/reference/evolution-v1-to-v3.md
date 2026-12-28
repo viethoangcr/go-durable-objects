@@ -1,5 +1,7 @@
 # `godo` Architecture Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmark Compendium
 
+> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist.
+
 > **Status:** Technical Reference · **Date:** 2026-12-19  
 > **Self-contained guide:** This document provides all background, design rationale, safety invariants, Litestream/`superfly/ltx` mechanics, Cloudflare `workerd` (`12d79f4`) comparison, and measured benchmarks across local loopback, AWS S3, Cloudflare R2, brownout/blackout chaos, and 2-pod `2 CPU / 4 GiB` 1,000 RPS stress profiling.  
 > **Related documents:** [architecture.md](../architecture.md) · [rfcs/adaptive-eviction.md](../rfcs/adaptive-eviction.md) · [guides/storage.md](../guides/storage.md) · [guides/testing.md](../guides/testing.md)

@@ -59,7 +59,7 @@ reflects the current implementation or an active proposal.
 - **[Clients](guides/clients.md)** — The Go client for safe retries and resumable
   streams, and a checklist with TypeScript and Python examples for writing your own.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
-  and Azure Blob setup, leases, v2 binary journal, PITR, compaction, write-behind,
+  and Azure Blob setup, leases, binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.
 - **[Resumable Streams](guides/streams.md)** — WebSocket & gRPC stream frames,
   cursors, reconnects, and replay guarantees.

@@ -149,8 +149,8 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   replay, snapshot publication, retention, deletion and offline SQLite export.
 * `./scripts/test-integration.sh` requires Docker and runs the testcontainers
   S3Mock (exercising the shared S3 API through `durable.R2Config`) and Azurite
-  (`az://`) suites for both legacy and
-  PITR storage formats: probes, conditional writes, recovery (including
+  (`az://`) suites with both inline
+  and external journal deltas: probes, conditional writes, recovery (including
   ungraceful owner-loss takeover on Azurite), alarms, streams, export and
   deletion.
 * `node --test examples/inventory/contract/contract.test.mjs` requires Node 24,
@@ -221,7 +221,7 @@ clusters with signed Miniflare on the control plane:
 
 - **`rolling`:** Builds commit `ad720a5`, the last one before `encoding/json/v2`,
   via `git archive` and the current checkout separately, rolling the Deployment
-  forward and back at counter schema 1. Both write the v2 journal, so each version
+  forward and back at counter schema 1. Both write the same journal format, so each version
   restores and extends the other's manifests, then replays every recorded key.
   One idle actor per rollout needs both a compacted snapshot and a sealed
   segment written by the outgoing version. A fixed-rate host client sends increments and strong
