@@ -464,6 +464,16 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	return s, nil
 }
 
+var (
+	_ actor.LeaseWatcher   = (*Publisher)(nil)
+	_ actor.AlarmPublisher = (*Publisher)(nil)
+	_ actor.ImageCacher    = (*Publisher)(nil)
+	_ actor.OwnedSession   = (*session)(nil)
+	_ actor.LocalValidator = (*session)(nil)
+	_ actor.FinalPublisher = (*session)(nil)
+	_ actor.WritePreparer  = (*session)(nil)
+)
+
 // The publication lane and snapshot installation share the same CAS guard.
 type session struct {
 	mu                      sync.Mutex
@@ -492,7 +502,7 @@ func (s *session) Epoch() uint64 {
 	return s.m.Epoch
 }
 
-func (s *session) AlarmGeneration() store.ID {
+func (s *session) AlarmGeneration() [16]byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.m.Generation

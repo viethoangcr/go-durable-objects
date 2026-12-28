@@ -42,6 +42,7 @@ type directory interface {
 	Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error)
 	Observe(context.Context, store.ID) (durable.Peer, bool, error)
 	AnnounceDrain(context.Context, bool) error
+	AnnounceCordon(context.Context) error
 }
 
 type ownerFlight struct {
@@ -631,10 +632,8 @@ func (r *Router) Cordon(ctx context.Context) {
 	if r.cordoned.Swap(true) {
 		return
 	}
-	if publisher, ok := r.pub.(interface{ AnnounceCordon(context.Context) error }); ok {
-		if err := publisher.AnnounceCordon(ctx); err != nil {
-			r.tel.Log().Warn("announce cordon failed", "error", err)
-		}
+	if err := r.pub.AnnounceCordon(ctx); err != nil {
+		r.tel.Log().Warn("announce cordon failed", "error", err)
 	}
 }
 

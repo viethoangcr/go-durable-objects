@@ -119,23 +119,6 @@ type Head struct {
 	Alarm  string `json:"alarm,omitempty"` // repair projection of _do_meta
 }
 
-// Publisher acquires exclusive ownership and restores the committed database
-// to a fresh path. The session binds all operations to that owner/generation.
-type Publisher interface {
-	Acquire(ctx context.Context, key Key, path string, maxSchema uint32) (Session, Head, error)
-}
-
-// Session is one acquired ownership epoch. Publish must atomically advance
-// the expected head after staging an immutable LTX. Validate fences strong
-// reads. Errors, including ambiguous results, invalidate the session. Return
-// ErrOverloaded only for a definite rejection before commit. Methods must
-// honor cancellation.
-type Session interface {
-	Publish(ctx context.Context, base, next Head, data []byte) error
-	Validate(ctx context.Context, expected Head) error
-	Close(ctx context.Context) error
-}
-
 // CacheOptions configures actor residency, idle DB closing, and disk budgets.
 type CacheOptions struct {
 	MaxActors  int

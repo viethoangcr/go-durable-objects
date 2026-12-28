@@ -49,6 +49,8 @@ func (s delayedEpoch) Epoch() uint64 {
 	return 1
 }
 
+func (delayedEpoch) AlarmGeneration() [16]byte { return [16]byte{} }
+
 type delayedOwner struct {
 	Publisher
 	entered, resume chan struct{}
@@ -232,7 +234,8 @@ type expiringPublisher struct {
 	expired atomic.Bool
 }
 
-func (p *expiringPublisher) Live() bool { return !p.expired.Load() }
+func (p *expiringPublisher) Live() bool          { return !p.expired.Load() }
+func (*expiringPublisher) Done() <-chan struct{} { return nil }
 
 func TestLeaseExpiresDuringPublication(t *testing.T) {
 	store := NewVolatile(16 << 20)

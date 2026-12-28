@@ -22,6 +22,7 @@ import (
 type Manager struct {
 	registry     Registry
 	pub          Publisher
+	caps         publisherCaps // resolved from pub in NewManager
 	opts         Options
 	tel          *telemetry.Telemetry
 	loading      context.Context
@@ -159,7 +160,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 			warmingCap = maxRestores
 		}
 	}
-	m := &Manager{registry: registry, pub: pub, opts: opts, tel: tel, actors: make(map[Key]*instance),
+	m := &Manager{registry: registry, pub: pub, caps: publisherCapsOf(pub), opts: opts, tel: tel, actors: make(map[Key]*instance),
 		lastKnownSize: make(map[Key]int64),
 		evictSeed:     maphash.MakeSeed(),
 		evictPolicy:   pol,
@@ -171,8 +172,8 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	if maxRestores > 0 {
 		m.coldRestores = make(chan struct{}, maxRestores)
 	}
-	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
-		m.fenced = p.Done()
+	if m.caps.lease != nil {
+		m.fenced = m.caps.lease.Done()
 	}
 	m.wg.Go(m.sweep)
 	return m, nil

@@ -58,6 +58,7 @@ func (d *schemaDir) Observe(_ context.Context, id store.ID) (durable.Peer, bool,
 	return d.peers[id].Clone(), d.expired, nil
 }
 func (d *schemaDir) AnnounceDrain(context.Context, bool) error { return nil }
+func (d *schemaDir) AnnounceCordon(context.Context) error      { return nil }
 
 func TestNamespaceSchemaRoutingAndSystemRendezvous(t *testing.T) {
 	ordersV1 := []string{"CREATE TABLE orders(id TEXT PRIMARY KEY)"}

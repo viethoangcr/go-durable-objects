@@ -15,13 +15,15 @@ import (
 type AlarmRouter interface {
 	OwnsAlarmShard(int) bool
 	DispatchAlarm(context.Context, actor.Key, string) error
+	// OwnsGC reports whether this node is the one that collects garbage.
+	OwnsGC() bool
 }
 
 // RunAlarms scans until canceled or fenced. Pass nil for standalone use.
 // Share the manager's immutable registry and stop before closing the manager.
 func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router AlarmRouter) {
-	if gc, ok := router.(interface{ OwnsGC() bool }); ok {
-		p.SetGCOwner(gc.OwnsGC)
+	if router != nil {
+		p.SetGCOwner(router.OwnsGC)
 	}
 	names := make(map[string]string)
 	for name, def := range registry {

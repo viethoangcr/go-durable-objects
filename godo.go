@@ -378,7 +378,7 @@ func (a *App) failure() error {
 }
 
 func doneChannel(pub actor.Publisher) <-chan struct{} {
-	if p, ok := pub.(interface{ Done() <-chan struct{} }); ok {
+	if p, ok := pub.(actor.LeaseWatcher); ok {
 		return p.Done()
 	}
 	return nil

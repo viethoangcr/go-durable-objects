@@ -27,6 +27,7 @@ func (s *stubOwnerDir) Observe(context.Context, store.ID) (durable.Peer, bool, e
 	return durable.Peer{}, false, nil
 }
 func (s *stubOwnerDir) AnnounceDrain(context.Context, bool) error { return nil }
+func (s *stubOwnerDir) AnnounceCordon(context.Context) error      { return nil }
 
 func TestOwnerSharedCancellationIsolationAndPanicRecovery(t *testing.T) {
 	wantID := store.NewID()

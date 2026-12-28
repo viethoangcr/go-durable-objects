@@ -194,6 +194,26 @@ close the manager before the publisher. `actor.NewVolatile` provides an
 in-memory alternative for local runs. In tests, use the
 [`godotest` harness](testing.md#test-your-own-actors).
 
+### Optional capabilities
+
+A custom publisher or session needs only `Publisher` and `Session`. It adds
+features by implementing these interfaces from the `actor` package, each one
+completely:
+
+| Interface | On | Without it |
+| --- | --- | --- |
+| `LeaseWatcher` | publisher | Ownership never expires. |
+| `AlarmPublisher` | publisher | Alarm hint delivery fails as unavailable; hints use 16 shards. |
+| `ImageCacher` | publisher | Disk is reserved for one copy of each database. |
+| `OwnedSession` | session | No local epoch, and actors cannot schedule alarms. |
+| `LocalValidator` | session | Lease-bounded reads call `Validate`. |
+| `FinalPublisher` | session | Ownership is released by `Close`, after `Publish`. |
+| `WritePreparer` | session | No write barrier or maintenance between writes. |
+
+Check yours at compile time, for example
+`var _ actor.LeaseWatcher = (*MyPublisher)(nil)`. A wrapper that embeds
+`Publisher` or `Session` hides these methods unless it forwards them.
+
 See the [architecture overview](../architecture.md),
 [implicit state machines](../reference/state-machines.md), and
 [configuration reference](../reference/configuration.md) for package

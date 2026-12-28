@@ -70,6 +70,9 @@ func (s *Store) Acquire(ctx context.Context, key actor.Key, path string, maxSche
 	return &session{Session: base, store: s, record: r, epoch: r.epoch}, head, nil
 }
 
+// AlarmShards reports the default alarm shard count.
+func (s *Store) AlarmShards() int { return 16 }
+
 // AcquireAlarm activates an actor to deliver the alarm identified by hint.
 func (s *Store) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
 	if _, current, ok := s.alarm(key); !ok || current != hint {
@@ -77,6 +80,11 @@ func (s *Store) AcquireAlarm(ctx context.Context, key actor.Key, path string, ma
 	}
 	return s.Acquire(ctx, key, path, maxSchema)
 }
+
+var (
+	_ actor.AlarmPublisher = (*Store)(nil)
+	_ actor.OwnedSession   = (*session)(nil)
+)
 
 type session struct {
 	actor.Session
@@ -87,7 +95,7 @@ type session struct {
 
 func (s *session) Epoch() uint64 { return s.epoch }
 
-func (s *session) AlarmGeneration() store.ID { return s.store.generation }
+func (s *session) AlarmGeneration() [16]byte { return s.store.generation }
 
 func (s *session) Publish(ctx context.Context, base, next actor.Head, data []byte) error {
 	committed := false
