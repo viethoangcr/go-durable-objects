@@ -30,7 +30,7 @@ var (
 	actorOpenFresh = boolSpec{
 		name: "OPEN_FRESH", def: true, durableOnly: true,
 		meaning: "Defer creating _do_requests until an actor's first mutation so cold reads skip a baseline PUT.",
-		tuning:  "Leave at 1 in production; disable only to match legacy v1 initialization behavior.",
+		tuning:  "Leave at 1 in production; 0 writes a baseline when an actor is first opened, even by a read.",
 	}
 	actorLeaseBoundedReads = boolSpec{
 		name: "LEASE_BOUNDED_READS", def: true, durableOnly: true,

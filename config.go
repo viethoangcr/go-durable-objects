@@ -252,11 +252,8 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 				Ratio:      cfg.CompactionRatio,
 				MinBytes:   rt.Storage.CompactionMinBytes,
 				MinObjects: rt.Storage.CompactionMinObjects,
-				ShareCAS:   rt.Storage.CompactionShareCAS,
 			},
 			Format: durable.FormatConfig{
-				EnablePITR:       rt.Storage.PITREnabled,
-				DisableJournal:   !rt.Storage.JournalEnabled,
 				DisableInline:    !rt.Storage.JournalInline,
 				IdleConfirmDelay: rt.Storage.JournalIdleConfirm,
 			},

@@ -110,7 +110,7 @@ func TestServerStorageConcurrency(t *testing.T) {
 // The library's zero values must not drift from the server's defaults again.
 func TestServerFormatMatchesLibraryDefault(t *testing.T) {
 	t.Setenv("BUCKET_URL", "s3://bucket/app")
-	for _, name := range []string{"PITR_ENABLED", "JOURNAL_ENABLED", "JOURNAL_INLINE", "JOURNAL_IDLE_CONFIRM_MS"} {
+	for _, name := range []string{"JOURNAL_INLINE", "JOURNAL_IDLE_CONFIRM_MS"} {
 		t.Setenv(name, "")
 	}
 	cfg, err := ConfigFromEnv()
@@ -120,12 +120,12 @@ func TestServerFormatMatchesLibraryDefault(t *testing.T) {
 	if cfg.Storage.Format != (durable.FormatConfig{}) {
 		t.Fatalf("server default %+v is not the zero FormatConfig", cfg.Storage.Format)
 	}
-	t.Setenv("JOURNAL_ENABLED", "0")
+	t.Setenv("JOURNAL_INLINE", "0")
 	if cfg, err = ConfigFromEnv(); err != nil {
 		t.Fatal(err)
 	}
-	if want := (durable.FormatConfig{DisableJournal: true, DisableInline: true}); cfg.Storage.Format != want {
-		t.Fatalf("JOURNAL_ENABLED=0: got %+v", cfg.Storage.Format)
+	if want := (durable.FormatConfig{DisableInline: true}); cfg.Storage.Format != want {
+		t.Fatalf("JOURNAL_INLINE=0: got %+v", cfg.Storage.Format)
 	}
 }
 
@@ -154,12 +154,10 @@ func TestConfigWiring(t *testing.T) {
 			RestoreReserveBytes:  16 << 20,
 		},
 		Storage: config.StorageRuntime{
-			JournalEnabled:       true,
 			JournalInline:        true,
 			JournalIdleConfirm:   1500 * time.Millisecond,
 			CompactionMinBytes:   2048 << 10,
 			CompactionMinObjects: 64,
-			CompactionShareCAS:   true,
 			MaxConcurrentUploads: 48,
 		},
 		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
@@ -188,7 +186,7 @@ func TestConfigWiring(t *testing.T) {
 
 	sc := loaded.Storage
 	if sc.Compaction.Ratio != 2 || sc.Compaction.MinBytes != 2048<<10 ||
-		sc.Compaction.MinObjects != 64 || !sc.Compaction.ShareCAS ||
+		sc.Compaction.MinObjects != 64 ||
 		sc.Format.IdleConfirmDelay != 1500*time.Millisecond {
 		t.Fatalf("unexpected store config: compaction=%+v format=%+v", sc.Compaction, sc.Format)
 	}
