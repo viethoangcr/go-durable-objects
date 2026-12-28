@@ -3,7 +3,6 @@ package ltxlog
 import (
 	"bufio"
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/pierrec/lz4/v4"
 	"github.com/superfly/ltx"
 )
 
@@ -81,8 +79,8 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		return err
 	}
 	h := dec.Header()
-	if h.PageSize != PageSize || h.Commit == 0 || h.Commit > MaxPages || h.NoChecksum() {
-		return errors.New("unsupported LTX page size, database size or checksum mode")
+	if err := checkHeader(h); err != nil {
+		return err
 	}
 	if h.PreApplyPos() != t.pos || h.MaxTXID > last {
 		return ltx.NewPosMismatchError(t.pos)
@@ -96,18 +94,8 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		// v0.5.3 allocates the encoded block size before reading it. Check
-		// the v3 prefix first so a damaged length cannot request GiBs of RAM.
-		prefix, err := br.Peek(ltx.PageHeaderSize + 4)
-		if err != nil {
+		if err := checkPageBlock(br); err != nil {
 			return err
-		}
-		if binary.BigEndian.Uint32(prefix) != 0 {
-			flags := binary.BigEndian.Uint16(prefix[4:])
-			size := binary.BigEndian.Uint32(prefix[6:])
-			if flags != ltx.PageHeaderFlagSize || size == 0 || size > uint32(lz4.CompressBlockBound(PageSize)) {
-				return errors.New("invalid LTX v3 page block")
-			}
 		}
 		var ph ltx.PageHeader
 		if err := dec.DecodePage(&ph, page); err == io.EOF {
@@ -115,8 +103,8 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 		} else if err != nil {
 			return err
 		}
-		if ph.Pgno <= prev || ph.Pgno > h.Commit || (h.IsSnapshot() && ph.Pgno != prev+1) {
-			return fmt.Errorf("invalid LTX page order or number: %d", ph.Pgno)
+		if err := checkPageOrder(h, prev, ph.Pgno); err != nil {
+			return err
 		}
 		if err := t.replace(ph.Pgno, page); err != nil {
 			return err

@@ -71,7 +71,7 @@ func (s *Store) Acquire(ctx context.Context, key actor.Key, path string, maxSche
 }
 
 // AlarmShards reports the default alarm shard count.
-func (s *Store) AlarmShards() int { return 16 }
+func (s *Store) AlarmShards() int { return store.MaxAlarmShards }
 
 // AcquireAlarm activates an actor to deliver the alarm identified by hint.
 func (s *Store) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {

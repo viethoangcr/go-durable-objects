@@ -38,7 +38,7 @@ func (p *Publisher) cleanHints(ctx context.Context) {
 // precede its manifest CAS. Its body names the one guard under which that
 // CAS can still succeed; wait for a different transition before deleting.
 func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, visit func(store.AlarmHint, string) error) error {
-	if shard < 0 || shard >= 16 {
+	if shard < 0 || shard >= store.MaxAlarmShards {
 		return actor.ErrInvalid
 	}
 	var failure error

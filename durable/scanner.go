@@ -85,7 +85,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 	}
 	// Older writers can add hints after an empty scan during a rolling
 	// upgrade. Poll empty legacy shards less often until they have work.
-	for shard := shards; shard < 16; shard++ {
+	for shard := shards; shard < store.MaxAlarmShards; shard++ {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
 			ticker := time.NewTicker(5 * time.Second)

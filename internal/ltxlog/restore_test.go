@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/superfly/ltx"
@@ -116,5 +117,34 @@ func TestRestoreCanceled(t *testing.T) {
 	err := Restore(ctx, filepath.Join(t.TempDir(), "unused"), ltx.NewPos(1, ltx.ChecksumFlag), source())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("restore: %v", err)
+	}
+}
+
+// A damaged input must fail the named check, before anything later rejects it:
+// the block check in particular stops the decoder allocating a claimed size.
+func TestDamagedInputRejected(t *testing.T) {
+	page := make([]byte, PageSize)
+	sum := ltx.ChecksumPage(1, page)
+	good := batch(t, ltx.Header{Version: ltx.Version, PageSize: PageSize, Commit: 1, MinTXID: 1, MaxTXID: 1}, page, sum)
+	for _, tc := range []struct {
+		name, want   string
+		offset       int
+		damagedValue uint32
+	}{
+		{"header page size", "unsupported LTX page size", 8, 2 * PageSize},
+		{"page block size", "invalid LTX v3 page block", ltx.HeaderSize + ltx.PageHeaderSize, ^uint32(0)},
+		{"page order", "invalid LTX page order or number: 2", ltx.HeaderSize, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			damaged := bytes.Clone(good)
+			binary.BigEndian.PutUint32(damaged[tc.offset:], tc.damagedValue)
+			restore := Restore(t.Context(), filepath.Join(t.TempDir(), "db"), ltx.NewPos(1, sum), source(damaged))
+			compact := Compact(t.Context(), io.Discard, [][]byte{damaged})
+			for _, err := range []error{restore, compact} {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("got %v, want %q", err, tc.want)
+				}
+			}
+		})
 	}
 }

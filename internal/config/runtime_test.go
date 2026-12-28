@@ -1,9 +1,11 @@
 package config
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 )
 
@@ -188,7 +190,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"MAX_STREAMS_PER_POD", "200000"},
 		{"DISK_HIGH_MIB", "2079"},
 		{"DISK_HIGH_MIB", "2000000"},
-		{"DISK_LOW_MIB", "7168"},
 		{"IDLE_EVICT_DELAY_S", "5"},
 		{"IDLE_EVICT_DELAY_S", "100000"},
 		{"MAX_TOTAL_PENDING_MIB", "4"},
@@ -229,6 +230,16 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 			return ""
 		}); err == nil {
 			t.Errorf("expected error for %s=%q", tc.k, tc.v)
+		}
+	}
+
+	// With DISK_HIGH_MIB unset, DISK_LOW_MIB is bounded by the actor default.
+	for low, ok := range map[int]bool{actor.DefaultDiskHigh>>20 - 1: true, actor.DefaultDiskHigh >> 20: false} {
+		_, err := loadRuntime(func(k string) string {
+			return map[string]string{"DISK_LOW_MIB": strconv.Itoa(low)}[k]
+		})
+		if (err == nil) != ok {
+			t.Errorf("DISK_LOW_MIB=%d: err = %v", low, err)
 		}
 	}
 

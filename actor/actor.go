@@ -51,6 +51,9 @@ type SQL = sqlite.Tx
 // DefaultMaxBytes counts the complete serialized message, not just payload.
 const DefaultMaxBytes = 8 << 20
 
+// DefaultDiskHigh is the default CacheOptions.DiskHigh.
+const DefaultDiskHigh = 7 << 30
+
 // Key identifies one actor within its namespace.
 type Key struct{ Namespace, ID string }
 
@@ -213,7 +216,7 @@ func (o *Options) defaults() {
 		o.Cache.IdleEvict = 2 * o.Cache.IdleDBClose
 	}
 	if o.Cache.DiskHigh == 0 {
-		o.Cache.DiskHigh = 7 << 30
+		o.Cache.DiskHigh = DefaultDiskHigh
 	}
 	if o.Cache.DiskLow == 0 {
 		o.Cache.DiskLow = o.Cache.DiskHigh / 7 * 5
@@ -249,19 +252,12 @@ func (o *Options) defaults() {
 	if o.Eviction.Policy == "" {
 		o.Eviction.Policy = eviction.PolicyAdaptive
 	}
-	d := eviction.DefaultConfig()
-	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {
-		o.Eviction.MemLowPct, o.Eviction.MemHighPct = d.MemLowPct, d.MemHighPct
-	}
-	if o.Eviction.FDLowPct == 0 && o.Eviction.FDHighPct == 0 {
-		o.Eviction.FDLowPct, o.Eviction.FDHighPct = d.FDLowPct, d.FDHighPct
-	}
-	if o.Eviction.DiskLowPct == 0 && o.Eviction.DiskHighPct == 0 {
-		o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = d.DiskLowPct, d.DiskHighPct
-	}
-	if o.Eviction.SampleK == 0 {
-		o.Eviction.SampleK = d.SampleK
-	}
+	e := o.Eviction.toInternal()
+	e.Defaults()
+	o.Eviction.MemLowPct, o.Eviction.MemHighPct = e.MemLowPct, e.MemHighPct
+	o.Eviction.FDLowPct, o.Eviction.FDHighPct = e.FDLowPct, e.FDHighPct
+	o.Eviction.DiskLowPct, o.Eviction.DiskHighPct = e.DiskLowPct, e.DiskHighPct
+	o.Eviction.SampleK = e.SampleK
 }
 
 var errInvalidOptions = errors.New("invalid actor configuration")

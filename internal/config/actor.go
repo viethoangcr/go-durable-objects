@@ -149,7 +149,7 @@ func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	}
 	effectiveHighMiB := diskHighMiB
 	if effectiveHighMiB == 0 {
-		effectiveHighMiB = 7 << 10 // 7168 MiB (actor.Options default)
+		effectiveHighMiB = 7 << 10 // actor.DefaultDiskHigh in MiB
 	}
 	if diskLowMiB > 0 && diskLowMiB >= effectiveHighMiB {
 		return ActorRuntime{}, fmt.Errorf("DISK_LOW_MIB (%d) must be less than DISK_HIGH_MIB (%d)", diskLowMiB, effectiveHighMiB)

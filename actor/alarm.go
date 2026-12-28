@@ -89,9 +89,9 @@ func (t *Turn) schedule(ctx context.Context, at time.Time, retries int) error {
 	if err != nil {
 		return err
 	}
-	shards := 16
+	shards := store.MaxAlarmShards
 	if s := a.m.caps.alarms; s != nil {
-		if n := s.AlarmShards(); n > 0 && n <= 16 {
+		if n := s.AlarmShards(); n > 0 && n <= store.MaxAlarmShards {
 			shards = n
 		}
 	}

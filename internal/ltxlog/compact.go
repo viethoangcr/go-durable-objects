@@ -4,13 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"slices"
 
-	"github.com/pierrec/lz4/v4"
 	"github.com/superfly/ltx"
 )
 
@@ -49,8 +46,8 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 			return err
 		}
 		hdr := dec.Header()
-		if hdr.PageSize != PageSize || hdr.Commit == 0 || hdr.Commit > MaxPages || hdr.NoChecksum() {
-			return errors.New("unsupported LTX page size, database size or checksum mode")
+		if err := checkHeader(hdr); err != nil {
+			return err
 		}
 		if i == 0 {
 			firstHdr = hdr
@@ -64,16 +61,8 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			prefix, err := br.Peek(ltx.PageHeaderSize + 4)
-			if err != nil {
+			if err := checkPageBlock(br); err != nil {
 				return err
-			}
-			if binary.BigEndian.Uint32(prefix) != 0 {
-				flags := binary.BigEndian.Uint16(prefix[4:])
-				size := binary.BigEndian.Uint32(prefix[6:])
-				if flags != ltx.PageHeaderFlagSize || size == 0 || size > uint32(lz4.CompressBlockBound(PageSize)) {
-					return errors.New("invalid LTX v3 page block")
-				}
 			}
 			var ph ltx.PageHeader
 			if err := dec.DecodePage(&ph, page); err == io.EOF {
@@ -81,8 +70,8 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 			} else if err != nil {
 				return err
 			}
-			if ph.Pgno <= prev || ph.Pgno > hdr.Commit || (hdr.IsSnapshot() && ph.Pgno != prev+1) {
-				return fmt.Errorf("invalid LTX page order or number: %d", ph.Pgno)
+			if err := checkPageOrder(hdr, prev, ph.Pgno); err != nil {
+				return err
 			}
 			if dst, ok := merged[ph.Pgno]; ok {
 				copy(dst, page)
