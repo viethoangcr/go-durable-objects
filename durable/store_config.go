@@ -1,10 +1,12 @@
 package durable
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/azblob"
@@ -22,7 +24,17 @@ type StoreConfig interface {
 	fmt.GoStringer
 	storePrefix() string
 	validateStore() error
-	openStore() (*store.InstrumentedStore, error)
+	// openStores returns two clients that share no connections: lease I/O must
+	// not queue behind LTX traffic on the same transport.
+	openStores() (data, control *store.InstrumentedStore, err error)
+}
+
+func openPair(open func() (*store.InstrumentedStore, error)) (data, control *store.InstrumentedStore, err error) {
+	if data, err = open(); err != nil {
+		return nil, nil, err
+	}
+	control, err = open()
+	return data, control, err
 }
 
 func missingStore(c StoreConfig) bool {
@@ -75,8 +87,10 @@ func (c R2Config) validateStore() error {
 	return nil
 }
 
-func (c R2Config) openStore() (*store.InstrumentedStore, error) {
-	return factory.OpenR2(c.Endpoint, c.Bucket, c.Prefix, c.AccessKeyID, c.SecretAccessKey)
+func (c R2Config) openStores() (data, control *store.InstrumentedStore, err error) {
+	return openPair(func() (*store.InstrumentedStore, error) {
+		return factory.OpenR2(c.Endpoint, c.Bucket, c.Prefix, c.AccessKeyID, c.SecretAccessKey)
+	})
 }
 
 // S3Config configures an Amazon S3 (or S3-compatible) object-storage backend.
@@ -122,8 +136,8 @@ func (c S3Config) validateStore() error {
 	return nil
 }
 
-func (c S3Config) openStore() (*store.InstrumentedStore, error) {
-	return factory.OpenS3(s3store.Config{
+func (c S3Config) openStores() (data, control *store.InstrumentedStore, err error) {
+	cfg := s3store.Config{
 		Endpoint:           c.Endpoint,
 		Region:             c.Region,
 		Bucket:             c.Bucket,
@@ -132,17 +146,33 @@ func (c S3Config) openStore() (*store.InstrumentedStore, error) {
 		SecretAccessKey:    c.SecretAccessKey,
 		SessionToken:       c.SessionToken,
 		VirtualHostedStyle: c.VirtualHostedStyle,
-	})
+	}
+	return openPair(func() (*store.InstrumentedStore, error) { return factory.OpenS3(cfg) })
 }
 
-// AzureBlobConfig configures an Azure Blob Storage object-storage backend.
+// AzureBlobConfig configures an Azure Blob Storage object-storage backend. Set
+// AccountKey, BearerToken or Token.
 type AzureBlobConfig struct {
 	Endpoint    string
 	Account     string
 	Container   string
 	Prefix      string // Prefix includes the layout version and trailing slash.
-	AccountKey  string // Base64 Shared Key; optional if BearerToken is set.
-	BearerToken string // Microsoft Entra ID bearer token.
+	AccountKey  string // Base64 Shared Key; optional if BearerToken or Token is set.
+	BearerToken string // Microsoft Entra ID bearer token. It is never refreshed.
+
+	// Token returns a Microsoft Entra ID token for Azure Storage and the time it
+	// expires. It cannot be combined with AccountKey or BearerToken.
+	//
+	// Each [Publisher] caches the token and refreshes it in the background during
+	// its last 5 minutes. It never calls Token concurrently, and requests do not
+	// wait while the current token is valid. Token must return when ctx ends, 30
+	// seconds after the call: until it returns, it is not called again.
+	//
+	// An error, a panic, an empty or malformed token, and a zero or past expiry
+	// change nothing while the current token is valid. After that, requests fail
+	// before they are sent. Errors are passed on and may be logged, so they must not
+	// contain the token.
+	Token func(ctx context.Context) (token string, expires time.Time, err error) `json:"-"`
 }
 
 // String formats c with all credentials redacted.
@@ -175,13 +205,15 @@ func (c AzureBlobConfig) validateStore() error {
 	return nil
 }
 
-func (c AzureBlobConfig) openStore() (*store.InstrumentedStore, error) {
-	return factory.OpenAzure(azblob.Config{
+func (c AzureBlobConfig) openStores() (data, control *store.InstrumentedStore, err error) {
+	cfg := azblob.Config{
 		Endpoint:    c.Endpoint,
 		Account:     c.Account,
 		Container:   c.Container,
 		Prefix:      c.Prefix,
 		AccountKey:  c.AccountKey,
 		BearerToken: c.BearerToken,
-	})
+		Token:       azblob.NewTokenSource(c.Token), // one cache for both clients
+	}
+	return openPair(func() (*store.InstrumentedStore, error) { return factory.OpenAzure(cfg) })
 }

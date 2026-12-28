@@ -33,8 +33,9 @@ type Config struct {
 	Account     string
 	Container   string
 	Prefix      string
-	AccountKey  string // Base64 Shared Key; optional if BearerToken is set.
+	AccountKey  string // Base64 Shared Key; optional if BearerToken or Token is set.
 	BearerToken string // Microsoft Entra ID bearer token.
+	Token       *TokenSource
 }
 
 var (
@@ -51,14 +52,18 @@ type Client struct {
 	prefix     string
 	sharedKey  []byte
 	token      string
+	tokens     *TokenSource
 	skewNS     atomic.Int64
 	skewSeen   atomic.Bool
 }
 
 // New constructs an Azure Blob Storage adapter client.
 func New(cfg Config) (*Client, error) {
-	if cfg.Container == "" || (cfg.AccountKey == "" && cfg.BearerToken == "") {
+	if cfg.Container == "" || (cfg.AccountKey == "" && cfg.BearerToken == "" && cfg.Token == nil) {
 		return nil, errors.New("expected Azure container and Shared Key or bearer token")
+	}
+	if cfg.Token != nil && (cfg.AccountKey != "" || cfg.BearerToken != "") {
+		return nil, errors.New("azure Token cannot be combined with Shared Key or bearer token")
 	}
 	if cfg.Endpoint == "" {
 		if cfg.Account == "" {
@@ -99,6 +104,7 @@ func New(cfg Config) (*Client, error) {
 		prefix:    cfg.Prefix,
 		sharedKey: key,
 		token:     cfg.BearerToken,
+		tokens:    cfg.Token,
 	}, nil
 }
 
@@ -164,8 +170,20 @@ func (c *Client) blobURL(key string, query url.Values) string {
 	return u
 }
 
-func (c *Client) authorize(req *http.Request, contentLength int64) {
+// authorize signs req. It fails only if no valid token is available. Call it before
+// do, so that this error is not mistaken for a lost reply.
+func (c *Client) authorize(ctx context.Context, req *http.Request, contentLength int64) error {
+	if c.tokens == nil {
+		c.authorizeAt(req, contentLength, time.Now().UTC())
+		return nil
+	}
+	token, err := c.tokens.get(ctx)
+	if err != nil {
+		return err
+	}
 	c.authorizeAt(req, contentLength, time.Now().UTC())
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
 }
 
 func (c *Client) authorizeAt(req *http.Request, contentLength int64, now time.Time) {
@@ -230,8 +248,8 @@ func (c *Client) authorizeAt(req *http.Request, contentLength int64, now time.Ti
 	req.Header.Set("Authorization", "SharedKey "+c.account+":"+sig)
 }
 
-func (c *Client) do(ctx context.Context, req *http.Request, contentLength int64, long bool) (*http.Response, error) {
-	c.authorize(req, contentLength)
+// do sends an authorized request.
+func (c *Client) do(ctx context.Context, req *http.Request, long bool) (*http.Response, error) {
 	client := c.httpClient
 	if long {
 		client = &http.Client{Transport: c.httpClient.Transport, CheckRedirect: c.httpClient.CheckRedirect, Timeout: 5 * time.Minute}
@@ -253,7 +271,10 @@ func throttled(status int, code string) bool {
 // throttled response also returns ErrThrottled.
 func (c *Client) retry(ctx context.Context, req *http.Request, long bool) (*http.Response, string, error) {
 	for attempt := 0; ; attempt++ {
-		resp, err := c.do(ctx, req, 0, long)
+		if err := c.authorize(ctx, req, 0); err != nil {
+			return nil, "", err
+		}
+		resp, err := c.do(ctx, req, long)
 		if err != nil || resp.StatusCode/100 == 2 {
 			return resp, "", err
 		}
@@ -363,7 +384,10 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 		req.Header.Set("If-None-Match", absent)
 	}
 	long := store.IsSnapshot(key)
-	resp, err := c.do(ctx, req, size, long)
+	if err := c.authorize(ctx, req, size); err != nil {
+		return "", false, err
+	}
+	resp, err := c.do(ctx, req, long)
 	if err != nil {
 		return "", false, errors.Join(store.ErrOutcomeUnknown, err)
 	}

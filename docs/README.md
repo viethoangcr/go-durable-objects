@@ -61,6 +61,8 @@ reflects the current implementation or an active proposal.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, binary journal, PITR, compaction, write-behind,
   and offline `doctl export`.
+- **[Running on Azure](guides/azure.md)** — Microsoft identity login for embedded
+  services, which Azure services fit, and storage account settings.
 - **[Resumable Streams](guides/streams.md)** — WebSocket & gRPC stream frames,
   cursors, reconnects, and replay guarantees.
 - **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica

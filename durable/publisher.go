@@ -181,12 +181,7 @@ func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := cfg.Store.openStore()
-	if err != nil {
-		return nil, err
-	}
-	// Lease I/O must not queue behind LTX traffic on the same transport.
-	control, err := cfg.Store.openStore()
+	data, control, err := cfg.Store.openStores()
 	if err != nil {
 		return nil, err
 	}

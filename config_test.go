@@ -2,6 +2,7 @@ package godo
 
 import (
 	"bytes"
+	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"fmt"
@@ -51,10 +52,11 @@ func TestNewRejectsInvalidLimits(t *testing.T) {
 }
 
 func TestConfigFormattingRedactsCredentials(t *testing.T) {
+	token := func(context.Context) (string, time.Time, error) { return "LEAK5", time.Now().Add(time.Hour), nil }
 	for name, store := range map[string]durable.StoreConfig{
 		"r2":    durable.R2Config{AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2"},
 		"s3":    durable.S3Config{AccessKeyID: "LEAK1", SecretAccessKey: "LEAK2", SessionToken: "LEAK3"},
-		"azure": durable.AzureBlobConfig{AccountKey: "LEAK2", BearerToken: "LEAK4"},
+		"azure": durable.AzureBlobConfig{AccountKey: "LEAK2", BearerToken: "LEAK4", Token: token},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := Config{Storage: durable.Config{Store: store}}
