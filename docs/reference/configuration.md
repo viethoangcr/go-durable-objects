@@ -96,7 +96,7 @@ All alarm settings are durable-only.
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
 | `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
-| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are rechecked every 15 seconds during and after rollout. |
+| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../operations/operations.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
 | `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 `RepairAlarms` scans. |
 
 ## 7. Diagnostics, Cluster & Examples
