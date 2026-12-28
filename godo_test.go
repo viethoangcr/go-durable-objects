@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -636,6 +637,18 @@ type fencedPublisher struct {
 
 func (f *fencedPublisher) Done() <-chan struct{} { return f.done }
 func (*fencedPublisher) Live() bool              { return true }
+
+func TestReadyEndpointFailsUntilTheAppIsReady(t *testing.T) {
+	app, err := New(LocalConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	app.healthMux().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("/ready status = %d before Start, want 503", rec.Code)
+	}
+}
 
 func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	// Unknown namespace in WriteBehindWindows fails Start cleanly.
