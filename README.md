@@ -17,6 +17,9 @@ bundled examples as a complete service, or be used as a dependency on
 infrastructure behind other services that own the API and business logic, as
 shown by the [Node upstream example](examples/chat-upstream/README.md).
 
+The [vision](VISION.md) describes the principles that guide what we add and what we
+leave to applications.
+
 ## Quick start
 
 Requires Go 1.27 or newer and a C compiler. The minimum follows the
