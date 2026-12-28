@@ -99,6 +99,23 @@ class MembersTest(unittest.TestCase):
             "name": "pod", "worker": "worker", "schema": 1, "cid": "cid"}})
         self.assertEqual(k.call_count, 4)
 
+    def test_waits_for_the_status_of_a_restarted_container(self):
+        node = "b"*32
+        def pods(cid):
+            return json.dumps({"items": [{
+                "metadata": {"name": "pod"}, "spec": {"nodeName": "worker"},
+                "status": {"podIP": "10.0.0.1", "containerStatuses": [
+                    {"ready": True, "containerID": "containerd://"+cid}]}}]})
+        listed = [pods("old"), pods("new")]
+        def k(*args):
+            return listed.pop(0) if args[0] == "get" else f"peer {node} 10.0.0.1:7000 schema=1\n"
+        beats = {"nodes": {node: {"address": "10.0.0.1:7000", "max_schema_version": 1}}}
+        with (patch.object(multi, "killed", set()), patch.object(multi, "run"), patch.object(multi, "k", k),
+              patch.object(multi, "state", return_value=beats), patch.object(multi.time, "sleep"),
+              patch("builtins.print")):
+            multi.kill({"worker": "worker", "cid": "old"})
+            self.assertEqual(multi.members(count=1)[node]["cid"], "new")
+
 
 class FaultTest(unittest.TestCase):
     def setUp(self):

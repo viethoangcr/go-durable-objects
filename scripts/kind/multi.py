@@ -34,6 +34,7 @@ recorded = ("bucket", "crash", "handoff", "race", "rolling", "worker")
 lock = threading.Lock()
 errors = collections.Counter()
 zero = "0" * 32
+killed = set()  # container IDs that kill() ended
 
 run = common.run
 k = common.kubectl
@@ -67,6 +68,9 @@ def members(count=3, exclude=None):
         for pod in pods:
             status = pod["status"]
             if pod["metadata"].get("deletionTimestamp") or not status.get("containerStatuses", [{}])[0].get("ready"):
+                continue
+            # Pod status can lag behind the logs of a restarted container.
+            if status["containerStatuses"][0]["containerID"].split("//")[1] in killed:
                 continue
             name = pod["metadata"]["name"]
             log = k("logs", name, "-c", "godo")
@@ -403,6 +407,7 @@ class Stream(cluster_client.StreamClient):
 
 
 def kill(pod):
+    killed.add(pod["cid"])
     cluster_client.kill_pod(pod, run_fn=run)
 
 
