@@ -19,6 +19,14 @@ class BenchSuiteTest(unittest.TestCase):
             for sc in mode["scenarios"]:
                 self.assertIn(sc, scenarios.SCENARIOS, f"unregistered scenario {sc} in {mode['name']}")
 
+    def test_modes_do_not_inherit_env(self):
+        # Modes roll one Deployment in turn, so a setting that a later mode
+        # omits would depend on which modes ran before it.
+        earlier = set()
+        for mode in self.cfg["modes"]:
+            self.assertEqual(earlier - set(mode["env"]), set(), mode["name"])
+            earlier |= set(mode["env"])
+
     def test_param_overrides_and_coercion(self):
         parsed = runner.parse_param_overrides(["warm_single_ops=12", "do_export=false", "idle_window_s=2.5", "tag=abc"])
         self.assertEqual(parsed, {"warm_single_ops": 12, "do_export": False, "idle_window_s": 2.5, "tag": "abc"})

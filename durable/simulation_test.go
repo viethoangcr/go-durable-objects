@@ -122,8 +122,9 @@ func Entries(ledger string) int64 {
 
 // Simulate passes the surviving store, via fresh publishers, to the external
 // package test so recovery can use the real router without an import cycle.
-// The last argument of recoverRooms switches data PUT faults.
-func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, recoverRooms func([]*Publisher, []SimulationRoom, func(bool))) {
+// The last arguments of recoverRooms switch data PUT faults and pause the lease
+// renewals of one publisher until the returned function runs.
+func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, recoverRooms func([]*Publisher, []SimulationRoom, func(bool), func(int) func())) {
 	random := rand.New(rand.NewPCG(seed, 99))
 	ctx := t.Context()
 	dir := t.TempDir()
@@ -367,5 +368,20 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 	boot(1, 2)
 	boot(2, 2)
 	skew.Store(0)
-	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected, data.inject)
+	pause := func(i int) func() {
+		control := pods[i].control
+		control.block.Store(true)
+		return func() { close(control.renew) }
+	}
+	recoverRooms([]*Publisher{pods[0].pub, pods[1].pub, pods[2].pub}, expected, data.inject, pause)
+}
+
+// SimulationHead returns the last committed head of an actor.
+func SimulationHead(ctx context.Context, p *Publisher, key actor.Key) (actor.Head, error) {
+	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
+	if err != nil {
+		return actor.Head{}, err
+	}
+	m, _, err := p.read(ctx, k)
+	return m.Latest.Head, err
 }

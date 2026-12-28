@@ -19,13 +19,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A pull request runs kind-smoke if its changed paths need it, or the full matrix
-  # if it is labeled full-ci. Every other event runs the matrix.
+  # A pull request runs kind-smoke and kind-failover if its changed paths need them,
+  # or the full matrix if it is labeled full-ci. Every other event runs the matrix.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       kind-smoke: ${{ steps.select.outputs.kind-smoke }}
+      kind-failover: ${{ steps.select.outputs.kind-failover }}
       kind: ${{ steps.select.outputs.kind }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -37,7 +38,7 @@ jobs:
           FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           if [[ $FULL == true ]]; then
-            printf '%s\n' kind=true kind-smoke=false >selected
+            printf '%s\n' kind=true kind-smoke=false kind-failover=false >selected
           else
             ./scripts/ci-changes.sh HEAD^1 HEAD >selected
             echo kind=false >>selected
@@ -59,7 +60,8 @@ jobs:
 
   kind-failover:
     name: kind-failover
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    needs: changes
+    if: needs.changes.outputs.kind-failover == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -117,7 +119,7 @@ jobs:
   # The check that main requires. A skipped job passes only if the selection left it out.
   kind-ok:
     if: always()
-    needs: [changes, kind-smoke, kind]
+    needs: [changes, kind-smoke, kind-failover, kind]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

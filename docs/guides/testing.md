@@ -283,6 +283,8 @@ Checks include stale CAS and read rejection, committed checksums, SQLite
 history prefixes and version fencing. After a fleet restart, the production
 routers must rediscover compatible owners and restore all eight actors
 through a simulated unary transport that drops requests and committed replies.
+Under concurrent traffic one owner then dies or, on odd seeds, stops renewing its
+lease but keeps running, and must refuse reads once another process takes over.
 Due alarms are scheduled with ledger writes. The simulation removes a seeded
 subset of hints before recovery and checks 400 committed deliveries through
 the production scanner and simulated RPC. Kind exercises the actual transport;

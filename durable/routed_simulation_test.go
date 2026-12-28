@@ -32,8 +32,8 @@ func TestDistributedSimulation(t *testing.T) {
 		t.Run(fmt.Sprintf("seed-%02d", seed), func(t *testing.T) {
 			var attempts linearizability.Recorder
 			synctest.Test(t, func(t *testing.T) {
-				durable.Simulate(t, seed, &attempts, func(pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
-					recoverRooms(t, seed, &attempts, pubs, rooms, inject)
+				durable.Simulate(t, seed, &attempts, func(pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool), pause func(int) func()) {
+					recoverRooms(t, seed, &attempts, pubs, rooms, inject, pause)
 				})
 			})
 			if err := linearizability.Check(attempts.Attempts()); err != nil {
@@ -51,7 +51,9 @@ type link struct {
 	net  *network
 }
 type network struct {
-	routers map[string]*cluster.Router
+	routers  map[string]*cluster.Router
+	managers map[string]*actor.Manager
+	pause    func(int) func() // stops a publisher's lease renewals
 
 	mu                       sync.Mutex
 	random                   *rand.Rand
@@ -120,9 +122,9 @@ func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, _ ...grpc.C
 	return res, err
 }
 
-func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
+func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool), pause func(int) func()) {
 	ctx := t.Context()
-	net := network{routers: make(map[string]*cluster.Router), random: rand.New(rand.NewPCG(seed, 17))}
+	net := network{routers: make(map[string]*cluster.Router), managers: make(map[string]*actor.Manager), pause: pause, random: rand.New(rand.NewPCG(seed, 17))}
 	var turns atomic.Int32
 	fired := make(chan actor.Key, 2*len(rooms))
 	alarm := func(_ context.Context, info actor.AlarmInfo) (actor.AlarmTurn, error) {
@@ -167,6 +169,7 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		r.Borrow = net.borrow
 		r.Jitter = net.duration
 		net.routers[p.Self().Address] = r
+		net.managers[p.Self().Address] = m
 		scanners = append(scanners, func(ctx context.Context) { p.RunAlarms(ctx, m, reg, r) })
 	}
 	for _, room := range rooms {
@@ -232,8 +235,8 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 	if err != nil || len(resp.GetPayload()) != 0 {
 		t.Fatalf("fresh OpenFresh cold read: payload=%q err=%v", resp.GetPayload(), err)
 	}
-	if _, _, schema, err := pubs[0].Owner(ctx, fresh.Key); err != nil || schema != 0 {
-		t.Fatalf("fresh OpenFresh read must not commit baseline schema: schema=%d err=%v", schema, err)
+	if head, err := durable.SimulationHead(ctx, pubs[0], fresh.Key); err != nil || !head.Pos.IsZero() {
+		t.Fatalf("fresh OpenFresh read committed a baseline batch: head=%+v err=%v", head, err)
 	}
 
 	overlap(t, seed, attempts, &net, pubs, []durable.SimulationRoom{rooms[0], rooms[1], fresh}, inject)
@@ -249,7 +252,8 @@ func invoke(ctx context.Context, attempts *linearizability.Recorder, client stri
 }
 
 // overlap runs concurrent readers and writers through every router while the
-// store and the wire lose requests and replies and one actor's owner dies.
+// store and the wire lose requests and replies and one actor's owner dies. On odd
+// seeds the owner instead stops renewing its lease but keeps running.
 func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net *network, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
 	ctx := t.Context()
 	owner, epoch, _, err := pubs[0].Owner(ctx, rooms[0].Key)
@@ -300,15 +304,26 @@ func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net 
 		})
 	}
 	time.Sleep(300 * time.Millisecond)
-	for _, p := range pubs {
-		if p.Self().Node == owner {
-			p.Close()
+	var paused *durable.Publisher
+	for i, p := range pubs {
+		if p.Self().Node != owner {
+			continue
 		}
+		if seed%2 == 0 {
+			p.Close()
+			continue
+		}
+		defer net.pause(i)()
+		paused = p
 	}
 	clients.Wait()
 	net.late.Wait()
 	net.faulty = false
 	inject(false)
+	if paused != nil {
+		// The clients may finish while the paused owner still holds its lease.
+		time.Sleep(time.Until(paused.LeaseDeadline()) + time.Second)
+	}
 	final := rand.New(rand.NewPCG(seed, 200))
 	for _, room := range rooms {
 		request("final", final, room, "", true)
@@ -319,6 +334,18 @@ func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net 
 		}
 		if _, after, _, err := p.Owner(ctx, rooms[0].Key); err != nil || after <= epoch {
 			t.Fatalf("no takeover during concurrent traffic: epoch %d after %d: %v", after, epoch, err)
+		}
+	}
+	if paused != nil {
+		request("successor", final, rooms[0], "after-takeover", true)
+		if id, _, _, err := paused.Owner(ctx, rooms[0].Key); err != nil || id == owner {
+			t.Fatalf("paused owner was not displaced: %v", err)
+		}
+		// Bypass the router, which would forward the read: the old owner must
+		// refuse it, even with its copy still open.
+		res, err := net.managers[paused.Self().Address].Invoke(ctx, &actor.Request{Namespace: rooms[0].Key.Namespace, ActorId: rooms[0].Key.ID, Method: "get"})
+		if err == nil {
+			t.Fatalf("displaced owner served a read: %q", res.GetPayload())
 		}
 	}
 	if overlapping.Load() == 0 {
