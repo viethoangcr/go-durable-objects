@@ -150,6 +150,14 @@ func (l *turnLoop) run() error {
 	return l.failure
 }
 
+// loopError hides why a step failed, except that callers may retry an overload.
+func loopError(err error) error {
+	if errors.Is(err, ErrOverloaded) {
+		return ErrOverloaded
+	}
+	return ErrUnavailable
+}
+
 // admission returns the channel to take the next call from, or nil. It runs
 // before startPublish because clearing flush here is what releases the group.
 func (l *turnLoop) admission() <-chan *call {
@@ -335,10 +343,7 @@ func (l *turnLoop) reopen(ctx context.Context) error {
 	}
 	a.m.tel.ActorReopens.WithLabelValues("from_warm").Inc()
 	if err := l.db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
-		if errors.Is(err, ErrOverloaded) {
-			return ErrOverloaded
-		}
-		return ErrUnavailable
+		return loopError(err)
 	}
 	return nil
 }
@@ -348,11 +353,8 @@ func (l *turnLoop) prepareWrite() error {
 	work, stop := context.WithTimeout(a.m.loading, a.m.opts.Admission.ActivationTimeout)
 	err := l.caps.writes.PrepareWrite(work)
 	stop()
-	if errors.Is(err, ErrOverloaded) {
-		return ErrOverloaded
-	}
 	if err != nil {
-		return ErrUnavailable
+		return loopError(err)
 	}
 	return nil
 }
@@ -408,17 +410,11 @@ func (l *turnLoop) finishFlight(ctx context.Context, err error) error {
 	a := l.a
 	l.publishing = nil
 	a.releaseRetained(l.flight.retainedBytes)
-	if errors.Is(err, ErrOverloaded) {
-		if a.releasing.Load() && a.m.isClosed() {
-			a.m.recordDrainErr(err)
-		}
-		return ErrOverloaded
-	}
 	if err != nil {
 		if a.releasing.Load() && a.m.isClosed() {
 			a.m.recordDrainErr(err)
 		}
-		return ErrUnavailable
+		return loopError(err)
 	}
 	// Keep calls pinned through local maintenance. A failed checkpoint
 	// invalidates this cache, not the batch already committed remotely.
