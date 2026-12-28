@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -459,6 +461,95 @@ func TestLegacyAlarmArrivingAfterEmptyScan(t *testing.T) {
 		case <-time.After(time.Minute):
 			t.Fatal("late legacy alarm was never dispatched")
 		}
+	})
+}
+
+type legacyStore struct {
+	*storetest.Memory
+	fail  atomic.Bool
+	begin time.Time
+	mu    sync.Mutex
+	scans []time.Duration // distinct times at which shard 15 was listed
+}
+
+func (s *legacyStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if prefix == store.AlarmShardPrefix(15) {
+		s.mu.Lock()
+		if at := time.Since(s.begin); len(s.scans) == 0 || s.scans[len(s.scans)-1] != at {
+			s.scans = append(s.scans, at)
+		}
+		s.mu.Unlock()
+		if s.fail.Load() {
+			return errors.New("list failed")
+		}
+	}
+	return s.Memory.Walk(ctx, prefix, visit)
+}
+
+// legacyRouter owns only shard 15, and only while owned is set.
+type legacyRouter struct{ owned atomic.Bool }
+
+func (r *legacyRouter) OwnsAlarmShard(shard int) bool { return shard == 15 && r.owned.Load() }
+func (*legacyRouter) OwnsGC() bool                    { return false }
+func (*legacyRouter) DispatchAlarm(context.Context, actor.Key, string) error {
+	return nil
+}
+
+func TestLegacyShardScanBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &legacyStore{Memory: storetest.New(time.Now), begin: time.Now()}
+		p := node(t, st, 15*time.Second)
+		p.alarmShards = 15
+		router := &legacyRouter{}
+		router.owned.Store(true)
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go p.RunAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
+		// until runs to a time between two ticks and checks the scans so far.
+		until := func(at time.Duration, want ...int) {
+			t.Helper()
+			time.Sleep(at*time.Second + time.Second - time.Since(st.begin))
+			synctest.Wait()
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			var got []int
+			for _, scan := range st.scans {
+				got = append(got, int(scan/time.Second))
+			}
+			st.scans = nil
+			if !slices.Equal(got, want) {
+				t.Fatalf("until %ds: scanned at %v, want %v", at, got, want)
+			}
+		}
+		until(2750, 0, 15, 45, 105, 225, 465, 945, 1845, 2745)
+
+		// A hint that is not due yet keeps the shard polled.
+		k, err := store.NewActorKey("v1/", "test", "late")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hint := k.HintSharded(uint64(time.Now().Add(24*time.Hour).UnixMilli()), store.NewID(), store.NewID(), store.MaxAlarmShards)
+		hint = store.AlarmShardPrefix(15) + strings.SplitN(hint, "/", 4)[3]
+		if _, _, err := st.PutIfAbsent(t.Context(), hint, []byte("guard")); err != nil {
+			t.Fatal(err)
+		}
+		until(3655, 3645, 3650, 3655)
+		if err := st.DeleteImmutable(t.Context(), hint); err != nil {
+			t.Fatal(err)
+		}
+		until(3705, 3660, 3675, 3705)
+
+		st.fail.Store(true)
+		until(3775, 3765, 3770, 3775)
+		st.fail.Store(false)
+		until(3825, 3780, 3795, 3825)
+
+		// Gaining the shard does not wait for the backoff it had when it lost it.
+		router.owned.Store(false)
+		until(3830)
+		router.owned.Store(true)
+		until(3880, 3835, 3850, 3880)
 	})
 }
 
