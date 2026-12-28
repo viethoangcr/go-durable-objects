@@ -743,7 +743,8 @@ stateDiagram-v2
 | **v1 upgraded** | Immediate create-only `.ack` PUT after CAS; failure resets `confirmed = 0` and is repaired before advancing head or compacting. |
 | **Takeover (`claim`)** | Preserves existing `.ack` if present; otherwise stamps `max(Started, now)` as a conservative upper bound. |
 
-- Missing receipts block `--at-time` export and GC floor advancement through
+- Missing receipts block `--at-time` export (on v2, only from the time the
+  unproven batch started) and GC floor advancement through
   the gap, but never block strong reads. At the 512-delta / 240 MiB barrier,
   required compaction precedes idempotency lookup, so an `.ack` outage can
   block even an exact mutation retry until receipt access returns.

@@ -105,6 +105,12 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 				if e.Ref.Started == 0 {
 					return manifest{}, errors.New("legacy batch has no publication time")
 				}
+				// A stored time is never earlier than Started, whichever host
+				// recorded it, so no proof could select this batch. It may not
+				// have one yet: the newest batch gets its time later.
+				if at.Time.Before(time.Unix(0, e.Ref.Started)) {
+					continue
+				}
 				confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
 				if err != nil {
 					return manifest{}, err
@@ -121,7 +127,8 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 		if at.TXID != 0 && chosen.Ref.Head.Pos.TXID != at.TXID {
 			return manifest{}, errors.New("TXID is not a published batch boundary")
 		}
-		if chosen.Ref != head && chosen.Ref.Started != 0 {
+		// By time, the batch may predate the window: it was still current then.
+		if at.TXID != 0 && chosen.Ref != head && chosen.Ref.Started != 0 {
 			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *chosen)
 			if err != nil {
 				return manifest{}, err
