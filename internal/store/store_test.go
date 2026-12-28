@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -217,6 +218,73 @@ func TestSettleLostCreate(t *testing.T) {
 		if _, ok, err := store.PutIfSettled(ctx, base, "key", body, ""); ok || err != nil {
 			t.Fatalf("unambiguous conflict: %v, %v", ok, err)
 		}
+	}
+}
+
+// unclearWrites fails the first three creates with err and records when calls start.
+type unclearWrites struct {
+	store.Store
+	err        error
+	puts, gets []time.Time
+}
+
+func (*unclearWrites) ContentionPause() time.Duration { return 50 * time.Millisecond }
+
+func (s *unclearWrites) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	s.puts = append(s.puts, time.Now())
+	if len(s.puts) <= 3 {
+		return "", false, s.err
+	}
+	return s.Store.PutIfAbsent(ctx, key, body)
+}
+
+func (s *unclearWrites) Get(ctx context.Context, key string) ([]byte, string, error) {
+	s.gets = append(s.gets, time.Now())
+	return s.Store.Get(ctx, key)
+}
+
+func TestSettleWaits(t *testing.T) {
+	throttled := errors.Join(store.ErrOutcomeUnknown, store.ErrThrottled)
+	for _, tc := range []struct {
+		name    string
+		err     error
+		timeout time.Duration
+		waits   []time.Duration // milliseconds; throttling adds up to half
+	}{
+		{"unclear", store.ErrOutcomeUnknown, time.Minute, []time.Duration{50, 50, 50}},
+		{"throttled", throttled, time.Minute, []time.Duration{100, 200, 400}},
+		{"canceled", throttled, 80 * time.Millisecond, nil}, // ends in the first wait
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+				defer cancel()
+				s := &unclearWrites{Store: storetest.New(time.Now), err: tc.err}
+				_, ok, err := store.PutIfSettled(ctx, s, "key", []byte("unique"), "")
+				if len(s.puts) != len(tc.waits)+1 {
+					t.Fatalf("%d attempts: %v, %v", len(s.puts), ok, err)
+				}
+				if s.gets[0] != s.puts[0] {
+					t.Error("waited before the readback")
+				}
+				if tc.waits == nil {
+					if ok || !errors.Is(err, store.ErrOutcomeUnknown) || !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("canceled: %v, %v", ok, err)
+					}
+				} else if !ok || err != nil {
+					t.Fatalf("settled: %v, %v", ok, err)
+				}
+				for i, wait := range tc.waits {
+					least, most := wait*time.Millisecond, wait*time.Millisecond
+					if errors.Is(tc.err, store.ErrThrottled) {
+						most += most / 2
+					}
+					if gap := s.puts[i+1].Sub(s.puts[i]); gap < least || gap > most {
+						t.Errorf("wait %d = %v, want %v to %v", i, gap, least, most)
+					}
+				}
+			})
+		})
 	}
 }
 

@@ -14,8 +14,10 @@ var (
 	ErrNotFound       = errors.New("object not found")
 	ErrOutcomeUnknown = errors.New("write may have been applied")
 	ErrGuardLost      = errors.New("conditional write guard no longer holds")
-	ErrThrottled      = errors.New("object store throttled")
-	ErrStopWalk       = errors.New("stop walk")
+	// ErrThrottled alone means a write was not applied. Joined with
+	// ErrOutcomeUnknown, the write may have been.
+	ErrThrottled = errors.New("object store throttled")
+	ErrStopWalk  = errors.New("stop walk")
 )
 
 // ContentionPauser optionally provides a provider-specific retry pause when a

@@ -39,6 +39,9 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 			return "", false, errors.Join(ErrOutcomeUnknown, err)
 		}
 
+		// Read back at once even if the store throttles: a wait could use up the
+		// rest of ctx and leave an applied write unseen.
+		throttled := errors.Is(err, ErrThrottled)
 		// A retry can lose its precondition to the first, delayed PUT.
 		current, observed, err := s.Get(ctx, key)
 		if err == nil && bytes.Equal(body, current) {
@@ -64,6 +67,11 @@ func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version
 		if p, ok := s.(ContentionPauser); ok {
 			if custom := p.ContentionPause(); custom > 0 {
 				delay = custom
+			}
+		}
+		if throttled {
+			if wait, ok := ThrottleWait(ctx, attempt); ok {
+				delay = max(delay, wait)
 			}
 		}
 		select {

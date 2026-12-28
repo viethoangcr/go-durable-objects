@@ -109,10 +109,23 @@ Store: durable.S3Config{Region: region, Bucket: bucket, Prefix: prefix},
 ```
 
 **`durable.Config` and `durable.Peer` are no longer comparable.** Replace `==` with
-`Config.IsZero`, `Peer.Equal` or `Peer.IsZero`.
+`Config.IsZero`, `Peer.Equal` or `Peer.IsZero`. `durable.AzureBlobConfig` is not
+comparable either: `==` between two `durable.StoreConfig` values that hold one, or using
+one as a map key, panics at run time.
 
 **`cmd/godo` and `examples/*` left the published module.** Use the image, or copy the
 source from a checkout. `go install .../cmd/godo@version` no longer works.
+
+**Storage throttling is handled alike on S3, R2 and Azure.** Reads, lists and deletes
+that get a 503, or Azure's `500 OperationTimedOut`, are retried for up to about a second.
+
+- A request whose storage read is still throttled now answers overloaded (429 /
+  `ResourceExhausted`) instead of unavailable (503 / `Aborted`). Azure reads with a 503
+  already did. Lists and deletes run only in the background. A throttled write that may
+  have been applied still answers unavailable.
+- `godo_store_requests_total` and `godo_store_request_seconds` count all of these as
+  `outcome="throttled"`. Before, writes counted as `unknown`. Reads, lists and deletes
+  counted as `error`, except Azure reads with a 503. Update alerts that match those values.
 
 **Do not set `GOEXPERIMENT=nojsonv2`.** The module uses `encoding/json/v2`.
 `WRITE_BEHIND_WINDOWS` now rejects duplicate namespaces; stored data is unchanged.
@@ -120,8 +133,8 @@ Marshaling `durable.Config` with `encoding/json/v2` needs `FormatDurationAsNano(
 from `encoding/json`, because v2 has no default for `time.Duration`.
 
 New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
-`Config.Auth`, client TLS, per-app logging, metrics and tracing, and the
-[starter application](starter.md) to copy.
+`Config.Auth`, client TLS, per-app logging, metrics and tracing,
+[Azure login without a key](azure.md), and the [starter application](starter.md) to copy.
 
 ## Troubleshooting
 

@@ -33,8 +33,9 @@ type Config struct {
 	Account     string
 	Container   string
 	Prefix      string
-	AccountKey  string // Base64 Shared Key; optional if BearerToken is set.
+	AccountKey  string // Base64 Shared Key; optional if BearerToken or Token is set.
 	BearerToken string // Microsoft Entra ID bearer token.
+	Token       *TokenSource
 }
 
 var (
@@ -51,14 +52,18 @@ type Client struct {
 	prefix     string
 	sharedKey  []byte
 	token      string
+	tokens     *TokenSource
 	skewNS     atomic.Int64
 	skewSeen   atomic.Bool
 }
 
 // New constructs an Azure Blob Storage adapter client.
 func New(cfg Config) (*Client, error) {
-	if cfg.Container == "" || (cfg.AccountKey == "" && cfg.BearerToken == "") {
+	if cfg.Container == "" || (cfg.AccountKey == "" && cfg.BearerToken == "" && cfg.Token == nil) {
 		return nil, errors.New("expected Azure container and Shared Key or bearer token")
+	}
+	if cfg.Token != nil && (cfg.AccountKey != "" || cfg.BearerToken != "") {
+		return nil, errors.New("azure Token cannot be combined with Shared Key or bearer token")
 	}
 	if cfg.Endpoint == "" {
 		if cfg.Account == "" {
@@ -83,7 +88,8 @@ func New(cfg Config) (*Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.IdleConnTimeout = 30 * time.Second
-	tr.MaxIdleConnsPerHost = 64
+	tr.MaxIdleConns = 512
+	tr.MaxIdleConnsPerHost = 256
 	return &Client{
 		httpClient: &http.Client{
 			Transport: tr,
@@ -98,6 +104,7 @@ func New(cfg Config) (*Client, error) {
 		prefix:    cfg.Prefix,
 		sharedKey: key,
 		token:     cfg.BearerToken,
+		tokens:    cfg.Token,
 	}, nil
 }
 
@@ -163,8 +170,20 @@ func (c *Client) blobURL(key string, query url.Values) string {
 	return u
 }
 
-func (c *Client) authorize(req *http.Request, contentLength int64) {
+// authorize signs req. It fails only if no valid token is available. Call it before
+// do, so that this error is not mistaken for a lost reply.
+func (c *Client) authorize(ctx context.Context, req *http.Request, contentLength int64) error {
+	if c.tokens == nil {
+		c.authorizeAt(req, contentLength, time.Now().UTC())
+		return nil
+	}
+	token, err := c.tokens.get(ctx)
+	if err != nil {
+		return err
+	}
 	c.authorizeAt(req, contentLength, time.Now().UTC())
+	req.Header.Set("Authorization", "Bearer "+token)
+	return nil
 }
 
 func (c *Client) authorizeAt(req *http.Request, contentLength int64, now time.Time) {
@@ -229,8 +248,8 @@ func (c *Client) authorizeAt(req *http.Request, contentLength int64, now time.Ti
 	req.Header.Set("Authorization", "SharedKey "+c.account+":"+sig)
 }
 
-func (c *Client) do(ctx context.Context, req *http.Request, contentLength int64, long bool) (*http.Response, error) {
-	c.authorize(req, contentLength)
+// do sends an authorized request.
+func (c *Client) do(ctx context.Context, req *http.Request, long bool) (*http.Response, error) {
 	client := c.httpClient
 	if long {
 		client = &http.Client{Transport: c.httpClient.Transport, CheckRedirect: c.httpClient.CheckRedirect, Timeout: 5 * time.Minute}
@@ -240,30 +259,57 @@ func (c *Client) do(ctx context.Context, req *http.Request, contentLength int64,
 	return resp, err
 }
 
+// throttled reports whether Azure asked for a slower request rate. It documents
+// 503 ServerBusy and 500 OperationTimedOut, and either may hide an applied write.
+func throttled(status int, code string) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable ||
+		status == http.StatusInternalServerError && code == "OperationTimedOut"
+}
+
+// retry sends an idempotent request without a body, again while Azure throttles.
+// It closes the response and returns its error code unless the status is 2xx. A
+// throttled response also returns ErrThrottled.
+func (c *Client) retry(ctx context.Context, req *http.Request, long bool) (*http.Response, string, error) {
+	for attempt := 0; ; attempt++ {
+		if err := c.authorize(ctx, req, 0); err != nil {
+			return nil, "", err
+		}
+		resp, err := c.do(ctx, req, long)
+		if err != nil || resp.StatusCode/100 == 2 {
+			return resp, "", err
+		}
+		code := parseErrorCode(resp)
+		resp.Body.Close()
+		if !throttled(resp.StatusCode, code) {
+			return resp, code, nil
+		}
+		wait, ok := store.ThrottleWait(ctx, attempt)
+		if !ok {
+			return nil, "", fmt.Errorf("%w: azure %s %s: %d %s", store.ErrThrottled, req.Method, req.URL.Path, resp.StatusCode, code)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, "", errors.Join(store.ErrThrottled, ctx.Err())
+		case <-time.After(wait):
+		}
+	}
+}
+
 // Open streams a block blob; callers must close the body.
 func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	req, err := http.NewRequest(http.MethodGet, c.blobURL(key, nil), nil)
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := c.do(ctx, req, 0, store.IsSnapshot(key))
+	resp, code, err := c.retry(ctx, req, store.IsSnapshot(key))
 	if err != nil {
 		return nil, "", err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		code := parseErrorCode(resp)
-		resp.Body.Close()
-		if code == "" || code == "BlobNotFound" {
-			return nil, "", store.ErrNotFound
-		}
-		return nil, "", fmt.Errorf("azure GET %s: %d %s", key, resp.StatusCode, code)
+	if resp.StatusCode == http.StatusNotFound && (code == "" || code == "BlobNotFound") {
+		return nil, "", store.ErrNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		code := parseErrorCode(resp)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			return nil, "", fmt.Errorf("%w: azure GET %s: %d %s", store.ErrThrottled, key, resp.StatusCode, code)
-		}
 		return nil, "", fmt.Errorf("azure GET %s: %d %s", key, resp.StatusCode, code)
 	}
 	version := normalizeETag(resp.Header.Get("ETag"))
@@ -338,7 +384,10 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 		req.Header.Set("If-None-Match", absent)
 	}
 	long := store.IsSnapshot(key)
-	resp, err := c.do(ctx, req, size, long)
+	if err := c.authorize(ctx, req, size); err != nil {
+		return "", false, err
+	}
+	resp, err := c.do(ctx, req, long)
 	if err != nil {
 		return "", false, errors.Join(store.ErrOutcomeUnknown, err)
 	}
@@ -355,10 +404,10 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 		(resp.StatusCode == http.StatusPreconditionFailed && code == "ConditionNotMet") {
 		return "", false, nil
 	}
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", false, fmt.Errorf("%w: azure PUT %s: %d %s", store.ErrThrottled, key, resp.StatusCode, code)
-	}
 	err = fmt.Errorf("azure PUT %s: %d %s", key, resp.StatusCode, code)
+	if throttled(resp.StatusCode, code) {
+		err = errors.Join(store.ErrThrottled, err)
+	}
 	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
 		err = errors.Join(store.ErrOutcomeUnknown, err)
 	}
@@ -404,12 +453,11 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 		if err != nil {
 			return err
 		}
-		resp, err := c.do(ctx, req, 0, false)
+		resp, code, err := c.retry(ctx, req, false)
 		if err != nil {
 			return err
 		}
 		if resp.StatusCode != http.StatusOK {
-			code := parseErrorCode(resp)
 			resp.Body.Close()
 			return fmt.Errorf("azure LIST %s: %d %s", prefix, resp.StatusCode, code)
 		}
@@ -458,7 +506,7 @@ func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.do(ctx, req, 0, false)
+	resp, code, err := c.retry(ctx, req, false)
 	if err != nil {
 		return err
 	}
@@ -466,6 +514,5 @@ func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
-	code := parseErrorCode(resp)
 	return fmt.Errorf("azure DELETE %s: %d %s", key, resp.StatusCode, code)
 }

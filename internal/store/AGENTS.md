@@ -7,17 +7,19 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 
 - `store.go` — `Store` interface (reads, conditional writes, `List`, `Walk`, `DeleteImmutable`, `PutSnapshot`), optional `Opener`, sentinel errors (`ErrNotFound`, `ErrOutcomeUnknown`, `ErrThrottled`), size limits (`MaxBatchBytes`, `MaxSnapshotBytes`).
 - `settle.go` — `PutIfSettled` ambiguous-outcome recovery with provider-aware `ContentionPause`.
+- `throttle.go` — `ThrottleWait` backoff shared by adapters and `PutIfSettled`; `WithoutThrottleWaits` turns it off in lease rounds.
 - `keys.go` — Actor key encoding, `ParseLeader`, `ParseDataKey`, `AlarmSharded`/`HintSharded`/`ParseHint`, `ParseDrainNotice`, per-key rules (`MaxObjectBytes`, `IsSnapshot`, `Deletable`).
 - `probe.go` — Startup capability & conditional-write probe.
 - `instrument.go` — Prometheus request/byte/duration wrapper (`InstrumentedStore`).
 - `factory/` — Typed instrumented store constructors (`OpenR2`, `OpenS3`, `OpenAzure`).
 - `s3api/` — Shared S3-compatible conditional client used by `r2/` and `s3store/`.
-- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options).
+- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options). `azblob/token.go` caches the tokens of a caller's hook; a request without a valid token fails before it is sent, so a write gets neither `ErrOutcomeUnknown` nor `ErrThrottled`.
 - `storetest/` — In-memory `Memory`, `Streaming`, and composable `FaultStore` (`Apply`, `FailBefore`, `FailAfter`, `Unknown`).
 
 ## Invariants
 
 1. **Strict conditional semantics:** Never enable SDK automatic write retries that hide ambiguous outcomes. Return `(version, true, nil)` only with a valid quoted ETag; return `("", false, nil)` only on a **definite** conditional conflict; wrap network/5xx/timeout/ambiguous errors with `ErrOutcomeUnknown`.
+   A 503, or Azure `500 OperationTimedOut`, on a write is both `ErrThrottled` and `ErrOutcomeUnknown`; only a 429 is a definite rejection. Test `ErrOutcomeUnknown` first. Adapters retry these only for reads, lists and deletes.
 2. **Match both HTTP status AND service error code:**
    - R2 / S3: `412` or `409 ConditionalRequestConflict` (and `404 NoSuchKey` on S3 `PutIfMatch`); never mask `404 NoSuchBucket` or `403 AccessDenied` as conflict or `ErrNotFound`.
    - Azure: `409 BlobAlreadyExists` (create) and `412 ConditionNotMet` (replace); normalize quoted ETags.
