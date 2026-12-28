@@ -102,10 +102,10 @@ All alarm settings are durable-only.
 
 ## 7. Diagnostics, Cluster & Examples
 
-`PPROF_ENABLED`, `STICKY_LOCAL_PLACEMENT`, `POD_IP` and `COUNTER_SCHEMA` are
-honored only by `examples/cmd/godo -pod` (`COUNTER_SCHEMA` also requires `POD_IP` to be
-set). Non-pod mode has no health listener and ignores `POD_IP` and
-`COUNTER_SCHEMA`.
+`godo.ConfigFromEnv` reads `PPROF_ENABLED`, which needs a health listener, and
+`STICKY_LOCAL_PLACEMENT`, which needs a cluster. Only the bundled server,
+`examples/cmd/godo`, reads the others. It has a health listener and honors `POD_IP`
+only with `-pod`, and honors `COUNTER_SCHEMA` only when `POD_IP` is also set.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |

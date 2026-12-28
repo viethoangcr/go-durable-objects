@@ -2,8 +2,8 @@
 
 `godo` persists durable actors and their history in Cloudflare R2 (`r2://`),
 Amazon S3 (`s3://`), or Azure Blob Storage (`az://`). Configuration and
-credentials are centralized in `internal/config` (shared by `examples/cmd/godo` and
-`cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
+credentials are centralized in `internal/config` (shared by `godo.ConfigFromEnv`
+and `cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
 in-memory publisher instead; stopping the process loses all state and rejects
 all durable-only environment flags.
 

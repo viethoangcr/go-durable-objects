@@ -129,7 +129,7 @@ For a production service, start from `ConfigFromEnv` and override fields.
 
 Custom Go services can embed the server lifecycle directly via the
 root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
-`Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
+`EnvHelp`, `Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
 `GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling
 `actor.NewManager` and wiring listeners by hand:
 
@@ -152,6 +152,8 @@ return app.Run(ctx)
   `ServerOptions.HTTPListener` / `GRPCListener` / `HealthListener` take
   precedence over `*Addr`. The app takes ownership on successful startup;
   a failed `Start` leaves supplied listeners open for reuse.
+- **Settings help:** `EnvHelp` returns the variables that `ConfigFromEnv` reads, with
+  defaults, ranges and tuning advice, to print from a flag of your own command.
 - **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
   unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
 - **Redaction & opt-in write-behind:** Formatting a `Config` redacts all storage
