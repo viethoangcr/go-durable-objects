@@ -112,6 +112,12 @@ from a durable actor:
   write-behind, idempotency windows, `RequireDurable` and `LeaseBoundedRead` are
   rejected at startup.
 
+For expiring keys, such as one-time tokens or nonces, register
+`actor.EphemeralKVDefinition(opts)`. It serves `get`, `set`, `set_if_absent`,
+`get_and_delete` and `delete` over JSON, with limits on keys and bytes per actor.
+Losing the actor loses its keys, so a used nonce can be accepted again after a
+restart. Use a durable actor when that is not acceptable.
+
 Choose the mode when you create a namespace. An actor with durable history is
 refused (`actor.ErrUnavailable`, with an error in the log) if its namespace becomes
 ephemeral. Every replica must use the same mode.
