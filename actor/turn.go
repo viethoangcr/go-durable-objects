@@ -263,64 +263,23 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		}
 		return r, nil, base
 	}
-	mutate := func(tx sqlite.Tx) error {
-		if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
-			if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
-				key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
-			) WITHOUT ROWID`); err != nil {
-				return err
-			}
-		}
-		// Upgrade on the first new mutation, never on a read or key replay.
-		if base.Schema < uint32(len(a.def.Migrations)) {
-			if err := a.migrate(ctx, tx, base.Schema); err != nil {
-				return ErrUnavailable
-			}
-			next.Schema = uint32(len(a.def.Migrations))
-		}
-		if err := invoke(tx); err != nil {
-			return err
-		}
-		var actual uint32
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
-			return ErrUnavailable
-		}
-		return nil
-	}
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
 		if c.method.alarmHint != "" {
 			// Completing this exact schedule is its own idempotency check.
 			if base.Alarm != c.method.alarmHint {
 				return errStaleAlarm
 			}
-			return mutate(tx)
+			return a.mutate(ctx, tx, base, &next, invoke)
 		}
-		// Include method, payload and canonicalized metadata, not just the key.
-		raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(c.req)
-		if err != nil {
-			return ErrInvalid
-		}
-		sum := sha256.Sum256(raw)
+		// The handler receives c.req: take the key before it runs.
 		key := c.req.IdempotencyKey
-		var stored, payload []byte
-		if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
-			err = sql.ErrNoRows
-		} else {
-			err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", key).Scan(&stored, &payload)
-		}
-		if err == nil {
-			if !bytes.Equal(stored, sum[:]) {
-				return ErrConflict
-			}
-			if !a.reserve(c, len(payload)) {
-				return ErrOverloaded
-			}
-			a.m.tel.Replays.Inc()
-			r.response = &Response{}
-			return proto.Unmarshal(payload, r.response)
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		replayed, fingerprint, err := a.replay(ctx, tx, c, base)
+		if err != nil {
 			return err
+		}
+		if replayed != nil {
+			r.response = replayed
+			return nil
 		}
 		if a.def.IdempotencyWindow > 0 {
 			if err := ensureRequestMeta(ctx, tx); err != nil {
@@ -330,23 +289,10 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 				return err
 			}
 		}
-		if err := mutate(tx); err != nil {
+		if err := a.mutate(ctx, tx, base, &next, invoke); err != nil {
 			return err
 		}
-		payload, err = proto.Marshal(r.response)
-		if err != nil {
-			return err
-		}
-		if payload == nil {
-			payload = []byte{}
-		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO _do_requests VALUES(?,?,?)", key, sum[:], payload); err != nil {
-			return err
-		}
-		if a.def.IdempotencyWindow > 0 {
-			_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_meta(key, created_ns) VALUES(?,?)", key, time.Now().UnixNano())
-		}
-		return err
+		return a.remember(ctx, tx, key, fingerprint, r.response)
 	})
 	if err != nil {
 		return result{err: err}, nil, base
@@ -354,6 +300,87 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+// replay returns the response recorded for the request's key, or nil and the
+// request's fingerprint when the key is new.
+func (a *instance) replay(ctx context.Context, tx sqlite.Tx, c *call, base Head) (*Response, []byte, error) {
+	// Include method, payload and canonicalized metadata, not just the key.
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(c.req)
+	if err != nil {
+		return nil, nil, ErrInvalid
+	}
+	sum := sha256.Sum256(raw)
+	var stored, payload []byte
+	if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
+		err = sql.ErrNoRows
+	} else {
+		err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", c.req.IdempotencyKey).Scan(&stored, &payload)
+	}
+	if err == nil {
+		if !bytes.Equal(stored, sum[:]) {
+			return nil, nil, ErrConflict
+		}
+		if !a.reserve(c, len(payload)) {
+			return nil, nil, ErrOverloaded
+		}
+		a.m.tel.Replays.Inc()
+		response := &Response{}
+		if err := proto.Unmarshal(payload, response); err != nil {
+			return nil, nil, err
+		}
+		return response, nil, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, err
+	}
+	return nil, sum[:], nil
+}
+
+// mutate runs invoke as a write: it creates a deferred request table, applies
+// pending migrations, recording the new version in next, and checks that the
+// handler left the schema version alone.
+func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *Head, invoke func(sqlite.Tx) error) error {
+	if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
+			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
+		) WITHOUT ROWID`); err != nil {
+			return err
+		}
+	}
+	// Upgrade on the first new mutation, never on a read or key replay.
+	if base.Schema < uint32(len(a.def.Migrations)) {
+		if err := a.migrate(ctx, tx, base.Schema); err != nil {
+			return ErrUnavailable
+		}
+		next.Schema = uint32(len(a.def.Migrations))
+	}
+	if err := invoke(tx); err != nil {
+		return err
+	}
+	var actual uint32
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// remember records the response under the key, in the mutation's transaction.
+func (a *instance) remember(ctx context.Context, tx sqlite.Tx, key string, fingerprint []byte, response *Response) error {
+	payload, err := proto.Marshal(response)
+	if err != nil {
+		return err
+	}
+	if payload == nil {
+		payload = []byte{}
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO _do_requests VALUES(?,?,?)", key, fingerprint, payload); err != nil {
+		return err
+	}
+	if a.def.IdempotencyWindow > 0 {
+		_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_meta(key, created_ns) VALUES(?,?)", key, time.Now().UnixNano())
+	}
+	return err
 }
 
 func ensureRequestMeta(ctx context.Context, tx sqlite.Tx) error {

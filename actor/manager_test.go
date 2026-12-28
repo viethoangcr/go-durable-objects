@@ -632,6 +632,19 @@ func TestEffectsCannotChangeCommittedResponse(t *testing.T) {
 	}
 }
 
+func TestHandlerCannotChangeRecordedKey(t *testing.T) {
+	defs := fixture()
+	methods := defs["test"].Methods
+	add := methods["add"].Handle
+	methods["add"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+		req.IdempotencyKey = "rewritten"
+		return add(ctx, turn, req)
+	}}
+	m := manager(t, defs, NewVolatile(16<<20), Options{})
+	expect(t, m, "add", "one", "1")
+	expect(t, m, "add", "one", "1")
+}
+
 func TestBurstCoalescesAndRestores(t *testing.T) {
 	p := &instrumented{Publisher: NewVolatile(16 << 20)}
 	var grouped atomic.Bool
