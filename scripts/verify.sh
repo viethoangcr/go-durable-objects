@@ -59,6 +59,15 @@ if [[ $stage != lint ]]; then
     printf 'The client package must not depend on:\n%s\n' "$heavy" >&2
     exit 1
   fi
+  # 64-bit atomics need 8-byte alignment, which only a 32-bit run checks.
+  # Linux on x86-64 runs 386 binaries; other hosts can only compile them.
+  store386=(env CGO_ENABLED=0 GOWORK=off GOOS=linux GOARCH=386 go test)
+  if [[ $(go env GOHOSTOS)/$(go env GOHOSTARCH) == linux/amd64 ]]; then
+    "${store386[@]}" -count=1 ./internal/store
+  else
+    echo 'Compiling the 386 store tests without running them: this needs linux/amd64.' >&2
+    "${store386[@]}" -c -o /dev/null ./internal/store
+  fi
   for dir in . cmd/godo examples; do
     (cd "$dir" && GOWORK=off go build -o /dev/null ./...)
   done

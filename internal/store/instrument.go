@@ -23,8 +23,8 @@ type InstrumentedStore struct {
 	inner    Store
 	tel      *telemetry.Telemetry
 
-	gets, puts, lists, deletes uint64
-	bytesRead, bytesWritten    uint64
+	gets, puts, lists, deletes atomic.Uint64
+	bytesRead, bytesWritten    atomic.Uint64
 }
 
 // Instrumented wraps s with bounded-label telemetry and in-process counters.
@@ -53,12 +53,12 @@ func (s *InstrumentedStore) Unwrap() Store { return s.inner }
 // Counts returns a snapshot of the recorded operations and transferred bytes.
 func (s *InstrumentedStore) Counts() Counts {
 	return Counts{
-		Gets:         atomic.LoadUint64(&s.gets),
-		Puts:         atomic.LoadUint64(&s.puts),
-		Lists:        atomic.LoadUint64(&s.lists),
-		Deletes:      atomic.LoadUint64(&s.deletes),
-		BytesRead:    atomic.LoadUint64(&s.bytesRead),
-		BytesWritten: atomic.LoadUint64(&s.bytesWritten),
+		Gets:         s.gets.Load(),
+		Puts:         s.puts.Load(),
+		Lists:        s.lists.Load(),
+		Deletes:      s.deletes.Load(),
+		BytesRead:    s.bytesRead.Load(),
+		BytesWritten: s.bytesWritten.Load(),
 	}
 }
 
@@ -96,11 +96,11 @@ func outcomeOf(err error) string {
 // Get records a GET operation and bytes read.
 func (s *InstrumentedStore) Get(ctx context.Context, key string) ([]byte, string, error) {
 	start := time.Now()
-	atomic.AddUint64(&s.gets, 1)
+	s.gets.Add(1)
 	body, v, err := s.inner.Get(ctx, key)
 	if err == nil {
 		n := uint64(len(body))
-		atomic.AddUint64(&s.bytesRead, n)
+		s.bytesRead.Add(n)
 		s.tel.StoreBytes.WithLabelValues(s.provider, "read", telemetry.Purpose(ctx)).Add(float64(n))
 	}
 	s.record(ctx, "get", start, err, "")
@@ -117,7 +117,7 @@ func (s *InstrumentedStore) Open(ctx context.Context, key string) (io.ReadCloser
 		return nil, "", errors.New("store lacks streaming read support")
 	}
 	start := time.Now()
-	atomic.AddUint64(&s.gets, 1)
+	s.gets.Add(1)
 	r, v, err := st.Open(ctx, key)
 	s.record(ctx, "get", start, err, "")
 	if err != nil {
@@ -136,7 +136,7 @@ func (r *countingReader) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
 	if n > 0 {
 		u := uint64(n)
-		atomic.AddUint64(&r.s.bytesRead, u)
+		r.s.bytesRead.Add(u)
 		r.s.tel.StoreBytes.WithLabelValues(r.s.provider, "read", r.purpose).Add(float64(u))
 	}
 	return n, err
@@ -145,9 +145,9 @@ func (r *countingReader) Read(p []byte) (int, error) {
 // PutIfAbsent records a create-only conditional PUT.
 func (s *InstrumentedStore) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	start := time.Now()
-	atomic.AddUint64(&s.puts, 1)
+	s.puts.Add(1)
 	n := uint64(len(body))
-	atomic.AddUint64(&s.bytesWritten, n)
+	s.bytesWritten.Add(n)
 	s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
 	v, ok, err := s.inner.PutIfAbsent(ctx, key, body)
 	outcome := ""
@@ -161,9 +161,9 @@ func (s *InstrumentedStore) PutIfAbsent(ctx context.Context, key string, body []
 // PutIfMatch records a guarded conditional PUT.
 func (s *InstrumentedStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	start := time.Now()
-	atomic.AddUint64(&s.puts, 1)
+	s.puts.Add(1)
 	n := uint64(len(body))
-	atomic.AddUint64(&s.bytesWritten, n)
+	s.bytesWritten.Add(n)
 	s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(n))
 	v, ok, err := s.inner.PutIfMatch(ctx, key, body, version)
 	outcome := ""
@@ -184,9 +184,9 @@ func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io
 		return false, errors.New("store lacks streaming snapshot support")
 	}
 	start := time.Now()
-	atomic.AddUint64(&s.puts, 1)
+	s.puts.Add(1)
 	if size > 0 {
-		atomic.AddUint64(&s.bytesWritten, uint64(size))
+		s.bytesWritten.Add(uint64(size))
 		s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
 	}
 	applied, err := st.PutSnapshot(ctx, key, body, size)
@@ -201,7 +201,7 @@ func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io
 // List records a LIST operation.
 func (s *InstrumentedStore) List(ctx context.Context, prefix string) ([]ObjectMeta, error) {
 	start := time.Now()
-	atomic.AddUint64(&s.lists, 1)
+	s.lists.Add(1)
 	items, err := s.inner.List(ctx, prefix)
 	s.record(ctx, "list", start, err, "")
 	return items, err
@@ -229,7 +229,7 @@ func (s *InstrumentedStore) Walk(ctx context.Context, prefix string, visit func(
 		return nil
 	}
 	start := time.Now()
-	atomic.AddUint64(&s.lists, 1)
+	s.lists.Add(1)
 	err := st.Walk(ctx, prefix, visit)
 	s.record(ctx, "walk", start, err, "")
 	return err
@@ -245,7 +245,7 @@ func (s *InstrumentedStore) DeleteImmutable(ctx context.Context, key string) err
 		return errors.New("store lacks immutable delete support")
 	}
 	start := time.Now()
-	atomic.AddUint64(&s.deletes, 1)
+	s.deletes.Add(1)
 	err := st.DeleteImmutable(ctx, key)
 	s.record(ctx, "delete", start, err, "")
 	return err
