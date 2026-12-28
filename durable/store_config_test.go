@@ -1,21 +1,25 @@
 package durable
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 func TestTypedNilStoreIsRejected(t *testing.T) {
-	for name, store := range map[string]StoreConfig{
+	for name, st := range map[string]StoreConfig{
 		"r2":    (*R2Config)(nil),
 		"s3":    (*S3Config)(nil),
 		"azure": (*AzureBlobConfig)(nil),
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := Config{Store: store}
+			cfg := Config{Store: st}
 			if err := cfg.Validate(); !errors.Is(err, errStoreRequired) {
 				t.Errorf("Validate = %v", err)
 			}
@@ -41,6 +45,46 @@ func TestConfigIsZero(t *testing.T) {
 	} {
 		if cfg.IsZero() {
 			t.Errorf("%#v is zero", cfg)
+		}
+	}
+}
+
+// Both clients of a publisher use one cache, which never calls the hook concurrently.
+func TestAzureClientsShareToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer t" {
+			t.Errorf("Authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("ETag", "0x1")
+	}))
+	defer srv.Close()
+	calls := 0
+	cfg := AzureBlobConfig{Endpoint: srv.URL, Container: "c", Token: func(context.Context) (string, time.Time, error) {
+		calls++
+		return "t", time.Now().Add(time.Hour), nil
+	}}
+	data, control, err := cfg.openStores()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []store.Store{data, control} {
+		if _, _, err := s.Get(t.Context(), "k"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("%d hook calls, want 1", calls)
+	}
+
+	// Never guess which of two credentials to send.
+	for _, set := range []func(*AzureBlobConfig){
+		func(c *AzureBlobConfig) { c.BearerToken = "t" },
+		func(c *AzureBlobConfig) { c.Account, c.AccountKey = "a", "a2V5" },
+	} {
+		both := cfg
+		set(&both)
+		if _, _, err := both.openStores(); err == nil {
+			t.Errorf("accepted %v", both)
 		}
 	}
 }

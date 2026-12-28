@@ -13,7 +13,7 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 - `instrument.go` — Prometheus request/byte/duration wrapper (`InstrumentedStore`).
 - `factory/` — Typed instrumented store constructors (`OpenR2`, `OpenS3`, `OpenAzure`).
 - `s3api/` — Shared S3-compatible conditional client used by `r2/` and `s3store/`.
-- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options).
+- `r2/`, `s3store/`, `azblob/` — Cloud provider adapters (`r2` and `s3store` wrap `s3api.Client` with provider-specific conflict/pause options). `azblob/token.go` caches the tokens of a caller's hook; a request without a valid token fails before it is sent, so a write gets neither `ErrOutcomeUnknown` nor `ErrThrottled`.
 - `storetest/` — In-memory `Memory`, `Streaming`, and composable `FaultStore` (`Apply`, `FailBefore`, `FailAfter`, `Unknown`).
 
 ## Invariants

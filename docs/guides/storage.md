@@ -15,7 +15,8 @@ all durable-only environment flags.
 > / `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`). For Azure Blob, set
 > `BUCKET_URL=az://container[/prefix]` with `AZURE_STORAGE_ACCOUNT` and
 > `AZURE_STORAGE_KEY` (or `AZURE_STORAGE_TOKEN`) and optional
-> `AZURE_STORAGE_SERVICE_ENDPOINT`. For the binary journal, `.seg` seals,
+> `AZURE_STORAGE_SERVICE_ENDPOINT`; [Running on Azure](azure.md) covers account
+> settings and login without a key. For the binary journal, `.seg` seals,
 > `LeaseBoundedReads`, `OpenFresh`, and opt-in `WRITE_BEHIND_WINDOWS`, see
 > [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md).
 

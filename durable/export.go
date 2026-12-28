@@ -167,7 +167,7 @@ func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path strin
 	if err != nil {
 		return actor.Head{}, err
 	}
-	data, err := cfg.Store.openStore()
+	data, _, err := cfg.Store.openStores()
 	if err != nil {
 		return actor.Head{}, err
 	}

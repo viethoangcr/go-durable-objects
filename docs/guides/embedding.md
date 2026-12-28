@@ -152,6 +152,8 @@ return app.Run(ctx)
 - **Redaction & opt-in write-behind:** Formatting a `Config` redacts all storage
   credentials. Provisional write-behind acknowledgments stay off unless
   `WriteBehindWindows` is explicitly configured on a durable app.
+- **Azure login:** `durable.AzureBlobConfig.Token` connects your Microsoft identity
+  login to storage. See [Running on Azure](azure.md).
 - **Shutdown deadlines:** `Shutdown` cancels startup or stops the running app,
   forcing managed connections closed if graceful shutdown runs out of time.
   If a caller times out, cleanup continues and the app keeps its publisher open

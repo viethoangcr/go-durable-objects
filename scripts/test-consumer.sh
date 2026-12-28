@@ -37,7 +37,7 @@ actual=$(go list -m -f '{{.GoVersion}}')
 export GOTOOLCHAIN="go$minimum" # prove the documented minimum works
 
 modules=$(go list -m all)
-forbidden=$(grep -E "^($module/[^ ]+|(github\.com/(testcontainers|moby|containerd|shirou/gopsutil|coder/acp-go-sdk|modelcontextprotocol|mgechev/revive)|golang\.org/x/vuln|google\.golang\.org/grpc/cmd)(/| ))" <<<"$modules" || true)
+forbidden=$(grep -E "^($module/[^ ]+|(github\.com/(Azure|AzureAD|testcontainers|moby|containerd|shirou/gopsutil|coder/acp-go-sdk|modelcontextprotocol|mgechev/revive)|golang\.org/x/vuln|google\.golang\.org/grpc/cmd)(/| ))" <<<"$modules" || true)
 # grpc-gateway, an OpenTelemetry dependency, lists staticcheck in its own go.mod,
 # so only check that this module does not require it.
 staticcheck_edge=$(go mod graph | grep -E "^$module(@[^ ]+)? honnef\.co/go/tools@" || true)
