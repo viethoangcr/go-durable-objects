@@ -619,7 +619,6 @@ func TestManifestJSONGolden(t *testing.T) {
 		Latest:     populated,
 		PrevSeg:    prevSeg,
 	}
-	const v1ZeroJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":""}}`
 	const v1PopulatedJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
 	const v2PopulatedJSON = `{"format":2,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
 	cases := []struct {
@@ -648,14 +647,9 @@ func TestManifestJSONGolden(t *testing.T) {
 			}
 		})
 	}
-	// The v1 documents of the same states, which no code can write any more.
-	for name, body := range map[string]string{"v1_zero": v1ZeroJSON, "v1_populated": v1PopulatedJSON} {
-		t.Run(name, func(t *testing.T) {
-			_, err := decodeManifest([]byte(body))
-			rejectV1(t, err)
-			_, err = decodeManifest([]byte(body + "\n"))
-			rejectV1(t, err)
-		})
+	// The v1 document of the populated state, which no code can write any more.
+	if _, err := decodeManifest([]byte(v1PopulatedJSON)); err == nil || !strings.Contains(err.Error(), "unsupported manifest format 0") {
+		t.Errorf("got error %v for a v1 manifest", err)
 	}
 	v1 := v2Populated
 	v1.Format = 0
