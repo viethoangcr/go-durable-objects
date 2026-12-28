@@ -231,7 +231,7 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
 	var info AlarmInfo
 	var owner *instance
-	read := Method{ReadOnly: true, alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
+	read := Method{ReadOnly: true, storedSchema: true, alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		if t.alarm == nil || t.alarm.head.Alarm != hint {
 			return nil, errStaleAlarm
 		}

@@ -448,6 +448,64 @@ func TestMigrationDoesNotFenceRollbackUntilMutation(t *testing.T) {
 	expect(t, manager(t, defs, pub, Options{}), "get", "", "2")
 }
 
+// withMigration returns the fixture with one more migration.
+func withMigration(script string) Registry {
+	defs := fixture()
+	def := defs["test"]
+	def.Migrations = append(def.Migrations, script)
+	defs["test"] = def
+	return defs
+}
+
+func TestReadPreviewsPendingMigrations(t *testing.T) {
+	pub := NewVolatile(16 << 20)
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	defs := withMigration("ALTER TABLE counter ADD COLUMN tag INTEGER DEFAULT 7")
+	defs["test"].Methods["tag"] = Method{ReadOnly: true, Handle: func(ctx context.Context, turn *Turn, _ *Request) (*Response, error) {
+		var tag string
+		err := turn.SQL.QueryRowContext(ctx, "SELECT tag FROM counter").Scan(&tag)
+		return &Response{Payload: []byte(tag)}, err
+	}}
+	newer := manager(t, defs, pub, Options{})
+	expect(t, newer, "tag", "", "7")
+	expect(t, newer, "tag", "", "7")
+	newer.Close()
+	expect(t, manager(t, fixture(), pub, Options{}), "add", "two", "2")
+}
+
+func TestMigrationFailureKeepsActor(t *testing.T) {
+	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	// Fails only for actors that have counted.
+	broken := manager(t, withMigration("CREATE TABLE z(n CHECK(n<1)); INSERT INTO z SELECT n FROM counter"), pub, Options{})
+	before := pub.acquisitions.Load()
+	for range 2 {
+		for _, req := range []*Request{request("add", "two"), request("get", "")} {
+			if _, err := broken.Invoke(t.Context(), req); !errors.Is(err, ErrMigration) {
+				t.Fatalf("%s: %v", req.Method, err)
+			}
+		}
+	}
+	// Internal reads of godo's own tables do not need the migration.
+	if err := broken.Warm(t.Context(), Key{"test", request("get", "").ActorId}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pub.acquisitions.Load() - before; n != 1 {
+		t.Fatalf("activated %d times, want 1", n)
+	}
+	healthy := request("add", "one")
+	healthy.ActorId = "empty"
+	if _, err := broken.Invoke(t.Context(), healthy); err != nil {
+		t.Fatalf("unaffected actor: %v", err)
+	}
+	broken.Close()
+	expect(t, manager(t, withMigration("CREATE TABLE z(n)"), pub, Options{}), "add", "two", "2")
+}
+
 func TestInputGateAndQueueLimits(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p := &instrumented{Publisher: NewVolatile(16 << 20)}

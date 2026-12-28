@@ -51,6 +51,7 @@ func (d testDirectory) Observe(_ context.Context, id store.ID) (durable.Peer, bo
 type endpoint struct {
 	pb.UnimplementedInternalActorServiceServer
 	first error
+	then  error // every later call
 	calls atomic.Int32
 }
 
@@ -168,6 +169,9 @@ func (e *endpoint) ForwardInvoke(ctx context.Context, req *actor.Request) (*acto
 		}
 		return nil, e.first
 	}
+	if e.then != nil {
+		return nil, e.then
+	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	if !slices.Equal(md.Get(nodeHeader), []string{(store.ID{2}).String()}) || !slices.Equal(md.Get(epochHeader), []string{"8"}) || req.IdempotencyKey != "once" {
 		return nil, status.Error(codes.InvalidArgument, "untrusted metadata or altered request")
@@ -186,6 +190,9 @@ func TestForwardingPolicy(t *testing.T) {
 		{"overload", status.Error(codes.ResourceExhausted, "Overloaded"), true, actor.ErrOverloaded, 1},
 		{"transport limit", status.Error(codes.ResourceExhausted, "message too large"), true, actor.ErrUnavailable, 1},
 		{"ambiguous", status.Error(codes.Unavailable, "lost reply"), false, actor.ErrUnavailable, 1},
+		{"migration", status.Error(codes.Internal, "MigrationFailed"), true, actor.ErrMigration, 1},
+		{"migration after a lost reply", status.Error(codes.Unavailable, "lost reply"), true, actor.ErrUnavailable, 2},
+		{"unknown peer failure", status.Error(codes.Internal, "other"), false, actor.ErrUnavailable, 1},
 		{"replay", status.Error(codes.Unavailable, "lost reply"), true, nil, 2},
 		{"reused IP", status.Error(codes.FailedPrecondition, "WrongNode"), false, nil, 2},
 		{"epoch changed", status.Error(codes.FailedPrecondition, "ActorMoved"), false, nil, 2},
@@ -198,6 +205,9 @@ func TestForwardingPolicy(t *testing.T) {
 			s := grpc.NewServer()
 			defer s.Stop()
 			end := &endpoint{first: tc.first}
+			if tc.name == "migration after a lost reply" {
+				end.then = status.Error(codes.Internal, "MigrationFailed")
+			}
 			pb.RegisterInternalActorServiceServer(s, end)
 			go s.Serve(l)
 			d := testDirectory{
@@ -267,14 +277,19 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 		}
 		return &actor.Response{Payload: []byte{byte(n)}}, err
 	}}
-	reg := actor.Registry{"counter": {Migrations: []string{"CREATE TABLE c(n); INSERT INTO c VALUES(0)"}, Methods: map[string]actor.Method{"add": add}}}
+	reg := actor.Registry{
+		"counter": {Migrations: []string{"CREATE TABLE c(n); INSERT INTO c VALUES(0)"}, Methods: map[string]actor.Method{"add": add}},
+		"broken":  {Migrations: []string{"SELECT missing"}, Methods: map[string]actor.Method{"add": add}},
+	}
 	m, err := actor.NewManager(reg, epochPublisher{actor.NewVolatile(64 << 20)}, actor.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if err := m.Warm(ctx, actor.Key{Namespace: "counter", ID: "a"}); err != nil {
-		t.Fatal(err)
+	for ns := range reg {
+		if err := m.Warm(ctx, actor.Key{Namespace: ns, ID: "a"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	owner, err := New(ctx, localDirectory{d}, m, reg, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
@@ -338,6 +353,10 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 				t.Fatalf("%s: err=%v bytes=%d turns=%d", key, err, len(res.GetPayload()), turns.Load())
 			}
 		}
+	}
+	broken := &actor.Request{Namespace: "broken", ActorId: "a", Method: "add", IdempotencyKey: "once"}
+	if _, err := client.Invoke(ctx, broken); status.Code(err) != codes.Internal || status.Convert(err).Message() != actor.ErrMigration.Error() {
+		t.Fatalf("migration failure: %v", err)
 	}
 	attempts.Store(0)
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/actors/counter/a/add", nil)

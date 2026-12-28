@@ -82,6 +82,8 @@ type instance struct {
 	releasing   atomic.Bool
 	dirty       atomic.Bool
 	dirtySince  atomic.Int64
+
+	migrationLogged bool // turn loop only
 }
 
 type call struct {
@@ -285,7 +287,7 @@ func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error
 		}
 	}
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
-	c.method = Method{ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}
+	c.method = Method{ReadOnly: true, storedSchema: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }}
 	_, err := m.runCall(key, req, c, 0)
 	return err
 }

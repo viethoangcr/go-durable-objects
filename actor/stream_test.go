@@ -260,6 +260,18 @@ func TestSlowStreamPagedResumeAndGroupOrder(t *testing.T) {
 	}
 }
 
+func TestReplayIgnoresFailingMigration(t *testing.T) {
+	pub := NewVolatile(4 << 20)
+	old := manager(t, streamFixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	defs := streamFixture()
+	def := defs["test"]
+	def.Migrations = append(def.Migrations, "SELECT missing")
+	defs["test"] = def
+	receive(t, subscribe(t, manager(t, defs, pub, Options{}), 0, ""), "changed", 1, "1")
+}
+
 func TestHibernationAndTagIsolation(t *testing.T) {
 	var reads atomic.Int32
 	pub := &instrumented{Publisher: NewVolatile(4 << 20), validate: func(context.Context, Head) error {

@@ -10,9 +10,20 @@ immutable after starting the manager.
 
 ## Turns, migrations, and side effects
 
-Empty generations start at schema zero. Until the first new mutation commits,
-reads preview the migrations in a transaction that rolls back; keep
-initialization deterministic.
+Empty generations start at schema zero. An actor saves its pending migrations with
+its next new mutation. Until then, every read runs them in a transaction that rolls
+back, so handlers always see the current schema. Keep migrations deterministic and
+cheap, and backfill large tables in later writes. Measured on one machine, per read:
+
+| Pending migration | Added time |
+| --- | --- |
+| `ALTER TABLE ... ADD COLUMN`, any size | about 0.05 ms |
+| `CREATE INDEX` on 1,000 rows | about 0.2 ms |
+| `CREATE INDEX` on 100,000 rows | about 18 ms, blocking that actor |
+
+If a migration fails on an actor's data, that actor's reads and writes return
+`actor.ErrMigration` and change nothing. See
+[failing migrations](../operations/operations.md#failing-migrations).
 
 - Use `turn.SQL` only inside the handler for CPU and local SQLite work. Never
   perform external I/O inside a turn.

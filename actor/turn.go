@@ -190,16 +190,28 @@ func (a *instance) run() {
 
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {
 	for i, script := range a.def.Migrations[from:] {
-		if _, err := tx.ExecContext(ctx, script); err != nil {
-			return err
-		}
 		version := int(from) + i + 1
+		if _, err := tx.ExecContext(ctx, script); err != nil {
+			if ctx.Err() != nil {
+				return ErrUnavailable
+			}
+			a.migrationFailed(version, err)
+			return ErrMigration
+		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
-			return err
+			return ErrUnavailable
 		}
 	}
-	_, err := tx.ExecContext(ctx, "PRAGMA optimize")
-	return err
+	return nil
+}
+
+// migrationFailed counts every failure and logs the first of an activation.
+func (a *instance) migrationFailed(version int, err error) {
+	a.m.tel.MigrationFailures.Inc()
+	if !a.migrationLogged {
+		a.migrationLogged = true
+		a.m.tel.Log().Error("schema migration failed", "namespace", a.key.Namespace, "actor", a.key.ID, "migration", version, "error", err)
+	}
 }
 
 func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time) (r result, data []byte, next Head) {
@@ -254,9 +266,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return nil
 	}
 	if c.method.ReadOnly {
-		if base.Schema == 0 && len(a.def.Migrations) != 0 {
+		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
-				return a.migrate(ctx, tx, 0)
+				return a.migrate(ctx, tx, base.Schema)
 			}, invoke)
 		} else {
 			_, r.err = db.Read(ctx, invoke)
@@ -351,6 +363,9 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 	// Upgrade on the first new mutation, never on a read or key replay.
 	if base.Schema < uint32(len(a.def.Migrations)) {
 		if err := a.migrate(ctx, tx, base.Schema); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "PRAGMA optimize"); err != nil {
 			return ErrUnavailable
 		}
 		next.Schema = uint32(len(a.def.Migrations))

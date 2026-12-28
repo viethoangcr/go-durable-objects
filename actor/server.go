@@ -164,6 +164,8 @@ func classify(err error) (codes.Code, int, string) {
 		return codes.AlreadyExists, http.StatusConflict, ErrConflict.Error()
 	case errors.Is(err, ErrOverloaded):
 		return codes.ResourceExhausted, http.StatusTooManyRequests, ErrOverloaded.Error()
+	case errors.Is(err, ErrMigration):
+		return codes.Internal, http.StatusInternalServerError, ErrMigration.Error()
 	case errors.Is(err, ErrUnavailable), errors.Is(err, ErrMoved):
 		return codes.Aborted, http.StatusServiceUnavailable, ErrUnavailable.Error()
 	case errors.Is(err, context.DeadlineExceeded):

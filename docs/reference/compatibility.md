@@ -140,8 +140,10 @@ schema are always durable. See
 ### SQLite migrations
 
 - Append migrations; never edit, reorder or remove a deployed one.
-- An actor migrates in its first committed write, not at deployment. Reads
-  preview the new schema without saving it.
+- An actor migrates in its first committed write, not at deployment. Until then,
+  reads run its pending migrations without saving them.
+- If a migration fails on an actor's data, that actor answers 500 / `Internal` and
+  stays unchanged. Other actors keep working.
 - After that write, builds without the migration answer 503 / `Aborted` for that
   actor and leave it unchanged. Other actors keep working.
 - A new namespace starts at schema zero and does not affect existing ones. Older

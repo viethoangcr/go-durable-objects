@@ -419,8 +419,10 @@ stateDiagram-v2
     [*] --> Rejected: head.Schema > len(Migrations)
     Uninitialized --> Previewing: OpenFresh read or check
     BaselinePublished --> Previewing: read at Schema=0
+    SchemaCommitted --> Previewing: read with migrations pending
     Previewing --> Uninitialized: rollback (if Pos=0)
-    Previewing --> BaselinePublished: rollback (if Pos>0)
+    Previewing --> BaselinePublished: rollback (if Schema=0, Pos>0)
+    Previewing --> SchemaCommitted: rollback (if Schema>0)
     Uninitialized --> BaselinePublished: eager _do_requests batch 1
     Uninitialized --> SchemaCommitted: first mutation (OpenFresh)
     BaselinePublished --> SchemaCommitted: first new mutation
@@ -434,6 +436,11 @@ stateDiagram-v2
 - Idempotency replays run before `mutate`, so replays never migrate. Migrations
   commit atomically with the first new mutation and verify
   `PRAGMA user_version == next.Schema`.
+- Every handler read with migrations pending previews them from the committed
+  version. Internal reads (alarm checks, stream replay, `Warm`) use only `_do_*`
+  tables and skip the preview.
+- A failing script returns `ErrMigration`: the turn rolls back, no key is recorded
+  and the actor stays loaded.
 
 ### 2.5 Stream subscription
 

@@ -71,6 +71,8 @@ type Telemetry struct {
 	Rejections *prometheus.CounterVec
 	// Replays counts mutations answered from a stored idempotent result.
 	Replays prometheus.Counter
+	// MigrationFailures counts turns rolled back by a failing schema migration.
+	MigrationFailures prometheus.Counter
 }
 
 // Detached returns shared, unregistered telemetry for code without a
@@ -108,6 +110,7 @@ func New(opts Options) (*Telemetry, error) {
 		register(reg, &t.Pending),
 		register(reg, &t.Rejections),
 		register(reg, &t.Replays),
+		register(reg, &t.MigrationFailures),
 	)
 }
 
@@ -184,6 +187,9 @@ func newTelemetry() *Telemetry {
 		}, []string{"reason"}),
 		Replays: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "godo_idempotent_replays_total", Help: "Mutations answered from a stored idempotent result.",
+		}),
+		MigrationFailures: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "godo_migration_failures_total", Help: "Turns rolled back by a failing schema migration.",
 		}),
 	}
 }
