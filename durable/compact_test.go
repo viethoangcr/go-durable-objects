@@ -747,6 +747,153 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 	rejectExport(t, p, Point{TXID: 1}, time.Now())
 }
 
+// collectStore counts the requests of a pass. It damages reads and refuses
+// deletes of the keys that the hooks select.
+type collectStore struct {
+	*storetest.Memory
+	links, downloads, deletes int
+	damage, refuse            func(key string) bool
+}
+
+func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	b, v, err := c.Memory.Get(ctx, key)
+	if strings.HasSuffix(key, ".idx") {
+		c.links++
+	}
+	if store.IsSnapshot(key) {
+		c.downloads++
+	}
+	if err == nil && c.damage != nil && c.damage(key) {
+		b[len(b)-1] ^= 1
+	}
+	return b, v, err
+}
+
+func (c *collectStore) DeleteImmutable(ctx context.Context, key string) error {
+	c.deletes++
+	if c.refuse != nil && c.refuse(key) {
+		return store.ErrThrottled
+	}
+	return c.Memory.DeleteImmutable(ctx, key)
+}
+
+func TestCollectRequestsAndFailures(t *testing.T) {
+	ctx := t.Context()
+	st := &collectStore{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	add := func(m *actor.Manager, id string) {
+		if _, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "add", IdempotencyKey: store.NewID().String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := []string{"a", "b", "c", "d", "e", "f", "g"} // in LIST order
+	var actors []store.ActorKey
+	m := manager(t, p, 1)
+	for _, id := range ids {
+		k, err := store.NewActorKey(p.prefix, testKey.Namespace, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actors = append(actors, k)
+		add(m, id)
+		s, _ := p.active.Load(k)
+		if err := compact(ctx, s.(*session)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Close()
+	m = manager(t, p, 1) // a later epoch, so that epoch 1 can be retired
+	for _, id := range ids {
+		add(m, id)
+	}
+	m.Close()
+
+	// run checks the counts and that the error names an object.
+	run := func(name string, now time.Time, links, downloads int, failed string) {
+		t.Helper()
+		st.links, st.downloads, st.deletes = 0, 0, 0
+		err := p.collect(ctx, now)
+		if st.links != links || st.downloads != downloads || (err == nil) != (failed == "") ||
+			err != nil && !strings.Contains(err.Error(), failed) {
+			t.Fatalf("%s: %d links, %d downloads, %d deletes, %v", name, st.links, st.downloads, st.deletes, err)
+		}
+	}
+	past := time.Now().Add(retention + time.Hour)
+	n := len(actors)
+
+	run("inside the window", time.Now(), n, 0, "")
+	for _, k := range actors {
+		for i := range uint64(2 * maxDeleteFailures) {
+			if _, _, err := st.PutIfAbsent(ctx, k.Log(store.NewID(), 1, i+1, store.NewID()), []byte("retired")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// A damaged floor is found once per actor, not once per key.
+	last := strings.TrimSuffix(strings.TrimPrefix(actors[n-1].Leader(), "meta/do/"), "leader.json")
+	st.damage = func(key string) bool { return strings.HasSuffix(key, ".idx") }
+	run("damaged link", past, n, 0, last)
+	if st.deletes != 0 {
+		t.Fatal("deleted without a floor")
+	}
+	st.damage = store.IsSnapshot
+	run("damaged snapshot", past, n, n, last)
+	if st.deletes != 0 {
+		t.Fatal("deleted below a damaged floor")
+	}
+	st.damage = nil
+
+	// A store that refuses every delete is not asked once per object.
+	st.refuse = func(string) bool { return true }
+	run("all deletes refused", past, maxDeleteFailures, maxDeleteFailures, "delete data/do/")
+	if st.deletes != maxDeleteFailures {
+		t.Fatalf("%d attempts at a store that refuses all deletes", st.deletes)
+	}
+	// Five actors with nothing but undeletable objects, not all in a row, do not
+	// keep the others from being collected.
+	held := func(key string) bool {
+		d, _ := store.ParseDataKey(key)
+		return d.Actor != actors[3] && d.Actor != actors[6]
+	}
+	st.refuse = held
+	run("some deletes refused", past, n, n, "delete data/do/")
+	if err := st.Walk(ctx, "data/do/", func(item store.ObjectMeta) error {
+		if strings.Contains(item.Key, "/log/") && !held(item.Key) {
+			return errors.New("not collected: " + item.Key)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.refuse = nil
+	run("retry", past, n-2, n-2, "")
+	// Only current objects are left. No snapshot is downloaded every day.
+	run("nothing to delete", past, 0, 0, "")
+	if st.deletes != 0 {
+		t.Fatal("deleted a current object")
+	}
+	// An older snapshot is collected even when no other object is.
+	cur, _, err := p.read(ctx, actors[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutIfAbsent(ctx, actors[0].Snapshot(cur.Generation, 1, 1, store.NewID()), []byte("late")); err != nil {
+		t.Fatal(err)
+	}
+	run("older snapshot", past, 1, 1, "")
+	if st.deletes != 1 {
+		t.Fatal("older snapshot not collected")
+	}
+	m = manager(t, p, 1)
+	for _, id := range ids {
+		r, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "get"})
+		if err != nil || string(r.Payload) != "2" {
+			t.Fatal(id, r, err)
+		}
+	}
+}
+
 func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
 	// Model the end of a long generation without allocating 65K log files.
 	p := node(t, storetest.New(time.Now), 20*time.Second)
