@@ -212,7 +212,9 @@ clusters with signed Miniflare on the control plane:
 - **`rolling`:** Builds commit `ad720a5`, the last one before `encoding/json/v2`,
   via `git archive` and the current checkout separately, rolling the Deployment
   forward and back at counter schema 1. Both write the v2 journal, so each version
-  restores and extends the other's manifests, then replays every recorded key. A fixed-rate host client sends increments and strong
+  restores and extends the other's manifests, then replays every recorded key.
+  One idle actor per rollout needs both a compacted snapshot and a sealed
+  segment written by the outgoing version. A fixed-rate host client sends increments and strong
   reads through one NodePort Service with **no client retries** until replaced
   boots release and exit; any transport error, traffic gap, or SQLite receipt
   mismatch fails the run.

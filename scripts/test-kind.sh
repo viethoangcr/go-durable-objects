@@ -171,7 +171,8 @@ elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi
 if [[ $mode == multi || $mode == rolling ]]; then
-  # Compact after every write, so that the next write installs a snapshot.
+  # Any write makes an actor due for compaction. The next maintenance tick
+  # stages a snapshot and the write after that installs it.
   sed -i '/{name: OPEN_FRESH,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then

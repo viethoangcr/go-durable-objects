@@ -60,6 +60,14 @@ class RollingTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             rolling.check_traffic(samples, 1, 0, 64)
 
+    def test_snapshot_at_or_past_the_segment_does_not_need_it(self):
+        def head(snapshot, **segment):
+            return dict(snapshot=dict(batch=snapshot), **segment)
+        self.assertTrue(rolling.needs_segment(head(5, prev_seg=dict(max_batch=6))))
+        for bad in (head(5), head(6, prev_seg=dict(max_batch=6)), head(7, prev_seg=dict(max_batch=6)),
+                    head(1, prev_seg=dict(max_batch=6))):  # batch 1 is the baseline, not a compacted snapshot
+            self.assertFalse(rolling.needs_segment(bad), bad)
+
     def test_correct_counter_does_not_hide_wrong_receipts(self):
         with contextlib.closing(sqlite3.connect(":memory:")) as db:
             db.executescript("""

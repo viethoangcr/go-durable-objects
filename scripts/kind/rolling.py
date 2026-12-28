@@ -45,16 +45,49 @@ def release(nodes, image, version):
     return images.pop()
 
 
-def replace(nodes, image, version, before):
-    def written():
-        # Nothing has moved yet, so the outgoing version wrote these objects.
-        actors = m.state()["actors"]
-        return all(actors[a]["snapshot"]["batch"] > old["latest"]["batch"]
-                   and actors[a].get("prev_seg", {}).get("epoch") == old["epoch"] for a, old in before.items())
+def history_of(head):
+    # The fields that decide which objects a restore reads. Changing the owner
+    # keeps them; only a write can move the snapshot of so short a tail.
+    return {field: head[field] for field in ("format", "generation", "snapshot", "latest", "prev_seg")}
 
-    # Give the incoming version a compacted snapshot and a segment to read.
-    m.wait(written, 60)
-    print("outgoing version wrote a snapshot and a segment for each of", list(before))
+
+def needs_segment(head):
+    # Restore reads a compacted snapshot, then a segment for the batches after it.
+    return head.get("prev_seg", {}).get("max_batch", 0) > head["snapshot"]["batch"] > 1
+
+
+def leave_tail(nodes, actor):
+    # Actors under load compact too often to need a segment. Write to this one
+    # until its restore does, then leave it idle. Return its acknowledged writes
+    # and its history, all written by the outgoing version.
+    for value in range(1, 501):
+        key = f"tail-{value}"
+        assert once(actor, key)[2] == value
+        m.acknowledge(actor, key, value)
+        head = m.manifest(actor)
+        if needs_segment(head):
+            assert head["owner"] in nodes and head["format"] == 2 and head["epoch"] == 1
+            print(actor, "idle: snapshot", head["snapshot"]["batch"], "segment", head["prev_seg"]["max_batch"],
+                  "latest", head["latest"]["batch"])
+            return value, history_of(head)
+    raise AssertionError((actor, "never needed a segment", head))
+
+
+def check_tail(nodes, actor, count, left):
+    # No request has reached the actor since the rollout began, so these boots
+    # had to restore it from exactly what the outgoing version wrote.
+    assert history_of(m.manifest(actor)) == left, (m.manifest(actor), left)
+    assert once(actor)[2] == count
+    for value in range(1, count+1):
+        assert once(actor, f"tail-{value}")[2] == value
+    head = m.manifest(actor)
+    assert history_of(head) == left and needs_segment(head), (head, left)
+    assert head["owner"] in nodes and head["epoch"] > 1, (head, nodes)
+    print(actor, "restored from the other version's snapshot and segment by", head["owner"], "epoch", head["epoch"])
+
+
+def replace(nodes, image, version, before, tail, left):
+    assert history_of(m.manifest(tail)) == left, (m.manifest(tail), left)
     start = time.monotonic()
     m.k("set", "image", "deployment/godo", "godo="+image)
 
@@ -106,7 +139,9 @@ def check_traffic(samples, baseline, start, end):
     return gap
 
 
-def roll(nodes, actors, image, version):
+def roll(nodes, actors, idle, image, version):
+    tail = f"rolling-tail-{version}"
+    idle[tail], left = leave_tail(nodes, tail)
     # Seed only for placement, never to drive the load. Cover every outgoing
     # boot even if earlier handoffs concentrated all actors on one successor.
     missing = nodes.keys() - {m.manifest(a)["owner"] for a in actors}
@@ -130,7 +165,7 @@ def roll(nodes, actors, image, version):
             tick(i)
         for _, _, job in jobs:
             job.result()
-        rollout = pool.submit(replace, nodes, image, version, before)
+        rollout = pool.submit(replace, nodes, image, version, before, tail, left)
         i = 4
         while not rollout.done():
             tick(i)
@@ -154,7 +189,8 @@ def roll(nodes, actors, image, version):
         head = m.manifest(a)
         assert before[a]["format"] == head["format"] == 2
         assert head["latest"]["epoch"] == head["epoch"] and head["latest"]["batch"] > before[a]["latest"]["batch"]
-    reconcile(current, actors)
+    check_tail(current, tail, idle[tail], left)
+    reconcile(current, actors | idle)
     m.verify()  # replay every key, including those the other version recorded
     return current, artifact
 
@@ -200,8 +236,8 @@ if __name__ == "__main__":
         previous = os.environ["PREVIOUS_IMAGE"]
         nodes = m.members()
         old = release(nodes, previous, "v2")
-        counters = {}
-        nodes, new = roll(nodes, counters, os.environ["CURRENT_IMAGE"], "v3")
+        counters, idle = {}, {}
+        nodes, new = roll(nodes, counters, idle, os.environ["CURRENT_IMAGE"], "v3")
         assert old != new
-        nodes, rollback = roll(nodes, counters, previous, "v2")
+        nodes, rollback = roll(nodes, counters, idle, previous, "v2")
         assert rollback == old
