@@ -39,6 +39,8 @@ type publishReleaser interface {
 	PublishAndRelease(ctx context.Context, base, next Head, data []byte) error
 }
 
+// localValidator is an optional Session capability: Validate without a remote
+// check. Without it, lease-bounded reads use Validate.
 type localValidator interface {
 	ValidateLocal(expected Head) error
 }
@@ -56,11 +58,8 @@ func (b *batch) publish(ctx context.Context, tel *telemetry.Telemetry, s Session
 	ctx, cancel := context.WithDeadline(ctx, b.deadline)
 	defer cancel()
 	if len(b.files) == 0 {
-		if b.leaseBounded {
-			if lv, ok := s.(localValidator); ok {
-				return lv.ValidateLocal(b.base)
-			}
-			return nil
+		if lv, ok := s.(localValidator); ok && b.leaseBounded {
+			return lv.ValidateLocal(b.base)
 		}
 		return s.Validate(ctx, b.base)
 	}
@@ -106,6 +105,7 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 		WriteBarrier() bool
 		PrepareWrite(context.Context) error
 	})
+	local, _ := session.(localValidator)
 	var barrier bool
 	for inbox != nil || pending != nil || flight != nil {
 		// A continuous backlog can otherwise leave the acknowledged position
@@ -236,7 +236,8 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				(c.method.LeaseBoundedRead || a.m.opts.Durability.LeaseBoundedReads)
 			// Zero-wait synchronous fast path for clean lease-bounded reads:
 			// avoid GroupWindow timer wait and per-read goroutine/channel spawn.
-			if allowLeaseBounded && pending == nil && publishing == nil && !a.dirty.Load() {
+			// Validate may do I/O, so without ValidateLocal the read is grouped.
+			if local != nil && allowLeaseBounded && pending == nil && publishing == nil && !a.dirty.Load() {
 				if !a.m.live() {
 					return ErrUnavailable
 				}
@@ -244,10 +245,8 @@ func (a *instance) loop(path string, db *sqlite.DB, session Session, head Head) 
 				if errors.Is(r.err, sqlite.ErrBroken) || errors.Is(r.err, ErrUnavailable) {
 					return ErrUnavailable
 				}
-				if lv, ok := session.(localValidator); ok {
-					if err := lv.ValidateLocal(head); err != nil {
-						return ErrUnavailable
-					}
+				if err := local.ValidateLocal(head); err != nil {
+					return ErrUnavailable
 				}
 				if !a.m.live() {
 					return ErrUnavailable

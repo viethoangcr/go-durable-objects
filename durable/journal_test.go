@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,16 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 				t.Logf("note: write %d used %d PUTs (seal or spill)", i, delta)
 			}
 		}
+	}
+
+	// A warm lease-bounded read validates locally, without a store request.
+	beforeRead = inst.Counts()
+	resp, err = m.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
+	if err != nil || string(resp.Payload) != strconv.Itoa(writes) {
+		t.Fatalf("warm read: %q %v", resp.GetPayload(), err)
+	}
+	if got := inst.Counts().Gets - beforeRead.Gets; got != 0 {
+		t.Fatalf("warm lease-bounded read made %d GETs, want 0", got)
 	}
 
 	// Verify at least one .seg object was sealed.
