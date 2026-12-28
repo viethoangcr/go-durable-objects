@@ -64,10 +64,8 @@ type App struct {
 	healthAddr  string
 	servers     sync.WaitGroup
 
-	alarmCancel context.CancelFunc
-	alarmDone   chan struct{}
-	watchCancel context.CancelFunc
-	watchDone   chan struct{}
+	alarms *worker
+	watch  *worker
 
 	failed       chan struct{}
 	failOnce     sync.Once
@@ -134,10 +132,45 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	rt, err := a.buildRuntime(ctx, reg, &closers)
+	if err != nil {
+		return err
+	}
+	lns, err := a.bindListeners(ctx, rt.router != nil, &closers)
+	if err != nil {
+		return err
+	}
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a.serveLocked(rt, lns)
+	return nil
+}
+
+// appRuntime is what Start builds before it binds and serves.
+type appRuntime struct {
+	reg         actor.Registry
+	pub         actor.Publisher
+	dp          *durable.Publisher
+	mgr         *actor.Manager
+	router      *cluster.Router
+	alarmRouter durable.AlarmRouter
+	api         actor.Server
+	tel         *telemetry.Telemetry
+	handler     http.Handler
+}
+
+// buildRuntime opens everything behind the listeners. It adds what it acquires
+// to closers, which the caller runs in reverse order if Start fails.
+func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]func()) (appRuntime, error) {
+	var none appRuntime
 	for ns, window := range a.cfg.WriteBehindWindows {
 		def, ok := reg[ns]
 		if !ok {
-			return fmt.Errorf("unknown namespace %q in write-behind windows", ns)
+			return none, fmt.Errorf("unknown namespace %q in write-behind windows", ns)
 		}
 		def.WriteBehindWindow = window
 		reg[ns] = def
@@ -145,22 +178,22 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 
 	if a.cfg.Server.CleanOwnedCacheDir && a.cfg.Actor.Dir != "" {
 		if err := os.RemoveAll(a.cfg.Actor.Dir); err != nil {
-			return fmt.Errorf("clean cache dir: %w", err)
+			return none, fmt.Errorf("clean cache dir: %w", err)
 		}
 	}
 	tel, err := telemetry.New(telemetry.Options(a.cfg.Diagnostics.observability()))
 	if err != nil {
-		return fmt.Errorf("register metrics: %w", err)
+		return none, fmt.Errorf("register metrics: %w", err)
 	}
 	var peerCreds credentials.TransportCredentials
 	storageCfg := a.cfg.Storage
 	if a.cfg.Cluster.Enabled {
 		if len(reg) == 0 {
-			return errors.New("cluster mode requires at least one registered namespace")
+			return none, errors.New("cluster mode requires at least one registered namespace")
 		}
 		creds, credErr := cluster.Credentials(a.cfg.Cluster.PeerTLSDir)
 		if credErr != nil {
-			return fmt.Errorf("peer credentials: %w", credErr)
+			return none, fmt.Errorf("peer credentials: %w", credErr)
 		}
 		peerCreds = creds
 		schemas := durable.RegistrySchemas(reg)
@@ -176,34 +209,20 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		}
 	}
 
-	var pub actor.Publisher
-	if a.pubFactory != nil {
-		pub, err = a.pubFactory(ctx)
-	} else if a.cfg.Volatile {
-		pub = actor.NewVolatile(a.cfg.VolatileBudget)
-	} else {
-		startup, cancel := context.WithTimeout(ctx, a.cfg.Server.StartupTimeout)
-		defer cancel()
-		dp, openErr := durable.Open(startup, storageCfg)
-		if openErr != nil {
-			return fmt.Errorf("storage startup: %w", openErr)
-		}
-		cancel()
-		pub = dp
-	}
+	pub, err := a.openPublisher(ctx, storageCfg)
 	if err != nil {
-		return err
+		return none, err
 	}
 	dp, _ := pub.(*durable.Publisher)
 	if dp != nil {
-		closers = append(closers, func() { dp.Close() })
+		*closers = append(*closers, func() { dp.Close() })
 	}
 
 	mgr, err := actor.NewManager(reg, pub, a.cfg.Actor)
 	if err != nil {
-		return err
+		return none, err
 	}
-	closers = append(closers, mgr.Close)
+	*closers = append(*closers, mgr.Close)
 
 	api := actor.Server{Manager: mgr, Auth: a.cfg.Auth, RequestTimeout: a.cfg.Server.RequestTimeout}
 	var router *cluster.Router
@@ -213,11 +232,11 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		defer cancel()
 		r, rErr := cluster.New(discoverCtx, dp, mgr, reg, peerCreds, dp.LeaseTTL(), tel)
 		if rErr != nil {
-			return fmt.Errorf("cluster discovery: %w", rErr)
+			return none, fmt.Errorf("cluster discovery: %w", rErr)
 		}
 		cancel()
 		router = r
-		closers = append(closers, router.Close)
+		*closers = append(*closers, router.Close)
 		router.SetLocalFirstColdPlacement(a.cfg.Cluster.StickyLocalPlacement)
 		dp.SetGCOwner(router.OwnsGC)
 		api.Route = router.Invoke
@@ -229,6 +248,37 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		handler = a.cfg.Server.HTTPWrap(handler)
 	}
 
+	return appRuntime{
+		reg: reg, pub: pub, dp: dp, mgr: mgr, router: router,
+		alarmRouter: alarmRouter, api: api, tel: tel, handler: handler,
+	}, nil
+}
+
+// openPublisher opens the durable or volatile publisher.
+func (a *App) openPublisher(ctx context.Context, storageCfg durable.Config) (actor.Publisher, error) {
+	if a.pubFactory != nil {
+		return a.pubFactory(ctx)
+	}
+	if a.cfg.Volatile {
+		return actor.NewVolatile(a.cfg.VolatileBudget), nil
+	}
+	startup, cancel := context.WithTimeout(ctx, a.cfg.Server.StartupTimeout)
+	defer cancel()
+	dp, err := durable.Open(startup, storageCfg)
+	if err != nil {
+		return nil, fmt.Errorf("storage startup: %w", err)
+	}
+	return dp, nil
+}
+
+// listeners holds the bound sockets; a disabled one is nil.
+type listeners struct {
+	peer, grpc, http, health net.Listener
+}
+
+// bindListeners binds the configured addresses. It adds only the sockets it
+// opened to closers, so the caller's own listeners stay open.
+func (a *App) bindListeners(ctx context.Context, clustered bool, closers *[]func()) (listeners, error) {
 	// Bind every socket before handing any listener to Serve. Failed startups
 	// leave pre-bound listeners open for the caller to reuse.
 	bind := func(listener net.Listener, addr string) (net.Listener, error) {
@@ -238,127 +288,137 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 		var config net.ListenConfig
 		ln, err := config.Listen(ctx, "tcp", addr)
 		if err == nil {
-			closers = append(closers, func() { _ = ln.Close() })
+			*closers = append(*closers, func() { _ = ln.Close() })
 		}
 		return ln, err
 	}
-	var peerLn net.Listener
-	if router != nil {
-		peerLn, err = bind(a.cfg.Cluster.PeerListener, a.cfg.Cluster.PeerAddr)
+	var lns listeners
+	var err error
+	if clustered {
+		lns.peer, err = bind(a.cfg.Cluster.PeerListener, a.cfg.Cluster.PeerAddr)
 		if err != nil {
-			return fmt.Errorf("listen peer: %w", err)
+			return listeners{}, fmt.Errorf("listen peer: %w", err)
 		}
 	}
-	grpcLn, err := bind(a.cfg.Server.GRPCListener, a.cfg.Server.GRPCAddr)
+	lns.grpc, err = bind(a.cfg.Server.GRPCListener, a.cfg.Server.GRPCAddr)
 	if err != nil {
-		return fmt.Errorf("listen gRPC: %w", err)
+		return listeners{}, fmt.Errorf("listen gRPC: %w", err)
 	}
-	httpLn, err := bind(a.cfg.Server.HTTPListener, a.cfg.Server.HTTPAddr)
+	lns.http, err = bind(a.cfg.Server.HTTPListener, a.cfg.Server.HTTPAddr)
 	if err != nil {
-		return fmt.Errorf("listen HTTP: %w", err)
+		return listeners{}, fmt.Errorf("listen HTTP: %w", err)
 	}
-	healthLn, err := bind(a.cfg.Server.HealthListener, a.cfg.Server.HealthAddr)
+	lns.health, err = bind(a.cfg.Server.HealthListener, a.cfg.Server.HealthAddr)
 	if err != nil {
-		return fmt.Errorf("listen health: %w", err)
+		return listeners{}, fmt.Errorf("listen health: %w", err)
 	}
+	return lns, nil
+}
 
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	a.pub = pub
-	a.durablePub = dp
-	a.manager = mgr
-	a.router = router
-	a.api = api
-	a.tel = tel
-	a.httpHandler = handler
+// serveLocked publishes the runtime, serves the bound listeners and starts the
+// background workers. It cannot fail. The caller holds a.mu.
+func (a *App) serveLocked(rt appRuntime, lns listeners) {
+	a.pub = rt.pub
+	a.durablePub = rt.dp
+	a.manager = rt.mgr
+	a.router = rt.router
+	a.api = rt.api
+	a.tel = rt.tel
+	a.httpHandler = rt.handler
 	a.started = true
 
-	if router != nil && peerLn != nil {
-		a.peerSrv = router.Server()
-		a.peerAddr = peerLn.Addr().String()
+	if rt.router != nil && lns.peer != nil {
+		a.peerSrv = rt.router.Server()
+		a.peerAddr = lns.peer.Addr().String()
 		a.servers.Go(func() {
-			if err := a.peerSrv.Serve(peerLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			if err := a.peerSrv.Serve(lns.peer); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				a.fail(fmt.Errorf("serve peer: %w", err))
 			}
 		})
 	}
 
-	if grpcLn != nil {
-		opts := append(slices.Clone(a.cfg.Server.GRPCOptions), api.GRPCOptions()...)
+	if lns.grpc != nil {
+		opts := append(slices.Clone(a.cfg.Server.GRPCOptions), rt.api.GRPCOptions()...)
 		if a.cfg.Server.ClientTLS != nil {
 			opts = append(opts, grpc.Creds(credentials.NewTLS(a.cfg.Server.ClientTLS)))
 		}
 		a.grpcSrv = grpc.NewServer(opts...)
-		api.RegisterGRPC(a.grpcSrv)
-		a.grpcAddr = grpcLn.Addr().String()
+		rt.api.RegisterGRPC(a.grpcSrv)
+		a.grpcAddr = lns.grpc.Addr().String()
 		a.servers.Go(func() {
-			if err := a.grpcSrv.Serve(grpcLn); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			if err := a.grpcSrv.Serve(lns.grpc); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				a.fail(fmt.Errorf("serve gRPC: %w", err))
 			}
 		})
 	}
 
-	if httpLn != nil {
+	if lns.http != nil {
 		a.httpSrv = &http.Server{
-			Handler:      handler,
+			Handler:      rt.handler,
 			TLSConfig:    a.cfg.Server.ClientTLS.Clone(),
 			ReadTimeout:  a.cfg.Server.ReadTimeout,
 			WriteTimeout: a.cfg.Server.WriteTimeout,
-			ErrorLog:     slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
+			ErrorLog:     slog.NewLogLogger(rt.tel.Log().Handler(), slog.LevelWarn),
 		}
-		a.httpAddr = httpLn.Addr().String()
-		a.servers.Go(func() { a.serveHTTP(a.httpSrv, httpLn, "HTTP") })
+		a.httpAddr = lns.http.Addr().String()
+		a.servers.Go(func() { a.serveHTTP(a.httpSrv, lns.http, "HTTP") })
 	}
 
-	if healthLn != nil {
+	if lns.health != nil {
 		a.healthSrv = &http.Server{
 			Handler:           a.healthMux(),
 			ReadHeaderTimeout: 2 * time.Second,
-			ErrorLog:          slog.NewLogLogger(tel.Log().Handler(), slog.LevelWarn),
+			ErrorLog:          slog.NewLogLogger(rt.tel.Log().Handler(), slog.LevelWarn),
 		}
-		a.healthAddr = healthLn.Addr().String()
-		a.servers.Go(func() { a.serveHTTP(a.healthSrv, healthLn, "health") })
+		a.healthAddr = lns.health.Addr().String()
+		a.servers.Go(func() { a.serveHTTP(a.healthSrv, lns.health, "health") })
 	}
 
-	if dp != nil && a.cfg.Alarms.Enabled {
-		alarmCtx, cancel := context.WithCancel(context.Background())
-		a.alarmDone = make(chan struct{})
-		a.alarmCancel = cancel
-		go func() {
-			defer close(a.alarmDone)
-			dp.RunAlarms(alarmCtx, mgr, reg, alarmRouter)
-		}()
+	if rt.dp != nil && a.cfg.Alarms.Enabled {
+		a.alarms = startWorker(func(ctx context.Context) {
+			rt.dp.RunAlarms(ctx, rt.mgr, rt.reg, rt.alarmRouter)
+		})
 	}
 
-	if dp != nil {
-		watchCtx, cancel := context.WithCancel(context.Background())
-		a.watchDone = make(chan struct{})
-		a.watchCancel = cancel
-		go func() {
-			defer close(a.watchDone)
-			a.watchLease(watchCtx, dp.Done(), dp.LeaseDeadline, dp.LeaseTTL())
-		}()
-	} else if done := doneChannel(pub); done != nil {
-		watchCtx, cancel := context.WithCancel(context.Background())
-		a.watchDone = make(chan struct{})
-		a.watchCancel = cancel
-		go func() {
-			defer close(a.watchDone)
+	if rt.dp != nil {
+		a.watch = startWorker(func(ctx context.Context) {
+			a.watchLease(ctx, rt.dp.Done(), rt.dp.LeaseDeadline, rt.dp.LeaseTTL())
+		})
+	} else if done := doneChannel(rt.pub); done != nil {
+		a.watch = startWorker(func(ctx context.Context) {
 			select {
-			case <-watchCtx.Done():
+			case <-ctx.Done():
 			case <-done:
-				a.fail(durable.ErrFenced)
-				if fn := a.cfg.Server.OnLeaseLoss; fn != nil {
-					go fn()
-				}
+				a.leaseLost()
 			}
-		}()
+		})
 	}
+}
 
-	return nil
+// worker is a background goroutine that stops when canceled.
+type worker struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// startWorker runs run until it returns or the worker is canceled.
+func startWorker(run func(context.Context)) *worker {
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &worker{cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		run(ctx)
+	}()
+	return w
+}
+
+// stop cancels the worker and waits for it. A nil worker is a no-op.
+func (w *worker) stop() {
+	if w == nil {
+		return
+	}
+	w.cancel()
+	<-w.done
 }
 
 func (a *App) fail(err error) {
@@ -538,13 +598,6 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 }
 
-func (a *App) stopLeaseWatch() {
-	if a.watchCancel != nil {
-		a.watchCancel()
-		<-a.watchDone
-	}
-}
-
 func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	defer close(a.shutdownDone)
 	if startDone != nil {
@@ -567,13 +620,13 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 			}
 		}
 	}
-	if a.alarmCancel != nil {
-		a.alarmCancel()
+	if a.alarms != nil {
+		a.alarms.cancel()
 	}
 	a.manager.DrainStreams(ctx, a.cfg.Server.StreamDrainWindow)
 	serverErr := a.shutdownServers(ctx)
-	if a.alarmDone != nil {
-		<-a.alarmDone
+	if a.alarms != nil {
+		<-a.alarms.done
 	}
 	// This goroutine owns cleanup even if a waiter times out. Closing the
 	// publisher before DrainErr returns can interrupt admitted publications.
@@ -585,7 +638,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		// stopped heartbeat. AnnounceDrain(true) closes Publisher.Done();
 		// letting the still-active watcher observe that closure misreports
 		// a clean shutdown as lease loss and fires OnLeaseLoss.
-		a.stopLeaseWatch()
+		a.watch.stop()
 		_ = a.durablePub.AnnounceDrain(handoffCtx, true)
 		cancel()
 		if a.peerSrv != nil {
@@ -599,7 +652,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 	if drainErr != nil {
 		drainErr = fmt.Errorf("drain failed: %w", drainErr)
 	}
-	a.stopLeaseWatch()
+	a.watch.stop()
 	if a.durablePub != nil {
 		a.durablePub.Close()
 	}

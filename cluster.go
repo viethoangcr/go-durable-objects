@@ -67,9 +67,14 @@ func (a *App) watchLease(ctx context.Context, done <-chan struct{}, deadline fun
 		break
 	}
 	if ctx.Err() == nil {
-		a.fail(durable.ErrFenced)
-		if fn := a.cfg.Server.OnLeaseLoss; fn != nil {
-			go fn()
-		}
+		a.leaseLost()
+	}
+}
+
+// leaseLost records the fatal error and calls OnLeaseLoss on its own goroutine.
+func (a *App) leaseLost() {
+	a.fail(durable.ErrFenced)
+	if fn := a.cfg.Server.OnLeaseLoss; fn != nil {
+		go fn()
 	}
 }
