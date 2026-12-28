@@ -342,7 +342,17 @@ func TestAppPartialStartupCleanup(t *testing.T) {
 	}
 	defer grpcLn.Close()
 	cfg.Server.GRPCListener = grpcLn
-	cfg.Server.HTTPAddr = occupied.Addr().String()
+	// HTTP binds before health, so Start owns a socket when health fails. The
+	// retry below needs that port again.
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.HTTPAddr = free.Addr().String()
+	if err := free.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Server.HealthAddr = occupied.Addr().String()
 	app, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +361,7 @@ func TestAppPartialStartupCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := app.Start(t.Context()); err == nil {
-		t.Fatal("expected Start to fail on occupied HTTP port")
+		t.Fatal("expected Start to fail on occupied health port")
 	}
 	if app.Ready() || app.GRPCAddr() != "" || app.HTTPHandler() != nil {
 		t.Fatal("expected partial startup failure to clean up state")
