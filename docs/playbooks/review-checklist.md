@@ -47,7 +47,8 @@ Use this checklist before opening or merging any non-trivial change to `actor/`,
 - [ ] Are HTTP `409` / `404` / `412` classified by **both** status and service
   error code (`ConditionalRequestConflict`, `NoSuchKey`, `BlobAlreadyExists`,
   `ConditionNotMet`)?
-- [ ] Are all new env vars centralized in `internal/config/runtime.go` with
-  strict `0`/`1` validation and `-local` rejection?
+- [ ] Are all new env vars centralized in `internal/config` (split by subsystem,
+  e.g. `actor.go`, `storage.go`, `alarms.go`) with strict `0`/`1` validation and
+  `-local` rejection?
 - [ ] Do `ALARM_SHARDS < 16` writers (`HintSharded`) and scanners agree on shard
   placement while draining legacy shards?

@@ -145,8 +145,9 @@ retry bounds and repair behavior.
 To start a service in your own repository, copy the
 [starter application](docs/guides/starter.md).
 
-To learn the parts, read the [inventory quick start](examples/inventory/README.md), a small
-service in its own Go module with custom migrations, methods and tests, then put a
+To learn the parts, read the [inventory quick start](examples/inventory/README.md),
+which shows how to copy the inventory example into its own Go module with custom
+migrations, methods and tests, then put a
 [stateless Node upstream](examples/inventory-upstream/README.md) in front of it. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
