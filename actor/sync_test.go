@@ -2,7 +2,6 @@ package actor
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -19,9 +18,7 @@ func syncManager(t *testing.T) (*Manager, *wbSession) {
 	def.WriteBehindWindow = time.Minute
 	add := def.Methods["add"].Handle
 	def.Methods["finish"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
-		if err := turn.RequireDurable(); err != nil {
-			return nil, err
-		}
+		turn.RequireDurable()
 		return add(ctx, turn, req)
 	}}
 	sess := &wbSession{}
@@ -86,19 +83,4 @@ func TestActorSyncHeader(t *testing.T) {
 			t.Errorf("gRPC %q: %v, %v", tc.value, r, err)
 		}
 	}
-}
-
-func TestRequireDurableRejectedOnEphemeral(t *testing.T) {
-	reg := ephemeralFixture()
-	reg["test"].Methods["finish"] = Method{Handle: func(_ context.Context, turn *Turn, _ *Request) (*Response, error) {
-		return nil, turn.RequireDurable()
-	}}
-	m := manager(t, reg, noAcquire{t}, Options{})
-	if _, err := m.Invoke(t.Context(), request("finish", "")); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("Turn.RequireDurable = %v", err)
-	}
-	if _, err := m.Invoke(WithRequireDurable(t.Context()), request("add", "")); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("WithRequireDurable = %v", err)
-	}
-	expect(t, m, "get", "", "0")
 }

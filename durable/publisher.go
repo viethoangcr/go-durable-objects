@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -372,24 +371,6 @@ func (p *Publisher) Acquire(ctx context.Context, key actor.Key, path string, max
 	return p.acquire(ctx, key, path, maxSchema, "")
 }
 
-// AcquireEphemeral claims a RAM-only actor's owner and epoch in leader.json
-// without restoring anything. Session.Close releases it. An actor that already
-// has durable history is refused: its namespace was not always ephemeral.
-func (p *Publisher) AcquireEphemeral(ctx context.Context, key actor.Key) (actor.Session, error) {
-	s, err := p.own(ctx, key, math.MaxUint32, "", func(s *session) error {
-		if s.m.Latest.Head == (actor.Head{}) {
-			return nil
-		}
-		err := errors.New("ephemeral namespace has durable actor history")
-		p.tel.Log().Error("cannot activate actor", "namespace", key.Namespace, "error", err)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
 // AcquireAlarm claims an actor for the alarm identified by hint.
 func (p *Publisher) AcquireAlarm(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
 	if hint == "" {
@@ -399,38 +380,12 @@ func (p *Publisher) AcquireAlarm(ctx context.Context, key actor.Key, path string
 }
 
 func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, maxSchema uint32, hint string) (actor.Session, actor.Head, error) {
-	var head actor.Head
-	s, err := p.own(ctx, key, maxSchema, hint, func(s *session) (err error) {
-		head = s.m.Latest.Head
-		if !head.Pos.IsZero() {
-			err = s.restore(ctx, path)
-		}
-		if err == nil && p.CachesImage() {
-			err = s.cache(ctx, path)
-		}
-		// Strong reads need the verified head and ownership guard only.
-		// Repair time receipts before advancing the head or snapshot instead.
-		// Fresh empty actors just won claim()'s manifest CAS with no restore;
-		// skip the redundant post-claim Validate GET.
-		if err == nil && !head.Pos.IsZero() {
-			err = s.Validate(ctx, head)
-		}
-		return err
-	})
+	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
 	if err != nil {
 		return nil, actor.Head{}, err
 	}
-	return s, head, nil
-}
-
-// own claims key, runs prepare, and releases the claim if either fails.
-func (p *Publisher) own(ctx context.Context, key actor.Key, maxSchema uint32, hint string, prepare func(*session) error) (*session, error) {
-	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
-	if err != nil {
-		return nil, err
-	}
 	if _, busy := p.active.LoadOrStore(k, true); busy {
-		return nil, ErrOwned
+		return nil, actor.Head{}, ErrOwned
 	}
 	s, err := p.claim(ctx, k, maxSchema, hint)
 	if s == nil {
@@ -438,19 +393,30 @@ func (p *Publisher) own(ctx context.Context, key actor.Key, maxSchema uint32, hi
 		if errors.Is(err, ErrOwned) || errors.Is(err, ErrFenced) {
 			err = errors.Join(actor.ErrMoved, err)
 		}
-		return nil, classify(err)
+		return nil, actor.Head{}, classify(err)
 	}
-	if err == nil {
-		err = prepare(s)
+	head := s.m.Latest.Head
+	if err == nil && !head.Pos.IsZero() {
+		err = s.restore(ctx, path)
+	}
+	if err == nil && p.CachesImage() {
+		err = s.cache(ctx, path)
+	}
+	// Strong reads need the verified head and ownership guard only.
+	// Repair time receipts before advancing the head or snapshot instead.
+	// Fresh empty actors just won claim()'s manifest CAS with no restore;
+	// skip the redundant post-claim Validate GET.
+	if err == nil && !head.Pos.IsZero() {
+		err = s.Validate(ctx, head)
 	}
 	if err != nil {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 		defer cancel()
 		s.Close(cleanup)
-		return nil, classify(err)
+		return nil, actor.Head{}, classify(err)
 	}
 	p.active.Store(k, s)
-	return s, nil
+	return s, head, nil
 }
 
 func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint32, hint string) (*session, error) {

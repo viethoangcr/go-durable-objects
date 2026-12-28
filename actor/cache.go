@@ -22,14 +22,6 @@ func (a *instance) evictable() bool {
 	return a.idle() && a.hub.empty()
 }
 
-// idleLimit is how long the actor may sit unused before a sweep evicts it.
-func (a *instance) idleLimit(policy time.Duration) time.Duration {
-	if a.def.IdleTTL > 0 {
-		return a.def.IdleTTL
-	}
-	return policy
-}
-
 func (m *Manager) selectVictimLocked(openOnly, diskPressure bool) *instance {
 	if !openOnly && !diskPressure && m.evictCtrl != nil {
 		diskPressure = m.evictCtrl.IsActualDiskBound(m.actualDisk)
@@ -194,18 +186,8 @@ func (a *instance) closedDB(path string) error {
 	return nil
 }
 
-func (m *Manager) sweepInterval() time.Duration {
-	interval := min(time.Second, m.opts.Cache.IdleDBClose)
-	for _, def := range m.registry {
-		if def.IdleTTL > 0 {
-			interval = min(interval, max(10*time.Millisecond, def.IdleTTL/2))
-		}
-	}
-	return interval
-}
-
 func (m *Manager) sweep() {
-	ticker := time.NewTicker(m.sweepInterval())
+	ticker := time.NewTicker(min(time.Second, m.opts.Cache.IdleDBClose))
 	defer ticker.Stop()
 	fenced := m.fenced
 	for {
@@ -239,7 +221,7 @@ func (m *Manager) sweep() {
 						continue
 					}
 					age := now.Sub(a.last)
-					if age >= a.idleLimit(m.opts.Cache.IdleEvict) && a.hub.empty() {
+					if age >= m.opts.Cache.IdleEvict && a.hub.empty() {
 						m.evictIdleLocked(a)
 					} else if a.open && age >= m.opts.Cache.IdleDBClose && !a.dirty.Load() {
 						a.requestClose()

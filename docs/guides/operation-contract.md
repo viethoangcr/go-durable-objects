@@ -181,9 +181,8 @@ use it for display only.
 A caller can ask for a durable reply on one unary call with `X-Actor-Sync: true`.
 On a write it covers that write and any provisional ones before it. On a read it
 waits for earlier provisional writes. The header is not part of the idempotency
-fingerprint, so a retry may add it. A value that is not a boolean gets 400, as does
-a true value on an [ephemeral actor](embedding.md#ephemeral-actors). Servers that
-predate the header ignore it, so still check the provisional marker.
+fingerprint, so a retry may add it. A value that is not a boolean gets 400.
+Servers that predate the header ignore it, so still check the provisional marker.
 
 ## Retries
 

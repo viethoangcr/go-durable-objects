@@ -49,9 +49,9 @@ in `_do_requests` inside the same SQLite transaction.
 ## Optional namespace & runtime features
 
 - **Streams (`Definition.Streams`):** Opt into WebSocket/gRPC resumable event
-  timelines via `Turn.EmitBroadcast`. See [resumable streams](streams.md).
-- **Ephemeral actors (`Definition.Ephemeral`):** Keep state in memory only. See
-  [ephemeral actors](#ephemeral-actors).
+  timelines via `Turn.EmitBroadcast`. `Turn.EmitEphemeral` and `Turn.Streams` cover
+  events and state that need no storage. See
+  [how to choose](streams.md#choose-how-to-send-state).
 - **Alarms (`Definition.Alarm`):** Opt into one durable at-least-once alarm per
   actor via `Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`. See
   [operations](../operations/operations.md#one-alarm-per-durable-actor).
@@ -74,47 +74,6 @@ in `_do_requests` inside the same SQLite transaction.
     dimension-routed policy (`"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
     `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
-
-### Ephemeral actors
-
-For state you can afford to lose, such as presence, cursors or matchmaking, set
-`Ephemeral` and keep the state in a Go value:
-
-```go
-actor.Definition{
-	Ephemeral: true,
-	IdleTTL:   5 * time.Minute,
-	Streams:   &actor.StreamConfig{},
-	NewState:  func(actor.Key) any { return map[string]string{} },
-	Methods: map[string]actor.Method{
-		"join": {Handle: func(_ context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
-			members := t.State().(map[string]string)
-			members[req.Metadata["user"]] = "online"
-			return nil, t.EmitEphemeral("", "joined", req.Payload)
-		}},
-	},
-}
-```
-
-Turns are still serialized, and one node owns an actor at a time. The differences
-from a durable actor:
-
-- **State is lost** on eviction, restart, crash or drain; the next call starts from
-  `NewState`. `IdleTTL` sets how long an unused actor without streams is kept, but
-  memory or actor-count pressure can evict it sooner.
-- **Nothing is rolled back.** A handler error keeps the changes already made to
-  `Turn.State`. A panic or `Turn.Abort` discards the actor.
-- **Idempotency keys are optional and ignored.** A retry runs the handler again,
-  including automatic retries by the Go client, so make mutations safe to repeat.
-- **Storage** is used only to claim and release ownership in `leader.json`, never
-  per turn. That small object stays in the bucket.
-- `Turn.SQL` is nil and `Turn.EmitBroadcast` fails. Migrations, alarms,
-  write-behind, idempotency windows, `RequireDurable` and `LeaseBoundedRead` are
-  rejected at startup, and a call with `X-Actor-Sync` gets `actor.ErrInvalid`.
-
-Choose the mode when you create a namespace. An actor with durable history is
-refused (`actor.ErrUnavailable`, with an error in the log) if its namespace becomes
-ephemeral. Every replica must use the same mode.
 
 ### Defaults: library and server
 

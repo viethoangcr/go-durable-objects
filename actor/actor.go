@@ -72,21 +72,6 @@ type Definition struct {
 	// duration using a monotonic cutoff watermark. Expired keys are no longer
 	// retained for replay; zero retains keys for the entire generation.
 	IdempotencyWindow time.Duration
-
-	// Ephemeral keeps this namespace's actors in memory only: no SQLite, no
-	// disk and no storage calls per turn. State is lost on eviction, restart
-	// or crash. In a cluster, activation and release still update the actor's
-	// leader.json, so one node owns it at a time. Turn.SQL is nil, a handler
-	// error does not undo changes to Turn.State, and idempotency keys are
-	// optional and ignored, so a repeated request runs again. It excludes
-	// migrations, alarms, write-behind and idempotency windows.
-	Ephemeral bool
-	// IdleTTL is how long an unused Ephemeral actor without streams keeps its
-	// state. Memory or actor-count pressure can evict it sooner. Zero uses
-	// the eviction policy's idle limit.
-	IdleTTL time.Duration
-	// NewState builds an Ephemeral actor's initial Turn.State on activation.
-	NewState func(Key) any
 }
 
 // Method routes one method name to its handler and retry semantics.
@@ -106,40 +91,25 @@ type Turn struct {
 	effects      []func(context.Context) error
 	events       []*Frame
 	reserveEvent func(int) bool
-	key          Key
-	state        any
 	ephemeral    []*Frame
-	// reserveEphemeral is nil unless the namespace has streams.
+	// hub and reserveEphemeral are nil unless the namespace has streams.
+	hub              *streamHub
 	reserveEphemeral func(int) bool
 	aborted          bool
 	requireDurable   bool
 	alarm            *alarmState
 }
 
-// Key returns the actor running this turn.
-func (t *Turn) Key() Key { return t.key }
-
-// State returns the value built by Definition.NewState, or nil. Only the
-// current turn may use it.
-func (t *Turn) State() any { return t.state }
-
 // RequireDurable makes this turn's reply wait until its changes, and any
 // provisional ones before it, are published. It matters only in write-behind
-// namespaces. It returns ErrInvalid on an Ephemeral actor.
-func (t *Turn) RequireDurable() error {
-	if t.SQL == (SQL{}) {
-		return ErrInvalid
-	}
-	t.requireDurable = true
-	return nil
-}
+// namespaces.
+func (t *Turn) RequireDurable() { t.requireDurable = true }
 
 type requireDurableKey struct{}
 
 // WithRequireDurable returns a context whose calls behave as if the method set
 // RequireDurable. A read then also waits for earlier provisional writes. The
-// request and its idempotency fingerprint do not change. Ephemeral actors
-// reject such calls with ErrInvalid.
+// request and its idempotency fingerprint do not change.
 func WithRequireDurable(ctx context.Context) context.Context {
 	return context.WithValue(ctx, requireDurableKey{}, true)
 }

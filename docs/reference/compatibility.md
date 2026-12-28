@@ -136,11 +136,6 @@ the reply as durable, and streams cannot show it. Update callers first, or set
 schema are always durable. See
 [provisional results](../guides/operation-contract.md#provisional-results).
 
-**Ephemeral is fixed per namespace.** An actor with durable history is refused if
-its namespace becomes [ephemeral](../guides/embedding.md#ephemeral-actors). Older
-servers cannot tell the modes apart, so finish upgrading every replica before
-adding an ephemeral namespace.
-
 ### SQLite migrations
 
 - Append migrations; never edit, reorder or remove a deployed one.
