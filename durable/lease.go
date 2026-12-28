@@ -209,6 +209,11 @@ func (l *lease) keep(ctx context.Context, version string) {
 		round, cancel := context.WithDeadline(ctx, start.Add(min(until.Sub(start), timeout)))
 		round, done := l.tel.Start(round, "lease.renew")
 		round = telemetry.WithPurpose(round, "lease")
+		if last := until.Add(-timeout); l.self.Address != "" && start.Before(last) {
+			// A round that fails after last ends the lease, see stop below. Do not
+			// let throttling waits get there: the next round may still succeed.
+			round = store.WithThrottleLimit(round, last.Add(-500*time.Millisecond))
+		}
 		next, err := l.write(round, seq, version, draining, u.stop)
 		left := time.Until(*until)
 		// Never revive an expired boot, even on a delayed success. On a

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -218,6 +219,35 @@ func TestSettleLostCreate(t *testing.T) {
 			t.Fatalf("unambiguous conflict: %v, %v", ok, err)
 		}
 	}
+}
+
+type throttledWrites struct {
+	store.Store
+	left int
+	at   []time.Time
+}
+
+func (s *throttledWrites) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	s.at = append(s.at, time.Now())
+	if s.left > 0 {
+		s.left--
+		return "", false, errors.Join(store.ErrOutcomeUnknown, store.ErrThrottled)
+	}
+	return s.Store.PutIfAbsent(ctx, key, body)
+}
+
+func TestSettleBacksOffWhenThrottled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &throttledWrites{Store: storetest.New(time.Now), left: 3}
+		if _, ok, err := store.PutIfSettled(t.Context(), s, "key", []byte("unique"), ""); !ok || err != nil || len(s.at) != 4 {
+			t.Fatalf("settled: %v, %v after %d attempts", ok, err, len(s.at))
+		}
+		for i, base := range []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond} {
+			if gap := s.at[i+1].Sub(s.at[i]); gap < base || gap > base*3/2 {
+				t.Errorf("wait %d = %v, want %v plus up to half", i, gap, base)
+			}
+		}
+	})
 }
 
 func TestSettleUpdate(t *testing.T) {

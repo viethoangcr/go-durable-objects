@@ -240,21 +240,29 @@ func errorCode(err error) string {
 	return ""
 }
 
-// Request executes an S3 API call with bounded retry on explicit HTTP 429
-// throttling. Ambiguous write outcomes are handled by store.PutIfSettled.
-func Request[T any](ctx context.Context, send func() (*T, error)) (*T, error) {
+// Request executes an S3 API call with bounded retry on throttling: HTTP 429,
+// and HTTP 503 if the call is idempotent. A 503 may hide an applied write, so
+// writes get it back as is and store.PutIfSettled handles their outcome.
+func Request[T any](ctx context.Context, idempotent bool, send func() (*T, error)) (*T, error) {
 	for i := 0; ; i++ {
 		out, err := send()
-		if status(err) != http.StatusTooManyRequests {
+		var wait time.Duration
+		var retry bool
+		switch code := status(err); {
+		case code == http.StatusTooManyRequests:
+			wait, retry = time.Second<<i+rand.N(250*time.Millisecond), i < 2
+		case code == http.StatusServiceUnavailable && idempotent:
+			wait, retry = store.ThrottleWait(ctx, i)
+		default:
 			return out, err
 		}
-		if i == 2 {
+		if !retry {
 			return nil, errors.Join(store.ErrThrottled, err)
 		}
 		select {
 		case <-ctx.Done():
 			return nil, errors.Join(store.ErrThrottled, ctx.Err())
-		case <-time.After(time.Second<<i + rand.N(250*time.Millisecond)):
+		case <-time.After(wait):
 		}
 	}
 }
@@ -270,7 +278,7 @@ func objectTimeout(key string) func(*s3.Options) {
 
 // Open streams an object; callers must close the reader and enforce byte limits.
 func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
-	out, err := Request(ctx, func() (*s3.GetObjectOutput, error) {
+	out, err := Request(ctx, true, func() (*s3.GetObjectOutput, error) {
 		return c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)}, objectTimeout(key))
 	})
 	if err != nil {
@@ -335,7 +343,7 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 	if len(c.prefix)+len(key) > 1024 {
 		return "", false, errors.New("oversized " + c.provider + " key")
 	}
-	out, err := Request(ctx, func() (*s3.PutObjectOutput, error) {
+	out, err := Request(ctx, false, func() (*s3.PutObjectOutput, error) {
 		if _, err := body.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -355,6 +363,9 @@ func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, si
 		ambiguousConflict := c.ambiguous409Unknown && code == http.StatusConflict
 		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || ambiguousConflict || code >= 500) {
 			err = errors.Join(store.ErrOutcomeUnknown, err)
+			if code == http.StatusServiceUnavailable {
+				err = errors.Join(store.ErrThrottled, err)
+			}
 		}
 		return "", false, err
 	}
@@ -380,7 +391,7 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	full := c.prefix + prefix
 	in := s3.ListObjectsV2Input{Bucket: &c.bucket, Prefix: &full}
 	for {
-		out, err := Request(ctx, func() (*s3.ListObjectsV2Output, error) {
+		out, err := Request(ctx, true, func() (*s3.ListObjectsV2Output, error) {
 			return c.s3.ListObjectsV2(ctx, &in)
 		})
 		if err != nil {
@@ -416,7 +427,7 @@ func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	if !store.Deletable(key) {
 		return errors.New("not deletable immutable key")
 	}
-	_, err := Request(ctx, func() (*s3.DeleteObjectOutput, error) {
+	_, err := Request(ctx, true, func() (*s3.DeleteObjectOutput, error) {
 		return c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &c.bucket, Key: aws.String(c.prefix + key)})
 	})
 	return err

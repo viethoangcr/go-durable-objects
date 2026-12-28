@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -334,14 +335,32 @@ func TestUploadPressure(t *testing.T) {
 
 type rejected struct {
 	store.Store
-	unknown bool
+	mode    string
+	applied atomic.Bool
+}
+
+func (r *rejected) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if _, leader := store.ParseLeader(key); leader && r.applied.Load() {
+		return nil, "", store.ErrThrottled
+	}
+	return r.Store.Get(ctx, key)
 }
 
 func (r *rejected) PutIfMatch(ctx context.Context, key string, data []byte, v string) (string, bool, error) {
 	if m, leader := leaderManifest(key, data); leader && m.Latest.Batch == 2 {
-		if r.unknown {
-			r.unknown = false
+		switch r.mode {
+		case "unknown":
+			r.mode = ""
 			return "", false, store.ErrOutcomeUnknown
+		case "applied":
+			if _, ok, err := r.Store.PutIfMatch(ctx, key, data, v); !ok || err != nil {
+				return "", ok, err
+			}
+			r.mode = "done"
+			r.applied.Store(true)
+			return "", false, errors.Join(store.ErrOutcomeUnknown, store.ErrThrottled)
+		case "done":
+			return r.Store.PutIfMatch(ctx, key, data, v)
 		}
 		return "", false, store.ErrThrottled
 	}
@@ -349,20 +368,27 @@ func (r *rejected) PutIfMatch(ctx context.Context, key string, data []byte, v st
 }
 
 func TestManifestThrottleAfterUpload(t *testing.T) {
-	for _, ambiguous := range []bool{false, true} {
+	for _, tc := range []struct {
+		mode   string
+		want   error
+		stored string
+	}{
+		{"rejected", actor.ErrOverloaded, "0"},
+		{"unknown", actor.ErrUnavailable, "0"},
+		{"applied", actor.ErrUnavailable, "1"},
+	} {
 		mem := storetest.New(time.Now)
-		p := node(t, &rejected{mem, ambiguous}, 20*time.Second)
+		fault := &rejected{Store: mem, mode: tc.mode}
+		p := node(t, fault, 20*time.Second)
 		m := manager(t, p, 1)
-		want := actor.ErrOverloaded
-		if ambiguous {
-			want = actor.ErrUnavailable
+		if _, err := invoke(t, m, "a"); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.mode, err, tc.want)
 		}
-		if _, err := invoke(t, m, "a"); !errors.Is(err, want) {
-			t.Fatalf("ambiguous=%t: got %v, want %v", ambiguous, err, want)
+		next := m // still owns the actor if its commit landed
+		if !fault.applied.Swap(false) {
+			next = manager(t, node(t, mem, 20*time.Second), 1)
 		}
-		q := node(t, mem, 20*time.Second)
-		next := manager(t, q, 1)
-		expect(t, next, "", "0")
+		expect(t, next, "", tc.stored)
 		expect(t, next, "a", "1")
 	}
 }

@@ -1,14 +1,18 @@
 package azblob
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -241,6 +245,90 @@ func TestAzureSharedKeyCanonicalSignature(t *testing.T) {
 			if got := req.Header.Get("Authorization"); got != want {
 				t.Fatalf("Authorization mismatch:\n got: %q\nwant: %q\nstringToSign:\n%s", got, want, tc.wantStringToSign)
 			}
+		})
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestAzureThrottling(t *testing.T) {
+	const key = "data/do/x"
+	ops := map[string]func(context.Context, *Client) error{
+		"get": func(ctx context.Context, c *Client) error { _, _, err := c.Get(ctx, key); return err },
+		"list": func(ctx context.Context, c *Client) error {
+			items, err := c.List(ctx, "")
+			if err == nil && len(items) != 2 {
+				err = fmt.Errorf("%d items, want 2", len(items))
+			}
+			return err
+		},
+		"delete": func(ctx context.Context, c *Client) error { return c.DeleteImmutable(ctx, key) },
+		"put": func(ctx context.Context, c *Client) error {
+			_, _, err := c.PutIfAbsent(ctx, key, []byte("x"))
+			return err
+		},
+		"snapshot": func(ctx context.Context, c *Client) error {
+			_, err := c.PutSnapshot(ctx, "data/do/a/snapshot/1.ltx", strings.NewReader("x"), 1)
+			return err
+		},
+	}
+	for _, tc := range []struct {
+		op, code           string
+		status, failures   int
+		requests           int
+		throttled, unknown bool
+	}{
+		{"get", "ServerBusy", 503, 2, 3, false, false},
+		{"get", "OperationTimedOut", 500, 2, 3, false, false},
+		{"get", "ServerBusy", 503, 9, 4, true, false},
+		{"get", "InternalError", 500, 1, 1, false, false},
+		{"list", "ServerBusy", 503, 2, 4, false, false}, // the first page is retried, not visited twice
+		{"delete", "OperationTimedOut", 500, 2, 3, false, false},
+		{"put", "ServerBusy", 503, 9, 1, true, true},
+		{"put", "OperationTimedOut", 500, 9, 1, true, true},
+		{"put", "InternalError", 500, 9, 1, false, true},
+		{"put", "TooManyRequests", 429, 9, 1, true, false},
+		{"snapshot", "ServerBusy", 503, 9, 1, true, true},
+	} {
+		t.Run(fmt.Sprint(tc.op, tc.status, tc.code, tc.failures), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, err := New(Config{Account: "a", Container: "c", BearerToken: "t"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				requests := 0
+				c.httpClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+					requests++
+					w := httptest.NewRecorder()
+					switch {
+					case requests <= tc.failures:
+						w.Header().Set("x-ms-error-code", tc.code)
+						w.WriteHeader(tc.status)
+					case r.Method == http.MethodDelete:
+						w.WriteHeader(http.StatusAccepted)
+					case r.URL.Query().Get("comp") == "list":
+						next := "<NextMarker>p2</NextMarker>"
+						if r.URL.Query().Get("marker") != "" {
+							next = ""
+						}
+						fmt.Fprintf(w, `<EnumerationResults><Blobs><Blob><Name>a</Name><Properties><Content-Length>1</Content-Length><Last-Modified>%s</Last-Modified></Properties></Blob></Blobs>%s</EnumerationResults>`, time.Now().UTC().Format(http.TimeFormat), next)
+					default:
+						w.Header().Set("ETag", "0x1")
+					}
+					return w.Result(), nil
+				})
+				start := time.Now()
+				err = ops[tc.op](t.Context(), c)
+				if (err != nil) != (tc.failures >= tc.requests) || requests != tc.requests ||
+					errors.Is(err, store.ErrThrottled) != tc.throttled || errors.Is(err, store.ErrOutcomeUnknown) != tc.unknown {
+					t.Fatalf("%d requests, want %d: %v", requests, tc.requests, err)
+				}
+				if waited := time.Since(start); waited > 1050*time.Millisecond {
+					t.Fatalf("waited %v", waited)
+				}
+			})
 		})
 	}
 }

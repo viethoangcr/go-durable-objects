@@ -114,6 +114,16 @@ Store: durable.S3Config{Region: region, Bucket: bucket, Prefix: prefix},
 **`cmd/godo` and `examples/*` left the published module.** Use the image, or copy the
 source from a checkout. `go install .../cmd/godo@version` no longer works.
 
+**Storage throttling is handled alike on S3, R2 and Azure.** Reads, lists and deletes
+that get a 503, or Azure's `500 OperationTimedOut`, are retried for up to about a second.
+
+- A read on S3 or R2 that is still throttled now answers overloaded (429 /
+  `ResourceExhausted`) instead of unavailable (503 / `Aborted`). A throttled write that
+  may have been applied still answers unavailable.
+- `godo_store_requests_total` and `godo_store_request_seconds` count all of these as
+  `outcome="throttled"`. S3 and R2 reads used to count as `error`, and writes on every
+  provider as `unknown`. Update alerts that match those values.
+
 **Do not set `GOEXPERIMENT=nojsonv2`.** The module uses `encoding/json/v2`.
 `WRITE_BEHIND_WINDOWS` now rejects duplicate namespaces; stored data is unchanged.
 Marshaling `durable.Config` with `encoding/json/v2` needs `FormatDurationAsNano(true)`
