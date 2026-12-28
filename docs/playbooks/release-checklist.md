@@ -5,11 +5,14 @@ workflow, never by pushing a tag. A tag publishes the Go module and the module
 proxy keeps it permanently, so the workflow publishes only after `check` and
 `image` pass:
 
-1. **check**: the version is valid for the API changes, the tag is unused, CI is
-   green on the commit, there are no known vulnerabilities, and the consumer
-   and starter tests pass against the commit without replacements.
+1. **check**: the version is valid for the API changes, the tag is unused,
+   `ci.yml` and `kind.yml` are green on the commit, there are no known
+   vulnerabilities, and the consumer and starter tests pass against the commit
+   without replacements.
 2. **image**: the image is built, reports its version, and is signed.
-3. **publish**: the tag and GitHub release are created.
+3. **publish**: the tag is pushed with the release deploy key (the only actor
+   allowed to create `v*` tags, via the `release` environment) and the GitHub
+   release is created on that existing tag.
 4. **verify**: the consumer and starter tests pass against the tag, the image can be
    pulled without credentials, and `./scripts/verify-release.sh` finds the same
    version, commit and digest in the tag, both programs' `-version`, the provenance,
@@ -29,8 +32,9 @@ proxy keeps it permanently, so the workflow publishes only after `check` and
   [minimum version policy](../reference/compatibility.md#minimum-go-version).
 - [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
   or for a candidate the version it leads to.
-- [ ] CI ran on the latest `main` commit. A Dependabot auto-merge does not start a
-  run: use `gh workflow run ci.yml --ref main`.
+- [ ] `ci.yml` and `kind.yml` ran on the latest `main` commit. A Dependabot
+  auto-merge does not start a run: run both `gh workflow run ci.yml --ref main`
+  and `gh workflow run kind.yml --ref main`.
 - [ ] For v1.0.0, the
   [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
 
@@ -65,6 +69,7 @@ can overwrite them.
 
 ## Bad release
 
-Never move, delete or reuse a tag. Fix it in a new patch version, and add a
-`retract` directive with the reason to `go.mod` in that patch so `go get` avoids
-the bad one.
+Never move, delete, reuse or manually push a `v*` tag (rulesets block all three,
+and only the release deploy key can create one). Fix it in a new patch version,
+and add a `retract` directive with the reason to `go.mod` in that patch so
+`go get` avoids the bad one.
