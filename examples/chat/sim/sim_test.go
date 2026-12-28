@@ -31,11 +31,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	godo "github.com/viethoangcr/go-durable-objects"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/examples/chat/sim"
-	"github.com/viethoangcr/go-durable-objects/internal/cluster"
-	"google.golang.org/grpc/credentials"
 )
 
 func TestGeneratorPresetsAndRealism(t *testing.T) {
@@ -364,7 +364,8 @@ func (s *memS3) handleList(w http.ResponseWriter, r *http.Request, bucket string
 	_ = xml.NewEncoder(w).Encode(res)
 }
 
-func makePeerCreds(t *testing.T) credentials.TransportCredentials {
+// makePeerTLSDir writes a self-signed certificate that every pod shares.
+func makePeerTLSDir(t *testing.T) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -401,11 +402,7 @@ func makePeerCreds(t *testing.T) credentials.TransportCredentials {
 	if err := os.WriteFile(filepath.Join(dir, "tls.key"), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	creds, err := cluster.Credentials(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return creds
+	return dir
 }
 
 type miniCluster struct {
@@ -417,7 +414,7 @@ type miniCluster struct {
 func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay time.Duration, prefix string) *miniCluster {
 	t.Helper()
 	s3 := newMemS3(getDelay, putDelay)
-	creds := makePeerCreds(t)
+	peerTLS := makePeerTLSDir(t)
 	registry := actor.Registry{"chatroom": sim.ChatroomDefinition()}
 	ctx, cancel := context.WithCancel(t.Context())
 
@@ -428,7 +425,7 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 		if err != nil {
 			t.Fatal(err)
 		}
-		pub, err := durable.Open(ctx, durable.Config{
+		storage := durable.Config{
 			Store: durable.R2Config{
 				Endpoint:        s3.srv.URL,
 				Bucket:          "chat-sim",
@@ -436,7 +433,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 				AccessKeyID:     "testkey",
 				SecretAccessKey: "testsecret",
 			},
-			Peer:     durable.Peer{Address: ln.Addr().String(), MaxSchema: 1, Binary: "v2"},
 			LeaseTTL: 20 * time.Second,
 			Alarms: durable.AlarmConfig{
 				Shards:         1,
@@ -445,10 +441,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			Limits: durable.ConcurrencyConfig{
 				MaxUploads: 64,
 			},
-		})
-		if err != nil {
-			ln.Close()
-			t.Fatalf("pod %d durable.Open: %v", i, err)
 		}
 		opts := actor.Options{
 			Dir:          t.TempDir(),
@@ -473,34 +465,38 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 				Policy: "adaptive",
 			},
 		}
-		mgr, err := actor.NewManager(registry, pub, opts)
+		app, err := godo.New(godo.Config{
+			Storage: storage,
+			Actor:   opts,
+			Cluster: godo.ClusterOptions{
+				Enabled:       true,
+				AdvertiseAddr: ln.Addr().String(),
+				PeerListener:  ln,
+				PeerTLSDir:    peerTLS,
+			},
+			Server: godo.ServerOptions{
+				HTTPAddr:          "127.0.0.1:0",
+				StreamDrainWindow: time.Millisecond,
+			},
+			// Each pod needs its own registry in one process.
+			Diagnostics: godo.DiagnosticsOptions{MetricsRegisterer: prometheus.NewRegistry()},
+		})
 		if err != nil {
-			pub.Close()
-			ln.Close()
-			t.Fatalf("pod %d NewManager: %v", i, err)
+			t.Fatalf("pod %d godo.New: %v", i, err)
 		}
-		router, err := cluster.New(ctx, pub, mgr, registry, creds, 20*time.Second, nil)
-		if err != nil {
-			mgr.Close()
-			pub.Close()
-			ln.Close()
-			t.Fatalf("pod %d cluster.New: %v", i, err)
+		if err := app.RegisterAll(registry); err != nil {
+			t.Fatalf("pod %d RegisterAll: %v", i, err)
 		}
-		peerSrv := router.Server()
-		go func() { _ = peerSrv.Serve(ln) }()
-
-		api := actor.Server{Manager: mgr, Route: router.Invoke, RouteStream: router.Stream}
-		httpSrv := httptest.NewServer(api.HTTP())
-		u, _ := url.Parse(httpSrv.URL)
-		targets = append(targets, u)
-
+		if err := app.Start(ctx); err != nil {
+			t.Fatalf("pod %d Start: %v", i, err)
+		}
+		targets = append(targets, &url.URL{Scheme: "http", Host: app.HTTPAddr()})
 		closers = append(closers, func() {
-			httpSrv.Close()
-			peerSrv.Stop()
-			router.Close()
-			mgr.Close()
-			pub.Close()
-			_ = ln.Close()
+			stop, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := app.Shutdown(stop); err != nil {
+				t.Errorf("shutdown: %v", err)
+			}
 		})
 	}
 

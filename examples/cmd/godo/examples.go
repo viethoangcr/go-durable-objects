@@ -3,10 +3,8 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"time"
 
 	"github.com/viethoangcr/go-durable-objects"
-	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/examples/demo"
 )
@@ -40,16 +38,4 @@ func newDemoApp(cfg godo.Config, counterSchema string) (*godo.App, error) {
 		return nil, err
 	}
 	return app, nil
-}
-
-func applyWriteBehind(registry actor.Registry, windows map[string]time.Duration) error {
-	for ns, window := range windows {
-		def, ok := registry[ns]
-		if !ok {
-			return fmt.Errorf("unknown namespace %q in WRITE_BEHIND_WINDOWS", ns)
-		}
-		def.WriteBehindWindow = window
-		registry[ns] = def
-	}
-	return nil
 }

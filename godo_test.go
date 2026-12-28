@@ -288,14 +288,16 @@ func TestAppLifecycleDirectAndManagedHTTP(t *testing.T) {
 		t.Fatalf("unexpected provisional header by default: %q", resp.Header.Get("X-Actor-Provisional"))
 	}
 
-	// Health /ready and /metrics endpoints.
-	readyResp, err := http.Get("http://" + app.HealthAddr() + "/ready")
-	if err != nil {
-		t.Fatal(err)
-	}
-	readyResp.Body.Close()
-	if readyResp.StatusCode != http.StatusOK {
-		t.Fatalf("/ready status = %d, want 200", readyResp.StatusCode)
+	// Health listener endpoints.
+	for _, path := range []string{"/ready", "/metrics", "/debug/pprof/"} {
+		resp, err := http.Get("http://" + app.HealthAddr() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d, want 200", path, resp.StatusCode)
+		}
 	}
 	if app.HTTPHandler() == nil {
 		t.Fatal("expected non-nil HTTPHandler")

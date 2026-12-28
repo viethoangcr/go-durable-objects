@@ -16,9 +16,10 @@ COPY examples/demo/ examples/demo/
 COPY examples/editor/ examples/editor/
 COPY internal/ internal/
 COPY proto/ proto/
-RUN export CGO_ENABLED=1 GOFLAGS="-trimpath '-ldflags=-X github.com/viethoangcr/go-durable-objects/internal/version.Version=${VERSION}'" && \
-    go build -o /bin-out/ ./cmd/doctl && \
-    go -C examples build -o /bin-out/ ./cmd/godo
+RUN export CGO_ENABLED=1 && \
+    stamp="-X github.com/viethoangcr/go-durable-objects/internal/version.Version=${VERSION}" && \
+    go build -trimpath -ldflags "$stamp" -o /bin-out/ ./cmd/doctl && \
+    go -C examples build -trimpath -ldflags "$stamp -X main.version=${VERSION}" -o /bin-out/ ./cmd/godo
 
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 ARG VERSION

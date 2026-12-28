@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,7 +23,6 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/viethoangcr/go-durable-objects/examples/agents"
-	"github.com/viethoangcr/go-durable-objects/internal/version"
 )
 
 func main() {
@@ -32,7 +32,9 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println(version.String())
+		if info, ok := debug.ReadBuildInfo(); ok {
+			fmt.Println(info.Main.Version)
+		}
 		return
 	}
 	signal.Ignore(syscall.SIGPIPE)

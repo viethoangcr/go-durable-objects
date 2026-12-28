@@ -4,12 +4,13 @@ Most runtime environment variables are parsed and validated centrally in `intern
 (split by subsystem across `config.go`, `runtime.go`, `catalog.go`, `store.go`, `actor.go`,
 `eviction.go`, `storage.go`, `alarms.go`, and `diagnostics.go`). `POD_IP` and
 `COUNTER_SCHEMA` are handled by `examples/cmd/godo`; OTel variables are handled by
-`internal/telemetry` and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
+that server and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
 values; out-of-range integers fail fast on startup.
 
-Run `godo -help-config` to print the live catalog (sourced from
-`internal/config/catalog.go`) with every environment variable's default, valid
-range, operational meaning, and tuning guidance.
+Run `godo -help-config` to print the live catalog with every environment
+variable's default, valid range, operational meaning, and tuning guidance. In
+your own server, `godo.EnvHelp()` returns the part that `godo.ConfigFromEnv`
+reads (sourced from `internal/config/catalog.go`).
 
 Client authorization, TLS on the client ports, `RequestTimeout`, and a custom
 logger, metrics registry or tracer have no environment variables. Set them in Go
