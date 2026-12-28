@@ -139,6 +139,7 @@ func TestKeyRules(t *testing.T) {
 		{NodeKey(op), false, false, 16 << 10},
 		{node + ".stopped", false, false, 16 << 10},
 		{"meta/alarms/00/unparsed", false, false, 16 << 10},
+		{"meta/probes/" + op.String() + "/" + g.String(), false, false, 16 << 10},
 		{"data/other/x", false, false, 16 << 10},
 		{"v1/data/do/x", false, false, 16 << 10},
 		{"", false, false, 16 << 10},
