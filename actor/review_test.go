@@ -16,10 +16,14 @@ type localCheckSession struct {
 	valCalls   atomic.Int32
 	localCalls atomic.Int32
 	localErr   error
+	onPublish  func()
 }
 
 func (s *localCheckSession) Publish(context.Context, Head, Head, []byte) error {
 	s.pubCalls.Add(1)
+	if s.onPublish != nil {
+		s.onPublish()
+	}
 	return nil
 }
 
@@ -57,6 +61,10 @@ func testLeaseBoundedReads(t *testing.T) {
 				"strong": {ReadOnly: true, RequireDurable: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
 					return &Response{Payload: []byte("strong")}, nil
 				}},
+				"put": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					_, err := tx.SQL.ExecContext(ctx, "INSERT INTO kv VALUES('k', 'v')")
+					return &Response{}, err
+				}},
 			},
 		},
 	}
@@ -88,6 +96,25 @@ func testLeaseBoundedReads(t *testing.T) {
 	}
 	if sess.valCalls.Load() != 1 {
 		t.Fatalf("RequireDurable must call Validate, got %d", sess.valCalls.Load())
+	}
+	// A RequireDurable read must also make a group that a lease-bounded read
+	// started behind a write in flight call Validate.
+	release := make(chan struct{})
+	sess.onPublish = func() { <-release }
+	write := invokeAsync(t.Context(), m, &Request{Namespace: "kv", ActorId: "a", Method: "put", IdempotencyKey: "k"})
+	time.Sleep(21 * time.Millisecond) // past GroupWindow: the write is publishing
+	weak := invokeAsync(t.Context(), m, &Request{Namespace: "kv", ActorId: "a", Method: "get"})
+	synctest.Wait() // the lease-bounded read started the next group
+	strong := invokeAsync(t.Context(), m, &Request{Namespace: "kv", ActorId: "a", Method: "strong"})
+	synctest.Wait()
+	close(release)
+	for _, call := range []<-chan result{write, weak, strong} {
+		if r := <-call; r.err != nil {
+			t.Fatalf("grouped call: %v", r.err)
+		}
+	}
+	if local, val := sess.localCalls.Load(), sess.valCalls.Load(); local != 2 || val != 2 {
+		t.Fatalf("mixed read group: got local=%d val=%d, want ValidateLocal=2 Validate=2", local, val)
 	}
 	// If ValidateLocal fails (e.g. session superseded), the read must fail closed.
 	sess.localErr = ErrUnavailable
