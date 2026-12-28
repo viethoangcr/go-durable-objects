@@ -118,7 +118,7 @@ func (s *session) place(ctx context.Context, m *manifest, r reference, data []by
 	if inline {
 		pl.entry.rawData = encoded
 	}
-	if len(m.Journal) == 0 || s.fits(m, &pl, release) {
+	if len(m.Journal) == 0 || s.tryAppend(m, &pl, release) {
 		return pl, nil
 	}
 	// Anti-thrash spill rule: if fewer than minSealEntries are open and
@@ -137,10 +137,10 @@ func (s *session) place(ctx context.Context, m *manifest, r reference, data []by
 	return pl, nil
 }
 
-// fits checks if appending the entry stays within the 64 KiB manifest and 32-entry cap.
+// tryAppend reports whether appending the entry stays within the 64 KiB manifest and 32-entry cap.
 // When it fits without sealing, spilling, releasing, or installing a snapshot,
 // keep the exact encoded buffer for the CAS PUT to avoid marshaling twice.
-func (s *session) fits(m *manifest, pl *placement, release bool) bool {
+func (s *session) tryAppend(m *manifest, pl *placement, release bool) bool {
 	if len(m.Journal)+1 > maxJournalEntries {
 		return false
 	}
