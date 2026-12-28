@@ -1,137 +1,134 @@
 # Vision
 
-This document says what `godo` is for, what it will not become, and how to decide
-between the two. Designs, reviews and new features must align with it. If a good idea
-does not, [change this document first](#changing-this-document).
-
-It describes direction, not current behavior. For that, see the
+What `godo` is for, what it will not become, and how to decide between them. Designs,
+reviews and features must align with this document; if a good idea conflicts,
+[change this document first](#changing-this-document). For current behavior, see
 [architecture](docs/architecture.md) and [guides](docs/README.md).
 
 ## What we are building
 
-A small, dependable Go runtime for durable actors. Each actor is one SQLite database
-with one writer at a time. Object storage is the only service it needs to keep state
-safe and to agree on who owns an actor.
-
-A team that has a bucket and can run a container should be able to run stateful
-services without also running a database, a message broker or a consensus cluster.
+A small, fast, reliable Go runtime for durable actors. Each actor is a single-writer
+SQLite database using object storage as its only dependency for durability, ownership
+and history—so a team with a bucket and a container can run stateful services without
+a database, message broker or consensus cluster.
 
 ## Principles
 
-When two principles conflict, the earlier one wins.
+Performance and reliability are critical. When two principles conflict, the earlier one
+wins.
 
 ### 1. Never lose or fork acknowledged state
 
-- A normal reply to a write means the change is in object storage.
-- An actor has one valid writer. A process that lost ownership cannot publish.
-- Retrying the same request with the same key does not apply it twice.
-- When the outcome is unknown, we say so. We never guess success.
-
-Weaker guarantees, such as provisional replies or unsaved events, are allowed only when
-the application opts in and can tell them apart from the normal ones.
+- A normal write reply means the change is durable in object storage.
+- Each actor has one valid writer; a process that loses ownership cannot publish.
+- Retries with the same idempotency key never apply twice.
+- Unknown outcomes are reported as unknown—never guessed as success.
+- Weaker guarantees (provisional replies, unsaved events) require explicit opt-in and
+  must be distinguishable from durable ones.
 
 ### 2. Object storage is the only required service
 
-- Ownership, state, history and discovery use object storage. No database, broker,
-  cache service or consensus protocol is required.
-- No node is special. Any replica can take over an actor, and losing one node must not
-  stop the others.
-- Local disk and memory are caches. Losing them must never lose a durable change.
-- Integrations such as tracing stay optional.
+- State, ownership, history and discovery live in object storage; no database, broker,
+  cache or consensus service is required.
+- Any replica can take over any actor; losing a node must not stop the rest.
+- Local disk and memory are disposable caches; losing them never loses durable state.
+- Integrations (tracing, metrics, auth) stay optional.
+- We accept the trade-offs (remote write latency, lease-expiry failover, storage-outage
+  impact) and mitigate them with caching, batching and fencing, not extra services.
 
-We accept the cost. Object storage sets the speed of a durable write, a crashed owner's
-actors wait for its lease to expire, and an outage of the storage service stops durable
-writes at once and everything else when leases expire. We reduce these costs with
-batching and caching, not with another service.
+### 3. Design for failure and stay safe under pressure
 
-### 3. Provide mechanisms, not use cases
+- Failures are normal. Every design must enumerate its failure scenarios (crash
+  mid-operation, lost reply, stale owner, lease expiry, partial write, timeout, caller
+  cancellation, slow or failing storage, rolling upgrade) and define explicit handling
+  and recovery.
+- Bound memory, disk, connections and queues. At a limit, shed load or return a clear
+  error—never grow unbounded or crash.
+- Isolate faults: one slow client, busy actor or unhealthy peer must not degrade others.
 
-- The runtime offers generic building blocks: turns, SQLite, events, streams and alarms.
-  It moves bytes and does not interpret them.
-- Presence, chat, queues, workflows and permissions are application logic. We show them
-  as examples or recipes.
-- Prefer a building block that serves several unrelated use cases. If the ones we have
-  can already do the job, document the pattern instead of adding a feature.
+### 4. Engineer for low latency and object-storage cost
 
-### 4. Keep it small
+- Compute request counts, round trips and bytes for every design. Object-storage round
+  trips dominate tail latency, and request pricing drives operating cost.
+- On blob storage (S3, R2, Azure Blob), write and list calls (`PUT`, `LIST`, conditional
+  and multipart writes) are significantly more expensive than reads (`GET`, `HEAD`)—often
+  by ~10x.
+- Minimize `PUT` and `LIST` calls: batch and coalesce writes, serve hot reads locally
+  within lease bounds, and avoid `PUT`s on read-only, idle or no-op paths.
+- Keep hot paths lean: avoid unnecessary copies, allocations and serialization overhead.
 
-- Every feature costs tests, docs and compatibility for years. The default answer to a
-  new one is no.
-- Prefer deleting, reusing or generalizing to adding a new concept, mode or setting.
-- One way to do a thing. A second actor type, storage path or lifecycle needs very
+### 5. Provide mechanisms, not use cases
+
+- Ship generic primitives (turns, SQLite, events, streams, alarms) that move bytes
+  without interpreting them.
+- Application logic (chat, queues, workflows, presence, permissions) belongs in user
+  code, examples or recipes.
+- Prefer one primitive serving multiple unrelated use cases over a single-purpose feature.
+
+### 6. Keep it small
+
+- Every feature carries years of test, doc and compatibility cost; the default is no.
+- Prefer deleting, reusing or generalizing over adding a concept, mode or setting.
+- Keep one way to do a thing; a second actor type, storage path or lifecycle needs
   strong evidence.
-- Defaults should be safe and suit most users.
+- Defaults must be safe and right for most users.
 
-### 5. Stay safe under pressure
+### 7. Prove it
 
-- Memory, disk, connections and queues have limits. Reaching one slows or rejects work
-  with a clear error; it does not crash the process or grow without bound.
-- One slow client or busy actor should not take down the others.
-- Failures are normal. Restarts, lost replies, slow storage and rolling upgrades are
-  part of the design, not special cases.
+- Every guarantee and failure handler has a test that fails if broken, including under
+  injected faults.
+- Performance and cost work starts and ends with measurements: state workload, storage
+  op counts (`PUT`/`GET`/`LIST`), latency and what the numbers exclude.
+- Remove tests that cannot fail or duplicate existing coverage.
 
-### 6. Prove it
+### 8. Be easy to adopt and to leave
 
-- Guarantees have tests that fail when the guarantee is broken, including under injected
-  faults.
-- Performance work starts from a measurement and ends with one. State where the numbers
-  came from and what they do not cover.
-- A test that cannot fail, or repeats another, is removed.
-
-### 7. Be easy to adopt and to leave
-
-- `godo` works as a library inside a Go service, or as a server behind one.
-- State is ordinary SQLite, and an offline tool can export it without a running cluster.
-- Upgrades can roll out without downtime, and breaking changes come with a migration
-  path.
+- Run as an embedded Go library or a standalone server.
+- Store state in plain SQLite, exportable offline without a running cluster.
+- Support zero-downtime rolling upgrades and provide migration paths for breaking changes.
 
 ## What we will not build
 
-- A general distributed database: no queries or transactions across actors.
-- A consensus system, or a required service other than object storage.
-- A workflow engine, message broker or chat product inside the runtime.
-- More than one writer for an actor. Split a hot actor into several instead.
-- User accounts or permission models. We provide hooks; the application decides.
-
-Any of these can be built on top of `godo`.
+- Cross-actor queries or transactions (not a distributed database).
+- A consensus layer or any required service beyond object storage.
+- Multi-writer actors (split hot actors instead).
+- Product features (workflows, brokers, chat, user/permission models); provide hooks and
+  let applications build on top.
 
 ## Where a new idea belongs
 
-Take the first answer that works:
+Take the first option that works:
 
-1. **Application code**, if today's building blocks can do it. Add a recipe if others
-   will need it.
-2. **An example**, if it teaches a pattern that is hard to get right.
-3. **An optional helper package**, if several applications repeat the same difficult
-   code. It uses only the public API, and the runtime never depends on it.
-4. **The runtime**, only if it cannot be done correctly or efficiently outside it.
+1. **Application code** — existing primitives suffice (add a recipe if broadly useful).
+2. **An example** — teaches a tricky pattern.
+3. **An optional helper package** — reuses hard code over the public API only; the
+   runtime never depends on it.
+4. **The runtime** — only when it cannot be done correctly or efficiently outside it.
 
 ## Questions for a design or review
 
-Answer these in the proposal or pull request. Small fixes that change no behavior can
-skip them.
+Answer these in proposals and PRs (skip for behavior-preserving fixes). A "no" or
+"don't know" means stop and discuss.
 
-1. What real problem does this solve, and who has it?
-2. Why can't an application do it with what exists?
-3. Does it weaken a guarantee, or need a new service?
-4. What is the smallest generic version? Name two unrelated uses.
+1. What real problem does this solve, and why can't existing primitives do it?
+2. Does it weaken a guarantee or require a new service?
+3. What is its cost and latency profile (`PUT`, `LIST` and `GET` counts, round trips and
+   bytes on hot, idle and recovery paths)?
+4. What fails (crash, lost reply, stale owner, slow/failing storage, timeout, rolling
+   upgrade), and how is each handled?
 5. What bounds its memory, disk and work, and what happens at the limit?
-6. What happens on a crash, a lost reply, a change of owner and a rolling upgrade?
-7. Which test fails if it breaks?
-8. What can we remove?
-
-A "no" or "don't know" is a reason to stop and discuss, not to work around the question.
+6. What is the smallest generic design (name two unrelated uses), and what can we remove?
+7. Which tests and benchmarks prove correctness, failure handling and performance?
 
 ## Changing this document
 
-The vision can be wrong, and it should change when we learn something. It should not
-change by accident.
+The vision should evolve when we learn something—never by accident.
 
-1. Open a pull request that changes only this document. Say what we learned, what we
-   give up and which existing features are affected.
-2. Merge it before the design or code that depends on it.
-3. A reviewer who sees a conflict links the principle. The author then changes the
-   proposal or proposes a change here.
+1. Open a PR changing only `VISION.md`, stating what we learned, what we give up and
+   which features are affected.
+2. Merge it before any design or code that depends on it.
+3. When a proposal conflicts with a principle, link the principle; revise the proposal or
+   propose a vision change here.
 
-Existing code that does not fit is not a precedent. Fix it when there is a good reason
-to touch it, and keep the compatibility promises we have made.
+Existing code that conflicts is not precedent—fix it when touched while honoring
+compatibility promises.
