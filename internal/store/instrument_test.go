@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -34,5 +36,30 @@ func TestInstrumentedStoreAndEarlyStopWalk(t *testing.T) {
 	c := inst.Counts()
 	if c.Puts != 2 || c.Gets != 1 || c.Lists != 1 || c.BytesWritten != 6 || c.BytesRead != 3 {
 		t.Fatalf("unexpected counts: %+v", c)
+	}
+}
+
+// A store without streaming reads is still readable through InstrumentedStore.
+func TestInstrumentedStoreOpenFallsBackToGet(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	want, ok, err := mem.PutIfAbsent(ctx, "a", []byte("one"))
+	if err != nil || !ok {
+		t.Fatalf("put: %v %v", ok, err)
+	}
+	inst := store.Instrumented("test", mem)
+	r, v, err := inst.Open(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(r)
+	if err != nil || r.Close() != nil || string(body) != "one" || v != want {
+		t.Fatalf("open: body=%q version=%q want=%q err=%v", body, v, want, err)
+	}
+	if c := inst.Counts(); c.Gets != 1 || c.BytesRead != 3 {
+		t.Fatalf("counts: %+v", c)
+	}
+	if r, _, err := inst.Open(ctx, "missing"); r != nil || !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("open missing: %v %v", r, err)
 	}
 }

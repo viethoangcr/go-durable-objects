@@ -23,6 +23,8 @@ const (
 	Unknown
 )
 
+var _ store.Store = (*FaultStore)(nil)
+
 // FaultStore wraps Memory with a composable Verdict hook for deterministic
 // fault-injection tests.
 type FaultStore struct {

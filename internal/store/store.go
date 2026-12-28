@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"time"
 )
@@ -44,12 +45,27 @@ type ObjectMeta struct {
 // mutable bodies must contain a fresh transition ID even when returning to a
 // previous logical state. Only retries of one transition may reuse its bytes.
 // A rejected precondition returns false, nil; a lost write response must
-// preserve ErrOutcomeUnknown. List includes all pages, in any order.
+// preserve ErrOutcomeUnknown. List and Walk include all pages; List may return
+// them in any order.
 type Store interface {
 	Get(ctx context.Context, key string) (body []byte, version string, err error)
 	PutIfAbsent(ctx context.Context, key string, body []byte) (version string, applied bool, err error)
 	PutIfMatch(ctx context.Context, key string, body []byte, version string) (newVersion string, applied bool, err error)
 	List(ctx context.Context, prefix string) ([]ObjectMeta, error)
+	// Walk visits each object. ErrStopWalk from visit ends the walk without an
+	// error.
+	Walk(ctx context.Context, prefix string, visit func(ObjectMeta) error) error
+	// DeleteImmutable deletes one immutable object: a data/do/ key, an alarm
+	// hint or a drain notice. Provider adapters refuse every other key. A
+	// missing key is not an error.
+	DeleteImmutable(ctx context.Context, key string) error
+	// PutSnapshot creates key from body. It returns false if the key exists.
+	PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (applied bool, err error)
+}
+
+// Opener is optional: streaming reads. Without it, callers use Get.
+type Opener interface {
+	Open(ctx context.Context, key string) (io.ReadCloser, string, error)
 }
 
 func validVersion(v string) bool {
