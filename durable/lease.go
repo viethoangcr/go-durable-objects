@@ -209,6 +209,9 @@ func (l *lease) keep(ctx context.Context, version string) {
 		round, cancel := context.WithDeadline(ctx, start.Add(min(until.Sub(start), timeout)))
 		round, done := l.tel.Start(round, "lease.renew")
 		round = telemetry.WithPurpose(round, "lease")
+		// Longer rounds would leave less time for the next one, see stop below.
+		// The ticker already retries.
+		round = store.WithoutThrottleWaits(round)
 		next, err := l.write(round, seq, version, draining, u.stop)
 		left := time.Until(*until)
 		// Never revive an expired boot, even on a delayed success. On a

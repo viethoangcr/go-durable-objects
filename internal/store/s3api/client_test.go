@@ -11,8 +11,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
@@ -43,10 +45,6 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 			if key == "pref/nobucket" {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `<Error><Code>NoSuchBucket</Code></Error>`)
-				return
-			}
-			if key == "pref/server503" {
-				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			if key == "pref/badetag" {
@@ -173,12 +171,9 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 		t.Fatalf("Get = (%q, %q, %v)", body, gotV, err)
 	}
 
-	// Ambiguous 409, 503, and unquoted response ETag -> ErrOutcomeUnknown; 404 NoSuchBucket -> hard error.
+	// Ambiguous 409 and unquoted response ETag -> ErrOutcomeUnknown; 404 NoSuchBucket -> hard error.
 	if _, _, err := c.PutIfAbsent(ctx, "ambiguous409", []byte("x")); !errors.Is(err, store.ErrOutcomeUnknown) {
 		t.Fatalf("ambiguous 409 err = %v, want ErrOutcomeUnknown", err)
-	}
-	if _, _, err := c.PutIfAbsent(ctx, "server503", []byte("x")); !errors.Is(err, store.ErrOutcomeUnknown) {
-		t.Fatalf("503 err = %v, want ErrOutcomeUnknown", err)
 	}
 	if _, ok, err := c.PutIfMatch(ctx, "nobucket", []byte("x"), `"e1"`); ok || err == nil {
 		t.Fatalf("404 NoSuchBucket must fail loudly: ok=%v err=%v", ok, err)
@@ -227,12 +222,77 @@ func (throttledErr) HTTPStatusCode() int { return http.StatusTooManyRequests }
 func TestRequestThrottleBudget(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, err := Request(ctx, func() (*int, error) {
+	_, err := Request(ctx, false, func() (*int, error) {
 		cancel()
 		return nil, throttledErr{}
 	})
 	if !errors.Is(err, store.ErrThrottled) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Request throttled err = %v, want ErrThrottled + Canceled", err)
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSlowDown(t *testing.T) {
+	const key = "data/do/x"
+	for _, tc := range []struct {
+		op                 string
+		status, failures   int
+		requests           int
+		waited             time.Duration // at least
+		throttled, unknown bool
+	}{
+		{"get", 503, 2, 3, 300 * time.Millisecond, false, false},
+		{"get", 503, 9, 4, 700 * time.Millisecond, true, false},
+		{"list", 503, 2, 3, 300 * time.Millisecond, false, false},
+		{"delete", 503, 2, 3, 300 * time.Millisecond, false, false},
+		{"put", 503, 9, 1, 0, true, true},
+		{"put", 500, 9, 1, 0, false, true},
+		{"put", 429, 9, 3, 3 * time.Second, true, false},
+	} {
+		t.Run(fmt.Sprint(tc.op, tc.status, tc.failures), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				c := New(Options{Endpoint: "http://s3.test", Region: "auto", Bucket: "b", AccessKeyID: "k", SecretAccessKey: "s", UsePathStyle: true})
+				requests := 0
+				c.s3 = s3.New(c.s3.Options(), func(o *s3.Options) {
+					o.HTTPClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+						requests++
+						w := httptest.NewRecorder()
+						if requests <= tc.failures {
+							w.WriteHeader(tc.status)
+							_, _ = io.WriteString(w, `<Error><Code>SlowDown</Code></Error>`)
+						} else if tc.op == "list" {
+							_, _ = io.WriteString(w, `<ListBucketResult></ListBucketResult>`)
+						} else {
+							w.Header().Set("ETag", `"e1"`)
+						}
+						return w.Result(), nil
+					})}
+				})
+				start := time.Now()
+				var err error
+				switch tc.op {
+				case "get":
+					_, _, err = c.Get(ctx, key)
+				case "list":
+					_, err = c.List(ctx, "")
+				case "delete":
+					err = c.DeleteImmutable(ctx, key)
+				case "put":
+					_, _, err = c.PutIfAbsent(ctx, key, []byte("x"))
+				}
+				if (err != nil) != (tc.failures >= tc.requests) || requests != tc.requests ||
+					errors.Is(err, store.ErrThrottled) != tc.throttled || errors.Is(err, store.ErrOutcomeUnknown) != tc.unknown {
+					t.Fatalf("%d requests, want %d: %v", requests, tc.requests, err)
+				}
+				if waited := time.Since(start); waited < tc.waited || waited > tc.waited*3/2 {
+					t.Fatalf("waited %v, want about %v", waited, tc.waited)
+				}
+			})
+		})
 	}
 }
 

@@ -90,6 +90,7 @@ func dbPath(t *testing.T) string { return filepath.Join(t.TempDir(), "db") }
 type stalled struct {
 	store.Store
 	block           atomic.Bool
+	unclear         bool // blocked renewals may have been applied
 	started, resume chan struct{}
 	renew           chan struct{}
 }
@@ -99,6 +100,9 @@ func (s *stalled) PutIfMatch(ctx context.Context, key string, data []byte, versi
 		if s.renew != nil {
 			<-s.renew // a stuck transport may ignore the round's context
 			return s.Store.PutIfMatch(context.WithoutCancel(ctx), key, data, version)
+		}
+		if s.unclear {
+			return "", false, errors.Join(store.ErrOutcomeUnknown, store.ErrThrottled)
 		}
 		return "", false, store.ErrThrottled
 	}
@@ -149,18 +153,22 @@ func TestAmbiguousHeartbeatGuardLoss(t *testing.T) {
 
 func TestDistributedLeaseFence(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		ttl    time.Duration
-		failed time.Duration
+		name    string
+		ttl     time.Duration
+		failed  time.Duration
+		unclear bool
 	}{
-		{"minimum", 15 * time.Second, 7500 * time.Millisecond},
-		{"default", 20 * time.Second, 4 * (20 * time.Second / 6)},
-		{"maximum", 60 * time.Second, 55 * time.Second},
+		{"minimum", 15 * time.Second, 7500 * time.Millisecond, false},
+		{"default", 20 * time.Second, 4 * (20 * time.Second / 6), false},
+		{"maximum", 60 * time.Second, 55 * time.Second, false},
+		// The third round has 400 ms to spare. Throttling waits would use it up,
+		// and the node would give up before the fourth. 70 ms are the short pauses.
+		{"unclear", 18 * time.Second, 12*time.Second + 70*time.Millisecond, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				mem := storetest.New(func() time.Time { return time.Unix(0, 0) })
-				control := &stalled{Store: mem}
+				control := &stalled{Store: mem, unclear: tc.unclear}
 				p, err := startPeer(t.Context(), mem, control, "v1/", testConfig(tc.ttl, Peer{Address: "peer"}), nil)
 				if err != nil {
 					t.Fatal(err)
