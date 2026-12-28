@@ -1,7 +1,7 @@
 # RFC: Idle-Actor Eviction Policies — Comparative Evaluation & Selection Guide
 
-> **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
-> **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)  
+> **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
+> **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)
 > **Reproducible Suite:** `EVICTION_SIM_FULL=1 CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`
 
 ## 1. Executive Summary
@@ -59,11 +59,11 @@ An early prototype (`pr32_gdsf`) combined all five resource pressures (`mem`, `d
 | ID | Bug in Initial Prototype | Symptom | Fix in Production (`internal/eviction` + `actor`) |
 | --- | --- | --- | --- |
 | **B1** | `p_fd` and `p_actors` fed into `bandCritical`, which hard-rejected all cold admissions with `429` for 3 hysteresis ticks (~3 seconds). | Sustained `21.77%` `429`s even with 3.5 GiB free RAM. | **Dimension-routed controller:** FD / OpenDB / Reserved-Disk route **only to Tier 1** (`0` PUTs). Hard `429` admission shedding triggers **only** on instantaneous container RAM `>= 92%` (`IsMemSaturated`) and recovers immediately when RAM drops `< 92%`. |
-| **B2** | GDSF divided by `a.disk` (which includes `2–32 MiB` `GrowthReserveBytes` while Hot, but shrinks to actual file size when WarmDormant). | **16×–720× score inversion:** active Hot actors looked larger and less valuable than identical WarmDormant actors and got cold-evicted first! | Track `a.actualDisk` (checkpointed DB + LTX image bytes) separately from `a.disk`, and give open Hot actors a `2×` Tier-2 retention bonus so WarmDormant actors are always cold-evicted before Hot actors. |
+| **B2** | GDSF divided by `a.disk` (which includes `2–32 MiB` `GrowthReserveBytes` while Hot, but shrinks to actual file size when WarmDormant). | **16×–720× score inversion:** active Hot actors looked larger and less valuable than identical WarmDormant actors and got cold-evicted first! | Track `a.actualDisk` (checkpointed DB + LTX image bytes) separately from `a.disk`; GDSF, hyperbolic, and cost policies weight open Hot actors in favor of WarmDormant, while SIEVE-based policies use queue ordering and `!Open` preference in Tier 2. |
 | **B3** | `actor/cache.go` `resize()` jumped straight to Tier-2 cold eviction when `DiskHigh` was hit by transient growth reserves. | Unnecessary `PublishAndRelease` PUTs whenever Hot actors accumulated growth reserves. | Two-tier `resize()`: in non-static policies, first demote idle `Hot → WarmDormant` (`0` PUTs) to release `v.disk - v.actualDisk`; cold-evict only if still over `DiskLow`. |
 | **B4** | Double exponential decay in GDSF (`rate` decayed once at `touch` and again by `exp(-λ·age)`) plus integer truncation of sub-ms `restoreMS`. | Erratic recency collapse and `0 ms` restore cost on fast local/warm restores. | Single EWMA decay + logical GDSF clock; floating-point `float64(time.Since(acquireStart)) / float64(time.Millisecond)`. |
 | **B5** | Zero memory of evicted actors (`ghost` state). | Periodic or looping actors returning after eviction were treated as brand-new one-hit wonders every time. | Stable per-manager `maphash` `Entry.ID` + Ghost FIFO (`s3fifo`, `cost_s3fifo`, `gdsf`) and Count-Min Sketch (`wtinylfu`, `cost_wtinylfu`) retain frequency history across evictions. |
-| **B6** | Unbounded concurrent Stage-1 `16 MiB` optimistic restores. | A burst of concurrent restores of unknown large DBs could overcommit disk before Stage-2 resizing. | `MaxConcurrentRestores` semaphore (`EVICTION_MAX_CONCURRENT_RESTORES`, default `max(16, MaxOpenDBs/4)` in non-static mode), released as soon as `ReserveGrowthStep` reserves the true DB size. |
+| **B6** | Unbounded concurrent Stage-1 `16 MiB` optimistic restores. | A burst of concurrent restores of unknown large DBs could overcommit disk before Stage-2 resizing. | `MaxConcurrentRestores` semaphore (`EVICTION_MAX_CONCURRENT_RESTORES`, default `max(16, MaxOpenDBs/4)` in non-static mode), released as soon as `ReserveGrowthStep` reserves the true DB size. The server publisher's restore channel also defaults to `32` and caps explicit values at `256`. |
 | **S8** | Dirty write-behind actors pinned all `MaxOpenDBs` handles for their full `WriteBehindWindow` (e.g., 10s). | `16.25%` `429` starvation in write-heavy workloads even under non-static policies. | **Early-flush hint (`flushWB` channel):** when `openPct >= 80%`, `dirtyPct >= 75%`, `memPct >= 85%`, or `reclaimSlot(true)` finds no clean open DB, signal the oldest dirty actors to flush durably ahead of schedule—cutting S8 `429`s from **`16.25% → 0.00%`** with zero lost writes. |
 
 ---
@@ -72,7 +72,7 @@ An early prototype (`pr32_gdsf`) combined all five resource pressures (`mem`, `d
 
 All non-static policies share the **dimension-routed pressure controller** (`internal/eviction/pressure.go`) and **SIEVE** (or policy-native scoring) on Tier 1 (`Hot → WarmDormant`). They differ primarily in how they choose **Tier-2 (`WarmDormant → Evicted`)** victims when `MaxActors`, container RAM, or actual disk bytes become tight.
 
-### 4.1 `static` — Fixed Kitchen Timers + Oldest-First (Default Baseline)
+### 4.1 `static` — Fixed Kitchen Timers + Oldest-First (Legacy Baseline)
 
 - **ELI5:** Every binder gets two egg timers: after 15 seconds untouched it goes on the bookshelf; after 30 seconds untouched it is boxed up and shipped to the warehouse—**even if the office is completely empty!** If you run out of space early, you kick out whichever binder sat untouched the longest (LRU).
 - **How it works:** Fixed `IdleDBClose` / `IdleEvict` sweep timers in `actor/cache.go`, pure LRU (`oldest()`) on overflow, conservative `1–2 GiB` worst-case restore reservations.
@@ -215,13 +215,13 @@ Cost model uses published cloud pricing:
 | ID | Scenario Name | Real-World Use Case | Traffic Distribution & Pod Constraints | Requests |
 | --- | --- | --- | --- | ---: |
 | **S1** | `zipf_plus_scan` | Multi-tenant SaaS + hourly analytics scan | Zipf (`s=1.15`, 2,000 actors) + sequential scan over 1,500 one-shot cold actors; `120` OpenDBs / `350` MaxActors. | 44,977 |
-| **S2** | `cohort_phase_shift` | Live events / timezone follow-the-sun | Abrupt working-set swap at `t=180s` (Cohort A: 200 actors → Cohort B: 200 new actors); `120` OpenDBs / `350` MaxActors. | 54,050 |
-| **S3** | `heterogeneous_cost_size` | Mixed lightweight counters + heavy AI/doc actors | 3 classes: small (`0.125 MiB`, `25 ms`), medium (`4 MiB`, `85 ms`), large (`32 MiB`, `280 ms` + 10 GETs); tight `640 MiB` `DiskHigh`. | 44,780 |
-| **S4** | `periodic_timer_cliff` | IoT sensors / cron polling every 45s | 200 actors polled every `45s` (`> static IdleEvict = 30s`) under abundant pod resources; tests idle retention. | 4,004 |
+| **S2** | `cohort_phase_shift` | Live events / timezone follow-the-sun | Piecewise Zipf (`s=0.95`) across 3 disjoint cohorts of `260` actors, `120s` shifts with 10% previous-cohort carryover; `120` OpenDBs / `300` MaxActors. | 54,050 |
+| **S3** | `heterogeneous_cost_size` | Mixed lightweight counters + heavy AI/doc actors | Bimodal: `60` heavy actors `4–24 MiB` (restore `140+8×size` ms, `4+size/4` GETs) + `1,500` tiny actors `0.064 MiB` (`25 ms`, `2` GETs), 25% heavy traffic; `90` OpenDBs / `350` MaxActors / `640 MiB` `DiskHigh`. | 44,780 |
+| **S4** | `periodic_timer_cliff` | IoT sensors / cron polling every 45s | `400` actors: `200×N(45s,4s)` + `200×N(90s,6s)` (writes) under abundant pod resources (`120` OpenDBs / `500` MaxActors); tests idle retention. | 4,004 |
 | **S5** | `abundance_spike_recovery` | Noisy-neighbor / burst memory pressure | Zipf workload while external container RAM spikes `600 MiB → 3,750 MiB` (`91.6%` of `4 GiB`) and recovers. | 50,911 |
 | **S6** | `looping_over_capacity` | Batch reconciliation / fixed fleet polling | Sequential cyclic scan over `320` actors with `MaxActors = 250` (`1.28×` capacity — classic LRU/SIEVE thrashing trap). | 19,200 |
-| **S7** | `oneshot_webhook_storm` | Payment / IoT ingress with 75% unique IDs | `75%` brand-new one-shot actors (visited once, never again) + `25%` Zipf hot core (`100` actors). | 35,987 |
-| **S8** | `write_heavy_dirty_pinned` | Collaborative chat / editors (streams + write-behind) | `20` WebSocket-pinned actors + write-heavy Zipf traffic with `10s` `WriteBehindWindow` saturating `MaxOpenDBs = 120`. | 45,185 |
+| **S7** | `oneshot_webhook_storm` | Payment / IoT ingress with 75% unique IDs | `75%` brand-new one-shot actors + `25%` Zipf (`s=0.90`) over `150` sticky actors; `100` OpenDBs / `260` MaxActors. | 35,987 |
+| **S8** | `write_heavy_dirty_pinned` | Collaborative chat / editors (streams + write-behind) | `20` WebSocket-pinned actors + `35%` write Zipf traffic over `900` actors with `5s` `WriteBehindWindow`; `80` OpenDBs / `250` MaxActors / `60` `MaxDirtyActors`. | 45,185 |
 
 ---
 
@@ -284,7 +284,7 @@ Cost model uses published cloud pricing:
 ```mermaid
 flowchart TD
     Q0["Do you need exact legacy fixed-timer behavior?"]
-    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static (default)"]
+    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static (legacy)"]
     Q0 -- "No" --> Q1["Do actor DB sizes vary 10x-100x with tight local disk?"]
     Q1 -- "Yes, dominant constraint" --> PGDSF["EVICTION_POLICY=gdsf (Best on S3: 75.2%, $3.45/M)"]
     Q1 -- "Moderate / Mixed" --> Q2["Do you prioritize minimum code simplicity and rapid phase shifts?"]
@@ -302,7 +302,7 @@ flowchart TD
 | **Pure follow-the-sun full cohort rotation (uniform small DBs, no cyclic loops)** | **`sieve`** | #1 on abrupt cohort swaps (`95.02%` W+H, `15.0 ms` p95), minimal memory overhead. |
 | **Batch polling / reconciliation loops over fixed fleets larger than RAM** | **`wtinylfu`** or **`adaptive`** | Highest loop hit rate (`67.95%` vs `0%` for `static`/`sieve`). |
 | **One-shot webhook / payment ingestion floods** | **`adaptive`** or **`cost_s3fifo`** | Filters 75% one-hit wonders out of main cache (`23.68%` / `23.53%`); **avoid `hyperbolic`** (`11.15%`). |
-| **Conservative rollout / baseline benchmarking** | **`static`** | Default; preserves legacy fixed timers and worst-case `1–2 GiB` restore reservations. |
+| **Conservative rollout / baseline benchmarking** | **`static`** | Legacy baseline; preserves fixed timers and worst-case `1–2 GiB` restore reservations. |
 
 ### Enabling in Production
 

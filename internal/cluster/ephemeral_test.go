@@ -139,7 +139,7 @@ func startTestNodeInDir(t *testing.T, id store.ID, reg actor.Registry, sharedBlo
 		peers: map[store.ID]durable.Peer{id: peer},
 		blobs: sharedBlobs,
 	}
-	r, err := New(t.Context(), dir, mgr, reg, insecure.NewCredentials(), 60*time.Second)
+	r, err := New(t.Context(), dir, mgr, reg, insecure.NewCredentials(), 60*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,7 +649,7 @@ func TestEphemeralDefaultLazyClaimStickyHPAScaleUpAndABA(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := New(ctx, nd, mgr, reg, insecure.NewCredentials(), 60*time.Second)
+		r, err := New(ctx, nd, mgr, reg, insecure.NewCredentials(), 60*time.Second, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

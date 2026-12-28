@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -267,7 +266,7 @@ func (a *instance) runEphemeral() {
 					a.reply(c, result{err: ErrUnavailable})
 					return
 				}
-				telemetry.ActorReopens.WithLabelValues("from_warm").Inc()
+				a.m.tel.ActorReopens.WithLabelValues("from_warm").Inc()
 				if err := db.ReserveGrowthStep(actCtx, a.m.opts.Cache.GrowthReserveBytes, a.reserveEphemeralDisk); err != nil {
 					db.Discard()
 					db = nil
@@ -332,7 +331,8 @@ func (a *instance) executeEphemeral(db *sqlite.DB, c *call, baseSchema uint32) (
 	}
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = tx
-		telemetry.LocalTurns.Inc()
+		c.ran = true
+		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
 		if errors.Is(err, ErrMoved) {
 			return ErrUnavailable
@@ -340,6 +340,9 @@ func (a *instance) executeEphemeral(db *sqlite.DB, c *call, baseSchema uint32) (
 		if turn.aborted {
 			aborted = true
 			return ErrUnavailable
+		}
+		if errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
+			return errHandlerAuth
 		}
 		if err != nil {
 			return err

@@ -16,8 +16,10 @@ reflects the current implementation or an active proposal.
 - **[Configuration & Environment Variables](reference/configuration.md)** —
   Canonical reference for every operator and runtime env var grouped by
   `internal/config` subsystem.
-- **[Compatibility](reference/compatibility.md)** — Supported packages, version
-  promises, platforms and storage upgrades for services that import `godo`.
+- **[Compatibility](reference/compatibility.md)** — Supported packages, platforms and
+  version promises, and how protocol, schema, peer and storage versions mix.
+- **[Go API reference](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects)** —
+  Package documentation on pkg.go.dev.
 - **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
   Self-contained technical reference covering Litestream/`superfly/ltx`,
   `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
@@ -34,14 +36,27 @@ reflects the current implementation or an active proposal.
 
 ## Guides
 
+- **[Starter Application](guides/starter.md)** — A complete
+  service to copy into your own repository with images, Compose and Kubernetes
+  manifests, rollout, recovery and an export drill.
+- **[Upgrading](guides/upgrading.md)** — Steps, migration guide and troubleshooting
+  for moving a service to a newer release.
 - **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
   run a custom actor service from your own Go module; version pinning and upgrades.
+- **[First deployment](../examples/inventory-upstream/README.md)** — The same
+  service kept private behind a stateless Node upstream: public routes, tenant
+  authorization, safe retries, durable Compose setup, and adding an operation.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, ephemeral actors (`EphemeralKV`, `IdleTTL`),
   write-behind manual sync, and error semantics.
+- **[Transports, Authorization & Observability](guides/transports-and-auth.md)** —
+  Caller-owned HTTP and gRPC servers, TLS and proxies, auth hooks, and per-app
+  logging, metrics and tracing.
 - **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
   shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
   calls, retries, cursors, and breaking-change rollout.
+- **[Clients](guides/clients.md)** — The Go client for safe retries and resumable
+  streams, and a checklist with TypeScript and Python examples for writing your own.
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
   and Azure Blob setup, leases, v2 binary journal, PITR, compaction,
   write-behind manual sync, temporary ephemeral handoff blobs, and offline
@@ -54,7 +69,7 @@ reflects the current implementation or an active proposal.
 - **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Benchmark-backed
   presets, eviction policy selection, durability/latency trade-offs, sizing, and
   troubleshooting for production clusters.
-- **[Testing & Verification](guides/testing.md)** — Fast inner loop (`-short`),
+- **[Testing & Verification](guides/testing.md)** — `godotest` harness, fast inner loop (`-short`),
   DST, S3Mock, Miniflare R2, `kind` suites, and cloud latency benchmarks.
 
 ## Operations

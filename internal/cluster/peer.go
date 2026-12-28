@@ -12,7 +12,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -183,9 +182,9 @@ func coldPlacementRejected(reason string, trailers metadata.MD) bool {
 		(len(trailers.Get(cordonHeader)) > 0 || len(trailers.Get(drainHeader)) > 0 || len(trailers.Get(saturatedHeader)) > 0)
 }
 
-func outgoing(ctx context.Context, target route) context.Context {
+func (r *Router) outgoing(ctx context.Context, target route) context.Context {
 	md := metadata.Pairs(nodeHeader, target.peer.Node.String())
-	telemetry.Inject(ctx, md)
+	r.tel.Inject(ctx, md)
 	if target.epoch != 0 {
 		md.Set(epochHeader, strconv.FormatUint(target.epoch, 10))
 	}
@@ -236,11 +235,11 @@ func (r *Router) admitKey(ctx context.Context, key actor.Key) (uint64, error) {
 }
 
 func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
-	inCtx := telemetry.Incoming(ctx)
+	inCtx := r.tel.Incoming(ctx)
 	if vals := metadata.ValueFromIncomingContext(ctx, syncHeader); len(vals) > 0 && (vals[0] == "true" || vals[0] == "1") {
 		inCtx = actor.WithRequireDurable(inCtx)
 	}
-	ctx, done := telemetry.Start(inCtx, "forward")
+	ctx, done := r.tel.Start(inCtx, "forward")
 	defer func() { done(err) }()
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
 	epoch, err := r.admitKey(ctx, key)
@@ -271,7 +270,7 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 }
 
 func (r *Router) Sync(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
-	ctx = telemetry.Incoming(ctx)
+	ctx = r.tel.Incoming(ctx)
 	if _, err := r.admit(ctx); err != nil {
 		return nil, err
 	}
@@ -364,7 +363,7 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var trailers metadata.MD
-	res, err := client.ForwardInvoke(outgoing(ctx, target), req, grpc.Trailer(&trailers))
+	res, err := client.ForwardInvoke(r.outgoing(ctx, target), req, grpc.Trailer(&trailers))
 	if err == nil {
 		return res, nil
 	}

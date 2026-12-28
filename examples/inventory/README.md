@@ -1,15 +1,18 @@
 # Inventory: embed godo in your own module
 
-A small service that keeps stock per item. It uses only the public `godo` and
-`actor` packages: no fork, `internal/` imports, `protoc` or demo assets.
+A small service that keeps stock per item. It uses only the public `godo`, `actor`
+and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
 
 | File | What you change |
 | --- | --- |
 | [`inventory.go`](inventory.go) | Migrations and methods |
 | [`main.go`](main.go) | Flags and namespace registration |
-| [`inventory_test.go`](inventory_test.go) | Replay, conflict, rollback, isolation and migration tests |
+| [`Dockerfile`](Dockerfile) | Image built from this module alone |
+| [`inventory_test.go`](inventory_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
 | [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
 | [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
+| [`client_test.go`](client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |
+| [`testbucket/`](testbucket) | In-memory S3 server for tests that restart the service |
 
 ## Start a module
 
@@ -18,7 +21,7 @@ compiled in, so a build without CGO fails.
 
 ```sh
 mkdir inventory && cd inventory
-# Copy the .go files and contract/ from this directory, then:
+# Copy the .go files, contract/ and testbucket/ from this directory, then:
 go mod init example.com/inventory
 go get github.com/viethoangcr/go-durable-objects@<version>
 go mod tidy
@@ -39,8 +42,14 @@ curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
 Repeat the `order-1` request: it returns the same reservation and takes no more
 stock. `-local` loses all state on exit. For durable state, drop the flag and
 set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
-[storage](../../docs/guides/storage.md). Run one replica: `godo.App` is
-single-node. The listener has no authentication, so keep it private.
+[storage](../../docs/guides/storage.md). Run one replica: this example does not
+set [`Config.Cluster`](../../docs/guides/embedding.md#reusable-application-lifecycle-root-package-godo).
+It also sets no `Config.Auth`, so keep the listener private or add
+[TLS and authorization](../../docs/guides/transports-and-auth.md).
+
+To serve users, put a service such as the
+[Node upstream](../inventory-upstream/README.md) in front of it. That guide also
+covers the image, a Compose deployment and adding an operation.
 
 ## Upgrade
 
@@ -51,8 +60,8 @@ go mod tidy
 CGO_ENABLED=1 go test -race ./...
 ```
 
-Read the release notes first; APIs can change between v0 minor versions
-([compatibility](../../docs/reference/compatibility.md)). To
+Read [upgrading](../../docs/guides/upgrading.md) and the release notes first; APIs can
+change between v0 minor versions. To
 change your own schema, append a migration and never edit a deployed one. Older
 builds cannot open an actor once a newer migration has been committed to it.
 

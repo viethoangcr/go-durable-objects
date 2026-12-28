@@ -11,6 +11,11 @@ service without reading its Go code. The worked example is the
 | [`contract_test.go`](../../examples/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`contract.test.mjs`](../../examples/inventory/contract/contract.test.mjs) | Runs the same fixtures from Node over HTTP and WebSocket |
 
+The [inventory upstream](../../examples/inventory-upstream/README.md) is a complete
+caller in Node. The [Go client](clients.md) implements the retry and cursor rules
+below. For other languages, see
+[write your own client](clients.md#write-your-own-client).
+
 Copy the format for your own service. It is a plain file, not a registry or a
 discovery service.
 
@@ -135,17 +140,25 @@ not rely on the order of results relative to events. See
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
-| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: **not carried** |
+| Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
 
+A WebSocket's trace context is read once, when the connection opens; frames never
+carry it.
+
 Put anything the handler needs in the payload so it works on every transport.
-The runtime reads no identity from headers, tags or attachments.
+
+By itself the runtime derives no identity from headers, tags or attachments. When
+a service sets [auth hooks or middleware](transports-and-auth.md#authorize-callers),
+identity comes from the credentials they verify. Tags and attachments are never
+identity, and handlers must not rely on `IdentityFromContext`.
 
 ### Deadlines
 
-- `X-Request-Timeout-Ms` is a positive integer; zero or malformed values get 400.
-  Send the time left in your budget, and set a slightly longer client-side
-  timeout. A `godo.App` closes HTTP responses after 35 seconds by default.
+- `X-Request-Timeout-Ms` is a positive integer; zero or malformed non-empty
+  values get 400, while an empty value is ignored. Send the time left in your
+  budget, and set a slightly longer client-side timeout. A `godo.App` closes
+  HTTP responses after 35 seconds by default.
 - A stream operation has no deadline of its own. Keep a local timer and, when it
   fires, retry the same operation as a unary call.
 - A deadline or cancellation stops the waiting, not necessarily the commit.
@@ -175,18 +188,20 @@ Every retry sends the same bytes.
 | Success | 200 | `OK` | Committed; durable unless provisional | Stop |
 | Domain rejection | 200 | `OK` | Committed | Stop; report `outcome` |
 | Invalid request or missing key | 400 | `InvalidArgument` | Not applied | Stop; fix the caller |
+| Unauthenticated caller | 401 | `Unauthenticated` | Not applied | Stop; refresh or fix credentials before retrying with the same key and bytes |
+| Forbidden caller | 403 | `PermissionDenied` | Not applied | Stop; fix permissions or policy |
 | Unknown namespace or method | 404 | `NotFound` | Not applied | Stop; check the rollout |
 | Key used for another request | 409 | `AlreadyExists` | The first request stands | Stop; never pick a new key to get past it |
 | Too large | 413 | `ResourceExhausted` without the `overloaded` trailer | HTTP: not applied. gRPC: unknown if the response was too large | Stop; fix the size or limit |
-| Overload | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
+| Overload or rate limit | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
 | Handler failure | 500 | `Internal` | Rolled back | Stop and alert; often deterministic |
 | Unavailable | 503, or 502 from a proxy | `Aborted`, `Unavailable` | **Unknown** | Retry with backoff |
 | Timeout or cancellation | 504, 408 | `DeadlineExceeded`, `Canceled` | **Unknown** | Retry while budget remains, unless your caller canceled |
 | Lost response or connection | – | `Unavailable` | **Unknown** | Retry with backoff |
 
 "Not applied" describes that attempt. If an earlier attempt of the same
-operation had an unknown outcome, a later 429 does not settle it: the operation
-stays unknown until an attempt returns 200. Behind a cluster, a handler failure
+operation had an unknown outcome, a later 401, 403 or 429 does not settle it: the
+operation stays unknown until an attempt returns 200. Behind a cluster, a handler failure
 on another replica arrives as 503, so a retry can repeat a deterministic failure;
 the budget ends it. A request that nearly fills the message limit can get 429 on
 every attempt.
@@ -195,7 +210,7 @@ every attempt.
 
 1. Set one total deadline for the operation, such as 10 seconds, and pass the
    remaining time to each attempt.
-2. Before attempt *n*, wait a random time between zero and
+2. Before retry *n* (after attempt *n*), wait a random time between zero and
    `min(2s, 100ms × 2ⁿ)`.
 3. Stop when the deadline would pass during the wait, or when the caller
    cancels. Cancellation must interrupt the wait and the request.
@@ -239,9 +254,11 @@ for the life of a connection, or hands it to the client that applies the events.
 
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
-  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload, and 1008
-  is a rejected request that needs a fix first. A handler failure also ends the
-  stream with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
+  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload or a rate
+  limit, and 1008 is a rejected request or refused access that needs a fix first,
+  unless it arrives after `subscribed`: then the credentials expired or a frame was
+  refused, so reconnect with fresh credentials. A handler failure also ends the stream
+  with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
   the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and
   frames do not carry the generation. A cursor above the new head is rejected
@@ -253,7 +270,8 @@ for the life of a connection, or hands it to the client that applies the events.
   subscriber behind by 64 frames or 256 KiB.
 - `stock.changed` is optional. A caller without a stream uses `inventory.get`.
 
-[`actor.Cursor`](../../actor/events.go) implements these rules in Go.
+[`actor.Cursor`](../../actor/events.go) implements these rules in Go for code that
+already embeds `godo`. The [Go client](clients.md) needs no CGO.
 
 ## Changing the contract
 

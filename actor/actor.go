@@ -5,12 +5,16 @@ package actor
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/eviction"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	actorv1 "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 var (
@@ -24,6 +28,13 @@ var (
 	ErrOverloaded = errors.New("actor overloaded")
 	// ErrUnavailable reports a failed or ambiguous operation.
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
+	// ErrUnauthenticated reports a missing, invalid or expired caller identity.
+	// It is for AuthOptions hooks. Method handlers must not return it: the turn
+	// rolls back and the caller sees a handler failure.
+	ErrUnauthenticated = errors.New("unauthenticated")
+	// ErrForbidden reports an operation the caller may not perform. Like
+	// ErrUnauthenticated, it is for AuthOptions hooks, not method handlers.
+	ErrForbidden = errors.New("operation not permitted")
 	// ErrMoved reports a route or owner change before admission.
 	ErrMoved = errors.New("actor moved before admission")
 )
@@ -249,8 +260,12 @@ type Session interface {
 
 // CacheOptions configures actor residency, idle DB closing, and disk budgets.
 type CacheOptions struct {
-	MaxActors   int
-	MaxOpenDBs  int
+	MaxActors  int
+	MaxOpenDBs int
+	// IdleDBClose (default 15s) and IdleEvict (default twice IdleDBClose) are
+	// the idle timers of the static eviction policy. Other policies use them
+	// only to raise their own idle floors when not under pressure; see
+	// EvictionConfig.AbundantEvictAge.
 	IdleDBClose time.Duration
 	IdleEvict   time.Duration
 	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
@@ -258,8 +273,8 @@ type CacheOptions struct {
 	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
-	// (0 keeps the conservative ltxlog.MaxPages * ltxlog.PageSize default in
-	// static mode, or 16 MiB Stage-1 default in non-static eviction modes).
+	// (0 reserves 16 MiB at Stage 1, or the conservative ltxlog.MaxPages *
+	// ltxlog.PageSize with the static eviction policy).
 	RestoreReserveBytes int64
 }
 
@@ -287,6 +302,23 @@ type DurabilityOptions struct {
 	MaxDirtyActors int
 }
 
+// ObservabilityOptions selects one runtime's logging, metrics and tracing. Nil
+// fields use the process-wide defaults, which the runtime never replaces.
+//
+// Runtimes sharing a Registerer share collectors, so their counters add up and
+// their gauges overwrite each other. Give each runtime its own registry, or
+// wrap a shared one with prometheus.WrapRegistererWith and a runtime label.
+type ObservabilityOptions struct {
+	// Logger receives background failures. It defaults to slog.Default.
+	Logger *slog.Logger
+	// MetricsRegisterer defaults to prometheus.DefaultRegisterer.
+	MetricsRegisterer prometheus.Registerer
+	// TracerProvider defaults to the global OpenTelemetry provider.
+	TracerProvider trace.TracerProvider
+	// Propagator defaults to the global OpenTelemetry propagator.
+	Propagator propagation.TextMapPropagator
+}
+
 // Options configures actor admission, caching, durability, and eviction.
 type Options struct {
 	Dir          string
@@ -296,6 +328,8 @@ type Options struct {
 	Admission    AdmissionOptions
 	Durability   DurabilityOptions
 	Eviction     EvictionConfig
+	// Observability selects the logger, metrics registerer and tracing.
+	Observability ObservabilityOptions
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
 	OnEffectError func(Key, error)
 }
@@ -351,7 +385,7 @@ func (o *Options) defaults() {
 		o.Admission.ActivationTimeout = 15 * time.Minute
 	}
 	if o.Eviction.Policy == "" {
-		o.Eviction.Policy = eviction.PolicyStatic
+		o.Eviction.Policy = eviction.PolicyAdaptive
 	}
 	d := eviction.DefaultConfig()
 	if o.Eviction.MemLowPct == 0 && o.Eviction.MemHighPct == 0 {

@@ -28,7 +28,7 @@ func until(t *testing.T, m *Manager, condition func() bool) {
 func TestIdleCloseReopenAndEviction(t *testing.T) {
 	var path string
 	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { path = db }}
-	m := manager(t, fixture(), p, Options{Cache: CacheOptions{IdleDBClose: 20 * time.Millisecond, IdleEvict: 500 * time.Millisecond}})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{IdleDBClose: 20 * time.Millisecond, IdleEvict: 500 * time.Millisecond}, Eviction: EvictionConfig{Policy: "static"}})
 	expect(t, m, "add", "first", "1")
 	until(t, m, func() bool { return m.open == 0 && len(m.actors) == 1 })
 	if _, err := os.Stat(path); err != nil {
@@ -82,7 +82,7 @@ func TestRestoreReservationsPinLoadingActors(t *testing.T) {
 		started <- struct{}{}
 		<-release
 	}}
-	m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}})
+	m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}, Eviction: EvictionConfig{Policy: "static"}})
 	var results []<-chan result
 	for _, id := range []string{"one", "two"} {
 		req := request("add", "key")
@@ -106,7 +106,8 @@ func TestRestoreReservationsPinLoadingActors(t *testing.T) {
 
 func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 	m := manager(t, fixture(), NewVolatile(8<<20), Options{
-		Cache: CacheOptions{DiskHigh: maxWorkingSet, DiskLow: 300 << 20},
+		Cache:    CacheOptions{DiskHigh: maxWorkingSet, DiskLow: 300 << 20},
+		Eviction: EvictionConfig{Policy: "static"},
 	})
 	var loaded int
 	for i := range 30 {

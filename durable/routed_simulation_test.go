@@ -152,7 +152,7 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 			t.Fatal(err)
 		}
 		defer m.Close()
-		r, err := cluster.New(ctx, p, m, reg, insecure.NewCredentials(), 15*time.Second)
+		r, err := cluster.New(ctx, p, m, reg, insecure.NewCredentials(), 15*time.Second, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

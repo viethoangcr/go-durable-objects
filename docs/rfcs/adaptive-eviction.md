@@ -1,7 +1,7 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
-> **Status:** Implemented (`internal/eviction`, opt-in via `EVICTION_POLICY`, default `static`) · 2026-12-20  
-> **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)  
+> **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
+> **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)
 > **Related:** [eviction-policies-comparison.md](eviction-policies-comparison.md) · [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)
 
 > [!NOTE]
@@ -17,8 +17,8 @@
 `godo` currently manages actor lifetime with **static timers and static worst-case reservations**:
 
 - `IDLE_DB_CLOSE_DELAY_S` and `IdleEvict = 2 * IdleDBClose` evict actors on the same fixed schedule whether a pod is at **5% memory/FD utilization** or **95% saturation**.
-- `actor/cache.go:64` (`claimSlot`) reserves up to **`2 GiB` per concurrent cold restore** (`ltxlog.MaxPages * PageSize` doubled by `withImage()`), which caps a default `7 GiB` `DiskHigh` pod at **`3` concurrent restores**.
-- `actor/cache.go:24-35` (`oldest`) uses pure **FIFO/LRU** across all idle actors — a single scan over long-tail Zipf actors evicts hotter, more expensive-to-restore actors equally with one-shot cold actors.
+- `actor/cache.go` (`claimSlot` / `withImage`) reserves up to **`2 GiB` per concurrent cold restore** (`ltxlog.MaxPages * PageSize` doubled by `withImage()`), which caps a default `7 GiB` `DiskHigh` pod at **`3` concurrent restores**.
+- `internal/eviction/queues.go` (`oldest`, used by `static`) uses pure **FIFO/LRU** across all idle actors — a single scan over long-tail Zipf actors evicts hotter, more expensive-to-restore actors equally with one-shot cold actors.
 
 Real profiling on **2 CPU / 4 GiB** pods ([reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)) shows why this is backwards:
 
@@ -120,7 +120,7 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 ## 6. Configuration, Telemetry & Validation Plan
 
 ### Implemented Env Vars (All Optional, Backward-Compatible)
-- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `static`; `adaptive` aliases `cost_wtinylfu`)
+- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `adaptive`; `adaptive` aliases `cost_wtinylfu`)
 - `EVICTION_MEM_LOW_PCT=55` / `EVICTION_MEM_HIGH_PCT=85`
 - `EVICTION_FD_LOW_PCT=50` / `EVICTION_FD_HIGH_PCT=85`
 - `EVICTION_DISK_LOW_PCT=60` / `EVICTION_DISK_HIGH_PCT=85`

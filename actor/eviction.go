@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/eviction"
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 // EvictionConfig selects the idle-actor eviction algorithm and tunes pressure
 // watermarks, sampling, and cold-restore concurrency.
 type EvictionConfig struct {
-	// Policy selects the idle-actor eviction algorithm: "static" (default),
-	// "adaptive" (alias for "cost_wtinylfu"), "sieve", "s3fifo", "wtinylfu",
+	// Policy selects the idle-actor eviction algorithm: "adaptive" (default,
+	// alias for "cost_wtinylfu"), "static", "sieve", "s3fifo", "wtinylfu",
 	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
 	Policy string
 	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
@@ -145,14 +144,14 @@ func (m *Manager) triggerEarlyFlushLocked(budget int) int {
 func (m *Manager) sweepAdaptiveLocked(now time.Time, sample eviction.OSSample) eviction.SweepPlan {
 	plan := m.evictCtrl.Evaluate(m.evictionSnapshotLocked(now), sample, m.opts.Cache.IdleDBClose, m.opts.Cache.IdleEvict)
 	r := plan.Report
-	telemetry.PressureScore.WithLabelValues("mem").Set(r.Mem)
-	telemetry.PressureScore.WithLabelValues("disk").Set(r.Disk)
-	telemetry.PressureScore.WithLabelValues("fd").Set(r.FD)
-	telemetry.PressureScore.WithLabelValues("actors").Set(r.Actors)
-	telemetry.PressureScore.WithLabelValues("dirty").Set(r.Dirty)
-	telemetry.PressureScore.WithLabelValues("composite").Set(r.Composite)
-	telemetry.EvictionBand.Set(float64(r.Band))
-	telemetry.ResidentActors.Set(float64(len(m.actors)))
+	m.tel.PressureScore.WithLabelValues("mem").Set(r.Mem)
+	m.tel.PressureScore.WithLabelValues("disk").Set(r.Disk)
+	m.tel.PressureScore.WithLabelValues("fd").Set(r.FD)
+	m.tel.PressureScore.WithLabelValues("actors").Set(r.Actors)
+	m.tel.PressureScore.WithLabelValues("dirty").Set(r.Dirty)
+	m.tel.PressureScore.WithLabelValues("composite").Set(r.Composite)
+	m.tel.EvictionBand.Set(float64(r.Band))
+	m.tel.ResidentActors.Set(float64(len(m.actors)))
 	m.lastBand.Store(int32(r.Band))
 
 	if plan.EarlyFlushBudget > 0 {
@@ -224,7 +223,7 @@ func (m *Manager) Saturated() bool {
 func (m *Manager) evictIdleLocked(a *instance) {
 	a.releasing.Store(true)
 	a.drain()
-	telemetry.ActorDemotions.WithLabelValues("warm_to_evicted").Inc()
+	m.tel.ActorDemotions.WithLabelValues("warm_to_evicted").Inc()
 }
 
 func (m *Manager) recordKnownSizeLocked(key Key, size int64) {

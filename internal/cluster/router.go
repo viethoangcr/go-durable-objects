@@ -4,13 +4,14 @@ package cluster
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,7 +19,9 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
+	"golang.org/x/mod/semver"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -64,6 +67,7 @@ type Router struct {
 	pub                    directory
 	manager                *actor.Manager
 	registry               actor.Registry
+	tel                    *telemetry.Telemetry
 	schemas                map[string]durable.NamespaceSchema
 	creds                  credentials.TransportCredentials
 	draining               atomic.Bool
@@ -85,14 +89,14 @@ type Router struct {
 	done                   chan struct{}
 }
 
-func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration) (*Router, error) {
+func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration, tel *telemetry.Telemetry) (*Router, error) {
 	peers, err := p.Discover(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	run, cancel := context.WithCancel(context.Background())
 	r := &Router{
-		pub: p, manager: m, registry: registry, schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
+		pub: p, manager: m, registry: registry, tel: cmp.Or(tel, telemetry.Detached()), schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), handedOff: make(map[actor.Key]durable.Peer),
 		ownerCalls: make(map[actor.Key]*ownerFlight),
 		conns:      make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
@@ -175,7 +179,7 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 		next, err := r.pub.Discover(round, old)
 		cancel()
 		if err != nil {
-			log.Printf("discovery: %v", err)
+			r.tel.Log().Warn("peer discovery failed", "error", err)
 			continue
 		}
 		r.mu.Lock()
@@ -264,6 +268,28 @@ func preferredSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Pee
 	return best
 }
 
+// compareRelease orders release labels. Semantic versions, with or without the
+// leading "v", compare by precedence and rank above any other label. The rest
+// compare as text. The order is total, so the choice never depends on map
+// iteration.
+func compareRelease(a, b string) int {
+	va, vb := releaseVersion(a), releaseVersion(b)
+	if va == "" && vb == "" {
+		return strings.Compare(a, b)
+	}
+	return semver.Compare(va, vb) // an invalid version, here "", is lowest
+}
+
+func releaseVersion(label string) string {
+	if !strings.HasPrefix(label, "v") {
+		label = "v" + label
+	}
+	if !semver.IsValid(label) {
+		return ""
+	}
+	return label
+}
+
 // Prefer a higher release on handoff only. Normal placement spreads load
 // across all capable nodes independently of map iteration order.
 func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
@@ -283,11 +309,8 @@ func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema ui
 			if exclude != (store.ID{}) {
 				pSchema, _ := p.SchemaFor(key.Namespace)
 				bestSchema, _ := best.SchemaFor(key.Namespace)
-				switch {
-				case p.Binary != best.Binary:
-					wins = p.Binary > best.Binary
-				case pSchema != bestSchema:
-					wins = pSchema > bestSchema
+				if c := cmp.Or(compareRelease(p.Binary, best.Binary), cmp.Compare(pSchema, bestSchema)); c != 0 {
+					wins = c > 0
 				}
 			}
 			if !wins {
@@ -719,7 +742,7 @@ func (r *Router) Cordon(ctx context.Context) {
 	}
 	if publisher, ok := r.pub.(interface{ AnnounceCordon(context.Context) error }); ok {
 		if err := publisher.AnnounceCordon(ctx); err != nil {
-			log.Printf("announce cordon: %v", err)
+			r.tel.Log().Warn("announce cordon failed", "error", err)
 		}
 	}
 }
@@ -730,7 +753,7 @@ func (r *Router) BeginDrain(ctx context.Context) {
 	}
 	r.cordoned.Store(true)
 	if err := r.pub.AnnounceDrain(ctx, false); err != nil {
-		log.Printf("announce drain: %v", err)
+		r.tel.Log().Warn("announce drain failed", "error", err)
 	}
 }
 
@@ -786,18 +809,18 @@ func (r *Router) handoffEphemeral(ctx context.Context, self durable.Peer, key ac
 			var err error
 			handoffKey, err = hs.PutEphemeralHandoff(call, key, data)
 			if err != nil {
-				log.Printf("ephemeral handoff upload %s -> %s: %v", self.Node, target.Node, err)
+				r.tel.Log().Warn("ephemeral handoff upload failed", "from", self.Node, "to", target.Node, "error", err)
 				return
 			}
 		}
 		client, release, err := r.Borrow(target)
 		if err != nil {
-			log.Printf("ephemeral handoff borrow %s -> %s: %v", self.Node, target.Node, err)
+			r.tel.Log().Warn("ephemeral handoff borrow failed", "from", self.Node, "to", target.Node, "error", err)
 			failed[target.Node] = true
 			continue
 		}
 		var trailers metadata.MD
-		_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{
+		_, err = client.Handoff(r.outgoing(call, route{peer: target}), &pb.HandoffRequest{
 			Namespace:  key.Namespace,
 			ActorId:    key.ID,
 			HandoffKey: handoffKey,
@@ -812,7 +835,7 @@ func (r *Router) handoffEphemeral(ctx context.Context, self durable.Peer, key ac
 			}
 			return
 		}
-		log.Printf("ephemeral handoff %s -> %s: %v", self.Node, target.Node, err)
+		r.tel.Log().Warn("ephemeral handoff failed", "from", self.Node, "to", target.Node, "error", err)
 		st := status.Convert(err)
 		if st.Code() == codes.FailedPrecondition {
 			r.rejected(target.Node, st.Message(), trailers)
@@ -883,7 +906,7 @@ func (r *Router) SyncActor(ctx context.Context, key actor.Key) error {
 		return err
 	}
 	defer release()
-	_, err = client.Sync(outgoing(ctx, route{peer: p, epoch: epoch}), &pb.HandoffRequest{
+	_, err = client.Sync(r.outgoing(ctx, route{peer: p, epoch: epoch}), &pb.HandoffRequest{
 		Namespace: key.Namespace,
 		ActorId:   key.ID,
 	})
@@ -934,13 +957,17 @@ func (r *Router) handoff(ctx context.Context, self durable.Peer, key actor.Key) 
 		}
 		client, release, err := r.Borrow(target)
 		if err != nil {
-			log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
+			r.tel.Log().Warn("handoff failed", "from", self.Node, "to", target.Node, "error", err)
 			return
 		}
 		var trailers metadata.MD
-		_, err = client.Handoff(outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID}, grpc.Trailer(&trailers))
+		_, err = client.Handoff(r.outgoing(call, route{peer: target}), &pb.HandoffRequest{Namespace: key.Namespace, ActorId: key.ID}, grpc.Trailer(&trailers))
 		release()
-		log.Printf("handoff %s -> %s: %v", self.Node, target.Node, err)
+		if err != nil {
+			r.tel.Log().Warn("handoff failed", "from", self.Node, "to", target.Node, "error", err)
+		} else {
+			r.tel.Log().Info("handoff complete", "from", self.Node, "to", target.Node)
+		}
 		st := status.Convert(err)
 		if st.Code() != codes.FailedPrecondition {
 			return

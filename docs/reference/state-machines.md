@@ -29,7 +29,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Write-behind dirty buffer](#22-write-behind-dirty-buffer) | `actor/writebehind.go`, `actor/gate.go` |
 | **2. Runtime** | [Actor handle close & release handshake](#23-actor-handle-close--release-handshake) | `actor/cache.go`, `actor/gate.go`, `actor/manager.go` |
 | **2. Runtime** | [SQLite working copy & schema bootstrap](#24-sqlite-working-copy--schema-bootstrap) | `internal/sqlite/db.go`, `actor/turn.go` |
-| **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go` |
+| **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
 | **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go` |
 | **2. Runtime** | [Ephemeral actor & Transfer-Before-Drain handoff](#28-ephemeral-actor--transfer-before-drain-handoff) | `actor/ephemeral.go`, `actor/ephemeral_kv.go`, `internal/cluster/router.go`, `durable/handoff.go` |
@@ -163,8 +163,8 @@ stateDiagram-v2
 - **Retry policy:** `ErrMoved` retries for any method; `ErrUnavailable` retries
   only when `Method.Retryable` is true; `ErrOverloaded` never retries. Backoff
   is `250ms × 2^attempt` plus jitter. `ResourceExhausted` without the
-  `overloaded` trailer returns a transport-limit error immediately without
-  retry or route deletion.
+  `overloaded` trailer returns `ErrUnavailable` immediately (from the peer
+  transport-limit error) without retry or route deletion.
 - **Cold placement:** Rendezvous hashing selects a compatible eligible peer by
   default. `STICKY_LOCAL_PLACEMENT=1` prefers the receiving pod if eligible.
   A definite cold rejection (`epoch == 0`) caused by cordon, drain, or
@@ -458,17 +458,22 @@ stateDiagram-v2
     [*] --> SlotReserved: admit under MaxStreams
     SlotReserved --> Handshaking: await subscribe (10s)
     Handshaking --> Routing: valid subscribe (30s)
-    Handshaking --> Closed: invalid, timeout, or fenced
+    Handshaking --> Closed: invalid, denied, timeout, or fenced
     Routing --> Replaying: hub register + snapshot read
     Routing --> Closed: route, epoch, or handshake error
     Replaying --> Replaying: 16-row pages up to head
     Replaying --> Live: cursor == head
     Replaying --> Closed: bad cursor, gap, or slow queue
     Live --> Live: live frames, ping, attach, invoke
-    Live --> Closed: cancel, owner loss, drain, or overflow
+    Live --> Closed: cancel, denied, expired, owner loss, drain, or overflow
     Closed --> [*]
 ```
 
+- With [auth hooks](../guides/transports-and-auth.md#authorize-callers), the
+  credentials are verified before a slot is reserved, and each frame is
+  authorized before it is handled. The 10s limit covers the first frame and its
+  `Authorize` calls: a missing frame closes as `ErrInvalid`, a slow hook as
+  `ErrUnavailable`. An expired identity cancels the stream.
 - The first `Recv` sends `subscribed` (`HeadSeq`) without advancing `cursor`.
   Replay stops at that fixed `head`; once in `Live`, `s.out` drains and skips
   any live event with `seq <= cursor`.
@@ -532,7 +537,8 @@ stateDiagram-v2
 - Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
   at the first future timestamp and deletes an unreferenced hint only when its
   body no longer matches the manifest's `Transition`. `RepairAlarms` runs on
-  shard 0 at startup and every minute.
+  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (server default `3600s`;
+  library zero-value default `1m`).
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -597,7 +603,7 @@ stateDiagram-v2
     Evicted --> [*]
 ```
 
-**SIEVE (`sieve`, and Tier-1 of all non-static policies)**
+**SIEVE (`sieve`, and SIEVE-based Tier 1 for `s3fifo`, `wtinylfu`, `cost_s3fifo`, `cost_wtinylfu`)**
 
 ```mermaid
 stateDiagram-v2
@@ -613,9 +619,11 @@ stateDiagram-v2
   `cost_s3fifo` and `cost_wtinylfu` sample eligible entries by cost density and
   bypass queue ordering (so `MainM` with `freq > 0` or `Protected` can be
   evicted directly), falling back to the queue scan if needed.
-- **SIEVE Tier 1 / Tier 2:** Tier 1 and Tier 2 keep separate `visited` bits.
-  Warm reopen resets `visitedT1` and re-pushes at the front; Tier 2 prefers
-  already-`WarmDormant` (`!Open`) entries before `Hot` ones.
+- **SIEVE Tier 1 / Tier 2:** For SIEVE-based policies, Tier 1 and Tier 2 keep
+  separate `visited` bits. Warm reopen resets `visitedT1` and re-pushes at the
+  front; Tier 2 prefers already-`WarmDormant` (`!Open`) entries before `Hot` ones.
+  `gdsf` and `hyperbolic` use policy-native sampled scoring over the entry ring
+  instead of SIEVE queues.
 
 ### 2.8 Ephemeral actor & graceful handoff
 
@@ -692,7 +700,7 @@ stateDiagram-v2
 
 - Every transition stamps a fresh `Transition` nonce and uses strict
   `If-None-Match: *` or `If-Match: <etag>`. New generations pick `Format=2`
-  only when `EnableJournal` is set; existing manifests keep their format.
+  unless `DisableJournal` is set; existing manifests keep their format.
 - `EmptyOwned` stays empty across `OpenFresh` reads and `OpenFresh` `Warm`
   calls (without `OpenFresh`, activation publishes batch 1 immediately).
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets

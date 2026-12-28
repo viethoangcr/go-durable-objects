@@ -1,13 +1,20 @@
 # Configuration & Environment Variables
 
-All runtime settings are parsed and validated centrally in `internal/config`
-(split by subsystem across `config.go`, `store.go`, `actor.go`, `eviction.go`,
-`storage.go`, `alarms.go`, and `diagnostics.go`). Boolean flags require strict
-`"0"` or `"1"` values; out-of-range integers fail fast on startup.
+Most runtime environment variables are parsed and validated centrally in `internal/config`
+(split by subsystem across `config.go`, `runtime.go`, `catalog.go`, `store.go`, `actor.go`,
+`eviction.go`, `storage.go`, `alarms.go`, and `diagnostics.go`). `POD_IP` and
+`COUNTER_SCHEMA` are handled by `cmd/godo`; OTel variables are handled by
+`internal/telemetry` and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
+values; out-of-range integers fail fast on startup.
 
 Run `godo -help-config` to print the live catalog (sourced from
 `internal/config/catalog.go`) with every environment variable's default, valid
 range, operational meaning, and tuning guidance.
+
+Client authorization, TLS on the client ports, `RequestTimeout`, and a custom
+logger, metrics registry or tracer have no environment variables. Set them in Go
+through `godo.Config`; see
+[transports and authorization](../guides/transports-and-auth.md).
 
 > **Volatile `-local` mode:** Starting `cmd/godo -local` uses an in-memory
 > publisher and rejects every durable-only environment variable listed below.
@@ -49,7 +56,7 @@ prefix (`godo` appends `v1/` automatically):
 | `MAX_TOTAL_PENDING_MIB` | `128` | `8..4096` | No | Pod-wide queued pending request/response byte cap before shedding HTTP `429`. |
 | `MAX_WAIT_MS` | `5000` | `100..60000` | No | Maximum admission/turn wait time in milliseconds before failing with overload. |
 | `MAX_PENDING_AGE_S` | `30` | `1..300` | No | Maximum queued mutation age in seconds before rejecting overload. Must be `>` `GROUP_COMMIT_WINDOW_MS`. |
-| `ACTIVATION_TIMEOUT_S` | `21600` | `5..21600` | No | Maximum actor activation lifetime in seconds (`actor.Options` zero value remains `900s` for embedders). |
+| `ACTIVATION_TIMEOUT_S` | `21600` | `5..21600` | No | Timeout for cold activation/restore and pre-write maintenance (`actor.Options` zero value remains `900s` for embedders); does not cap resident actor lifetime. |
 | `MAX_DIRTY_ACTORS_PER_POD` | `0` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
 | `ACTOR_GROWTH_RESERVE_MIB` | `32` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. Smaller steps limit growth in a single turn. |
 | `ACTOR_RESTORE_RESERVE_MIB` | `0` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (`0` uses `1 GiB` in `static`, `16 MiB` in non-static). |
@@ -66,7 +73,7 @@ All eviction env vars are durable-only (rejected in `-local`).
 | `EVICTION_FD_LOW_PCT` / `EVICTION_FD_HIGH_PCT` | `50` / `85` | `1..98` / `2..99` (`low < high`) | Open FD / `MaxOpenDBs` pressure normalization band. |
 | `EVICTION_DISK_LOW_PCT` / `EVICTION_DISK_HIGH_PCT` | `60` / `85` | `1..98` / `2..99` (`low < high`) | Disk pressure normalization band. |
 | `EVICTION_SAMPLE_K` | `8` | `1..128` | Sample size for sampled policies (`gdsf`, `hyperbolic`, `cost_*`). |
-| `EVICTION_MAX_CONCURRENT_RESTORES` | `0` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores (`0` = `max(16, MaxOpenDBs/4)` in non-static, unlimited in `static`). |
+| `EVICTION_MAX_CONCURRENT_RESTORES` | `0` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores. In `static` the actor layer is uncapped; in non-static `0` uses `max(16, MaxOpenDBs/4)`. The server publisher also caps restores at `32` by default, or at the explicit value capped at `256`. |
 | `EVICTION_ABUNDANT_EVICT_AGE_S` | `0` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor in non-static policies when not under pressure. |
 
 ## 5. Storage Format & Compaction (`config.Runtime.Storage`)
@@ -77,7 +84,7 @@ readers before enabling v2 writers.
 
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
-| `PITR_ENABLED` | `0` | `0 \| 1` | Enable 7-day point-in-time recovery timestamps, `.ack` receipts, and 512-delta compaction barrier. |
+| `PITR_ENABLED` | `0` | `0 \| 1` | Opt legacy/v1 writes (`JOURNAL_ENABLED=0`) into the PITR-capable format (timestamps, `.ack` receipts, 512-delta compaction barrier). In the default v2 journal mode these features are already active, so this flag has no additional effect. |
 | `JOURNAL_ENABLED` | `1` | `0 \| 1` | Enable v2 binary-framed `leader.json` manifest and `.seg` sealed segments. |
 | `JOURNAL_INLINE` | equals `JOURNAL_ENABLED` (`1`) | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the v2 manifest trailer (`1` PUT per commit). |
 | `JOURNAL_IDLE_CONFIRM_MS` | `0` (auto: `2000` in v2) | `100..60000` | Delay in ms before confirming an idle v2 journal segment boundary. |
@@ -97,6 +104,11 @@ All alarm settings are durable-only.
 | `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 `RepairAlarms` scans. |
 
 ## 7. Diagnostics, Cluster & Examples
+
+`PPROF_ENABLED`, `STICKY_LOCAL_PLACEMENT`, `POD_IP` and `COUNTER_SCHEMA` are
+honored only by `cmd/godo -pod` (`COUNTER_SCHEMA` also requires `POD_IP` to be
+set). Non-pod mode has no health listener and ignores `POD_IP` and
+`COUNTER_SCHEMA`.
 
 | Env var | Default | Purpose |
 | --- | --- | --- |

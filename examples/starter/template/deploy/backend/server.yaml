@@ -1,0 +1,79 @@
+# One private server. deploy/multi patches this into a cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: starter-app
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate # never two unclustered servers on one prefix
+  selector:
+    matchLabels: {app: starter-app}
+  template:
+    metadata:
+      labels: {app: starter-app}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60 # drain takes up to 35 seconds
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: server
+          image: starter-app-server
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          envFrom:
+            - configMapRef: {name: starter-app} # BUCKET_URL and tuning
+            - secretRef: {name: starter-app-storage} # credentials
+          env:
+            - {name: CACHE_DIR, value: /data/cache}
+            - {name: TMPDIR, value: /data}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: health, containerPort: 7001}
+          # No liveness probe: the process exits when it loses its lease, and a
+          # restart during a storage outage only adds recovery work.
+          readinessProbe:
+            httpGet: {path: /ready, port: health}
+            periodSeconds: 2
+            failureThreshold: 1
+          resources:
+            requests: {cpu: 250m, memory: 256Mi, ephemeral-storage: 10Gi}
+            limits: {memory: 2Gi, ephemeral-storage: 11Gi}
+          volumeMounts:
+            - {name: cache, mountPath: /data}
+      volumes:
+        - name: cache # working copies, private to the pod and rebuilt from storage
+          emptyDir: {sizeLimit: 10Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: starter-app # http://starter-app:8080 inside the namespace
+spec:
+  selector: {app: starter-app}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
+---
+# Needs a network plugin that enforces policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: starter-app
+spec:
+  podSelector:
+    matchLabels: {app: starter-app}
+  policyTypes: [Ingress]
+  ingress:
+    - ports: [{port: 8080}]
+      from:
+        - podSelector:
+            matchLabels: {app: starter-app-upstream}
+    - ports: [{port: 7001}] # /metrics; match your Prometheus pods
+      from:
+        - podSelector:
+            matchLabels: {app: prometheus}

@@ -266,6 +266,7 @@ func TestEphemeralSQLiteDiskModeTier1CloseAndHandoffInstall(t *testing.T) {
 			IdleDBClose: 40 * time.Millisecond,
 			IdleEvict:   5 * time.Second,
 		},
+		Eviction: EvictionConfig{Policy: "static"},
 	})
 	if err != nil {
 		t.Fatal(err)

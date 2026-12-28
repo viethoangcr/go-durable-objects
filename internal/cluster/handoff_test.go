@@ -43,6 +43,7 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		m, err := actor.NewManager(reg, pub, actor.Options{
 			Dir:       t.TempDir(),
 			Admission: actor.AdmissionOptions{MaxWait: 15 * time.Second, ActivationTimeout: 6 * time.Hour},
+			Eviction:  actor.EvictionConfig{Policy: "static"}, // two warm restores at a time
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -50,7 +51,7 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		defer m.Close()
 		defer close(pub.fail)
 		d := &staleDirectory{testDirectory: testDirectory{current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1}}}
-		r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute)
+		r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

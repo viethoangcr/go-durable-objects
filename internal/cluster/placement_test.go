@@ -279,7 +279,7 @@ func TestPlacementSpillover(t *testing.T) {
 			}}}}}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			r, err := New(ctx, dir, nil, reg, insecure.NewCredentials(), time.Hour)
+			r, err := New(ctx, dir, nil, reg, insecure.NewCredentials(), time.Hour, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

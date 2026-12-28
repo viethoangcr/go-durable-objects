@@ -437,10 +437,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			},
 			Peer:     durable.Peer{Address: ln.Addr().String(), MaxSchema: 1, Binary: "v2"},
 			LeaseTTL: 20 * time.Second,
-			Format: durable.FormatConfig{
-				EnableJournal: true,
-				EnableInline:  true,
-			},
 			Alarms: durable.AlarmConfig{
 				Shards:         1,
 				RepairInterval: time.Hour,
@@ -482,7 +478,7 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 			ln.Close()
 			t.Fatalf("pod %d NewManager: %v", i, err)
 		}
-		router, err := cluster.New(ctx, pub, mgr, registry, creds, 20*time.Second)
+		router, err := cluster.New(ctx, pub, mgr, registry, creds, 20*time.Second, nil)
 		if err != nil {
 			mgr.Close()
 			pub.Close()

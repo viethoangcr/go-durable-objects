@@ -1,20 +1,33 @@
 # Compatibility
 
-What a service that imports `godo` can rely on.
+What a service that imports or calls `godo` can rely on. To move between
+versions, follow [upgrading](../guides/upgrading.md). API documentation is on
+[pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 
 ## Supported packages
 
 | Package | Status |
 | --- | --- |
-| `go-durable-objects` (`godo`), `actor`, `durable`, `proto/actor/v1` | Public API, covered by the version rules below |
+| `go-durable-objects` (`godo`), `actor`, `client`, `durable`, `godotest`, `proto/actor/v1` | Public API, covered by the version rules below |
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
-| `internal/*` | Private |
+| `internal/*`, `scripts/*` | Private |
+
+### Clients and the starter
+
+- **Go client** (`client`): public API. It speaks the HTTP and WebSocket
+  protocol, needs no CGO, and may be newer or older than the server.
+- **Other languages**: no supported client. The protocol rules below cover any
+  client you write; the samples in [clients](../guides/clients.md) are not an API.
+- **[Starter](../guides/starter.md)**: a folder to copy, not an API. Later releases
+  never change your copy. Upgrade your service with `go get`, and compare your
+  files with the template at the new tag to pick up its fixes.
 
 ## Modules
 
-The repository holds several Go modules. Only the root is published; the others
-depend on it and it never depends on them, so their requirements stay out of
-your module graph.
+The repository holds several Go modules. Only the root is published.
+`cmd/godo`, `examples` and `integration` depend on it and the root never
+depends on them, so their requirements stay out of your module graph. `tools`
+is an independent tooling module that does not depend on the root.
 
 | Module | Contents |
 | --- | --- |
@@ -24,9 +37,10 @@ your module graph.
 | `/integration` | testcontainers suites |
 | `/tools` | Linters, `govulncheck` and protobuf plugins |
 
-The nested modules find each other through local `replace` directives, so
-`go install .../cmd/godo@version` does not work. Use the image or build from a
-checkout.
+`cmd/godo`, `examples` and `integration` use local `replace` directives for the
+root, so `go install .../cmd/godo@version` does not work. Use the image or build
+from a checkout. To start a service, copy the
+[starter application](../guides/starter.md).
 
 ## Versions
 
@@ -35,7 +49,17 @@ checkout.
 - **v0 minor** (`v0.1.x` → `v0.2.0`): may break APIs. The release notes say what
   changed.
 - **Release candidates** (`v0.2.0-rc.1`): for testing. `go get` skips them
-  unless you ask for one or no stable version exists.
+  unless you ask for one or no stable version exists. APIs may still change before
+  the final version, without a deprecation period.
+- **From v1.0.0**: standard semantic versions. A breaking Go API change needs a new
+  major version and import path.
+- **Deprecation**: a replaced API gets a `// Deprecated:` comment naming its
+  replacement and a release note. On v0 it stays for at least one minor release,
+  unless keeping it would be unsafe; from v1 it stays until the next major version.
+- **Release notes** list breaking and deprecated APIs, changed defaults and
+  environment variables, a raised minimum Go version, and storage, protocol or
+  rollback limits. The [migration guide](../guides/upgrading.md#migration-guide)
+  says what to change.
 - Published versions are never moved or reused. A bad one is retracted in
   `go.mod` and fixed by a new patch.
 
@@ -44,8 +68,13 @@ changes, so run your own tests too.
 
 ## Platform
 
-Go 1.27 or newer, `CGO_ENABLED=1` and a C compiler. CI and the published image
-cover `linux/amd64` only; other platforms are untested.
+| | Go | CGO | Tested on |
+| --- | --- | --- | --- |
+| `godo`, `actor`, `durable`, `godotest` | 1.27 or newer | `CGO_ENABLED=1` and a C compiler | `linux/amd64` |
+| `client`, `proto/actor/v1` | 1.27 or newer | Not needed | `linux/amd64` |
+| Published image | – | – | `linux/amd64` only |
+
+Other platforms may work but are untested.
 
 ### Minimum Go version
 
@@ -68,15 +97,74 @@ predates this rule and is not lowered.
   release builds use the latest stable patch, set by `toolchain` in `go.work`
   and by the `Dockerfile`.
 
-## Stored data
+## Independent versions
 
-Storage formats have their own version numbers, separate from the module
-version. A newer version may write data an older one cannot open, so test the
-upgrade on a copy and read the release notes before relying on a rollback. See
-[rollout](../operations/operations.md#rollout) and
+A release number says nothing about the layers below. Each has its own version
+and its own rule for mixing old and new:
+
+| Layer | Version | Old and new together |
+| --- | --- | --- |
+| Go API | Module version | One version per binary |
+| HTTP, WebSocket, gRPC | `/v1/` path, `actor.v1` protobuf package | Callers and servers upgrade in either order |
+| Your operations and events | Your contract's `version` | [Your contract's rules](../guides/operation-contract.md#changing-the-contract) |
+| SQLite schema | Length of each namespace's `Migrations` | Newer builds open older actors, never the reverse |
+| Peers in a cluster | `max_schema_version` and per-namespace migration digests in heartbeats | A peer gets only actors whose schema it supports |
+| Object storage | Manifest `Format`: `0` (JSON) or `2` (journal), plus the PITR history format | Newer builds read all older formats; older builds may refuse newer ones |
+
+### Protocol
+
+Within `v1`, for HTTP, WebSocket and gRPC:
+
+- Paths, headers, frame types, status codes and their retry meaning do not change.
+  Protobuf fields are never renumbered, retyped or reused.
+- New optional fields, headers and frame types can appear. Ignore what you do not
+  know.
+- An idempotency key and its bytes stay valid across a server upgrade, and so does
+  a stream cursor. Both are scoped to one actor generation.
+- A breaking change would get a new path and protobuf package, served next to `v1`
+  for at least the deprecation window.
+
+`godo` never interprets payloads, so it cannot keep your operations compatible.
+Deploy the service before the callers that need a new method; until then they
+get 404 / `NotFound`.
+
+**Write-behind changes what a reply means.** Enabling it for a namespace lets a
+200 be provisional, marked by `X-Actor-Provisional: true` or
+`metadata["provisional"]`. Callers written before that ignore the marker and treat
+the reply as durable, and streams cannot show it. Update callers first, or set
+`RequireDurable` on operations that must not be lost. Replies that change the
+schema are always durable. See
+[provisional results](../guides/operation-contract.md#provisional-results).
+
+### SQLite migrations
+
+- Append migrations; never edit, reorder or remove a deployed one.
+- An actor migrates in its first committed write, not at deployment. Reads
+  preview the new schema without saving it.
+- After that write, builds without the migration answer 503 / `Aborted` for that
+  actor and leave it unchanged. Other actors keep working.
+- A new namespace starts at schema zero and does not affect existing ones. Older
+  builds answer 404 for it, and its data waits in storage.
+- In a cluster, peers whose migration history differs from an actor's are never
+  given that actor. Peers from before per-namespace digests advertise one
+  number for all namespaces, so finish that rollout before adding a migration.
+
+### Storage formats
+
+- Every release reads all formats written by earlier releases. No bucket
+  migration is needed.
+- `JOURNAL_ENABLED` (on by default) and `PITR_ENABLED` (off) choose what is
+  *written*. Turning one off does not convert existing histories back.
+- Enable a new format only when every server that may open the prefix, including
+  a rollback target, can read it.
+- [`doctl export`](../guides/storage.md#offline-export-and-retention) reads state
+  from older releases without running migrations, so an export has the schema the
+  actor had. Use a `doctl` at least as new as the servers.
+
+Changes to these formats follow
 [storage format changes](../playbooks/storage-format-changes.md).
 
-## Cluster rolling-upgrade compatibility
+### Cluster rolling-upgrade compatibility
 
 - **Per-namespace mode & schema (`durable.NamespaceSchema`):** Peer heartbeats
   advertise `max_schema_version`, migration-chain `history` digests,
@@ -88,3 +176,16 @@ upgrade on a copy and read the release notes before relying on a rollback. See
   ephemeral blob handoff while remaining wire-compatible with durable handoffs.
   `InternalActorService.Sync` is used only when callers invoke `App.Sync` /
   `Router.SyncActor` against a remote warm durable owner.
+
+### Rollback
+
+| Since the upgrade you have | Roll back to the previous release |
+| --- | --- |
+| Changed only the module version | Yes, unless its release notes say otherwise |
+| Added a migration | Only actors not written since; the others return 503 |
+| Added a namespace | Yes; it returns 404 until you roll forward |
+| Enabled PITR, the journal or alarms | Only to a build that reads them |
+| Enabled write-behind | Yes, after a clean shutdown; a crash can lose provisional replies |
+
+When you cannot roll back, roll forward with a fix. `doctl export` recovers data
+for inspection, but there is no import that turns an export back into an actor.

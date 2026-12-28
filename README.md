@@ -86,6 +86,13 @@ without applying the increment twice.
   [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
   rules.
 
+The [Go client](docs/guides/clients.md) handles retries, unknown outcomes and stream
+cursors, and needs no CGO. The same guide shows how to write one in other languages.
+
+The `godo` command accepts every caller on plaintext ports, so keep it behind
+trusted infrastructure. Services that embed `godo` can add TLS and
+[authorization hooks](docs/guides/transports-and-auth.md).
+
 Mutations require a key that is unique within the actor. Reusing a key for a
 different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
 outcome with the identical request and key. Admission overload returns HTTP
@@ -138,13 +145,28 @@ retry bounds and repair behavior.
 
 ## Embedding
 
-Start with the [inventory quick start](examples/inventory/README.md), a small
-service in its own Go module with custom migrations, methods and tests. See
+To start a service in your own repository, copy the
+[starter application](docs/guides/starter.md).
+
+To learn the parts, read the [inventory quick start](examples/inventory/README.md),
+which shows how to copy the inventory example into its own Go module with custom
+migrations, methods and tests, then put a
+[stateless Node upstream](examples/inventory-upstream/README.md) in front of it. See
 [embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
 effects and the explicit `actor.Publisher` contract. `durable.Open` connects
-object storage; `actor.NewVolatile` is the in-memory testing alternative.
+object storage; `actor.NewVolatile` is the in-memory alternative. The
+[`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
+actors without a network or cloud account.
+[Transports, authorization and observability](docs/guides/transports-and-auth.md)
+shows how to mount it on your own HTTP and gRPC servers, authorize callers and
+use your own logger, metrics and tracer; a
+[runnable example](example_transports_test.go) covers both servers.
+API documentation is on
+[pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
 [Compatibility](docs/reference/compatibility.md) lists the packages you can rely
-on and what each version number promises.
+on and what each version number promises. To change versions, follow
+[upgrading](docs/guides/upgrading.md), which also covers
+[troubleshooting](docs/guides/upgrading.md#troubleshooting).
 
 ## Development
 
@@ -164,6 +186,10 @@ Additional suites are described in [testing](docs/guides/testing.md):
   legacy and PITR formats.
 * `./scripts/test-consumer.sh` builds, tests and runs the inventory example as
   an independent Go module.
+* `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node
+  upstream with Docker Compose.
+* `./scripts/test-starter.sh module|compose|kind` copies the starter application out
+  of the repository and tests it there.
 * `./scripts/test-rollback.sh` verifies reopening a bucket after a canary.
 * `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
   failure suites without cloud credentials.
@@ -194,6 +220,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Architecture overview](docs/architecture.md)
 * [Implicit state machines](docs/reference/state-machines.md)
 * [Configuration & environment variables](docs/reference/configuration.md)
+* [Compatibility](docs/reference/compatibility.md) and [upgrading](docs/guides/upgrading.md)
 * [Setup, configuration & eviction tuning guide](docs/guides/tuning.md)
 * [3-pod `s3_same_region` optimization & profiling report](docs/reference/performance-benchmarks.md)
 * [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
@@ -203,6 +230,7 @@ See the [documentation index](docs/README.md) for the complete map:
 * [Kubernetes deployment](docs/guides/kubernetes.md)
 * [Operations and alarms](docs/operations/operations.md)
 * [Embedding](docs/guides/embedding.md)
+* [Transports, authorization and observability](docs/guides/transports-and-auth.md)
 * [Testing and verification](docs/guides/testing.md)
 * [Ephemeral actors, `EmitEphemeral`, `EphemeralKV` & write-behind manual sync RFC](docs/rfcs/ephemeral-actors.md)
 * [Idle-actor eviction policies & selection guide](docs/rfcs/eviction-policies-comparison.md)

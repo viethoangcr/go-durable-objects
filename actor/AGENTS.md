@@ -16,7 +16,8 @@ disk cache, resumable streams, and alarms.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation, per-namespace `IdleTTL`, and background `sweep()`.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
-- `events.go`, `hub.go`, `stream.go`, `server.go` — Durable `EmitBroadcast` + zero-sequence `EmitEphemeral`/`BroadcastEphemeral`, WebSocket/gRPC streams, and HTTP/gRPC server handlers (`X-Actor-Sync`).
+- `events.go`, `hub.go`, `stream.go`, `websocket.go`, `server.go` — Durable `EmitBroadcast` + zero-sequence `EmitEphemeral`/`BroadcastEphemeral`, WebSocket/gRPC streams, and HTTP/gRPC server handlers (`X-Actor-Sync`).
+- `auth.go` — Client `AuthOptions` hooks, identities, per-frame stream authorization, and denial metrics.
 
 ## Invariants
 
@@ -33,11 +34,11 @@ disk cache, resumable streams, and alarms.
 5. **Ephemeral actor & `EphemeralKV` safety:**
    - Ephemeral namespaces must make 0 per-turn `Publish`/`Validate` calls (and 0 `Publisher` calls altogether when `RendezvousRouting: true`), and reject durable-only options (`Alarm`, `WriteBehindWindow`, `IdempotencyWindow`, `RequireDurable`, `LeaseBoundedRead`, `Sync`, stream `AfterSeq > 0`) as well as `RendezvousRouting: true` on durable namespaces.
    - `EphemeralKVDefinition` must keep `Migrations: nil` and `Snapshot: nil` (never touching SQLite, disk, or handoff blobs) and zero value bytes (`clear`) on delete, expiry, and `OnDeactivate`.
-6. **Backward-compatible defaults:** Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`1 GiB`) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
+6. **Library defaults:** An empty `Eviction.Policy` means `adaptive`, like the server. Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`16 MiB`, or `1 GiB` with the `static` policy) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
 
 ## Recipe: Adding a New `actor.Options` Field
 
 1. Add the field and exported doc comment to the matching scoped sub-struct in `actor/actor.go` (`CacheOptions`, `AdmissionOptions`, `DurabilityOptions`) or `actor/eviction.go` (`EvictionConfig`) + default in `Options.defaults()`.
 2. Add env parsing, validation, and catalog metadata in the matching subsystem file under `internal/config/` (`actor.go`, `eviction.go`, `storage.go`, `alarms.go`, or a new subsystem file wired into `runtime.go` and `catalog.go` — never flat on `config.Runtime`). Set `durableOnly: true` on durable-only specs so `DurableOnlyEnvVars` and `godo -help-config` stay in sync automatically.
-3. Wire it in `cmd/godo/main.go`.
+3. Wire the mapping in root `config.go` (`fromRuntime`); touch `cmd/godo/main.go` only if the field also needs CLI-level behavior.
 4. Add unit/regression tests in `internal/config/runtime_test.go` and `actor/`.
