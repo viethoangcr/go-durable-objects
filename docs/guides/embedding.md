@@ -32,11 +32,17 @@ request fingerprint (method, payload, and metadata), and response are committed
 in `_do_requests` inside the same SQLite transaction.
 
 - **Retention & pruning:** By default (`Definition.IdempotencyWindow == 0`),
-  keys are retained for the entire actor generation. Setting
+  keys are retained for the entire actor generation. Each is stored with its
+  response, so the database grows with every new keyed mutation, and at the
+  [1 GiB limit](storage.md#current-bounds) writes that need more space fail.
+  Setting
   `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
   new-key mutation advances a cutoff watermark (`now - window`) in
   `_do_request_watermark` and deletes up to 16 expired rows from `_do_requests`
-  and `_do_request_meta`.
+  and `_do_request_meta`. Keys stored while the window was 0 are never pruned.
+  A retry older than the window may replay or run again, depending on whether
+  its row is gone yet. To choose a window, see
+  [limits of a key](operation-contract.md#retries).
 - **Error mapping:** Reusing a key for a different request returns HTTP 409 /
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
   (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
