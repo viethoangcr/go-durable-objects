@@ -3,7 +3,7 @@ package client
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -55,9 +55,9 @@ type frame struct {
 	Tag        string `json:"tag,omitempty"`
 	Payload    []byte `json:"payload,omitempty"`
 	Attachment []byte `json:"attachment,omitempty"`
-	AfterSeq   uint64 `json:"afterSeq,omitempty,string"`
-	Seq        uint64 `json:"seq,omitempty,string"`
-	HeadSeq    uint64 `json:"headSeq,omitempty,string"`
+	AfterSeq   uint64 `json:"afterSeq,omitzero,string"`
+	Seq        uint64 `json:"seq,omitzero,string"`
+	HeadSeq    uint64 `json:"headSeq,omitzero,string"`
 }
 
 // Stream follows one timeline. Call Next and Ack from one goroutine. Messages

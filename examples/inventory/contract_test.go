@@ -3,7 +3,8 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"io"
 	"net"
 	"net/http"
@@ -24,28 +25,42 @@ import (
 )
 
 type contractFile struct {
-	Version    string
-	Namespace  string
+	Version    string `json:"version"`
+	Namespace  string `json:"namespace"`
 	Operations map[string]struct {
-		Method, Access string
-		DurableReply   bool
-		MaxInputBytes  int
-	}
-	Events map[string]struct{ Tag string }
+		Method        string `json:"method"`
+		Access        string `json:"access"`
+		DurableReply  bool   `json:"durableReply"`
+		MaxInputBytes int    `json:"maxInputBytes"`
+	} `json:"operations"`
+	Events map[string]struct {
+		Tag string `json:"tag"`
+	} `json:"events"`
 }
 
 type fixtureFile struct {
-	Version, ActorID string
-	PathSegments     []struct{ ID, Segment string }
-	OpaquePayload    []byte `json:"opaquePayloadBase64"`
-	Requests         []struct {
-		Name, Method, Key, Payload, GRPCCode, Result string
-		Status                                       int
-	}
+	Version      string `json:"version"`
+	ActorID      string `json:"actorId"`
+	PathSegments []struct {
+		ID      string `json:"id"`
+		Segment string `json:"segment"`
+	} `json:"pathSegments"`
+	OpaquePayload []byte `json:"opaquePayloadBase64"`
+	Requests      []struct {
+		Name     string `json:"name"`
+		Method   string `json:"method"`
+		Key      string `json:"key"`
+		Payload  string `json:"payload"`
+		GRPCCode string `json:"grpcCode"`
+		Result   string `json:"result"`
+		Status   int    `json:"status"`
+	} `json:"requests"`
 	Streams []struct {
-		Name, GRPCCode string
-		Send, Receive  []json.RawMessage
-	}
+		Name     string           `json:"name"`
+		GRPCCode string           `json:"grpcCode"`
+		Send     []jsontext.Value `json:"send"`
+		Receive  []jsontext.Value `json:"receive"`
+	} `json:"streams"`
 }
 
 func loadJSON[T any](t *testing.T, path string) T {
@@ -137,6 +152,10 @@ func TestContractMatchesDefinition(t *testing.T) {
 
 func TestContractFixtures(t *testing.T) {
 	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
+	if len(fixtures.Requests) == 0 || len(fixtures.Streams) == 0 || len(fixtures.PathSegments) < 2 ||
+		len(fixtures.Streams[0].Send) < 2 || len(fixtures.Streams[0].Receive) < 2 {
+		t.Fatalf("fixtures did not decode: %d requests, %d streams, %d segments", len(fixtures.Requests), len(fixtures.Streams), len(fixtures.PathSegments))
+	}
 	web, client := serve(t, open(t, inventory(), godotest.Options{}).Manager)
 
 	// Both transports run each request in turn on their own actor.

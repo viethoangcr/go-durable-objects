@@ -11,7 +11,8 @@ rolling upgrades and rollbacks (`./scripts/test-kind.sh rolling` and
    decoding v1 (`Format == 0`) manifests, `.ltx`/`.json`/`.ack` chains, and
    legacy snapshots without requiring bucket migration.
 2. **Additive optional fields first:** When adding a JSON field to `manifest`,
-   `reference`, `snapshotLink`, or `journalEntry`, use `omitempty` so older
+   `reference`, `snapshotLink`, or `journalEntry`, use `omitzero` for numbers,
+   bools and pointers, and `omitempty` for strings, slices and maps, so older
    objects remain canonically equal under `decodeManifest` / `digest(body)`
    checks.
 3. **Gate new writers behind opt-in flags:** Keep new write formats behind a

@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -78,12 +79,12 @@ func (sr segRef) key(k store.ActorKey, gen store.ID) string {
 // the logical descriptor hash.
 type journalEntry struct {
 	Ref        reference `json:"ref"`
-	Observed   int64     `json:"observed_ns,omitempty"`
-	Inline     bool      `json:"inline,omitempty"`
-	Packed     bool      `json:"packed,omitempty"`
-	Compressed bool      `json:"zstd,omitempty"`
-	Offset     uint32    `json:"offset,omitempty"`
-	Length     uint32    `json:"length,omitempty"`
+	Observed   int64     `json:"observed_ns,omitzero"`
+	Inline     bool      `json:"inline,omitzero"`
+	Packed     bool      `json:"packed,omitzero"`
+	Compressed bool      `json:"zstd,omitzero"`
+	Offset     uint32    `json:"offset,omitzero"`
+	Length     uint32    `json:"length,omitzero"`
 	rawData    []byte    // in-memory payload bytes when inline or packed
 	refHash    string    // cached SHA-256 hex of canonical JSON(Ref) when hashedRef == Ref
 	hashedRef  reference // exact Ref value bound to refHash
@@ -92,16 +93,8 @@ type journalEntry struct {
 const hexDigits = "0123456789abcdef"
 
 func appendJSONStr(dst []byte, s string) []byte {
-	for i := range len(s) {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			b, _ := json.Marshal(s)
-			return append(dst, b...)
-		}
-	}
-	dst = append(dst, '"')
-	dst = append(dst, s...)
-	return append(dst, '"')
+	dst, _ = jsontext.AppendQuote(dst, s)
+	return dst
 }
 
 func appendJSONID(dst []byte, id store.ID) []byte {
@@ -230,7 +223,7 @@ func (m *manifest) warmRefHashes() error {
 }
 
 type segmentIndex struct {
-	PrevSeg  *segRef        `json:"prev_seg,omitempty"`
+	PrevSeg  *segRef        `json:"prev_seg,omitzero"`
 	MinBatch uint64         `json:"min_batch"`
 	MaxBatch uint64         `json:"max_batch"`
 	MinTXID  uint64         `json:"min_txid"`
@@ -304,11 +297,10 @@ func encodeManifest(m manifest) ([]byte, error) {
 func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 	if m.Format != manifestFormatV2 {
 		buf := bytes.NewBuffer(dst[:0])
-		if err := json.NewEncoder(buf).Encode(m); err != nil {
+		if err := json.MarshalWrite(buf, m); err != nil {
 			return nil, err
 		}
-		out := buf.Bytes()
-		return out[:len(out)-1], nil
+		return buf.Bytes(), nil
 	}
 	if m.Deleted {
 		m.Journal = nil

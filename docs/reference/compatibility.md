@@ -96,6 +96,8 @@ predates this rule and is not lowered.
 - CI tests the root module on both the minimum and the latest stable Go. CI and
   release builds use the latest stable patch, set by `toolchain` in `go.work`
   and by the `Dockerfile`.
+- The module uses `encoding/json/v2`, so it does not build with
+  `GOEXPERIMENT=nojsonv2`.
 
 ## Independent versions
 

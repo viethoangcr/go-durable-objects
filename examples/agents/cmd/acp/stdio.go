@@ -4,7 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"sync"
@@ -13,17 +14,17 @@ import (
 )
 
 type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
+	JSONRPC string         `json:"jsonrpc"`
+	ID      jsontext.Value `json:"id"`
+	Method  string         `json:"method"`
+	Params  jsontext.Value `json:"params"`
 }
 
 type response struct {
 	JSONRPC string            `json:"jsonrpc"`
-	ID      json.RawMessage   `json:"id"`
-	Result  any               `json:"result,omitempty"`
-	Error   *acp.RequestError `json:"error,omitempty"`
+	ID      jsontext.Value    `json:"id"`
+	Result  any               `json:"result,omitzero"`
+	Error   *acp.RequestError `json:"error,omitzero"`
 }
 
 // Register requests in wire order. The SDK's agent dispatcher cancels an
@@ -34,13 +35,13 @@ func (b *bridge) serve(parent context.Context, in io.Reader, out io.Writer) {
 	b.life = ctx
 	b.output = make(chan any)
 	go func() {
-		enc := json.NewEncoder(out)
+		enc := jsontext.NewEncoder(out)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case msg := <-b.output:
-				if enc.Encode(msg) != nil {
+				if json.MarshalEncode(enc, msg) != nil {
 					stop()
 					return
 				}
@@ -103,7 +104,7 @@ func (b *bridge) send(v any) error {
 	}
 }
 
-func (b *bridge) reply(id json.RawMessage, result any, err error) {
+func (b *bridge) reply(id jsontext.Value, result any, err error) {
 	r := response{JSONRPC: "2.0", ID: id, Result: result}
 	if err != nil {
 		r.Result = nil

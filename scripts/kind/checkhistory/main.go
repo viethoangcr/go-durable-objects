@@ -3,7 +3,8 @@
 package main
 
 import (
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -23,12 +24,13 @@ func main() {
 
 func check(r io.Reader) (int, error) {
 	var history []linearizability.Attempt
-	for lines := json.NewDecoder(r); ; {
+	dec := jsontext.NewDecoder(r)
+	for {
 		var line struct {
 			linearizability.Attempt
 			Status int
 		}
-		if err := lines.Decode(&line); errors.Is(err, io.EOF) {
+		if err := json.UnmarshalDecode(dec, &line, json.MatchCaseInsensitiveNames(true)); errors.Is(err, io.EOF) {
 			return len(history), linearizability.Check(history)
 		} else if err != nil {
 			return 0, err

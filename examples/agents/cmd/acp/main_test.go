@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net"
@@ -48,7 +50,7 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 	defer out.Close()
 	go b.serve(ctx, in, out)
 	updates := make(chan acp.SessionNotification, 16)
-	c := acp.NewConnection(func(_ context.Context, method string, raw json.RawMessage) (any, *acp.RequestError) {
+	c := acp.NewConnection(func(_ context.Context, method string, raw jsontext.Value) (any, *acp.RequestError) {
 		var n acp.SessionNotification
 		if method != "session/update" || json.Unmarshal(raw, &n) != nil {
 			return nil, acp.NewInvalidParams(method)
@@ -132,6 +134,20 @@ func TestPromptIsolationAndLoad(t *testing.T) {
 	next(a)
 	if n := next(a); n.Update.AgentMessageChunk.Content.Text.Text != "Echo from "+string(z)+": hello" {
 		t.Fatal(n)
+	}
+}
+
+func TestReplyEmptyResultIsOneLine(t *testing.T) {
+	b := &bridge{life: t.Context(), output: make(chan any, 1)}
+	b.reply(jsontext.Value("1"), acp.LoadSessionResponse{}, nil)
+	read, out := io.Pipe()
+	go func() {
+		_ = json.MarshalEncode(jsontext.NewEncoder(out), <-b.output)
+		out.Close()
+	}()
+	line, err := bufio.NewReader(read).ReadString('\n')
+	if err != nil || line != `{"jsonrpc":"2.0","id":1,"result":{}}`+"\n" {
+		t.Fatalf("reply = %q, %v", line, err)
 	}
 }
 

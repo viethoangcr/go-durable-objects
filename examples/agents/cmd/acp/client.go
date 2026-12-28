@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -51,7 +52,7 @@ func launch(parent context.Context, program string, args []string, update func(a
 		stop()
 		return nil, err
 	}
-	c := acp.NewConnection(func(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
+	c := acp.NewConnection(func(_ context.Context, method string, params jsontext.Value) (any, *acp.RequestError) {
 		if method != "session/update" {
 			return nil, acp.NewMethodNotFound(method)
 		}

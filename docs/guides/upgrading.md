@@ -79,6 +79,11 @@ Store: durable.S3Config{Region: region, Bucket: bucket, Prefix: prefix},
 **`cmd/godo` and `examples/*` left the published module.** Use the image, or copy the
 source from a checkout. `go install .../cmd/godo@version` no longer works.
 
+**Do not set `GOEXPERIMENT=nojsonv2`.** The module uses `encoding/json/v2`.
+`WRITE_BEHIND_WINDOWS` now rejects duplicate namespaces; stored data is unchanged.
+Marshaling `durable.Config` with `encoding/json/v2` needs `FormatDurationAsNano(true)`
+from `encoding/json`, because v2 has no default for `time.Duration`.
+
 New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
 `Config.Auth`, client TLS, per-app logging, metrics and tracing, and the
 [starter application](starter.md) to copy.

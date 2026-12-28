@@ -3,7 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log"
@@ -59,7 +60,7 @@ func pump(protocol, addr string) {
 			return f, protojson.Unmarshal(b, f)
 		}
 	}
-	out := json.NewEncoder(os.Stdout)
+	out := jsontext.NewEncoder(os.Stdout)
 	scan := bufio.NewScanner(os.Stdin)
 	for scan.Scan() {
 		if scan.Text() == "recv" {
@@ -71,10 +72,10 @@ func pump(protocol, addr string) {
 					code = fmt.Sprint(closeErr.Code)
 				}
 				log.Printf("probe recv %s %s closed=%s error=%q context=%v", protocol, addr, code, err, ctx.Err())
-				out.Encode(map[string]string{"closed": code})
+				json.MarshalEncode(out, map[string]string{"closed": code})
 				return
 			}
-			if err := out.Encode(f); err != nil {
+			if err := json.MarshalEncode(out, f, json.OmitZeroStructFields(true)); err != nil {
 				log.Fatal(err)
 			}
 			continue

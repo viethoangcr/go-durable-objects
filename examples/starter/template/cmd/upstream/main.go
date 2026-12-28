@@ -5,7 +5,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"io"
@@ -181,5 +181,5 @@ func (u *upstream) call(w http.ResponseWriter, r *http.Request, op client.Operat
 func fail(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	_ = json.MarshalWrite(w, map[string]string{"error": code})
 }

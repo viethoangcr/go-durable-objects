@@ -5,7 +5,7 @@ package durable
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"os"
 	"sync"
@@ -271,7 +271,7 @@ func (p *Publisher) Close() {
 }
 
 type manifest struct {
-	Format     int            `json:"format,omitempty"` // 0 = legacy v1 JSON, 2 = binary-framed journal
+	Format     int            `json:"format,omitzero"` // 0 = legacy v1 JSON, 2 = binary-framed journal
 	Transition store.ID       `json:"transition_id"`
 	Generation store.ID       `json:"generation"`
 	Owner      store.ID       `json:"owner"`
@@ -279,12 +279,12 @@ type manifest struct {
 	Deleted    bool           `json:"deleted"`
 	Snapshot   reference      `json:"snapshot"`
 	Latest     reference      `json:"latest"`
-	PrevSeg    *segRef        `json:"prev_seg,omitempty"`
+	PrevSeg    *segRef        `json:"prev_seg,omitzero"`
 	Journal    []journalEntry `json:"journal,omitempty"`
 }
 
 func putJSON(ctx context.Context, st store.Store, key string, value any, version string) (string, error) {
-	body, err := json.Marshal(value)
+	body, err := json.Marshal(value, json.Deterministic(true))
 	if err != nil {
 		return "", err
 	}
