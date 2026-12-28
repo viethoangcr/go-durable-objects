@@ -94,19 +94,6 @@ func TestParseWriteBehindJSON(t *testing.T) {
 	}
 }
 
-func TestStartRejectsUnknownWriteBehindNamespace(t *testing.T) {
-	app, err := New(Config{
-		Storage:            durable.Config{Store: durable.R2Config{Bucket: "b"}},
-		WriteBehindWindows: map[string]time.Duration{"missing": time.Second},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := app.Start(t.Context()); err == nil || !strings.Contains(err.Error(), `unknown namespace "missing"`) {
-		t.Fatalf("Start = %v, want an unknown namespace error", err)
-	}
-}
-
 func TestEnvHelpListsOnlyLibraryVariables(t *testing.T) {
 	help := EnvHelp()
 	if !strings.Contains(help, "BUCKET_URL") {

@@ -13,7 +13,7 @@ type ClusterRuntime struct {
 var (
 	diagPprof = boolSpec{
 		name: "PPROF_ENABLED", def: false,
-		meaning: "Expose /debug/pprof/ handlers on the health listener (:7000 single, :7001 multi).",
+		meaning: "Expose /debug/pprof/ handlers on the health listener, if the server has one.",
 		tuning:  "Enable only on trusted internal networks during CPU/heap/goroutine profiling.",
 	}
 	clusterStickyLocal = boolSpec{

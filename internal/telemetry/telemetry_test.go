@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -17,10 +18,11 @@ import (
 
 func TestTelemetryExportAndPropagation(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
-	tel, err := New(Options{
-		TracerProvider: sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter)),
-		Propagator:     propagation.TraceContext{},
-	})
+	defer otel.SetTracerProvider(otel.GetTracerProvider())
+	defer otel.SetTextMapPropagator(otel.GetTextMapPropagator())
+	otel.SetTracerProvider(sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter)))
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	tel, err := New(Options{}) // nil options use the globals
 	if err != nil {
 		t.Fatal(err)
 	}

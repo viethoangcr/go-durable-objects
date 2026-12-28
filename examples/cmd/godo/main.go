@@ -20,6 +20,8 @@ import (
 const serverEnvHelp = `
 === Example server ===
 
+The health listener needs -pod: :7000 for one replica, :7001 with POD_IP.
+
 POD_IP
   default: "" | range: IPv4/IPv6
   meaning: With -pod, enables multi-replica peer routing over mTLS gRPC on :7000 and moves health/metrics to :7001.

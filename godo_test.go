@@ -650,8 +650,8 @@ func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	if err := appWB.Register("orders", testCounterDef()); err != nil {
 		t.Fatal(err)
 	}
-	if err := appWB.Start(t.Context()); err == nil {
-		t.Fatal("expected unknown write-behind namespace to fail Start")
+	if err := appWB.Start(t.Context()); err == nil || !strings.Contains(err.Error(), `unknown namespace "missing"`) {
+		t.Fatalf("Start = %v, want an unknown namespace error", err)
 	}
 
 	// Lease loss flips Ready() false and makes Run() return durable.ErrFenced.
