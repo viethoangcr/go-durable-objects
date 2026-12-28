@@ -272,10 +272,11 @@ See the [architecture overview](../architecture.md) and
 ## Distributed simulation
 
 `go test ./durable -run TestDistributedSimulation` runs 50 deterministic
-seeds of 1,000 steps across three processes and eight actors per seed on the
-shipping v2 default stack (inline binary journal, 2s idle confirmation,
-`OpenFresh`, `LeaseBoundedReads`, and `adaptive` eviction, plus strong
-`Validate` reads and a brand-new `OpenFresh` actor in overlap recovery).
+seeds of 1,000 steps across three processes and eight actors per seed. The steps
+drive the publisher directly, with the inline binary journal, 2s idle
+confirmation, and both local and strong read validation. Recovery then runs actor
+managers with `OpenFresh` and `LeaseBoundedReads`, including a brand-new actor.
+Nothing is evicted, so eviction policies are not covered here.
 It uses virtual time, the production lease/claim/publication code, native
 SQLite and real LTX restores. Data PUTs inject 8% pre-apply 503, 4% lost
 response and 4% post-apply 503; control faults pause renewals separately.
