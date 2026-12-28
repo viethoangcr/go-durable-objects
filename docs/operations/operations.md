@@ -102,10 +102,23 @@ shard owner routes `TriggerAlarm` to the actor owner via the authenticated
 control connection. The owner validates identity, epoch, generation, exact
 hint and SQLite due time. A standalone instance scans all shards.
 
+With fewer than 16 active shards, the other (legacy) shards are still checked:
+after 15 seconds, then doubling to every 15 minutes while empty. A shard that
+holds any hint, or whose scan failed, is scanned every 5 seconds. Then, or with
+a new owner, the backoff starts again. Writers normally
+use only active shards, but older writers, or pods with a larger
+`ALARM_SHARDS`, can add a hint to a legacy shard during a rolling change. That
+alarm can then be late by up to the current backoff, or until the pod that
+owns the shard is replaced.
+
 The shard-zero owner also walks `meta/do/` at startup and every
-`ALARM_REPAIR_INTERVAL_S` (default `3600s` in the server; the library's
-zero-value `durable.Config` defaults to one minute), over the registered alarm
-namespace prefixes when configured, independent of the index and cache. Each pass costs a GET per manifest and
+`ALARM_REPAIR_INTERVAL_S` (default `3600s`, also for a zero-value
+`durable.Config`), over the registered alarm
+namespace prefixes when configured, independent of the index and cache. Publishing
+stages the hint before the manifest CAS, so repair only matters when a hint was
+removed some other way, such as by a bucket lifecycle rule or a partial copy.
+Such an alarm waits for the next pass, which is later if the owner of shard 0
+changes or a pass fails. Each pass costs a GET per manifest and
 one per scheduled hint, plus paged LIST and repair PUTs. Budget this linear
 cost before enabling alarms at high cardinality. Long walks, outages, clock
 error, saturation and lease takeover can delay delivery. Monitor actual

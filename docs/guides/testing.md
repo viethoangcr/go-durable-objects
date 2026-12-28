@@ -110,17 +110,26 @@ module alone on the minimum and the latest stable Go.
 
 | Job | Workflow | Pull request | Merge to `main` | Nightly and manual |
 | --- | --- | --- | --- | --- |
-| lint, test, library, integration | `ci.yml` | yes | yes | yes |
+| lint, test, library, integration | `ci.yml` | if the changed paths need it | yes | yes |
 | `package`: `test-consumer.sh` and `test-starter.sh module` | `ci.yml` | no | no | yes |
-| `kind-smoke`: `./scripts/test-kind.sh single` | `kind.yml` | yes, unless labeled `full-ci` | no | no |
-| `kind-failover`: `./scripts/test-kind.sh failover` | `kind.yml` | yes, unless labeled `full-ci` | no | no |
+| `kind-smoke`: `./scripts/test-kind.sh single` | `kind.yml` | if the changed paths need it, unless labeled `full-ci` | no | no |
+| `kind-failover`: `./scripts/test-kind.sh failover` | `kind.yml` | if the changed paths need it, unless labeled `full-ci` | no | no |
 | full kind matrix | `kind.yml` | only if labeled `full-ci` | no | yes |
 
+[`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) maps changed paths to jobs, and
+a path it does not name runs them all. A change to documentation alone runs none,
+except the starter guide, whose commands a test runs. If a job starts to read files
+from another directory, update the script and `scripts/test-ci-changes.sh`. To see
+the jobs for your branch, run
+`./scripts/ci-changes.sh "$(git merge-base origin/main HEAD)" HEAD`.
+
+`main` requires `ci-ok` and `kind-ok`, not the jobs themselves. They pass once every
+selected job has passed.
+
 Label a pull request `full-ci` if it changes stored data, publication, the actor
-loop, routing or the kind suites, and wait for the matrix before merging: it is not a
-required check, so GitHub does not stop you. Run `./scripts/test-consumer.sh` or
-`./scripts/test-starter.sh` yourself if it changes module dependencies, the public
-API, `examples/inventory` or the starter.
+loop, routing or the kind suites; `kind-ok` then waits for the matrix. Run
+`./scripts/test-consumer.sh` or `./scripts/test-starter.sh` yourself if it changes
+module dependencies, the public API, `examples/inventory` or the starter.
 
 Dependabot PRs for Go, npm and Docker merge themselves once the checks required
 on `main` pass and the branch is up to date with `main`, except major versions.

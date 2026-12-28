@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Tests the job selection in ci-changes.sh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# expect JOBS PATH... checks the jobs selected for a change to the paths.
+expect() {
+  local want=$1 got
+  shift
+  got=$(printf '%s\n' "$@" | ./scripts/ci-changes.sh - | sed -n 's/=true$//p' | paste -sd ' ' -)
+  [[ $got == "$want" ]] || { echo "$*: selected '$got', want '$want'" >&2; exit 1; }
+}
+all='lint test library integration kind-smoke'
+
+expect '' README.md docs/guides/storage.md actor/AGENTS.md
+expect 'lint test integration' docs/guides/starter.md
+expect 'lint test integration' examples/starter/template/README.md
+expect 'lint kind-smoke' Dockerfile docs/README.md
+expect 'lint test integration kind-smoke' examples/demo/demo.go
+expect 'lint test library integration' client/client.go
+expect 'lint test library' actor/actor_test.go
+expect 'lint test integration kind-smoke' deploy/single.yaml examples/inventory/Dockerfile
+# Everything else, including a file nobody has classified, runs every job.
+for path in actor/actor.go go.mod examples/go.mod scripts/kind/probe/main.go \
+  scripts/ci-changes.sh .github/workflows/ci.yml new-directory/file ''; do
+  expect "$all" "$path"
+done
+expect "$all" README.md durable/store.go
+[[ $(./scripts/ci-changes.sh) == "$(./scripts/ci-changes.sh - <<<go.mod)" ]] || { echo 'no arguments must select every job' >&2; exit 1; }
+if ./scripts/ci-changes.sh missing-ref HEAD >/dev/null 2>&1; then echo 'a failed diff must fail' >&2; exit 1; fi
+echo 'ci-changes: ok'

@@ -19,9 +19,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request runs kind-smoke if its changed paths need it, or the full matrix
+  # if it is labeled full-ci. Every other event runs the matrix.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      kind-smoke: ${{ steps.select.outputs.kind-smoke }}
+      kind: ${{ steps.select.outputs.kind }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its parents
+      - id: select
+        env:
+          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+        run: |
+          if [[ $FULL == true ]]; then
+            printf '%s\n' kind=true kind-smoke=false >selected
+          else
+            ./scripts/ci-changes.sh HEAD^1 HEAD >selected
+            echo kind=false >>selected
+          fi
+          tee -a "$GITHUB_OUTPUT" <selected
+
   kind-smoke:
     name: kind-smoke
-    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
+    needs: changes
+    if: needs.changes.outputs.kind-smoke == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -54,7 +80,8 @@ jobs:
           if-no-files-found: ignore
 
   kind:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    needs: changes
+    if: needs.changes.outputs.kind == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -86,3 +113,18 @@ jobs:
           name: linearizability-${{ matrix.mode }}
           path: /tmp/linearizability-*.html
           if-no-files-found: ignore
+
+  # The check that main requires. A skipped job passes only if the selection left it out.
+  kind-ok:
+    if: always()
+    needs: [changes, kind-smoke, kind]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the selected jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '.changes as $changes | $changes.result == "success" and all(del(.changes) | to_entries[];
+            .value.result == "success" or (.value.result == "skipped" and $changes.outputs[.key] == "false"))' <<<"$NEEDS"

@@ -19,7 +19,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Pull requests run only the jobs their changed paths need. Every other event runs
+  # them all, because a release accepts any green run on its commit.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lint: ${{ steps.select.outputs.lint }}
+      test: ${{ steps.select.outputs.test }}
+      library: ${{ steps.select.outputs.library }}
+      integration: ${{ steps.select.outputs.integration }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its parents
+      - id: select
+        env:
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
+        run: |
+          range=()
+          if [[ $PULL_REQUEST == true ]]; then range=(HEAD^1 HEAD); fi
+          ./scripts/ci-changes.sh "${range[@]}" >selected
+          tee -a "$GITHUB_OUTPUT" <selected
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -42,6 +68,7 @@ jobs:
       - name: Lint scripts and workflows
         run: |
           shellcheck scripts/*.sh
+          ./scripts/test-ci-changes.sh
           curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
@@ -51,6 +78,8 @@ jobs:
         run: ./scripts/verify.sh vuln
 
   test:
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -102,6 +131,8 @@ jobs:
       - run: ./scripts/test-starter.sh
 
   library:
+    needs: changes
+    if: needs.changes.outputs.library == 'true'
     name: library (${{ matrix.name }})
     strategy:
       fail-fast: false
@@ -134,6 +165,8 @@ jobs:
           go test -short -race ./...
 
   integration:
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -149,3 +182,18 @@ jobs:
       - run: ./scripts/test-integration.sh
       - run: ./scripts/test-inventory-compose.sh
       - run: ./scripts/test-starter.sh compose
+
+  # The check that main requires. A skipped job passes only if the selection left it out.
+  ci-ok:
+    if: always()
+    needs: [changes, lint, test, library, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the selected jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '.changes as $changes | $changes.result == "success" and all(del(.changes) | to_entries[];
+            .value.result == "success" or (.value.result == "skipped" and $changes.outputs[.key] == "false"))' <<<"$NEEDS"
