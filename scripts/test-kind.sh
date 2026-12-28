@@ -32,7 +32,9 @@ case "$mode" in
   *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|starter|failover|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
-[[ $(kind version) == 'kind v0.33.0 '* ]] || { echo 'need kind v0.33.0' >&2; exit 1; }
+# shellcheck source=/dev/null
+. scripts/kind/version
+[[ $(kind version) == "kind $KIND_VERSION "* ]] || { echo "need kind $KIND_VERSION" >&2; exit 1; }
 umask 077
 name=godo-$(openssl rand -hex 10)
 tmp=$(mktemp -d)

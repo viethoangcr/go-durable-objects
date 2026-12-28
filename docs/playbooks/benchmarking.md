@@ -4,7 +4,7 @@ All benchmarks are driven declaratively by [`scripts/run-validation.sh`](../../s
 [`scripts/bench/config.json`](../../scripts/bench/config.json), and compared
 against [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json).
 
-## 1. Fast Edit-Test Loop (<15s, Offline)
+## 1. Fast Edit-Test Loop (about 1 min, Offline)
 
 ```sh
 ./scripts/run-validation.sh --suite fast

@@ -172,7 +172,7 @@ on and what each version number promises. To change versions, follow
 
 ```sh
 ./scripts/proto.sh                       # regenerate protobuf code after editing proto/
-./scripts/run-validation.sh --suite fast # <15s offline lint + -short -race inner loop
+./scripts/run-validation.sh --suite fast # ~1 min offline lint + -short -race inner loop
 ./scripts/verify.sh                      # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
 ./scripts/coverage.sh                    # race tests with the 60% statement coverage baseline
 ./scripts/verify.sh vuln                 # dependency vulnerability scan

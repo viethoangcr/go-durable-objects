@@ -135,7 +135,7 @@ run_stage() {
     lint)
       CGO_ENABLED=1 ./scripts/verify.sh lint
       ./scripts/verify.sh vuln
-      bash -n scripts/*.sh
+      for script in scripts/*.sh; do bash -n "$script"; done
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi
@@ -147,7 +147,7 @@ run_stage() {
       ;;
     lint-fast)
       CGO_ENABLED=1 ./scripts/verify.sh lint
-      bash -n scripts/*.sh
+      for script in scripts/*.sh; do bash -n "$script"; done
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi
@@ -161,7 +161,12 @@ run_stage() {
       CGO_ENABLED=1 ./scripts/verify.sh test
       ;;
     unit-short)
-      CGO_ENABLED=1 go test -short -race ./... ./cmd/godo/... ./examples/...
+      local modules dir packages=()
+      modules=$(./scripts/modules.sh build)
+      for dir in $modules; do
+        packages+=("$dir/...")
+      done
+      CGO_ENABLED=1 go test -short -race "${packages[@]}"
       ;;
     node)
       node --test examples/chat-upstream/server.test.ts
@@ -217,17 +222,19 @@ for stage in "${stages[@]}"; do
   echo "STAGE: $stage"
   echo "============================================================"
   start_ts=$(date +%s)
-  if run_stage "$stage"; then
+  # Called as an if condition, run_stage would ignore every failure but the last.
+  set +e
+  (set -e; run_stage "$stage")
+  rc=$?
+  set -e
+  if (( rc == 0 )); then
     elapsed=$(( $(date +%s) - start_ts ))
     summary+=("$(printf '%-14s PASS   %4ss' "$stage" "$elapsed")")
   else
-    rc=$?
     elapsed=$(( $(date +%s) - start_ts ))
     summary+=("$(printf '%-14s FAIL   %4ss (exit %d)' "$stage" "$elapsed" "$rc")")
     overall=$rc
-    if [[ $rc -ne 0 ]]; then
-      break
-    fi
+    break
   fi
 done
 

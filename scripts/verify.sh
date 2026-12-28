@@ -9,13 +9,14 @@ case "$stage" in
 esac
 
 root=$PWD
-# ./... stops at module boundaries, so every Go module is listed here.
-nested=(cmd/godo examples integration)
+# ./... stops at module boundaries, so the commands run in each module of go.work.
+modules=$(./scripts/modules.sh)
+build_modules=$(./scripts/modules.sh build)
 
 # Run a command in each module on its own go.mod, without go.work.
 each() {
   local dir
-  for dir in . "${nested[@]}"; do
+  for dir in $modules; do
     (cd "$dir" && GOWORK=off "$@")
   done
 }
@@ -45,9 +46,17 @@ if [[ $stage != test ]]; then
   each tool staticcheck -tags=integration ./...
   revive=(go tool -modfile="$root/tools/go.mod" revive -config "$root/revive.toml")
   GOWORK=off "${revive[@]}" . ./actor/... ./client/... ./durable/... ./godotest/... ./cmd/...
-  for dir in cmd/godo examples; do
+  for dir in $build_modules; do
+    [[ $dir == . ]] && continue
     (cd "$dir" && GOWORK=off "${revive[@]}" ./...)
   done
+  # revive's ./... crosses module boundaries, so pass the root module's directories.
+  packages=$(GOWORK=off go list -f '{{.Dir}}' ./...)
+  dirs=()
+  while IFS= read -r dir; do
+    dirs+=("$dir")
+  done <<<"$packages"
+  GOWORK=off go tool -modfile="$root/tools/go.mod" revive -config "$root/complexity.toml" "${dirs[@]}"
 fi
 
 if [[ $stage != lint ]]; then
@@ -68,7 +77,7 @@ if [[ $stage != lint ]]; then
     echo 'Compiling the 386 store tests without running them: this needs linux/amd64.' >&2
     "${store386[@]}" -c -o /dev/null ./internal/store
   fi
-  for dir in . cmd/godo examples; do
+  for dir in $build_modules; do
     (cd "$dir" && GOWORK=off go build -o /dev/null ./...)
   done
   (cd integration && GOWORK=off go test -tags=integration -c -o /dev/null .)
