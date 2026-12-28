@@ -147,6 +147,7 @@ schema are always durable. See
   A migration that contains `SELECT`, `VIRTUAL` or one of `$ @ : #` must stay exactly
   the same, because SQLite can keep its text. Exclude those from SQL formatters, and
   pin line endings in `.gitattributes`.
+- Design schemas that rarely need one: see [schema design](../guides/schema-design.md).
 - An actor migrates in its first committed write, not at deployment. Until then,
   reads run its pending migrations without saving them.
 - If a migration fails on an actor's data, that actor answers 500 / `Internal` and

@@ -21,6 +21,8 @@ cheap, and backfill large tables in later writes. Measured on one machine, per r
 | `CREATE INDEX` on 1,000 rows | about 0.2 ms |
 | `CREATE INDEX` on 100,000 rows | about 18 ms, blocking that actor |
 
+See [schema design](schema-design.md) for schemas that need few migrations.
+
 If a migration fails on an actor's data, that actor's reads and writes return
 `actor.ErrMigration` and change nothing. See
 [failing migrations](../operations/operations.md#failing-migrations).
