@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -51,6 +52,15 @@ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
 // version is set by the Dockerfile.
 var version = "dev"
 
+// buildVersion falls back to the commit version that Go records in a build from
+// a checkout.
+func buildVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && version == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
+
 func main() {
 	local := flag.Bool("local", false, "development only: lose all state at process exit")
 	pod := flag.Bool("pod", false, "serve on all interfaces; own /data/godo-cache on a private emptyDir")
@@ -58,7 +68,7 @@ func main() {
 	helpConfig := flag.Bool("help-config", false, "print all configuration environment variables with meaning and tuning guidance, then exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println(version)
+		fmt.Println(buildVersion())
 		return
 	}
 	if *helpConfig {
