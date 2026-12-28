@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -337,8 +338,11 @@ func (p *Publisher) read(ctx context.Context, k store.ActorKey) (manifest, strin
 		return manifest{}, "", err
 	}
 	m, err := decodeManifest(body)
-	if err != nil || v == "" {
-		return manifest{}, "", errors.New("invalid actor manifest")
+	if err != nil {
+		return manifest{}, "", fmt.Errorf("invalid actor manifest: %w", err)
+	}
+	if v == "" {
+		return manifest{}, "", errors.New("actor manifest has no version")
 	}
 	if key := m.Latest.Head.Alarm; key != "" {
 		h, ok := store.ParseHint(key)

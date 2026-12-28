@@ -16,7 +16,6 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/superfly/ltx"
-	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
@@ -74,8 +73,8 @@ func (sr segRef) key(k store.ActorKey, gen store.ID) string {
 	return k.Segment(gen, sr.Epoch, sr.EndTXID, sr.Operation)
 }
 
-// journalEntry stores a logical batch descriptor inside the manifest v2 open
-// journal or a sealed .seg index. Physical payload storage is independent of
+// journalEntry stores a logical batch descriptor inside the open journal or
+// a sealed .seg index. Physical payload storage is independent of
 // the logical descriptor hash.
 type journalEntry struct {
 	Ref        reference `json:"ref"`
@@ -284,10 +283,9 @@ func decompressEntry(data []byte, compressed bool, expectedLen int64) ([]byte, e
 	return out, nil
 }
 
-// encodeManifest serializes v1 manifests as plain canonical JSON (preserving
-// full wire compatibility) and v2 manifests as canonical JSON + "\n" + binary
-// length-prefixed payload trailer. The returned slice is freshly allocated and
-// owned by the caller.
+// encodeManifest serializes m as canonical JSON + "\n" + binary length-prefixed
+// payload trailer. The returned slice is freshly allocated and owned by the
+// caller.
 func encodeManifest(m manifest) ([]byte, error) {
 	return encodeManifestInto(m, nil)
 }
@@ -296,11 +294,7 @@ func encodeManifest(m manifest) ([]byte, error) {
 // Pooled buffers are for local scratch only. Use encodeManifest for network I/O.
 func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 	if m.Format != manifestFormatV2 {
-		buf := bytes.NewBuffer(dst[:0])
-		if err := json.MarshalWrite(buf, m); err != nil {
-			return nil, err
-		}
-		return buf.Bytes(), nil
+		return nil, fmt.Errorf("unsupported manifest format %d", m.Format)
 	}
 	if m.Deleted {
 		m.Journal = nil
@@ -419,29 +413,21 @@ func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 	return out, nil
 }
 
-// decodeManifest parses either a v1 plain JSON manifest or a v2 binary-framed
-// manifest and verifies canonical encoding and all inline payload digests.
+// decodeManifest parses a binary-framed manifest and verifies its canonical
+// encoding and all inline payload digests. It rejects every other format,
+// including v1, which had no format field: callers must never take a manifest
+// they cannot read for a missing one.
 func decodeManifest(body []byte) (manifest, error) {
-	header, trailer, hasTrailer := bytes.Cut(body, []byte{'\n'})
+	header, trailer, _ := bytes.Cut(body, []byte{'\n'})
 	var m manifest
 	if err := json.Unmarshal(header, &m); err != nil {
 		return manifest{}, err
-	}
-	if m.Format == 0 {
-		if hasTrailer {
-			return manifest{}, errors.New("unexpected trailer on v1 manifest")
-		}
-		canonical, err := json.Marshal(m)
-		if err != nil || !bytes.Equal(body, canonical) || !m.valid() {
-			return manifest{}, errors.New("invalid actor manifest")
-		}
-		return m, nil
 	}
 	if m.Format != manifestFormatV2 {
 		return manifest{}, fmt.Errorf("unsupported manifest format %d", m.Format)
 	}
 	if len(body) > maxManifestWireBytes {
-		return manifest{}, errors.New("oversized v2 manifest")
+		return manifest{}, errors.New("oversized manifest")
 	}
 	pos := 0
 	for i := range m.Journal {
@@ -471,7 +457,7 @@ func decodeManifest(body []byte) (manifest, error) {
 	}
 	canonical, err := encodeManifest(m)
 	if err != nil || !bytes.Equal(body, canonical) || !m.valid() {
-		return manifest{}, errors.New("invalid v2 actor manifest")
+		return manifest{}, errors.New("invalid manifest encoding")
 	}
 	return m, nil
 }
@@ -703,6 +689,3 @@ func (s *session) v2EntryReader(ctx context.Context, r reference, raw []byte) (i
 	}
 	return s.reader(ctx, r)
 }
-
-// Ensure unused import guard isn't needed.
-var _ = actor.Head{}
