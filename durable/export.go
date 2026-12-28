@@ -69,7 +69,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	}
 	head := m.Latest
 	for m.Snapshot.Batch > 1 {
-		if at.TXID >= m.Snapshot.Head.Pos.TXID || !at.Time.IsZero() && m.Snapshot.Started == 0 {
+		if at.TXID >= m.Snapshot.Head.Pos.TXID {
 			break
 		}
 		link, err := p.previous(ctx, k, m.Generation, m.Snapshot)
@@ -87,115 +87,67 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 		}
 		m.Latest, m.Snapshot = link.Source, link.Previous
 	}
-	if m.Format == manifestFormatV2 {
-		// Walk v2 open journal + .seg chain to locate the target boundary.
-		entries, err := p.collectV2Entries(ctx, k, m)
-		if err != nil {
-			return manifest{}, err
-		}
-		var chosen *journalEntry
-		for i := len(entries) - 1; i >= 0; i-- {
-			e := &entries[i]
-			if at.TXID != 0 {
-				if at.TXID >= e.Ref.Head.Pos.TXID {
-					chosen = e
-					break
-				}
-			} else {
-				if e.Ref.Started == 0 {
-					return manifest{}, errors.New("legacy batch has no publication time")
-				}
-				// A stored time is never earlier than Started, whichever host
-				// recorded it, so no proof could select this batch. It may not
-				// have one yet: the newest batch gets its time later.
-				if at.Time.Before(time.Unix(0, e.Ref.Started)) {
-					continue
-				}
-				confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
-				if err != nil {
-					return manifest{}, err
-				}
-				if !at.Time.Before(confirmed) {
-					chosen = e
-					break
-				}
-			}
-		}
-		if chosen == nil {
-			return manifest{}, errors.New("missing recovery boundary")
-		}
-		if at.TXID != 0 && chosen.Ref.Head.Pos.TXID != at.TXID {
-			return manifest{}, errors.New("TXID is not a published batch boundary")
-		}
-		// By time, the batch may predate the window: it was still current then.
-		if at.TXID != 0 && chosen.Ref != head && chosen.Ref.Started != 0 {
-			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *chosen)
-			if err != nil {
-				return manifest{}, err
-			}
-			if confirmed.Before(cutoff) {
-				return manifest{}, errors.New("TXID precedes retained history")
-			}
-		}
-		m.Latest = chosen.Ref
-		// Trim open journal entries after chosen so validJournal() holds.
-		if chosen.Ref.Batch <= m.Snapshot.Batch {
-			m.Journal = nil
-		} else if len(m.Journal) > 0 {
-			kept := m.Journal[:0]
-			for _, e := range m.Journal {
-				if e.Ref.Batch <= chosen.Ref.Batch {
-					kept = append(kept, e)
-				}
-			}
-			if len(kept) == 0 {
-				m.Journal = nil
-			} else {
-				m.Journal = kept
-			}
-		}
-		if !m.valid() {
-			return manifest{}, errors.New("inconsistent recovery segment")
-		}
-		return m, nil
+	// Walk the open journal + .seg chain to locate the target boundary.
+	entries, err := p.collectEntries(ctx, k, m)
+	if err != nil {
+		return manifest{}, err
 	}
-	for {
+	var chosen *journalEntry
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := &entries[i]
 		if at.TXID != 0 {
-			if at.TXID >= m.Latest.Head.Pos.TXID {
+			if at.TXID >= e.Ref.Head.Pos.TXID {
+				chosen = e
 				break
 			}
 		} else {
-			if m.Latest.Started == 0 {
-				return manifest{}, errors.New("legacy batch has no publication time")
+			// A stored time is never earlier than Started, whichever host
+			// recorded it, so no proof could select this batch. It may not
+			// have one yet: the newest batch gets its time later.
+			if at.Time.Before(time.Unix(0, e.Ref.Started)) {
+				continue
 			}
-			confirmed, err := p.confirmedBy(ctx, k, m.Generation, m.Latest)
+			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
 			if err != nil {
 				return manifest{}, err
 			}
 			if !at.Time.Before(confirmed) {
+				chosen = e
 				break
 			}
 		}
-		if m.Latest.Batch <= m.Snapshot.Batch {
-			return manifest{}, errors.New("missing recovery boundary")
-		}
-		m.Latest, err = p.parent(ctx, k, m.Generation, m.Latest)
+	}
+	if chosen == nil {
+		return manifest{}, errors.New("missing recovery boundary")
+	}
+	if at.TXID != 0 && chosen.Ref.Head.Pos.TXID != at.TXID {
+		return manifest{}, errors.New("TXID is not a published batch boundary")
+	}
+	// By time, the batch may predate the window: it was still current then.
+	if at.TXID != 0 && chosen.Ref != head {
+		confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *chosen)
 		if err != nil {
 			return manifest{}, err
 		}
-	}
-	if at.TXID != 0 {
-		if m.Latest.Head.Pos.TXID != at.TXID {
-			return manifest{}, errors.New("TXID is not a published batch boundary")
+		if confirmed.Before(cutoff) {
+			return manifest{}, errors.New("TXID precedes retained history")
 		}
-		if m.Latest != head && m.Latest.Started != 0 {
-			confirmed, err := p.confirmedBy(ctx, k, m.Generation, m.Latest)
-			if err != nil {
-				return manifest{}, err
+	}
+	m.Latest = chosen.Ref
+	// Trim open journal entries after chosen so validJournal() holds.
+	if chosen.Ref.Batch <= m.Snapshot.Batch {
+		m.Journal = nil
+	} else if len(m.Journal) > 0 {
+		kept := m.Journal[:0]
+		for _, e := range m.Journal {
+			if e.Ref.Batch <= chosen.Ref.Batch {
+				kept = append(kept, e)
 			}
-			if confirmed.Before(cutoff) {
-				return manifest{}, errors.New("TXID precedes retained history")
-			}
+		}
+		if len(kept) == 0 {
+			m.Journal = nil
+		} else {
+			m.Journal = kept
 		}
 	}
 	if !m.valid() {
@@ -224,7 +176,7 @@ func Export(ctx context.Context, cfg Config, key actor.Key, at Point, path strin
 	return p.export(ctx, key, at, path, time.Now())
 }
 
-func (p *Publisher) collectV2Entries(ctx context.Context, k store.ActorKey, m manifest) ([]journalEntry, error) {
+func (p *Publisher) collectEntries(ctx context.Context, k store.ActorKey, m manifest) ([]journalEntry, error) {
 	needMin := m.Snapshot.Batch + 1
 	var segs []decodedSegment
 	walkSegs := m.Latest.Batch > m.Snapshot.Batch &&
@@ -282,33 +234,31 @@ func (p *Publisher) confirmedByLink(ctx context.Context, k store.ActorKey, gen s
 	if link.Observed != 0 && link.Observed >= link.Source.Started {
 		return time.Unix(0, link.Observed).Add(p.clockError), nil
 	}
-	if m.Format == manifestFormatV2 {
-		r := link.Source
-		for _, e := range m.Journal {
+	r := link.Source
+	for _, e := range m.Journal {
+		if e.Ref == r && e.Observed != 0 && e.Observed >= r.Started {
+			return time.Unix(0, e.Observed).Add(p.clockError), nil
+		}
+	}
+	for segPtr := m.PrevSeg; segPtr != nil && segPtr.MaxBatch >= r.Batch; {
+		seg, err := p.readSegment(ctx, k, gen, *segPtr)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				break
+			}
+			return time.Time{}, err
+		}
+		for _, e := range seg.Index.Entries {
 			if e.Ref == r && e.Observed != 0 && e.Observed >= r.Started {
 				return time.Unix(0, e.Observed).Add(p.clockError), nil
 			}
 		}
-		for segPtr := m.PrevSeg; segPtr != nil && segPtr.MaxBatch >= r.Batch; {
-			seg, err := p.readSegment(ctx, k, gen, *segPtr)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					break
-				}
-				return time.Time{}, err
-			}
-			for _, e := range seg.Index.Entries {
-				if e.Ref == r && e.Observed != 0 && e.Observed >= r.Started {
-					return time.Unix(0, e.Observed).Add(p.clockError), nil
-				}
-			}
-			if seg.Index.MinBatch <= r.Batch {
-				break
-			}
-			segPtr = seg.Index.PrevSeg
+		if seg.Index.MinBatch <= r.Batch {
+			break
 		}
+		segPtr = seg.Index.PrevSeg
 	}
-	return p.confirmedBy(ctx, k, gen, link.Source)
+	return p.confirmedBy(ctx, k, gen, r)
 }
 
 func (p *Publisher) export(ctx context.Context, key actor.Key, at Point, path string, now time.Time) (actor.Head, error) {

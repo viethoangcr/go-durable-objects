@@ -669,8 +669,8 @@ func manifestEncodedSize(m manifest) (int, error) {
 	return n, nil
 }
 
-// v2EntryReader returns a streaming ReadCloser for a resolved journalEntry.
-func (s *session) v2EntryReader(ctx context.Context, r reference, raw []byte) (io.ReadCloser, error) {
+// entryReader returns a streaming ReadCloser for a resolved journalEntry.
+func (s *session) entryReader(ctx context.Context, r reference, raw []byte) (io.ReadCloser, error) {
 	if raw != nil {
 		if int64(len(raw)) != r.Size || digest(raw) != r.DataHash {
 			return nil, ltx.ErrChecksumMismatch

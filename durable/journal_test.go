@@ -540,8 +540,8 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 	nextHead := seeded.Latest.Head
 	nextHead.Pos.TXID++
 	spillData := bytes.Repeat([]byte("compressible-spill-payload-"), 64)
-	if err := sess.publishV2Locked(ctx, cloneManifest(seeded), nil, seeded.Latest.Head, nextHead, spillData, false); err != nil {
-		t.Fatalf("publishV2Locked antithrash: %v", err)
+	if err := sess.publishLocked(ctx, cloneManifest(seeded), nil, seeded.Latest.Head, nextHead, spillData, false); err != nil {
+		t.Fatalf("publishLocked antithrash: %v", err)
 	}
 	if sess.m.PrevSeg != nil {
 		t.Fatalf("expected anti-thrash spill instead of sealing, got PrevSeg=%+v", sess.m.PrevSeg)
@@ -667,6 +667,36 @@ func TestManifestJSONGolden(t *testing.T) {
 	}
 	if v1.valid() {
 		t.Fatal("a v1 manifest is valid")
+	}
+}
+
+// A batch without a start time has no lower bound for export by time, so no
+// manifest, segment or snapshot link may carry one.
+func TestReferenceNeedsStartTime(t *testing.T) {
+	m := makeBenchManifestV2(4)
+	r := m.Latest
+	if !r.valid() {
+		t.Fatal("expected a valid reference")
+	}
+	r.Started = 0
+	if r.valid() {
+		t.Fatal("accepted a batch without a start time")
+	}
+	m.Latest = r
+	m.Journal[len(m.Journal)-1].Ref = r
+	body, err := encodeManifest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeManifest(body); err == nil {
+		t.Fatal("decoded a manifest with an undated batch")
+	}
+	segment, err := encodeSegment(segmentIndex{}, m.Journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeSegment(segment, ""); err == nil {
+		t.Fatal("decoded a segment with an undated batch")
 	}
 }
 

@@ -468,7 +468,6 @@ type hpaConfig struct {
 	diskLow        int64
 	maxOpenDBs     int
 	maxActors      int
-	enableJournal  bool
 
 	getDelay        time.Duration
 	restoreGetDelay time.Duration
@@ -487,7 +486,6 @@ func defaultHPAConfig() hpaConfig {
 		diskLow:         5 << 30,
 		maxOpenDBs:      256,
 		maxActors:       256,
-		enableJournal:   true,
 		getDelay:        12 * time.Millisecond,
 		restoreGetDelay: 12 * time.Millisecond,
 		putDelay:        25 * time.Millisecond,
@@ -581,7 +579,7 @@ func newHPACluster(t *testing.T, seed uint64, cfg hpaConfig) *hpaCluster {
 func (c *hpaCluster) addPod(ctx context.Context, name string) *hpaPod {
 	c.t.Helper()
 	addr := name + ":7000"
-	pub, err := durable.StartTestPeer(ctx, c.store, c.store, "v1/", c.cfg.ttl, durable.Peer{Address: addr, MaxSchema: 1}, c.cfg.enableJournal)
+	pub, err := durable.StartTestPeer(ctx, c.store, c.store, "v1/", c.cfg.ttl, durable.Peer{Address: addr, MaxSchema: 1})
 	if err != nil {
 		c.t.Fatalf("StartTestPeer %s: %v", name, err)
 	}

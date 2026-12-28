@@ -45,7 +45,7 @@ func confirmedAt(t *testing.T, p *Publisher, r reference) time.Time {
 	ctx := t.Context()
 	m, k := current(t, p)
 	for {
-		entries, err := p.collectV2Entries(ctx, k, m)
+		entries, err := p.collectEntries(ctx, k, m)
 		if err != nil {
 			t.Fatal(err)
 		}

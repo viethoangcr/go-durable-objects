@@ -160,16 +160,12 @@ func (s *session) WriteBarrier() bool {
 }
 
 func (s *session) atLimit(batches uint64, bytes int64) bool {
-	return s.prepared == nil && s.upgradedWrites() &&
+	return s.prepared == nil &&
 		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= 512 || s.logBytes+bytes >= 240<<20)
 }
 
-func (s *session) upgradedWrites() bool {
-	return !s.p.legacyWrites || s.m.Latest.Started != 0
-}
-
 func (s *session) due() bool {
-	if s.closed || s.released || s.tracker == nil || s.m.Latest.Started == 0 || s.compacting != nil {
+	if s.closed || s.released || s.tracker == nil || s.m.Latest.Batch == 0 || s.compacting != nil {
 		return false
 	}
 	if s.prepared != nil {
@@ -178,31 +174,17 @@ func (s *session) due() bool {
 	if s.full() {
 		return true
 	}
-	minBytes := s.p.minCompactBytes
-	if minBytes == 0 {
-		minBytes = 128 << 10
-	}
 	if s.p.minCompactObjects > 0 && s.objectCount >= s.p.minCompactObjects {
 		return true
 	}
-	return float64(s.logBytes) >= max(float64(minBytes), s.p.ratio*float64(s.snapshotBytes))
+	return float64(s.logBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))
 }
 
 // PrepareWrite is called only when no speculative group is outstanding.
 func (s *session) PrepareWrite(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.makeRoom(ctx); err != nil {
-		return err
-	}
-	// A retried mutation may turn out to be a replay after takeover.
-	// Attempt repair, but only a real head advance requires the receipt.
-	if s.m.Latest.Started != 0 && s.confirmed == 0 {
-		repair, cancel := context.WithTimeout(ctx, time.Second)
-		defer cancel()
-		_ = s.observeHead(repair)
-	}
-	return nil
+	return s.makeRoom(ctx)
 }
 
 func (s *session) makeRoom(ctx context.Context) error {
@@ -230,18 +212,13 @@ func (s *session) makeRoom(ctx context.Context) error {
 // compact enters and leaves with s.mu held. Freeze one confirmed boundary,
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
-// With install, the pointer moves in its own CAS even when ShareCompactionCAS
-// would leave it to the next write.
+// With install, the pointer moves in its own CAS. Without, the verified snapshot
+// waits for the next write, which saves one PUT.
 func (s *session) compact(ctx context.Context, install bool) (err error) {
 	ctx, done := s.p.tel.Start(ctx, "compact")
 	defer func() { done(err) }()
 	if s.compacting != nil || s.image == nil || s.closed || s.released || s.tracker == nil || s.m.Latest.Batch <= s.m.Snapshot.Batch {
 		return actor.ErrOverloaded
-	}
-	if s.m.Format != manifestFormatV2 && s.m.Latest.Started != 0 && s.confirmed == 0 {
-		if err := s.observeHead(ctx); err != nil {
-			return err
-		}
 	}
 	info, err := s.image.Stat()
 	if err != nil {
@@ -269,7 +246,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		return err
 	}
 	var observed int64
-	if frozen.Format == manifestFormatV2 && s.confirmed >= frozen.Latest.Started {
+	if s.confirmed >= frozen.Latest.Started {
 		observed = s.confirmed
 	}
 	link, err := json.Marshal(snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed})
@@ -294,10 +271,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}
-	if frozen.Latest.Started == 0 || (s.p.shareCompactionCAS && !install && !s.full()) {
-		// Do not upgrade on a read, warmup, failed turn or exact retry.
-		// When ShareCompactionCAS is active (and no caller needs the snapshot now),
-		// hold the verified snapshot candidate for the next mutation CAS (saves 1 PUT).
+	if !install && !s.full() {
 		cp := r
 		s.prepared = &cp
 		s.preparedLogs = logs

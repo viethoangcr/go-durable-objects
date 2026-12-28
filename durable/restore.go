@@ -5,9 +5,19 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-func (s *session) restoreV2(ctx context.Context, path string, m manifest) error {
+func (s *session) restore(ctx context.Context, path string) error {
+	ctx = telemetry.WithPurpose(ctx, "restore")
+	select {
+	case s.p.restores <- struct{}{}:
+		defer func() { <-s.p.restores }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	m := s.m
 	type resolved struct {
 		ref reference
 		raw []byte // non-nil when inline or unpacked from .seg
@@ -75,36 +85,27 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 		}
 		segPtr = seg.Index.PrevSeg
 	}
-	// If the v2 actor was bridged from a v1 legacy prefix, walk remaining .json links.
+	// Every batch after the snapshot must be in the journal or a segment. The
+	// walk can stop before the snapshot's own batch, so link the snapshot here.
 	for i := int(need) - 1; i >= 0; i-- {
 		if seen[i] {
 			continue
 		}
-		if i == int(need)-1 || !seen[i+1] {
+		if i != 0 {
 			return errors.New("gap in journal recovery chain")
 		}
-		if i == 0 {
-			if m.Snapshot.Batch == 1 {
-				snapJSON, err := json.Marshal(m.Snapshot)
-				if err != nil || digest(snapJSON) != items[1].ref.ParentHash {
-					return errors.New("snapshot parent hash mismatch")
-				}
-			} else if items[1].ref.ParentHash != m.Snapshot.SourceHash {
-				return errors.New("snapshot source hash mismatch")
+		if m.Snapshot.Batch == 1 {
+			snapJSON, err := json.Marshal(m.Snapshot)
+			if err != nil || digest(snapJSON) != items[1].ref.ParentHash {
+				return errors.New("snapshot parent hash mismatch")
 			}
-			items[0] = resolved{ref: m.Snapshot}
-			seen[0] = true
-			continue
+		} else if items[1].ref.ParentHash != m.Snapshot.SourceHash {
+			return errors.New("snapshot source hash mismatch")
 		}
-		prev, err := s.p.parent(ctx, s.key, m.Generation, items[i+1].ref)
-		if err != nil {
-			return err
-		}
-		items[i] = resolved{ref: prev}
-		seen[i] = true
-		objs++
+		items[0] = resolved{ref: m.Snapshot}
+		seen[0] = true
 	}
-	// Verify ParentHash continuity across the entire resolved v2 chain.
+	// Verify ParentHash continuity across the entire resolved chain.
 	for i := 1; i < len(items); i++ {
 		if i == 1 && m.Snapshot.SourceHash != "" {
 			if items[i].ref.ParentHash != m.Snapshot.SourceHash {
@@ -124,6 +125,6 @@ func (s *session) restoreV2(ctx context.Context, path string, m manifest) error 
 		}
 		it := items[0]
 		items = items[1:]
-		return s.v2EntryReader(ctx, it.ref, it.raw)
+		return s.entryReader(ctx, it.ref, it.raw)
 	})
 }

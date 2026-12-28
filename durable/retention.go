@@ -20,7 +20,6 @@ func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
 
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
-// Retain predecessor receipts for settlement even after LTX reclamation.
 func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 	st, ok := p.data.(collector)
 	if !ok {
@@ -53,7 +52,7 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 		retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
 		// Single-object .seg files are covered atomically once their highest
 		// TXID is at or below the verified 7-day snapshot floor.
-		covered := d.Generation == m.Generation && d.Extension != "json" &&
+		covered := d.Generation == m.Generation &&
 			(d.TXID < floor || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == floor)
 		// Only a prior epoch can be proven unable to install its staged
 		// suffix. Never infer orphanhood from the age of a pending upload.
@@ -75,9 +74,6 @@ func (p *Publisher) collect(ctx context.Context, now time.Time) error {
 
 func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cutoff time.Time) (uint64, error) {
 	for r := m.Snapshot; r.Batch > 1; {
-		if r.Started == 0 {
-			break
-		}
 		link, err := p.previous(ctx, k, m.Generation, r)
 		if err != nil {
 			return 0, err

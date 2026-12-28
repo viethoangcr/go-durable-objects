@@ -270,7 +270,7 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 
 			// If an injected fault prevented graceful release of the prior boot,
 			// expire its lease record directly in the healed test store so pFinal
-			// can immediately run real Acquire + restoreV2 + replay verification.
+			// can immediately run real Acquire + restore + replay verification.
 			ak, _ := store.NewActorKey("v1/", key.Namespace, key.ID)
 			if cur, ver, err := pFinal.read(ctx, ak); err == nil && cur.Owner != (store.ID{}) {
 				cur.Owner = store.ID{}
