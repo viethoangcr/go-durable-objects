@@ -139,6 +139,7 @@ run_stage() {
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi
+      ./scripts/test-ci-changes.sh
       python3 -B -m unittest discover -s scripts/bench -v
       node --test scripts/r2/netem.test.mjs
       python3 -I -B scripts/kind/test_soak.py
@@ -151,6 +152,7 @@ run_stage() {
       if command -v shellcheck >/dev/null 2>&1; then
         shellcheck scripts/*.sh
       fi
+      ./scripts/test-ci-changes.sh
       python3 -B -m unittest discover -s scripts/bench -v
       node --test scripts/r2/netem.test.mjs
       python3 -I -B scripts/kind/test_soak.py
