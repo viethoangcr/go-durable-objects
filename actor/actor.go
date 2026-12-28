@@ -136,8 +136,9 @@ type Session interface {
 type CacheOptions struct {
 	MaxActors  int
 	MaxOpenDBs int
-	// IdleDBClose and IdleEvict are the idle timers of the static eviction
-	// policy. Other policies release actors on pressure instead; see
+	// IdleDBClose (default 15s) and IdleEvict (default twice IdleDBClose) are
+	// the idle timers of the static eviction policy. Other policies use them
+	// only to raise their own idle floors when not under pressure; see
 	// EvictionConfig.AbundantEvictAge.
 	IdleDBClose time.Duration
 	IdleEvict   time.Duration

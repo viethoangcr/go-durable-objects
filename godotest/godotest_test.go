@@ -130,6 +130,24 @@ func TestAlarmRetriesExternalWork(t *testing.T) {
 	})
 }
 
+// A clock jump must not start an eviction that races the next call.
+func TestIdleActorStaysResident(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"", "static"} {
+		synctest.Test(t, func(t *testing.T) {
+			var opts godotest.Options
+			opts.Actor.Eviction.Policy = policy
+			h := godotest.New(t, notes(nil), opts)
+			want(t, h, request("add", "1", "one"), "1")
+			time.Sleep(2 * time.Hour) // past every default idle timer
+			synctest.Wait()
+			if !h.Manager.Evict(key) {
+				t.Fatalf("policy %q evicted an idle actor", policy)
+			}
+		})
+	}
+}
+
 func TestStreamEvents(t *testing.T) {
 	t.Parallel()
 	h := godotest.New(t, notes(nil), godotest.Options{})

@@ -21,6 +21,8 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
 
+const neverIdle = 100 * 365 * 24 * time.Hour
+
 // Options configures a Harness. The zero value is a fresh in-memory store.
 type Options struct {
 	// Publisher holds committed state. It defaults to NewStore. Pass the same
@@ -29,7 +31,10 @@ type Options struct {
 	// it supplies, after the harness.
 	Publisher actor.Publisher
 	// Actor tunes the manager. Dir defaults to t.TempDir and metrics go to a
-	// private registry, so parallel tests share nothing.
+	// private registry, so parallel tests share nothing. Unless Cache.IdleDBClose
+	// or Cache.IdleEvict is set, actors do not go idle on their own: a synctest
+	// clock jump would otherwise race idle eviction against the next call. Use
+	// Harness.Reactivate to test eviction.
 	Actor actor.Options
 }
 
@@ -54,6 +59,9 @@ func New(t testing.TB, registry actor.Registry, opts Options) *Harness {
 	}
 	if opts.Actor.Observability.MetricsRegisterer == nil {
 		opts.Actor.Observability.MetricsRegisterer = prometheus.NewRegistry()
+	}
+	if c := &opts.Actor.Cache; c.IdleDBClose == 0 && c.IdleEvict == 0 {
+		c.IdleDBClose = neverIdle // IdleEvict defaults to twice this
 	}
 	m, err := actor.NewManager(registry, opts.Publisher, opts.Actor)
 	if err != nil {

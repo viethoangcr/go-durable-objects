@@ -47,8 +47,10 @@ protocol are compatible in both directions.
   `v0.1.0-rc.1` reads all of this. Set `DisableJournal: true` while an older build
   shares the prefix, or if you may roll back to one.
 - An empty `actor.EvictionConfig.Policy` means `adaptive`; it used to mean `static`.
-  `Cache.IdleDBClose` and `Cache.IdleEvict` only apply to `static`, so set
-  `Policy: "static"` if you rely on those timers. This includes `godo.LocalConfig`.
+  Without pressure it closes idle databases after 10 minutes and evicts idle actors
+  after 60, and `Cache.IdleDBClose` and `Cache.IdleEvict` can only raise those limits.
+  Set `Policy: "static"` if you rely on shorter timers. This includes
+  `godo.LocalConfig`.
 
 ```go
 // Before
