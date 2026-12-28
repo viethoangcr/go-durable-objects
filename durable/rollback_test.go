@@ -1,7 +1,7 @@
 package durable
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"os"
 	"strconv"
 	"testing"

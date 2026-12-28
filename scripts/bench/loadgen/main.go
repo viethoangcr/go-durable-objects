@@ -6,7 +6,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"io"
@@ -55,7 +56,7 @@ type summary struct {
 	AchievedRPS       float64  `json:"achieved_rps"`
 	DurationS         float64  `json:"duration_s"`
 	Dist              string   `json:"dist"`
-	ZipfS             float64  `json:"zipf_s,omitempty"`
+	ZipfS             float64  `json:"zipf_s,omitzero"`
 	Actors            int      `json:"actors"`
 	UniqueActorsHit   int      `json:"unique_actors_hit"`
 	TotalRequests     int64    `json:"total_requests"`
@@ -115,8 +116,8 @@ func main() {
 		os.Exit(2)
 	}
 	res := run(context.Background(), cfg)
-	enc := json.NewEncoder(os.Stdout)
-	if err := enc.Encode(res); err != nil {
+	enc := jsontext.NewEncoder(os.Stdout)
+	if err := json.MarshalEncode(enc, res); err != nil {
 		fmt.Fprintf(os.Stderr, "encode summary: %v\n", err)
 		os.Exit(1)
 	}

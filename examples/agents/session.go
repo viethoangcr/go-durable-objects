@@ -5,7 +5,7 @@ package agents
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"regexp"
 	"strings"
@@ -35,8 +35,12 @@ func ValidID(id string) bool { return validID.MatchString(id) }
 // Command is one session mutation. ID is the prompt ID, independent of a
 // JSON-RPC connection's IDs.
 type Command struct {
-	Token, Cwd, ID, Status, Text string
-	Prompt                       []acp.ContentBlock
+	Token  string             `json:"token"`
+	Cwd    string             `json:"cwd"`
+	ID     string             `json:"id"`
+	Status string             `json:"status"`
+	Text   string             `json:"text"`
+	Prompt []acp.ContentBlock `json:"prompt"`
 }
 
 // Entry is one transcript update identified by its prompt ID.

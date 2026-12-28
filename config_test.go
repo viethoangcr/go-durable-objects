@@ -2,7 +2,8 @@ package godo
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -71,7 +72,7 @@ func TestConfigFormattingRedactsCredentials(t *testing.T) {
 				}
 			}
 			for _, value := range []any{cfg.Storage, &cfg.Storage, store} {
-				out, err := json.Marshal(value)
+				out, err := json.Marshal(value, jsonv1.FormatDurationAsNano(true))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -84,7 +85,7 @@ func TestConfigFormattingRedactsCredentials(t *testing.T) {
 }
 
 func TestParseWriteBehindJSON(t *testing.T) {
-	for _, bad := range []string{`not-json`, `{"counter":"-5ms"}`, `{"counter":"bad"}`} {
+	for _, bad := range []string{`not-json`, `{"counter":"-5ms"}`, `{"counter":"bad"}`, `{"counter":"1ms","counter":"2ms"}`} {
 		if _, err := parseWriteBehindJSON(bad); err == nil {
 			t.Errorf("expected error for %q", bad)
 		}

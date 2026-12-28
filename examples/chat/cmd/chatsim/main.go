@@ -5,7 +5,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"flag"
 	"fmt"
 	"os"
@@ -133,7 +135,7 @@ func loadConfig(presetName, configPath string, users, channels int, dur time.Dur
 		if rerr != nil {
 			return cfg, rerr
 		}
-		if uerr := json.Unmarshal(raw, &cfg); uerr != nil {
+		if uerr := json.Unmarshal(raw, &cfg, jsonv1.FormatDurationAsNano(true)); uerr != nil {
 			return cfg, uerr
 		}
 		cfg.Defaults()
@@ -248,7 +250,7 @@ func printLive(r *sim.LiveResult) {
 }
 
 func writeJSON(path string, v any) {
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := json.Marshal(v, jsontext.WithIndent("  "), json.Deterministic(true), jsonv1.FormatDurationAsNano(true))
 	if err != nil {
 		fatalf("marshal json: %v", err)
 	}

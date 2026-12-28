@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"strings"
@@ -29,8 +29,8 @@ type reference struct {
 	Head       actor.Head `json:"head"`
 	DataHash   string     `json:"ltx_sha256"`
 	ParentHash string     `json:"parent_sha256"`
-	Started    int64      `json:"started_ns,omitempty"` // lower fence, never proof of publication
-	Size       int64      `json:"bytes,omitempty"`
+	Started    int64      `json:"started_ns,omitzero"` // lower fence, never proof of publication
+	Size       int64      `json:"bytes,omitzero"`
 	SourceHash string     `json:"source_sha256,omitempty"` // compacted snapshot only
 }
 

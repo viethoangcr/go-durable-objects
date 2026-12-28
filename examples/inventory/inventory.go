@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -35,7 +35,7 @@ type change struct {
 type stock struct {
 	Outcome       string `json:"outcome,omitempty"` // reserve only
 	Available     int64  `json:"available"`
-	ReservationID int64  `json:"reservation_id,omitempty"`
+	ReservationID int64  `json:"reservation_id,omitzero"`
 }
 
 func inventory() actor.Definition {

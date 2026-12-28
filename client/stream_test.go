@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -213,6 +214,17 @@ func TestStreamCancellation(t *testing.T) {
 	defer cancel()
 	if _, err := waiting.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Next with a deadline = %v", err)
+	}
+}
+
+func TestStreamFrameJSON(t *testing.T) {
+	out, err := json.Marshal(frame{Type: "changed"})
+	if err != nil || string(out) != `{"type":"changed"}` {
+		t.Fatalf("zero frame = %s, %v; want {\"type\":\"changed\"}", out, err)
+	}
+	var f frame
+	if err := json.Unmarshal([]byte(`{"type":"changed","seq":"1","headSeq":"3"}`), &f); err != nil || f.Seq != 1 || f.HeadSeq != 3 {
+		t.Fatalf("decoded frame = %+v, %v", f, err)
 	}
 }
 

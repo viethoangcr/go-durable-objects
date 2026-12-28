@@ -3,7 +3,7 @@ package counter
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 )

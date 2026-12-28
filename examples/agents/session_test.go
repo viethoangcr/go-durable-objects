@@ -3,7 +3,7 @@ package agents
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"testing"
 

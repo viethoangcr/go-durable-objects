@@ -8,7 +8,8 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"encoding/pem"
 	"encoding/xml"
 	"fmt"
@@ -45,15 +46,15 @@ func TestGeneratorPresetsAndRealism(t *testing.T) {
 				t.Fatalf("Preset(%q): %v", name, err)
 			}
 			// JSON round-trip check.
-			raw, err := json.Marshal(cfg)
+			raw, err := json.Marshal(cfg, jsonv1.FormatDurationAsNano(true))
 			if err != nil {
 				t.Fatalf("Marshal: %v", err)
 			}
 			var decoded sim.Config
-			if err := json.Unmarshal(raw, &decoded); err != nil {
+			if err := json.Unmarshal(raw, &decoded, jsonv1.FormatDurationAsNano(true)); err != nil {
 				t.Fatalf("Unmarshal: %v", err)
 			}
-			if decoded.Users != cfg.Users || decoded.Channels != cfg.Channels {
+			if decoded.Users != cfg.Users || decoded.Channels != cfg.Channels || decoded.Duration != cfg.Duration || decoded.MegaBurstDuration != cfg.MegaBurstDuration {
 				t.Fatalf("round-trip mismatch: got %+v want %+v", decoded, cfg)
 			}
 

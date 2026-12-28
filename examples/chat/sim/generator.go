@@ -22,9 +22,9 @@ type Event struct {
 	At             time.Duration `json:"at_ns"`
 	ChannelIdx     int           `json:"channel_idx"`
 	Kind           EventKind     `json:"kind"`
-	PayloadBytes   int           `json:"payload_bytes,omitempty"`
-	MissedMessages int           `json:"missed_messages,omitempty"`
-	IsBurst        bool          `json:"is_burst,omitempty"`
+	PayloadBytes   int           `json:"payload_bytes,omitzero"`
+	MissedMessages int           `json:"missed_messages,omitzero"`
+	IsBurst        bool          `json:"is_burst,omitzero"`
 }
 
 // TierStats aggregates volume and fan-out metrics for one channel tier.

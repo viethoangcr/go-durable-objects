@@ -5,7 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -57,7 +57,7 @@ type netemConfig struct {
 	Ops           map[string]opSpec `json:"ops"`
 	TailSpikeProb float64           `json:"tail_spike_prob"`
 	TailSpikeMS   float64           `json:"tail_spike_ms"`
-	ResetStats    *bool             `json:"reset_stats,omitempty"`
+	ResetStats    *bool             `json:"reset_stats,omitzero"`
 }
 
 type netemStats struct {
@@ -543,7 +543,7 @@ func (s *storeServer) controlHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /netem", func(w http.ResponseWriter, r *http.Request) {
 		var cfg netemConfig
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		if err := json.UnmarshalRead(r.Body, &cfg); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
@@ -581,7 +581,7 @@ func (s *storeServer) controlHandler() http.Handler {
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = json.MarshalWrite(w, v)
 }
 
 func main() {

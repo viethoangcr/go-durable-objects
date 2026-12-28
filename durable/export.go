@@ -3,7 +3,7 @@ package durable
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/url"
@@ -26,7 +26,7 @@ const retention = 7 * 24 * time.Hour
 type snapshotLink struct {
 	Source   reference `json:"source"`
 	Previous reference `json:"previous"`
-	Observed int64     `json:"observed_ns,omitempty"`
+	Observed int64     `json:"observed_ns,omitzero"`
 }
 
 func indexKey(key string) string { return strings.TrimSuffix(key, ".ltx") + ".idx" }

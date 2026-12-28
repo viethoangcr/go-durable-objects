@@ -2,7 +2,7 @@ package store_test
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -127,7 +127,7 @@ func TestProbe(t *testing.T) {
 	}
 	for _, item := range items {
 		var tombstone struct {
-			Deleted bool
+			Deleted bool   `json:"deleted"`
 			ID      string `json:"transition_id"`
 		}
 		body, _, err := s.Get(ctx, item.Key)
