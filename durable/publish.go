@@ -43,6 +43,9 @@ func (s *session) publish(ctx context.Context, base, next actor.Head, data []byt
 	if s.full() {
 		return actor.ErrOverloaded
 	}
+	if err := s.p.schemaGuard(s.key).record(ctx, int(next.Schema)); err != nil {
+		return classify(err)
+	}
 	select {
 	case s.p.uploads <- struct{}{}:
 		defer func() { <-s.p.uploads }()

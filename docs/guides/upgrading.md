@@ -73,6 +73,19 @@ is no conversion.
   (`actor.ErrMigration`), because nothing was applied. Before, writes answered 503 /
   `Aborted`, and reads used the old schema. Callers no longer retry it automatically.
 
+**Conflicting migrations stop the app.** `Start` fails with `durable.ErrSchemaConflict` if
+a namespace's migrations differ from the
+[history in the bucket](storage.md#migration-history).
+
+- An existing prefix has no history yet: the first upgraded app to write defines it, so
+  make sure that is the correct one.
+- Servers without this check ignore the history. Upgrade every app on the prefix.
+- Do not reformat migrations in the same release. Older servers compare their exact text,
+  so old and new servers would refuse each other's actors during the rollout.
+- In a cluster, a server now fits about 400 migrations in total across its namespaces,
+  down from about 800. Above that it fails to start with `heartbeat metadata exceeds 16
+  KiB limit`. Without a cluster, the limit is about 800 per namespace.
+
 **Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
 `godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
 the server; before, it was every minute. A missing hint, which publishing does not
@@ -165,6 +178,7 @@ New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
 | Builds use a local checkout | A `go.work` or `replace` | Set `GOWORK=off` and remove the `replace` |
 | Some actors return 503 after a rollback | They have a newer migration | Deploy the build that has it |
 | Some actors return 500 `schema migration failed` | A migration fails on their data | [Repair them](../operations/operations.md#failing-migrations) |
+| `migrations conflict with the recorded history` at startup | A deployed migration was edited, or two apps share a namespace | [Fix the conflict](../operations/operations.md#conflicting-migrations) |
 | 404 for a new method or namespace | An older server answered | Finish the rollout |
 | 409 on a retry | The bytes changed, or the key was reused | Resend the original request |
 | Stream closes with 1008 after `subscribe` | The cursor is above the head, usually a recreated actor | Reset the cursor and reload state |

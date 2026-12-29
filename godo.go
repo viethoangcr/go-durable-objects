@@ -216,6 +216,11 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 	dp, _ := pub.(*durable.Publisher)
 	if dp != nil {
 		*closers = append(*closers, func() { dp.Close() })
+		check, cancel := context.WithTimeout(ctx, a.cfg.Server.StartupTimeout)
+		defer cancel()
+		if err := dp.CheckSchemas(check, durable.RegistrySchemas(reg)); err != nil {
+			return none, fmt.Errorf("schema check: %w", err)
+		}
 	}
 
 	mgr, err := actor.NewManager(reg, pub, a.cfg.Actor)

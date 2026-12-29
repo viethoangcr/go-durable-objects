@@ -9,7 +9,8 @@ and offline `doctl export`.
 
 - `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`, `SetGCOwner`, `AlarmShards`.
 - `store_config.go` — `StoreConfig` and the R2, S3 and Azure Blob configs, with credential redaction.
-- `schema.go` — `NamespaceSchema` versions and migration-chain digests advertised by peers.
+- `schema.go` — `NamespaceSchema` versions and migration-chain digests, advertised by peers and stored in `meta/schemas/`; `canonicalMigration` must never change.
+- `schema_guard.go` — `CheckSchemas` and `schemaGuard`: check at startup and claim; record after the migration ran, before the manifest CAS.
 - `history.go` — Shared `reference`, `manifest.valid()`, `validSegment`, `openBatch`, `reader`, `stageParallel`, `committed`.
 - `publish.go`, `journal_publish.go` — Publication checks, then inline binary journal + `.seg` seal + debounced `.ack`.
 - `restore.go` — Inline/`.seg` restore with full `ParentHash` verification.

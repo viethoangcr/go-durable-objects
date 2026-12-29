@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
@@ -12,23 +13,28 @@ import (
 // NamespaceSchema advertises one namespace's supported migration version and
 // deterministic cumulative migration-chain digests.
 type NamespaceSchema struct {
-	MaxSchema uint32   `json:"max_schema_version"`
-	History   []string `json:"history,omitempty"`
+	MaxSchema uint32 `json:"max_schema_version"`
+	// History hashes each migration's exact text, for peers without Digests.
+	History []string `json:"history,omitempty"`
+	// Digests ignores most formatting; see canonicalMigration.
+	Digests []string `json:"digests,omitempty"`
 }
 
 // Equal reports whether s and other declare identical version and history digests.
 func (s NamespaceSchema) Equal(other NamespaceSchema) bool {
-	return s.MaxSchema == other.MaxSchema && slices.Equal(s.History, other.History)
+	return s.MaxSchema == other.MaxSchema && slices.Equal(s.History, other.History) &&
+		slices.Equal(s.Digests, other.Digests)
 }
 
-// Clone returns a copy of s with an independent History slice.
+// Clone returns a copy of s with independent slices.
 func (s NamespaceSchema) Clone() NamespaceSchema {
 	s.History = slices.Clone(s.History)
+	s.Digests = slices.Clone(s.Digests)
 	return s
 }
 
 func (s NamespaceSchema) valid() bool {
-	return len(s.History) == int(s.MaxSchema)
+	return len(s.History) == int(s.MaxSchema) && (len(s.Digests) == 0 || len(s.Digests) == len(s.History))
 }
 
 // CompatibleWith reports whether s can serve requiredSchema without diverging
@@ -37,8 +43,12 @@ func (s NamespaceSchema) CompatibleWith(requiredSchema uint32, expected Namespac
 	if !s.valid() || !expected.valid() || s.MaxSchema < requiredSchema {
 		return false
 	}
-	n := min(len(s.History), len(expected.History))
-	return slices.Equal(s.History[:n], expected.History[:n])
+	a, b := s.Digests, expected.Digests
+	if len(a) == 0 || len(b) == 0 {
+		a, b = s.History, expected.History
+	}
+	n := min(len(a), len(b))
+	return slices.Equal(a[:n], b[:n])
 }
 
 // RegistrySchemas derives per-namespace migration versions and cumulative
@@ -49,27 +59,98 @@ func RegistrySchemas(reg actor.Registry) map[string]NamespaceSchema {
 	}
 	out := make(map[string]NamespaceSchema, len(reg))
 	for ns, def := range reg {
-		var history []string
-		if len(def.Migrations) > 0 {
-			history = make([]string, len(def.Migrations))
-			prev := sha256.Sum256([]byte("godo-schema-v1\x00" + ns))
-			for i, script := range def.Migrations {
-				h := sha256.New()
-				h.Write(prev[:])
-				h.Write([]byte{0})
-				h.Write([]byte(script))
-				var sum [sha256.Size]byte
-				h.Sum(sum[:0])
-				prev = sum
-				history[i] = hex.EncodeToString(sum[:8])
-			}
-		}
 		out[ns] = NamespaceSchema{
 			MaxSchema: uint32(len(def.Migrations)),
-			History:   history,
+			History:   chainDigests("godo-schema-v1\x00"+ns, def.Migrations, func(sql string) string { return sql }),
+			Digests:   chainDigests("godo-schema-v2\x00"+ns, def.Migrations, canonicalMigration),
 		}
 	}
 	return out
+}
+
+func chainDigests(seed string, migrations []string, text func(string) string) []string {
+	var out []string
+	prev := sha256.Sum256([]byte(seed))
+	for _, script := range migrations {
+		prev = sha256.Sum256(append(append(prev[:], 0), text(script)...))
+		out = append(out, hex.EncodeToString(prev[:8]))
+	}
+	return out
+}
+
+// canonicalMigration drops comments and redundant whitespace, so formatting does
+// not change a digest. It returns sql unchanged when it contains SELECT, since
+// SQLite can name columns after an expression's text, or VIRTUAL, since modules
+// see their raw arguments, or when it is malformed or has parameters. A comment
+// that names a type also counts: inside a column's type, SQLite reads it too.
+//
+// Its output is part of the stored history: never change it.
+func canonicalMigration(sql string) string {
+	up := strings.ToUpper(sql)
+	if strings.Contains(up, "SELECT") || strings.Contains(up, "VIRTUAL") || strings.ContainsAny(sql, "$@:#\x00\v") {
+		return sql
+	}
+	s := strings.TrimPrefix(sql, "\ufeff")
+	var out []byte
+	gap := false
+	for i := 0; i < len(s); {
+		start, c := i, s[i]
+		switch {
+		case strings.IndexByte(" \t\n\f\r", c) >= 0:
+			i++
+			gap = true
+			continue
+		case strings.HasPrefix(s[i:], "--"):
+			if n := strings.IndexByte(s[i:], '\n'); n >= 0 {
+				i += n
+			} else {
+				i = len(s)
+			}
+			if namesType(s[start:i]) {
+				return sql
+			}
+			gap = true
+			continue
+		case strings.HasPrefix(s[i:], "/*"):
+			n := strings.Index(s[i+2:], "*/")
+			if n < 0 {
+				return sql
+			}
+			i += n + 4
+			if namesType(s[start:i]) {
+				return sql
+			}
+			gap = true
+			continue
+		case strings.IndexByte("'\"`[", c) >= 0:
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			n := strings.IndexByte(s[i+1:], end)
+			if n < 0 {
+				return sql
+			}
+			i += n + 2
+		default:
+			i++
+		}
+		if gap && len(out) > 0 && strings.IndexByte("(),;", out[len(out)-1]) < 0 && strings.IndexByte("(),;", c) < 0 {
+			out = append(out, ' ')
+		}
+		gap = false
+		out = append(out, s[start:i]...)
+	}
+	return strings.TrimRight(string(out), ";")
+}
+
+// namesType reports whether text can decide a column's affinity. See
+// https://sqlite.org/datatype3.html#determination_of_column_affinity.
+func namesType(text string) bool {
+	text = strings.ToUpper(text)
+	return slices.ContainsFunc([]string{"INT", "CHAR", "CLOB", "TEXT", "BLOB", "REAL", "FLOA", "DOUB"}, func(name string) bool {
+		return strings.Contains(text, name)
+	})
 }
 
 func cloneNamespaces(in map[string]NamespaceSchema) map[string]NamespaceSchema {

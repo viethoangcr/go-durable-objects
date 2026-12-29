@@ -69,6 +69,16 @@ func NamespaceHash(namespace string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:16])
 }
 
+// SchemaKey names the migration history record of the namespace with this hash.
+// It is not [Deletable].
+func SchemaKey(namespaceHash string) string { return "meta/schemas/" + namespaceHash + ".json" }
+
+// NamespaceHash returns the hash of the actor's namespace.
+func (k ActorKey) NamespaceHash() string {
+	hash, _, _ := strings.Cut(k.path, "/")
+	return hash
+}
+
 func ParseLeader(key string) (ActorKey, bool) {
 	p := strings.Split(key, "/")
 	if len(p) != 5 || p[0] != "meta" || p[1] != "do" || p[4] != "leader.json" {
