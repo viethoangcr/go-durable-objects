@@ -307,23 +307,26 @@ func (d *DB) capture(dst io.Writer) error {
 }
 
 // vacuumPages is how many free pages one Vacuum returns, and the least it runs
-// for: 1 MiB, which takes a few milliseconds.
+// for: 1 MiB, which usually takes a few milliseconds.
 const vacuumPages = 256
 
-// Vacuum returns up to 1 MiB of free pages to the file system in its own
-// transaction and writes its LTX to dst. It does nothing unless that much, and a
-// quarter of the file, is free: a smaller share is likely to be reused.
-func (d *DB) Vacuum(ctx context.Context, dst io.Writer) (ltx.Pos, error) {
+// VacuumDue reports whether at least that much, and a quarter of the file, is
+// free: a smaller share is likely to be reused. The WAL must also have room.
+func (d *DB) VacuumDue(ctx context.Context) (bool, error) {
 	if d.broken || d.inTurn {
-		return ltx.Pos{}, ErrBroken
+		return false, ErrBroken
+	}
+	if d.NeedsCheckpoint() {
+		return false, nil
 	}
 	var free int64
-	if err := d.conn.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&free); err != nil {
-		return ltx.Pos{}, err
-	}
-	if free < vacuumPages || free*4 < int64(d.tracker.Pages()) {
-		return d.Pos(), nil
-	}
+	err := d.conn.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&free)
+	return err == nil && free >= vacuumPages && free*4 >= int64(d.tracker.Pages()), err
+}
+
+// Vacuum returns up to 1 MiB of free pages to the file system in its own
+// transaction and writes its LTX to dst.
+func (d *DB) Vacuum(ctx context.Context, dst io.Writer) (ltx.Pos, error) {
 	return d.Turn(ctx, dst, func(tx Tx) error {
 		// SQLite frees one page per result row, so Exec would free only one.
 		rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", vacuumPages))

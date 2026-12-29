@@ -202,6 +202,11 @@ func (l *turnLoop) vacuum(ctx context.Context) error {
 	if l.inbox == nil || l.pending.dataBytes > store.MaxBatchBytes/2 {
 		return nil
 	}
+	if due, err := l.db.VacuumDue(ctx); err != nil {
+		return ErrUnavailable
+	} else if !due {
+		return nil
+	}
 	if !a.reserve(nil, vacuumReserve) {
 		return nil // busy; a later group tries again
 	}
@@ -212,9 +217,6 @@ func (l *turnLoop) vacuum(ctx context.Context) error {
 	}
 	charged := min(out.Len(), vacuumReserve)
 	a.releaseRetained(vacuumReserve - charged)
-	if out.Len() == 0 {
-		return nil
-	}
 	l.pending.files = append(l.pending.files, out.Bytes())
 	l.pending.dataBytes += out.Len()
 	l.pending.retainedBytes += charged

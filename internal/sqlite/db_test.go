@@ -247,8 +247,15 @@ func TestVacuum(t *testing.T) {
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
 	vacuum := func() []byte {
 		t.Helper()
+		if err := db.Checkpoint(t.Context(), db.Pos()); err != nil {
+			t.Fatal(err)
+		}
 		var out bytes.Buffer
-		if _, err := db.Vacuum(t.Context(), &out); err != nil {
+		due, err := db.VacuumDue(t.Context())
+		if due {
+			_, err = db.Vacuum(t.Context(), &out)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		return out.Bytes()
@@ -267,6 +274,13 @@ func TestVacuum(t *testing.T) {
 		t.Fatal("vacuumed less than a quarter of the file")
 	}
 	batches = append(batches, write(t, db, "DELETE FROM t WHERE id%8<4"))
+	// After a huge write, another transaction could exceed the capture limit.
+	limit := db.checkpointLimit
+	db.checkpointLimit = -1
+	if vacuum() != nil {
+		t.Fatal("vacuumed while the WAL needs a checkpoint")
+	}
+	db.checkpointLimit = limit
 	before := pageCount(t, db)
 	batches = append(batches, vacuum())
 	if freed := before - pageCount(t, db); freed < vacuumPages {

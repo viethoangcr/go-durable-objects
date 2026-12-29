@@ -166,9 +166,13 @@ them. Once at least 1 MiB **and** a quarter of the file is free, each group of w
 returns up to 1 MiB of it, until less than that is free.
 
 * The change joins the group's own publication, so it needs no manifest `PUT` of its own.
-  It can add one object `PUT` when it makes the group too large to store inline.
-* It runs after the writes, in its own transaction, and usually takes 2 to 6 ms. It cannot
-  change their results. An actor that is short of memory skips it until a later group.
+  It can add one object `PUT`, and its latency, when it makes the group too large to store
+  inline.
+* It runs after the writes, in its own transaction. It usually takes 2 to 6 ms, but tens
+  of milliseconds when hundreds of MiB are free. Until the group is published, its change
+  log (about 1 MiB) counts against the actor's memory budget.
+* An actor that is short of memory, or just had a very large write, skips it until a later
+  group.
 * Reads never shrink a file, and an idle actor keeps its free pages until its next write.
 * A handler can return more at once with `PRAGMA incremental_vacuum(N)`. Run it with
   `QueryContext` and read every row: SQLite frees one page per row, so `ExecContext` frees
