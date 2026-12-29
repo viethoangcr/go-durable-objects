@@ -130,7 +130,6 @@ func TestAlarmRetriesExternalWork(t *testing.T) {
 	})
 }
 
-// A clock jump must not start an eviction that races the next call.
 // The handler's external work must not repeat while its result cannot commit.
 func TestAlarmWaitsForFailingMigration(t *testing.T) {
 	t.Parallel()
@@ -157,6 +156,7 @@ func TestAlarmWaitsForFailingMigration(t *testing.T) {
 	})
 }
 
+// A clock jump must not start an eviction that races the next call.
 func TestIdleActorStaysResident(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []string{"", "static"} {

@@ -206,9 +206,19 @@ migration works.
 If other actors already saved the migration, never edit it: they need the build that
 has it, so do this in a quiet period and expect 503 from them while rolled back.
 
-Two kinds of migration fail outside this path, so writes answer 503 and the metric can
-miss them. Do not use them in migrations: `DEFERRABLE INITIALLY DEFERRED` foreign keys
-that the data violates, which SQLite checks only at commit, and `OR ROLLBACK`.
+Some migrations fail for other reasons than a script error. Correcting the data does not
+help these; change the migration if no actor has saved it yet:
+
+| Migration | Symptom |
+| --- | --- |
+| Changes more than the actor's pending limit (8 MiB by default) | Reads work, writes answer 429 on every retry |
+| Runs longer than `MAX_PENDING_AGE_S` (30 s by default) | Reads and writes answer 503 and restart the actor; logged and counted |
+| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads work, writes answer 503 |
+| Fails in a statement with `OR ROLLBACK` | Reads and writes answer 503; logged and counted |
+
+In the first and third, the failure shows only at commit. It is not logged as a migration
+failure, and a due alarm repeats its handler's external work on every attempt. Keep
+migrations small and backfill in later writes.
 
 ## Local bounded chat soak
 
