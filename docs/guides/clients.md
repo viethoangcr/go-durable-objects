@@ -50,7 +50,7 @@ if errors.Is(err, client.ErrUnknownOutcome) {
 | 409 | `ErrConflict` | No | No |
 | 413 | `ErrTooLarge` | No | No |
 | 429 | `ErrOverloaded` | Yes | No |
-| 500 | `ErrHandlerFailed` | No | No |
+| 500, including a failed schema migration | `ErrHandlerFailed` | No | No |
 | 502, 503, lost connection | `ErrUnavailable` | Yes | Yes |
 | 408, 504, attempt timeout | `context.DeadlineExceeded` | Yes | Yes |
 | Your cancellation while sending | `context.Canceled` | No | Yes |

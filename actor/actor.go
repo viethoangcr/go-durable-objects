@@ -26,6 +26,9 @@ var (
 	ErrConflict = errors.New("idempotency key used for another request")
 	// ErrOverloaded reports admission or storage pressure; retry with backoff.
 	ErrOverloaded = errors.New("actor overloaded")
+	// ErrMigration reports that the actor's pending migrations failed. The turn
+	// was rolled back and the key was not recorded.
+	ErrMigration = errors.New("schema migration failed")
 	// ErrUnavailable reports a failed or ambiguous operation.
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
 	// ErrUnauthenticated reports a missing, invalid or expired caller identity.
@@ -85,6 +88,7 @@ type Method struct {
 	RequireDurable   bool // force durable CAS gate even in write-behind namespaces
 	Handle           func(context.Context, *Turn, *Request) (*Response, error)
 	alarmHint        string // internal only; never selected by an InvokeRequest
+	storedSchema     bool   // internal reads of _do_ tables: skip pending migrations
 }
 
 // Turn is the transaction context passed to one method handler. It must be

@@ -152,6 +152,8 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   `rate_limited` or `auth_unavailable` for
   [authorization hooks](../guides/transports-and-auth.md#authorize-callers).
 - `godo_idempotent_replays_total` counts retries answered from a stored result.
+- `godo_migration_failures_total` counts turns rolled back by a
+  [failing migration](#failing-migrations). Alert on any increase.
 - Storage and write-behind: `godo_store_requests_total`,
   `godo_store_request_seconds`, `godo_store_bytes_total`,
   `godo_clock_skew_seconds`, `godo_journal_group_size`,
@@ -186,6 +188,41 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   compare an offline export with the manifest. Restore LIST/GET/PUT access
   for automatic repair. For exhausted work, reconcile effects, correct
   the failed dependency and schedule with a fresh key. Never replay raw hints.
+
+## Failing migrations
+
+A migration can work on most actors and fail on one whose data it does not expect.
+That actor's reads and writes answer 500 `schema migration failed`, and its stored
+data does not change. The first failure of each activation logs `schema migration
+failed` with the namespace, actor ID, migration number and SQLite error.
+
+Its alarm stays scheduled, uses no retries and does not call the handler until the
+migration works.
+
+1. Roll back to the previous build. Actors not written since the upgrade work again.
+2. Correct the actor's data through one of your own methods.
+3. Deploy the new build again.
+
+If other actors already saved the migration, never edit it: they need the build that
+has it, so do this in a quiet period and expect 503 from them while rolled back.
+
+Some migrations fail for other reasons than a script error. Correcting the data does not
+help these; change the migration if no actor has saved it yet:
+
+| Migration | Symptom |
+| --- | --- |
+| Changes more than the actor's pending limit (8 MiB by default) | Reads work, writes answer 429 on every retry |
+| Grows the database by more than about 32 MiB by default | Reads and writes answer 500; logged as `database or disk is full` |
+| Runs longer than `MAX_PENDING_AGE_S` (30 s by default) | Reads and writes answer 503 and restart the actor; logged and counted |
+| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads work, writes answer 503 |
+| Fails in a statement with `OR ROLLBACK` | Reads and writes answer 503; logged and counted |
+
+A write that reaches its owner through another replica has only 6 s. A slower migration
+finishes but is discarded, so such writes answer 503 and are not logged.
+
+For the pending limit and deferred foreign keys, the failure shows only at commit. It is
+not logged as a migration failure, and a due alarm repeats its handler's external work on
+every attempt. Keep migrations small and backfill in later writes.
 
 ## Local bounded chat soak
 

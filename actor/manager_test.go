@@ -1,9 +1,11 @@
 package actor
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -446,6 +449,140 @@ func TestMigrationDoesNotFenceRollbackUntilMutation(t *testing.T) {
 		t.Fatalf("incompatible schema admitted: %v", err)
 	}
 	expect(t, manager(t, defs, pub, Options{}), "get", "", "2")
+}
+
+// withMigration returns the fixture with one more migration.
+func withMigration(script string) Registry {
+	defs := fixture()
+	def := defs["test"]
+	def.Migrations = append(def.Migrations, script)
+	defs["test"] = def
+	return defs
+}
+
+func TestReadPreviewsPendingMigrations(t *testing.T) {
+	pub := NewVolatile(16 << 20)
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	defs := withMigration("ALTER TABLE counter ADD COLUMN tag INTEGER DEFAULT 7")
+	defs["test"].Methods["tag"] = Method{ReadOnly: true, Handle: func(ctx context.Context, turn *Turn, _ *Request) (*Response, error) {
+		var tag string
+		err := turn.SQL.QueryRowContext(ctx, "SELECT tag FROM counter").Scan(&tag)
+		return &Response{Payload: []byte(tag)}, err
+	}}
+	newer := manager(t, defs, pub, Options{})
+	expect(t, newer, "tag", "", "7")
+	expect(t, newer, "tag", "", "7")
+	newer.Close()
+	expect(t, manager(t, fixture(), pub, Options{}), "add", "two", "2")
+}
+
+// endless never finishes on its own.
+const endless = `CREATE TABLE z(n); WITH RECURSIVE c(n) AS
+	(SELECT 1 UNION ALL SELECT n+1 FROM c) INSERT INTO z SELECT max(n) FROM c`
+
+// SQLite rolls back the transaction of an interrupted write, which breaks the
+// database, so a caller's deadline must not reach a migration.
+func TestAbandonedCallKeepsActor(t *testing.T) {
+	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	slow := manager(t, withMigration(strings.Replace(endless, "FROM c)", "FROM c WHERE n<1000000)", 1)), pub, Options{})
+	if err := slow.Warm(t.Context(), Key{"test", request("get", "").ActorId}); err != nil {
+		t.Fatal(err)
+	}
+	before := pub.acquisitions.Load()
+	for _, req := range []*Request{request("get", ""), request("add", "abandoned")} {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		_, err := slow.Invoke(ctx, req)
+		cancel()
+		if err == nil {
+			t.Skip("the migration finished before the deadline")
+		}
+		expect(t, slow, "get", "", "1")
+	}
+	expect(t, slow, "add", "two", "2")
+	if n := pub.acquisitions.Load() - before; n != 0 {
+		t.Fatalf("abandoned calls restarted the actor %d times", n)
+	}
+}
+
+// Operators find the actor to repair by the metric and the log.
+func TestMigrationFailureIsReported(t *testing.T) {
+	for name, tc := range map[string]struct {
+		script string
+		want   error
+	}{
+		"error":    {"SELECT missing", ErrMigration},
+		"too slow": {endless, ErrUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			metrics := prometheus.NewRegistry()
+			m := manager(t, withMigration(tc.script), NewVolatile(1<<20), Options{
+				Admission: AdmissionOptions{MaxPendingAge: 200 * time.Millisecond},
+				Observability: ObservabilityOptions{
+					Logger:            slog.New(slog.NewTextHandler(&log, nil)),
+					MetricsRegisterer: metrics,
+				},
+			})
+			for _, req := range []*Request{request("get", ""), request("add", "once")} {
+				if _, err := m.Invoke(t.Context(), req); !errors.Is(err, tc.want) {
+					t.Fatalf("%s: %v", req.Method, err)
+				}
+			}
+			m.Close()
+			families, err := metrics.Gather()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var failures float64
+			for _, f := range families {
+				if f.GetName() == "godo_migration_failures_total" {
+					failures = f.GetMetric()[0].GetCounter().GetValue()
+				}
+			}
+			if failures != 2 {
+				t.Fatalf("counted %v failures, want 2", failures)
+			}
+			if !strings.Contains(log.String(), "actor="+request("get", "").ActorId) {
+				t.Fatalf("log: %s", log.String())
+			}
+		})
+	}
+}
+
+func TestMigrationFailureKeepsActor(t *testing.T) {
+	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	// Fails only for actors that have counted.
+	broken := manager(t, withMigration("CREATE TABLE z(n CHECK(n<1)); INSERT INTO z SELECT n FROM counter"), pub, Options{})
+	before := pub.acquisitions.Load()
+	for range 2 {
+		for _, req := range []*Request{request("add", "two"), request("get", "")} {
+			if _, err := broken.Invoke(t.Context(), req); !errors.Is(err, ErrMigration) {
+				t.Fatalf("%s: %v", req.Method, err)
+			}
+		}
+	}
+	// Internal reads of godo's own tables do not need the migration.
+	if err := broken.Warm(t.Context(), Key{"test", request("get", "").ActorId}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pub.acquisitions.Load() - before; n != 1 {
+		t.Fatalf("activated %d times, want 1", n)
+	}
+	healthy := request("add", "one")
+	healthy.ActorId = "empty"
+	if _, err := broken.Invoke(t.Context(), healthy); err != nil {
+		t.Fatalf("unaffected actor: %v", err)
+	}
+	broken.Close()
+	expect(t, manager(t, withMigration("CREATE TABLE z(n)"), pub, Options{}), "add", "two", "2")
 }
 
 func TestInputGateAndQueueLimits(t *testing.T) {

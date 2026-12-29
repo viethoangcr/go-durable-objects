@@ -64,6 +64,15 @@ is no conversion.
 - Remove `operation="receipt"` of `godo_operation_seconds` from dashboards and alerts.
   Only v1 writes recorded it.
 
+**Reads see pending migrations, and failing ones answer 500.**
+
+- Reads of an actor written before the newest migration now run it, without saving it,
+  until the actor's next write. Before, only actors at schema zero did, so a handler
+  could read the old schema. See [the cost](embedding.md#turns-migrations-and-side-effects).
+- A migration that fails on an actor's data now answers 500 / `Internal`
+  (`actor.ErrMigration`), because nothing was applied. Before, writes answered 503 /
+  `Aborted`, and reads used the old schema. Callers no longer retry it automatically.
+
 **Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
 `godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
 the server; before, it was every minute. A missing hint, which publishing does not
@@ -155,6 +164,7 @@ New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
 | `go.mod requires go >= ...` | The [minimum Go version](../reference/compatibility.md#minimum-go-version) rose | Upgrade Go, or stay on the previous minor release |
 | Builds use a local checkout | A `go.work` or `replace` | Set `GOWORK=off` and remove the `replace` |
 | Some actors return 503 after a rollback | They have a newer migration | Deploy the build that has it |
+| Some actors return 500 `schema migration failed` | A migration fails on their data | [Repair them](../operations/operations.md#failing-migrations) |
 | 404 for a new method or namespace | An older server answered | Finish the rollout |
 | 409 on a retry | The bytes changed, or the key was reused | Resend the original request |
 | Stream closes with 1008 after `subscribe` | The cursor is above the head, usually a recreated actor | Reset the cursor and reload state |

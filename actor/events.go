@@ -93,7 +93,7 @@ func (t *Turn) Streams(tag string) []StreamInfo {
 func (s *subscription) readPage(epoch uint64, first bool) error {
 	head, after := s.head, s.cursor
 	var page []*Frame
-	read := Method{ReadOnly: true, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
+	read := Method{ReadOnly: true, storedSchema: true, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		if first {
 			var exists bool
 			err := t.SQL.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='_do_events')`).Scan(&exists)

@@ -246,6 +246,8 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	case errors.Is(err, actor.ErrNotFound):
 		return nil, status.Error(codes.NotFound, "not found")
+	case errors.Is(err, actor.ErrMigration):
+		return nil, status.Error(codes.Internal, "MigrationFailed")
 	default:
 		return nil, status.Error(codes.Aborted, "RequestDelivered")
 	}
@@ -308,6 +310,10 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 		return nil, actor.ErrNotFound
 	case codes.AlreadyExists:
 		return nil, actor.ErrConflict
+	case codes.Internal:
+		if st.Message() == "MigrationFailed" {
+			return nil, actor.ErrMigration
+		}
 	case codes.FailedPrecondition:
 		r.rejected(id, st.Message(), trailers)
 		if target.epoch == 0 && coldPlacementRejected(st.Message(), trailers) {
