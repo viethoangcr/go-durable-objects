@@ -318,6 +318,8 @@ func TestCaptureFailurePoisonsInstance(t *testing.T) {
 	}
 }
 
+// Only a full database stays open after SQLite ended the transaction itself. An
+// I/O error does the same, and then the actor must replace its local files.
 func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 	ctx := t.Context()
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
@@ -331,7 +333,7 @@ func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 		_, err := tx.ExecContext(ctx, "INSERT INTO t VALUES(2)")
 		return err
 	})
-	if err == nil || out.Len() != 0 || db.Pos() != pos {
+	if !errors.Is(err, ErrBroken) || out.Len() != 0 || db.Pos() != pos {
 		t.Fatalf("implicit rollback escaped capture: %v", err)
 	}
 	if err := db.Discard(); err != nil {
@@ -395,4 +397,41 @@ func TestAddCheckedColumn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
 		t.Fatalf("a default that breaks the CHECK: %v", err)
 	}
+}
+
+// SQLite rolls the whole transaction back when a single-row insert finds no
+// space. Later statements in the turn must not escape it, and the database must
+// stay usable so that a delete can make room.
+func TestFullDatabaseStaysUsable(t *testing.T) {
+	ctx := t.Context()
+	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
+	batches := [][]byte{write(t, db, "CREATE TABLE t(id INTEGER PRIMARY KEY, x)")}
+	if _, err := db.conn.ExecContext(ctx, "PRAGMA max_page_count=20"); err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO t(x) VALUES(randomblob(3000))"
+	var err error
+	for err == nil {
+		var out bytes.Buffer
+		if _, err = db.Turn(ctx, &out, func(tx Tx) error {
+			_, err := tx.ExecContext(ctx, insert)
+			if err != nil {
+				if _, later := tx.ExecContext(ctx, "DELETE FROM t"); later == nil {
+					t.Error("a statement ran after the rollback")
+				}
+			}
+			return err
+		}); err == nil {
+			batches = append(batches, bytes.Clone(out.Bytes()))
+		}
+	}
+	if !IsFull(err) || errors.Is(err, ErrBroken) {
+		t.Fatal(err)
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id<3"), write(t, db, insert))
+	if err := db.Close(db.Pos()); err != nil {
+		t.Fatal(err)
+	}
+	checkDB(t, db.path, db.Pos())
+	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), batches...)
 }

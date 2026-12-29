@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/superfly/ltx"
+	"github.com/viethoangcr/go-durable-objects/internal/diskbudget"
 )
 
 var (
@@ -84,6 +85,12 @@ func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.T
 	}
 	if h.PreApplyPos() != t.pos || h.MaxTXID > last {
 		return ltx.NewPosMismatchError(t.pos)
+	}
+
+	if f != nil && int(h.Commit) > len(t.pages) {
+		if err := diskbudget.Reserve(ctx, int64(h.Commit)*PageSize); err != nil {
+			return err
+		}
 	}
 
 	pagePtr := pageBufPool.Get().(*[PageSize]byte)

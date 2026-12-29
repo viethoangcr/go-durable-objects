@@ -153,10 +153,13 @@ func (l *turnLoop) run() error {
 	return l.failure
 }
 
-// loopError hides why a step failed, except that callers may retry an overload.
+// loopError hides why a step failed, except for errors that tell callers whether
+// to retry.
 func loopError(err error) error {
-	if errors.Is(err, ErrOverloaded) {
-		return ErrOverloaded
+	for _, known := range []error{ErrOverloaded, ErrStorageFull} {
+		if errors.Is(err, known) {
+			return known
+		}
 	}
 	return ErrUnavailable
 }

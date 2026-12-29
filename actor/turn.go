@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/diskbudget"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"google.golang.org/protobuf/proto"
@@ -72,11 +73,10 @@ func (a *instance) run() {
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
 	acquireStart := time.Now()
-	session, head, err := a.acquire(ctx, path, maxSchema)
+	session, head, err := a.acquire(diskbudget.With(ctx, a.reserveRestore), path, maxSchema)
 	if err != nil {
-		if errors.Is(err, ErrOverloaded) {
-			failure = ErrOverloaded
-		} else if errors.Is(err, ErrMoved) {
+		failure = loopError(err)
+		if failure == ErrUnavailable && errors.Is(err, ErrMoved) {
 			failure = errors.Join(ErrUnavailable, ErrMoved)
 		}
 		return
@@ -126,9 +126,7 @@ func (a *instance) run() {
 		}
 	}()
 	if err := db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
-		if errors.Is(err, ErrOverloaded) {
-			failure = ErrOverloaded
-		}
+		failure = loopError(err)
 		return
 	}
 	a.releaseColdSlot()
@@ -191,7 +189,7 @@ func (a *instance) run() {
 }
 
 // migrate runs until the turn's deadline even if the caller gives up, since
-// interrupting it would break the database for every caller.
+// every other caller would have to start it again.
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadline time.Time) error {
 	ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer stop()
@@ -279,6 +277,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		} else {
 			_, r.err = db.Read(ctx, invoke)
 		}
+		r.err = storageFull(r.err)
 		return r, nil, base
 	}
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
@@ -313,11 +312,19 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return a.remember(ctx, tx, key, fingerprint, r.response)
 	})
 	if err != nil {
-		return result{err: err}, nil, base
+		return result{err: storageFull(err)}, nil, base
 	}
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+// storageFull names an error that only says SQLite ran out of space.
+func storageFull(err error) error {
+	if sqlite.IsFull(err) && !errors.Is(err, sqlite.ErrBroken) {
+		return ErrStorageFull
+	}
+	return err
 }
 
 // replay returns the response recorded for the request's key, or nil and the

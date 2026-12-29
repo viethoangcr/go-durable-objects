@@ -73,6 +73,12 @@ is no conversion.
   (`actor.ErrMigration`), because nothing was applied. Before, writes answered 503 /
   `Aborted`, and reads used the old schema. Callers no longer retry it automatically.
 
+**A full actor answers 507.** A turn that runs out of space now returns 507 /
+`FailedPrecondition` (`actor.ErrStorageFull`, `client.ErrStorageFull`) and the actor stays
+open. Before, it answered 500 or 503. Callers must not retry it. See
+[the limits](../operations/operations.md#large-databases). During a rollout, a replica
+without this change still reports it as 503.
+
 **Conflicting migrations stop the app.** `Start` fails with `durable.ErrSchemaConflict` if
 a namespace's migrations differ from the
 [history in the bucket](storage.md#migration-history).

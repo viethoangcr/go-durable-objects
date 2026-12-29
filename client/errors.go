@@ -18,6 +18,7 @@ var (
 	ErrTooLarge        = errors.New("godo: request or response too large")
 	ErrOverloaded      = errors.New("godo: overloaded")
 	ErrHandlerFailed   = errors.New("godo: handler failed")
+	ErrStorageFull     = errors.New("godo: actor storage is full")
 	ErrUnavailable     = errors.New("godo: unavailable")
 	// ErrUnknownOutcome matches every Error whose Unknown field is set.
 	ErrUnknownOutcome = errors.New("godo: outcome unknown")
@@ -101,6 +102,8 @@ func statusError(status int) *Error {
 		e.Kind, e.retry = ErrOverloaded, true
 	case http.StatusInternalServerError:
 		e.Kind = ErrHandlerFailed
+	case http.StatusInsufficientStorage:
+		e.Kind = ErrStorageFull
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		e.Kind, e.Unknown, e.retry = ErrUnavailable, true, true
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
