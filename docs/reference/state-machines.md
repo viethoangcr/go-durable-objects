@@ -437,7 +437,7 @@ stateDiagram-v2
   commit atomically with the first new mutation and verify
   `PRAGMA user_version == next.Schema`.
 - Every handler read with migrations pending previews them from the committed
-  version. Internal reads (alarm checks, stream replay, `Warm`) use only `_do_*`
+  version. Internal reads (stream replay, `Warm`) use only `_do_*`
   tables and skip the preview.
 - A failing script returns `ErrMigration`: the turn rolls back, no key is recorded
   and the actor stays loaded.

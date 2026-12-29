@@ -268,6 +268,10 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	if c.method.ReadOnly {
 		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
+				// Interrupting a migration breaks the database for every caller,
+				// so only the turn's own deadline may stop it.
+				ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+				defer stop()
 				return a.migrate(ctx, tx, base.Schema)
 			}, invoke)
 		} else {

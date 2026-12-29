@@ -196,8 +196,8 @@ That actor's reads and writes answer 500 `schema migration failed`, and its stor
 data does not change. The first failure of each activation logs `schema migration
 failed` with the namespace, actor ID, migration number and SQLite error.
 
-Its alarm stays scheduled and uses no retries, but the alarm handler runs again on
-every attempt until the migration works, so its external calls repeat.
+Its alarm stays scheduled, uses no retries and does not call the handler until the
+migration works.
 
 1. Roll back to the previous build. Actors not written since the upgrade work again.
 2. Correct the actor's data through one of your own methods.
@@ -205,6 +205,10 @@ every attempt until the migration works, so its external calls repeat.
 
 If other actors already saved the migration, never edit it: they need the build that
 has it, so do this in a quiet period and expect 503 from them while rolled back.
+
+Two kinds of migration fail outside this path, so writes answer 503 and the metric can
+miss them. Do not use them in migrations: `DEFERRABLE INITIALLY DEFERRED` foreign keys
+that the data violates, which SQLite checks only at commit, and `OR ROLLBACK`.
 
 ## Local bounded chat soak
 

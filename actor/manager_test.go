@@ -475,6 +475,30 @@ func TestReadPreviewsPendingMigrations(t *testing.T) {
 	expect(t, manager(t, fixture(), pub, Options{}), "add", "two", "2")
 }
 
+// SQLite rolls back the transaction of an interrupted write, which breaks the
+// database, so a caller's deadline must not reach a migration in a read.
+func TestAbandonedReadKeepsActor(t *testing.T) {
+	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
+	old := manager(t, fixture(), pub, Options{})
+	expect(t, old, "add", "one", "1")
+	old.Close()
+	slow := manager(t, withMigration(`CREATE TABLE z(n); WITH RECURSIVE c(n) AS
+		(SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<1000000) INSERT INTO z SELECT max(n) FROM c`), pub, Options{})
+	if err := slow.Warm(t.Context(), Key{"test", request("get", "").ActorId}); err != nil {
+		t.Fatal(err)
+	}
+	before := pub.acquisitions.Load()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := slow.Invoke(ctx, request("get", "")); err == nil {
+		t.Skip("the migration finished before the deadline")
+	}
+	expect(t, slow, "get", "", "1")
+	if n := pub.acquisitions.Load() - before; n != 0 {
+		t.Fatalf("an abandoned read restarted the actor %d times", n)
+	}
+}
+
 func TestMigrationFailureKeepsActor(t *testing.T) {
 	pub := &instrumented{Publisher: NewVolatile(16 << 20)}
 	old := manager(t, fixture(), pub, Options{})
