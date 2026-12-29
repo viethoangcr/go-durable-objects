@@ -34,6 +34,10 @@ func ExampleOpen() {
 		}
 		// Closed last: draining the manager still publishes admitted turns.
 		defer pub.Close()
+		// Refuse migrations that conflict with those already used in the bucket.
+		if err := pub.CheckSchemas(startup, durable.RegistrySchemas(registry)); err != nil {
+			return err
+		}
 
 		m, err := actor.NewManager(registry, pub, actor.Options{BucketPrefix: prefix})
 		if err != nil {

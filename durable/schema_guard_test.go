@@ -190,6 +190,21 @@ func TestSchemaGuardKeepsFailedMigrationOut(t *testing.T) {
 	expect(t, fixed, "b", "2")
 }
 
+// A rollout can start both builds before there is a record.
+func TestSchemaGuardOlderBuildKeepsHistory(t *testing.T) {
+	mem := storetest.New(time.Now)
+	_, older := started(t, mem, createCounter)
+	_, newer := started(t, mem, createCounter, addColumn)
+	expect(t, newer, "a", "1")
+	req := &actor.Request{Namespace: testKey.Namespace, ActorId: "other", Method: "add", IdempotencyKey: "k"}
+	if _, err := older.Invoke(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := guarded(t, mem, createCounter, addColumn+" INTEGER"); !errors.Is(err, ErrSchemaConflict) {
+		t.Fatalf("the older build dropped the newer migration from the history: %v", err)
+	}
+}
+
 func TestSchemaGuardFaults(t *testing.T) {
 	for name, verdict := range map[string]storetest.Verdict{
 		"fail before": storetest.FailBefore, "fail after": storetest.FailAfter, "unknown": storetest.Unknown,

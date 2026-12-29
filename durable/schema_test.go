@@ -137,7 +137,9 @@ func TestMigrationDigest(t *testing.T) {
 		"constraint removed":    {table, "CREATE TABLE t(id TEXT, note TEXT DEFAULT 'a  b')"},
 		"constraint in comment": {table, "CREATE TABLE t(id TEXT /* NOT NULL */, note TEXT DEFAULT 'a  b')"},
 		"keyword case":          {table, "create TABLE t(id TEXT NOT NULL, note TEXT DEFAULT 'a  b')"},
-		"operator spacing":      {"UPDATE t SET n=1", "UPDATE t SET n = 1"},
+		// SQLite reads comments inside a type: the second column stores text.
+		"comment in a type": {"CREATE TABLE t(n DECIMAL (10,2))", "CREATE TABLE t(n DECIMAL /* character count */ (10,2))"},
+		"operator spacing":  {"UPDATE t SET n=1", "UPDATE t SET n = 1"},
 		// SQLite keeps this text, so spacing that is dropped elsewhere counts.
 		"SELECT":                {"CREATE TABLE t AS SELECT max(1,2)", "CREATE TABLE t AS SELECT max(1, 2)"},
 		"VIRTUAL":               {"CREATE VIRTUAL TABLE t USING fts5(a,b)", "CREATE VIRTUAL TABLE t USING fts5(a, b)"},
