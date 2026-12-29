@@ -338,7 +338,7 @@ stateDiagram-v2
 
 - **Provisional eligibility (`canProvisional`):** Requires a live manager, no missed flush deadline,
   unchanged schema and alarm hint, no stream events or `AfterCommit` effects,
-  no handler error, `!RequireDurable`, and `< MaxDirtyActors` when clean.
+  no handler error, `!RequireDurable`, not a stream `invoke`, and `< MaxDirtyActors` when clean.
 - **Timers & caps:** The first dirty mutation sets `wb.deadline = now + window`
   and schedules a flush `min(1s, window/5)` before that deadline, with up to
   `min(500ms, window/10)` of additional jitter toward earlier flushes. Later mutations

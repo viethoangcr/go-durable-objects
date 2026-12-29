@@ -53,8 +53,12 @@ func (w *wbState) checkDeadline(now time.Time) bool {
 	return false
 }
 
+func (w *wbState) forceDurable(c *call) bool {
+	return c.method.RequireDurable || c.stream != nil || c.method.alarmHint != ""
+}
+
 func (w *wbState) extendBatchDeadline(deadline time.Time, c *call) time.Time {
-	if w.window <= 0 || c.method.RequireDurable || c.method.alarmHint != "" {
+	if w.window <= 0 || w.forceDurable(c) {
 		return deadline
 	}
 	if minWB := time.Now().Add(w.window + 10*time.Second); minWB.After(deadline) {
@@ -69,7 +73,7 @@ func (w *wbState) extendBatchDeadline(deadline time.Time, c *call) time.Time {
 }
 
 func (w *wbState) canProvisional(c *call, pending *batch, next Head, r result) bool {
-	ok := w.window > 0 && !w.missed && !c.method.RequireDurable && c.method.alarmHint == "" &&
+	ok := w.window > 0 && !w.missed && !w.forceDurable(c) &&
 		next.Schema == pending.base.Schema && next.Alarm == pending.base.Alarm &&
 		len(r.events) == 0 && len(r.effects) == 0 && r.err == nil && w.a.m.live()
 	if ok && !w.a.dirty.Load() && w.a.m.opts.Durability.MaxDirtyActors > 0 &&
