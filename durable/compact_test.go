@@ -388,9 +388,9 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 	})
 }
 
-// However large the database, its snapshot is uploaded while writes continue,
-// not when they reach the batch limit.
-func TestLargeActorNeverWaitsForSnapshot(t *testing.T) {
+// A large actor starts its snapshot with room to spare. At the batch limit, a
+// write would wait for the whole upload.
+func TestLargeActorSnapshotsBeforeBatchLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := slowSnapshot{Memory: storetest.New(time.Now), started: make(chan struct{}, 1), delay: 20 * time.Second}
 		p := node(t, st, 20*time.Second)
