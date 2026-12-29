@@ -188,14 +188,18 @@ func (a *instance) run() {
 	failure = a.loop(path, active, session, caps, head)
 }
 
-func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32) error {
+// migrate runs until the turn's deadline even if the caller gives up, since
+// interrupting it would break the database for every caller.
+func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadline time.Time) error {
+	ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer stop()
 	for i, script := range a.def.Migrations[from:] {
 		version := int(from) + i + 1
 		if _, err := tx.ExecContext(ctx, script); err != nil {
+			a.migrationFailed(version, err)
 			if ctx.Err() != nil {
 				return ErrUnavailable
 			}
-			a.migrationFailed(version, err)
 			return ErrMigration
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
@@ -268,7 +272,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	if c.method.ReadOnly {
 		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
-				return a.migrate(ctx, tx, base.Schema)
+				return a.migrate(ctx, tx, base.Schema, deadline)
 			}, invoke)
 		} else {
 			_, r.err = db.Read(ctx, invoke)
@@ -281,7 +285,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			if base.Alarm != c.method.alarmHint {
 				return errStaleAlarm
 			}
-			return a.mutate(ctx, tx, base, &next, invoke)
+			return a.mutate(ctx, tx, base, &next, deadline, invoke)
 		}
 		// The handler receives c.req: take the key before it runs.
 		key := c.req.IdempotencyKey
@@ -301,7 +305,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 				return err
 			}
 		}
-		if err := a.mutate(ctx, tx, base, &next, invoke); err != nil {
+		if err := a.mutate(ctx, tx, base, &next, deadline, invoke); err != nil {
 			return err
 		}
 		return a.remember(ctx, tx, key, fingerprint, r.response)
@@ -352,7 +356,7 @@ func (a *instance) replay(ctx context.Context, tx sqlite.Tx, c *call, base Head)
 // mutate runs invoke as a write: it creates a deferred request table, applies
 // pending migrations, recording the new version in next, and checks that the
 // handler left the schema version alone.
-func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *Head, invoke func(sqlite.Tx) error) error {
+func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *Head, deadline time.Time, invoke func(sqlite.Tx) error) error {
 	if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
 			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
@@ -362,10 +366,13 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 	}
 	// Upgrade on the first new mutation, never on a read or key replay.
 	if base.Schema < uint32(len(a.def.Migrations)) {
-		if err := a.migrate(ctx, tx, base.Schema); err != nil {
+		if err := a.migrate(ctx, tx, base.Schema, deadline); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA optimize"); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err() // the caller gave up during the migration
+			}
 			return ErrUnavailable
 		}
 		next.Schema = uint32(len(a.def.Migrations))
