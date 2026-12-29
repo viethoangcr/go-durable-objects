@@ -11,6 +11,49 @@ import (
 	"github.com/superfly/ltx"
 )
 
+type compactScratch struct {
+	merged    map[uint32][]byte
+	backing   []byte
+	remaining int
+	streaming bool
+}
+
+func (s *compactScratch) add(pgno uint32, page []byte, files int) {
+	if s.streaming {
+		return
+	}
+	if dst, ok := s.merged[pgno]; ok {
+		copy(dst, page)
+		return
+	}
+	if len(s.backing)+PageSize > cap(s.backing) {
+		if s.remaining == 0 {
+			s.streaming = true
+			s.merged = nil
+			s.backing = nil
+			return
+		}
+		allocPages := min(s.remaining, max(4, files))
+		s.remaining -= allocPages
+		s.backing = make([]byte, 0, allocPages*PageSize)
+	}
+	start := len(s.backing)
+	s.backing = s.backing[:start+PageSize]
+	copy(s.backing[start:], page)
+	s.merged[pgno] = s.backing[start : start+PageSize]
+}
+
+func (s *compactScratch) shrink(commit uint32) {
+	if s.streaming {
+		return
+	}
+	for pgno := range s.merged {
+		if pgno > commit {
+			delete(s.merged, pgno)
+		}
+	}
+}
+
 // Compact merges one or more contiguous LTX v3 transaction buffers into a
 // single LTX v3 file written to w, reusing pooled buffers and encoder state.
 func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
@@ -26,11 +69,14 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 	defer pageBufPool.Put(pagePtr)
 	page := pagePtr[:]
 
-	merged := make(map[uint32][]byte)
 	// Bound decompressed scratch across all chunks, including pages removed
-	// by a shrink. No output is written until the entire merge is ready.
-	remaining := (256 << 10) / PageSize
-	var backing []byte
+	// by a shrink. Once exceeded, continue validating every remaining page and
+	// file in O(1) memory before delegating to the streaming compactor so no
+	// output is written and ltx v0.5.3 never sees an unchecked header or block.
+	scratch := compactScratch{
+		merged:    make(map[uint32][]byte),
+		remaining: (256 << 10) / PageSize,
+	}
 	var firstHdr, lastHdr ltx.Header
 	var curPos ltx.Pos
 	var lastCommit uint32
@@ -73,22 +119,7 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 			if err := checkPageOrder(hdr, prev, ph.Pgno); err != nil {
 				return err
 			}
-			if dst, ok := merged[ph.Pgno]; ok {
-				copy(dst, page)
-			} else {
-				if len(backing)+PageSize > cap(backing) {
-					if remaining == 0 {
-						return compactStreaming(ctx, w, files)
-					}
-					allocPages := min(remaining, max(4, len(files)))
-					remaining -= allocPages
-					backing = make([]byte, 0, allocPages*PageSize)
-				}
-				start := len(backing)
-				backing = backing[:start+PageSize]
-				copy(backing[start:], page)
-				merged[ph.Pgno] = backing[start : start+PageSize]
-			}
+			scratch.add(ph.Pgno, page, len(files))
 			prev = ph.Pgno
 		}
 		if hdr.IsSnapshot() && prev != hdr.Commit {
@@ -98,14 +129,13 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 			return err
 		}
 		if i > 0 && hdr.Commit < lastCommit {
-			for pgno := range merged {
-				if pgno > hdr.Commit {
-					delete(merged, pgno)
-				}
-			}
+			scratch.shrink(hdr.Commit)
 		}
 		lastCommit = hdr.Commit
 		curPos = dec.PostApplyPos()
+	}
+	if scratch.streaming {
+		return compactStreaming(ctx, w, files)
 	}
 
 	enc := acquireEncoder(w)
@@ -121,12 +151,12 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 	}); err != nil {
 		return err
 	}
-	for pgno := range merged {
+	for pgno := range scratch.merged {
 		enc.pgnos = append(enc.pgnos, pgno)
 	}
 	slices.Sort(enc.pgnos)
 	for _, pgno := range enc.pgnos {
-		if err := enc.encodePage(pgno, merged[pgno]); err != nil {
+		if err := enc.encodePage(pgno, scratch.merged[pgno]); err != nil {
 			return err
 		}
 	}
@@ -135,6 +165,9 @@ func Compact(ctx context.Context, w io.Writer, files [][]byte) error {
 }
 
 func compactStreaming(ctx context.Context, w io.Writer, files [][]byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	readers := make([]io.Reader, len(files))
 	for i, data := range files {
 		readers[i] = bytes.NewReader(data)

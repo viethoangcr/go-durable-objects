@@ -328,7 +328,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 	}
 	if l.pending == nil {
 		deadline := l.wb.extendBatchDeadline(time.Now().Add(a.m.opts.Admission.MaxPendingAge), c)
-		if (!l.wb.enabled() || c.method.RequireDurable || c.method.alarmHint != "") && a.m.opts.GroupWindow > 0 {
+		if (!l.wb.enabled() || l.wb.forceDurable(c)) && a.m.opts.GroupWindow > 0 {
 			l.flush = time.After(a.m.opts.GroupWindow)
 		}
 		l.pending = &batch{base: l.head, deadline: deadline, leaseBounded: allowLeaseBounded}

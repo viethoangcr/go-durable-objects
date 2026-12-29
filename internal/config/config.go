@@ -36,7 +36,7 @@ func Load() (Config, error) {
 
 var (
 	coreLeaseTTL = intSpec{
-		name: "LEASE_TTL_S", def: 20, min: 15, max: 60,
+		name: "LEASE_TTL_S", def: 20, min: 15, max: 60, durableOnly: true,
 		meaning: "Node lease duration in seconds. Must match across every pod in a cluster.",
 		tuning:  "Lower (15s) speeds failover; raise (30-60s) if object-store latency spikes cause false fencing.",
 	}
@@ -56,7 +56,7 @@ var (
 		tuning:  "Keep comfortably below (ulimit -n) / 6 to preserve sockets for HTTP, gRPC, and object-store traffic.",
 	}
 	coreCompactionRatio = SettingDoc{
-		Name: "COMPACTION_RATIO", Default: "1", Range: "1..4",
+		Name: "COMPACTION_RATIO", Default: "1", Range: "1..4", DurableOnly: true,
 		Meaning: "Trigger background snapshot compaction when tail bytes reach ratio x snapshot size.",
 		Tuning:  "Keep 1 for shortest cold-restore GET chains; raise to 2-4 to trade slower cold restores for fewer compaction PUTs.",
 	}

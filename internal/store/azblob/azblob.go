@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -353,65 +354,86 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 		size <= 0 || size > store.MaxSnapshotBytes {
 		return false, errors.New("invalid snapshot")
 	}
-	_, ok, err := c.sendPut(ctx, key, body, size, "", "*")
+	src, ok := body.(io.ReaderAt)
+	if !ok {
+		return false, errors.New("azure snapshot body must implement io.ReaderAt")
+	}
+	_, ok, err := c.sendPut(ctx, key, src, size, "", "*")
 	return ok, err
 }
 
-func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
+func (c *Client) put(ctx context.Context, key string, body io.ReaderAt, size int64, match, absent string) (string, bool, error) {
 	if size > store.MaxObjectBytes(key) {
 		return "", false, errors.New("oversized Azure blob")
 	}
 	return c.sendPut(ctx, key, body, size, match, absent)
 }
 
-func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
+// sendPut gives every attempt its own reader over body. The transport closes a
+// request body, and may still read it after an early response.
+func (c *Client) sendPut(ctx context.Context, key string, body io.ReaderAt, size int64, match, absent string) (string, bool, error) {
 	if len(c.prefix)+len(key) > 1024 {
 		return "", false, errors.New("oversized Azure blob key")
 	}
-	if _, err := body.Seek(0, io.SeekStart); err != nil {
-		return "", false, err
-	}
-	req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), body)
-	if err != nil {
-		return "", false, err
-	}
-	req.ContentLength = size
-	req.Header.Set("x-ms-blob-type", "BlockBlob")
-	if match != "" {
-		req.Header.Set("If-Match", match)
-	}
-	if absent != "" {
-		req.Header.Set("If-None-Match", absent)
-	}
 	long := store.IsSnapshot(key)
-	if err := c.authorize(ctx, req, size); err != nil {
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), nil)
+		if err != nil {
+			return "", false, err
+		}
+		if size > 0 {
+			req.ContentLength = size
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(io.NewSectionReader(body, 0, size)), nil
+			}
+			req.Body, _ = req.GetBody()
+		}
+		req.Header.Set("x-ms-blob-type", "BlockBlob")
+		if match != "" {
+			req.Header.Set("If-Match", match)
+		}
+		if absent != "" {
+			req.Header.Set("If-None-Match", absent)
+		}
+		if err := c.authorize(ctx, req, size); err != nil {
+			return "", false, err
+		}
+		resp, err := c.do(ctx, req, long)
+		if err != nil {
+			return "", false, errors.Join(store.ErrOutcomeUnknown, err)
+		}
+		if resp.StatusCode == http.StatusCreated {
+			version := normalizeETag(resp.Header.Get("ETag"))
+			resp.Body.Close()
+			if !validQuotedETag.MatchString(version) {
+				return "", false, store.ErrOutcomeUnknown
+			}
+			return version, true, nil
+		}
+		code := parseErrorCode(resp)
+		resp.Body.Close()
+		if (absent != "" && resp.StatusCode == http.StatusConflict && code == "BlobAlreadyExists") ||
+			(resp.StatusCode == http.StatusPreconditionFailed && code == "ConditionNotMet") {
+			return "", false, nil
+		}
+		if resp.StatusCode == http.StatusTooManyRequests && attempt < 2 {
+			wait := time.Second<<attempt + rand.N(250*time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return "", false, errors.Join(store.ErrThrottled, ctx.Err())
+			case <-time.After(wait):
+			}
+			continue
+		}
+		err = fmt.Errorf("azure PUT %s: %d %s", key, resp.StatusCode, code)
+		if throttled(resp.StatusCode, code) {
+			err = errors.Join(store.ErrThrottled, err)
+		}
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
+			err = errors.Join(store.ErrOutcomeUnknown, err)
+		}
 		return "", false, err
 	}
-	resp, err := c.do(ctx, req, long)
-	if err != nil {
-		return "", false, errors.Join(store.ErrOutcomeUnknown, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusCreated {
-		version := normalizeETag(resp.Header.Get("ETag"))
-		if !validQuotedETag.MatchString(version) {
-			return "", false, store.ErrOutcomeUnknown
-		}
-		return version, true, nil
-	}
-	code := parseErrorCode(resp)
-	if (absent != "" && resp.StatusCode == http.StatusConflict && code == "BlobAlreadyExists") ||
-		(resp.StatusCode == http.StatusPreconditionFailed && code == "ConditionNotMet") {
-		return "", false, nil
-	}
-	err = fmt.Errorf("azure PUT %s: %d %s", key, resp.StatusCode, code)
-	if throttled(resp.StatusCode, code) {
-		err = errors.Join(store.ErrThrottled, err)
-	}
-	if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500 {
-		err = errors.Join(store.ErrOutcomeUnknown, err)
-	}
-	return "", false, err
 }
 
 type listBlobsResult struct {
@@ -511,7 +533,8 @@ func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusOK ||
+		(resp.StatusCode == http.StatusNotFound && (code == "" || code == "BlobNotFound")) {
 		return nil
 	}
 	return fmt.Errorf("azure DELETE %s: %d %s", key, resp.StatusCode, code)

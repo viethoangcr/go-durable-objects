@@ -139,9 +139,10 @@ Deploy the service before the callers that need a new method; until then they
 get 404 / `NotFound`.
 
 **Write-behind changes what a reply means.** Enabling it for a namespace lets a
-200 be provisional, marked by `X-Actor-Provisional: true` or
+unary 200 be provisional, marked by `X-Actor-Provisional: true` or
 `metadata["provisional"]`. Callers written before that ignore the marker and treat
-the reply as durable, and streams cannot show it. Update callers first, or set
+the reply as durable. Stream frames cannot carry the marker, so stream `invoke`
+calls always wait for durable publication. Update unary callers first, or set
 `RequireDurable` on operations that must not be lost. Replies that change the
 schema are always durable. See
 [provisional results](../guides/operation-contract.md#provisional-results).

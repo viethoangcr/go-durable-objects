@@ -142,7 +142,7 @@ not rely on the order of results relative to events. See
 | Idempotency key | `Idempotency-Key` | `idempotency_key` | Frame `idempotencyKey` |
 | Application request metadata (fingerprinted) | No | `metadata` field | No |
 | Application response metadata | No | `metadata` field | No |
-| Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | **Not carried** |
+| Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | Not carried *(stream invokes always wait for durability)* |
 | Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
 | Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
@@ -178,9 +178,10 @@ reservation, charge or shipment from one.
 `inventory.reserve` sets `RequireDurable`, shown as `durableReply` in the
 contract, so its replies are never provisional. An upstream should still treat a
 marked `reserve` reply as unconfirmed and raise an alert: the service is
-misconfigured. Streams cannot show the marker, so only invoke `durableReply`
-operations there. A provisional `get` may show stock that a crash rolls back;
-use it for display only.
+misconfigured. Streams cannot show the marker, so stream `invoke` calls always
+wait for durable publication (flushing any earlier provisional writes first). A
+provisional unary `get` may show stock that a crash rolls back; use it for
+display only.
 
 To confirm earlier provisional writes, call a durable method and check its result. See
 [saving provisional writes on demand](embedding.md#save-provisional-writes-on-demand).

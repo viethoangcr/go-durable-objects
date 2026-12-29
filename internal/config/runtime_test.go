@@ -279,4 +279,14 @@ func TestRejectDurableEnv(t *testing.T) {
 			t.Errorf("expected %s to be rejected in -local", k)
 		}
 	}
+	for _, k := range []string{"LEASE_TTL_S", "COMPACTION_RATIO"} {
+		if err := rejectDurableEnv(func(name string) string {
+			if name == k {
+				return "2"
+			}
+			return ""
+		}); err == nil {
+			t.Errorf("expected durable core setting %s to be rejected in -local", k)
+		}
+	}
 }
