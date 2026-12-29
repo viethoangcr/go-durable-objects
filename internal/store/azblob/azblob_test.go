@@ -7,8 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -464,4 +467,43 @@ func TestAzurePut429Retries(t *testing.T) {
 			}
 		})
 	})
+}
+
+// The HTTP transport closes a request body that is an io.Closer, such as the
+// scratch file of a snapshot. A retry must still send the complete file.
+func TestAzurePutSnapshot429RetriesFile(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("ETag", `"0x2"`)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	c, err := New(Config{Endpoint: srv.URL, Container: "c", BearerToken: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.CreateTemp(t.TempDir(), "snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString("payload"); err != nil {
+		t.Fatal(err)
+	}
+	ok, err := c.PutSnapshot(t.Context(), "data/do/x/snapshot/1.ltx", f, 7)
+	if err != nil || !ok || !slices.Equal(bodies, []string{"payload", "payload"}) {
+		t.Fatalf("PutSnapshot: ok=%v err=%v bodies=%q", ok, err, bodies)
+	}
+	if _, err := f.Stat(); err != nil {
+		t.Fatalf("PutSnapshot closed the caller's file: %v", err)
+	}
 }

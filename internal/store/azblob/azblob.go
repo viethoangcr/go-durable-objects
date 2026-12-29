@@ -354,31 +354,40 @@ func (c *Client) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 		size <= 0 || size > store.MaxSnapshotBytes {
 		return false, errors.New("invalid snapshot")
 	}
-	_, ok, err := c.sendPut(ctx, key, body, size, "", "*")
+	src, ok := body.(io.ReaderAt)
+	if !ok {
+		return false, errors.New("azure snapshot body must implement io.ReaderAt")
+	}
+	_, ok, err := c.sendPut(ctx, key, src, size, "", "*")
 	return ok, err
 }
 
-func (c *Client) put(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
+func (c *Client) put(ctx context.Context, key string, body io.ReaderAt, size int64, match, absent string) (string, bool, error) {
 	if size > store.MaxObjectBytes(key) {
 		return "", false, errors.New("oversized Azure blob")
 	}
 	return c.sendPut(ctx, key, body, size, match, absent)
 }
 
-func (c *Client) sendPut(ctx context.Context, key string, body io.ReadSeeker, size int64, match, absent string) (string, bool, error) {
+// sendPut gives every attempt its own reader over body. The transport closes a
+// request body, and may still read it after an early response.
+func (c *Client) sendPut(ctx context.Context, key string, body io.ReaderAt, size int64, match, absent string) (string, bool, error) {
 	if len(c.prefix)+len(key) > 1024 {
 		return "", false, errors.New("oversized Azure blob key")
 	}
 	long := store.IsSnapshot(key)
 	for attempt := 0; ; attempt++ {
-		if _, err := body.Seek(0, io.SeekStart); err != nil {
-			return "", false, err
-		}
-		req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), body)
+		req, err := http.NewRequest(http.MethodPut, c.blobURL(key, nil), nil)
 		if err != nil {
 			return "", false, err
 		}
-		req.ContentLength = size
+		if size > 0 {
+			req.ContentLength = size
+			req.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(io.NewSectionReader(body, 0, size)), nil
+			}
+			req.Body, _ = req.GetBody()
+		}
 		req.Header.Set("x-ms-blob-type", "BlockBlob")
 		if match != "" {
 			req.Header.Set("If-Match", match)
