@@ -67,6 +67,7 @@ func (a *instance) claimSlot() bool {
 			}
 			if known := m.lastKnownSize[a.key]; known > reserve {
 				reserve = known
+				size = a.openDisk(sqlite.OpenReservation(known, m.opts.Cache.GrowthReserveBytes))
 			}
 			if maxDB := int64(ltxlog.MaxPages * ltxlog.PageSize); reserve > maxDB {
 				reserve = maxDB
@@ -74,7 +75,11 @@ func (a *instance) claimSlot() bool {
 		} else if reserve <= 0 {
 			reserve = ltxlog.MaxPages * ltxlog.PageSize
 		}
-		size = a.withImage(reserve)
+		// Take what opening a known large database needs before claiming it.
+		// If that can never fit, the restore reports it.
+		if first := a.withImage(reserve); size == 0 || size > m.opts.Cache.DiskHigh-1<<20 {
+			size = first
+		}
 	}
 	if !a.resize(size + 1<<20) {
 		return false
@@ -137,14 +142,46 @@ func (a *instance) resize(n int64) bool {
 	return true
 }
 
-func (a *instance) reserveDisk(n int64) error {
+// openDisk is what an open database charges when SQLite reserves n bytes: the
+// database, a full WAL rewrite plus overhead, and the publisher's image.
+func (a *instance) openDisk(n int64) int64 { return n/2 + a.withImage(n/2) }
+
+func (a *instance) reserveDisk(n int64) error { return a.charge(a.openDisk(n)) }
+
+// charge sets the actor's disk reservation. An actor that could not fit in an
+// empty cache fails for good, not as a temporary overload.
+func (a *instance) charge(total int64) error {
+	if limit := a.m.opts.Cache.DiskHigh; total > limit {
+		a.m.tel.Log().Error("actor needs more than the whole disk budget",
+			"namespace", a.key.Namespace, "actor", a.key.ID, "bytes", total, "limit_bytes", limit)
+		return ErrStorageFull
+	}
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
-	// ReserveGrowth includes the DB and a full WAL rewrite plus overhead.
-	if !a.resize(n/2 + a.withImage(n/2)) {
+	if !a.resize(total) {
 		return ErrOverloaded
 	}
 	return nil
+}
+
+// reserveRestore runs when a restore learns the size of the database, before it
+// writes that much. If the first reservation is too small, it takes all that
+// opening the database will need, so that no large download is wasted.
+func (a *instance) reserveRestore(size int64) error {
+	a.m.mu.Lock()
+	enough := a.withImage(size)+1<<20 <= a.disk
+	a.m.mu.Unlock()
+	if enough {
+		return nil
+	}
+	err := a.charge(a.openDisk(sqlite.OpenReservation(size, a.m.opts.Cache.GrowthReserveBytes)))
+	if err != nil {
+		a.noteSize(size)
+		a.m.mu.Lock()
+		a.m.recordKnownSizeLocked(a.key, size) // so the next attempt is refused before it claims
+		a.m.mu.Unlock()
+	}
+	return err
 }
 
 func (a *instance) requestClose() {

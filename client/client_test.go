@@ -117,6 +117,7 @@ func TestOutcomes(t *testing.T) {
 		{"conflict", []http.HandlerFunc{reply(409)}, ErrConflict, false, 1},
 		{"too large", []http.HandlerFunc{reply(413)}, ErrTooLarge, false, 1},
 		{"handler", []http.HandlerFunc{reply(500)}, ErrHandlerFailed, false, 1},
+		{"storage full", []http.HandlerFunc{reply(507)}, ErrStorageFull, false, 1},
 		{"redirect", []http.HandlerFunc{http.RedirectHandler("/elsewhere", http.StatusFound).ServeHTTP}, ErrUnavailable, true, 1},
 		{"overloaded", []http.HandlerFunc{reply(429)}, ErrOverloaded, false, 3},
 		{"server timeout", []http.HandlerFunc{reply(504)}, context.DeadlineExceeded, true, 3},

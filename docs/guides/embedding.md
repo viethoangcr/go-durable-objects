@@ -60,7 +60,9 @@ in `_do_requests` inside the same SQLite transaction.
   gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
   (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
   Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
-  (`actor.ErrOverloaded`); back off with jitter. `actor.ErrUnauthenticated`
+  (`actor.ErrOverloaded`); back off with jitter. A turn that runs out of space is
+  rolled back and returns HTTP 507 / gRPC `FailedPrecondition`
+  (`actor.ErrStorageFull`); do not retry it. `actor.ErrUnauthenticated`
   (401) and `actor.ErrForbidden` (403) are for
   [auth hooks](transports-and-auth.md#authorize-callers), not handlers. The
   [operation contract](operation-contract.md#retries) has the full retry table.

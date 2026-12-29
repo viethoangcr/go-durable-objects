@@ -128,7 +128,8 @@ only with `-pod`, and honors `COUNTER_SCHEMA` only when `POD_IP` is also set.
   is enabled, each open writer reserves `2 × ACTOR_GROWTH_RESERVE_MIB` bytes
   (so `1000` open writers reserve `4 GiB` at `2 MiB` growth reserve, or `64 GiB`
   at `32 MiB`). Size `DISK_HIGH_MIB` below your `emptyDir` limit and keep a
-  `15–30%` gap to `DISK_LOW_MIB`. Minimum is `2080 MiB` (`sqlite.MaxWorkingSet`).
+  `15–30%` gap to `DISK_LOW_MIB`. Minimum is `2080 MiB` (`sqlite.MaxWorkingSet`),
+  which opens actors up to about `645 MiB`; a full `1 GiB` actor needs `3120 MiB`.
 - **Admission backpressure (`MAX_TOTAL_PENDING_MIB`, `MAX_WAIT_MS`, `MAX_PENDING_AGE_S`):**
   Keep `MAX_TOTAL_PENDING_MIB` around `5–15%` of pod RAM. For interactive APIs
   behind retryable gateways, lower `MAX_WAIT_MS` to `500–2000`. Keep

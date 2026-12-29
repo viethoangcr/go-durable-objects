@@ -153,10 +153,13 @@ func (l *turnLoop) run() error {
 	return l.failure
 }
 
-// loopError hides why a step failed, except that callers may retry an overload.
+// loopError hides why a step failed, except for errors that tell callers whether
+// to retry.
 func loopError(err error) error {
-	if errors.Is(err, ErrOverloaded) {
-		return ErrOverloaded
+	for _, known := range []error{ErrOverloaded, ErrStorageFull} {
+		if errors.Is(err, known) {
+			return known
+		}
 	}
 	return ErrUnavailable
 }
@@ -336,7 +339,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		return ErrUnavailable
 	}
 	r, data, next := a.execute(l.db, c, l.head, l.pending.deadline)
-	if r.err == errAlarmHandler || r.err == errAlarmAbort {
+	if failedAlarm(r.err) {
 		// The isolated attempt rolled back cleanly. A fresh transaction
 		// consumes the retry under the same epoch and exact hint. An
 		// abort publishes only this bookkeeping before releasing.
@@ -344,7 +347,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		// Discard the failed attempt's event reservations before
 		// capturing the retry LTX on this same internal request.
 		a.releaseLocked(c, proto.Size(c.req))
-		if r.err == errAlarmAbort {
+		if errors.Is(r.err, errAlarmAbort) {
 			a.drain()
 			l.inbox = nil
 		}

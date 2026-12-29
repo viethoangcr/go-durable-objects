@@ -228,8 +228,9 @@ for policy selection.
   growth-reserve pressure exclusively to Tier-1 demotion (`0` PUTs) and
   write-behind early-flush, reserving Tier-2 cold eviction for actual memory or
   on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto or
-  `lastKnownSize`, capped by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
-  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
+  what opening the last known size needs, capped by
+  `EVICTION_MAX_CONCURRENT_RESTORES`), raised once the manifest's snapshot shows
+  that the database is larger, followed by Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
   range `2..32 MiB`).
 * **Static mode (`EVICTION_POLICY=static`):** `IDLE_DB_CLOSE_DELAY_S`
   defaults to 15 (5–300); idle eviction defaults to `2×` that delay, oldest-first

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/internal/diskbudget"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"google.golang.org/protobuf/proto"
@@ -72,11 +73,13 @@ func (a *instance) run() {
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
 	acquireStart := time.Now()
-	session, head, err := a.acquire(ctx, path, maxSchema)
+	a.m.mu.Lock()
+	a.loggedSize = sizeLevel(a.m.lastKnownSize[a.key])
+	a.m.mu.Unlock()
+	session, head, err := a.acquire(diskbudget.With(ctx, a.reserveRestore), path, maxSchema)
 	if err != nil {
-		if errors.Is(err, ErrOverloaded) {
-			failure = ErrOverloaded
-		} else if errors.Is(err, ErrMoved) {
+		failure = loopError(err)
+		if failure == ErrUnavailable && errors.Is(err, ErrMoved) {
 			failure = errors.Join(ErrUnavailable, ErrMoved)
 		}
 		return
@@ -93,7 +96,6 @@ func (a *instance) run() {
 	}
 	a.m.mu.Lock()
 	a.evictEntry.RestoreMS = restoreMS
-	a.loggedSize = sizeLevel(a.m.lastKnownSize[a.key])
 	if restoredBytes > 0 {
 		a.setActualDiskLocked(a.withImage(restoredBytes))
 		a.m.recordKnownSizeLocked(a.key, restoredBytes)
@@ -126,9 +128,7 @@ func (a *instance) run() {
 		}
 	}()
 	if err := db.ReserveGrowthStep(ctx, a.m.opts.Cache.GrowthReserveBytes, a.reserveDisk); err != nil {
-		if errors.Is(err, ErrOverloaded) {
-			failure = ErrOverloaded
-		}
+		failure = loopError(err)
 		return
 	}
 	a.releaseColdSlot()
@@ -201,6 +201,9 @@ func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadl
 			a.migrationFailed(version, err)
 			if ctx.Err() != nil {
 				return ErrUnavailable
+			}
+			if sqlite.IsFull(err) {
+				return errors.Join(ErrMigration, err) // DB.Turn must see why SQLite rolled back
 			}
 			return ErrMigration
 		}
@@ -279,6 +282,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		} else {
 			_, r.err = db.Read(ctx, invoke)
 		}
+		r.err = storageFull(r.err)
 		return r, nil, base
 	}
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
@@ -313,11 +317,24 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return a.remember(ctx, tx, key, fingerprint, r.response)
 	})
 	if err != nil {
-		return result{err: err}, nil, base
+		return result{err: storageFull(err)}, nil, base
 	}
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+// storageFull names an error that only says SQLite ran out of space. A broken
+// database, a failed migration and an alarm attempt keep their own handling.
+func storageFull(err error) error {
+	switch {
+	case !sqlite.IsFull(err), errors.Is(err, sqlite.ErrBroken), errors.Is(err, errAlarmHandler):
+		return err
+	case errors.Is(err, ErrMigration):
+		return ErrMigration
+	default:
+		return ErrStorageFull
+	}
 }
 
 // replay returns the response recorded for the request's key, or nil and the
