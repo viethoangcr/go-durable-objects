@@ -67,15 +67,17 @@ openssl req -newkey rsa:2048 -nodes -subj /CN=godo-peers -keyout $dir/tls.key -o
 printf 'subjectAltName=DNS:godo-peers\nextendedKeyUsage=serverAuth,clientAuth\n' > $dir/ext
 openssl x509 -req -in $dir/tls.csr -CA $dir/ca.crt -CAkey $dir/ca.key -CAcreateserial -days 365 -extfile $dir/ext -out $dir/tls.crt
 kubectl create secret generic starter-app-peer --from-file=$dir/ca.crt --from-file=$dir/tls.crt --from-file=$dir/tls.key
+# Back up $dir/ca.key safely if you plan to rotate leaf certs, then:
+rm -rf "$dir"
 ```
 
-Store `ca.key` safely, delete the directory, and set a reminder: an expired
-certificate stops the servers from reaching each other. To rotate, issue a new
-`tls.crt` from the same CA and restart the servers.
+Set a reminder: an expired certificate stops the servers from reaching each
+other. To rotate, issue a new `tls.crt` from the same CA and restart the
+servers.
 
 ## Deploy
 
-Kubernetes 1.30 or newer:
+Kubernetes 1.30 or newer (the upstream manifest uses container `preStop.sleep`):
 
 ```sh
 kubectl apply -k deploy/multi # or deploy/single
@@ -119,8 +121,10 @@ a new release instead. An upgrade of godo can have a similar limit; see its rele
 notes. `kubectl rollout undo` does not change `kustomization.yaml`, so revert the
 tag there too.
 
-Do not add a `preStop` sleep to the server: when clustered it already waits for load
-balancers before it drains, and a sleep uses up `terminationGracePeriodSeconds`.
+Do not add a `preStop` sleep to the server: when clustered it already waits
+`15s` (`DrainCordonDelay`) for load balancers before draining (`50s`
+`ShutdownTimeout`, inside `terminationGracePeriodSeconds: 100`), and an extra
+sleep cuts into that budget.
 
 ## Logs and metrics
 

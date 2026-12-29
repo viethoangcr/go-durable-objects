@@ -11,6 +11,11 @@ use [gRPC](#grpc-from-go).
 The client does not choose payload encodings, actor IDs or keys, authorize users, or
 store pending operations. Keep those in your service.
 
+> **Why use this client?** Over a network, a timed-out or dropped write might still have
+> committed on the server (**an unknown outcome**). Retrying with the exact same
+> **idempotency key** and payload bytes lets `godo` replay the original result instead of
+> applying the mutation twice.
+
 ## Call an actor
 
 ```go
@@ -79,9 +84,19 @@ attempts multiply under overload.
 picked up. Identify the calling service here; user authorization stays in your code.
 See [transports and auth](transports-and-auth.md).
 
+```go
+client.Config{
+    BaseURL: "https://inventory:8080",
+    Headers: func(ctx context.Context) (http.Header, error) {
+        return http.Header{"Authorization": {"Bearer " + token()}}, nil
+    },
+}
+```
+
 The client injects the W3C trace context from `ctx` with the global OpenTelemetry
-propagator, or `Config.Propagator`. The runtime reads it from calls, not from a
-WebSocket upgrade. For client spans and metrics, wrap the transport:
+propagator, or `Config.Propagator`. The runtime reads it on calls and once on a
+WebSocket upgrade (never per frame). For client spans and metrics on `Call` (note:
+`WrapTransport` applies to `Call` only, not WebSocket streams), wrap the transport:
 
 ```go
 client.Config{
@@ -129,9 +144,10 @@ for {
   shorter than what was already seen. Reload the state and subscribe from zero. If
   the new timeline has already passed the old one, no client can tell: whoever
   deletes an actor [must notify consumers](operation-contract.md#events-and-cursors).
-- **Buffers are bounded** to 1024 events and 256 KiB of payload. A full buffer
-  closes the connection and resumes once you have drained it, so a slow consumer
-  loses nothing and holds no server resources.
+- **Buffers are bounded** to 1024 events and 256 KiB of payload. When `Reconnect: true`,
+  a full buffer closes the connection and resumes once you have drained it, so a slow
+  consumer loses nothing and holds no server resources (with `Reconnect: false`, it
+  ends with `ErrBufferFull`).
 - **Ephemeral messages are ignored**, including events a handler sends with
   [`Turn.EmitEphemeral`](streams.md#ephemeral-events-from-handlers). To send or
   receive them, use the [stream protocol](streams.md) directly.
@@ -320,7 +336,7 @@ and stream loop to copy. The behavior matches the client with these mappings:
 | --- | --- |
 | Same request on retry | Reuse one `InvokeRequest`, including `metadata`, which is part of the fingerprint |
 | Overload | `ResourceExhausted` with trailer `overloaded: true`; without it, a message was too large |
-| Unknown outcome | `Aborted`, `Unavailable`, `DeadlineExceeded`, `Canceled` |
+| Unknown outcome | `Aborted`, `Unavailable`, `DeadlineExceeded`, `Canceled`, or `ResourceExhausted` without the `overloaded` trailer (oversized response may have committed) |
 | Provisional | `response.Metadata["provisional"] == "true"` |
 | Resume a stream | `after_seq` set to the last applied sequence, after backoff |
 | Generation change | `InvalidArgument` for a cursor above the head, or `head_seq` below it |

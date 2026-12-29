@@ -5,13 +5,20 @@ object-storage records rather than explicit `status` enums. This reference
 documents the implicit state machines **not** already drawn in:
 
 - [`docs/architecture.md`](../architecture.md) — coarse actor residency
-  (`Cold → Activating → Hot ↔ IdleClosed → Draining`) and the publication
+  (`Cold → Activating → Hot ↔ WarmDormant → Draining`) and the publication
   pipeline (`Speculate → Provisional/GroupWait → Flush → CAS`).
 - [`docs/reference/evolution-v1-to-v3.md`](evolution-v1-to-v3.md) — two-tier
   eviction lifecycle and storage pipeline.
 - [`docs/rfcs/adaptive-eviction.md`](../rfcs/adaptive-eviction.md) and
   [`docs/rfcs/eviction-policies-comparison.md`](../rfcs/eviction-policies-comparison.md)
   — eviction tiers, pressure bands, and policy benchmarks.
+
+> **Reading guide & key terms:** New to `godo`? Read the
+> [architecture glossary](../architecture.md#2-core-concepts) first
+> (`generation`, `epoch`, `manifest CAS`, `turn`, `fencing`). Operators
+> debugging failover or drain only need **Section 1**; application developers
+> only need **2.1, 2.2, 2.5, and 2.6**; runtime contributors use all three
+> sections.
 
 Diagrams are organized top-down along the request path: **Cluster → Actor
 Runtime → Durable Storage**. Edge labels stay short so diagrams remain readable;
@@ -75,7 +82,9 @@ stateDiagram-v2
   and invokes `OnLeaseLoss` on expiry or a scheduler pause `≥ 3×TTL`; the
   `examples/cmd/godo` server exits when that fires outside normal shutdown.
 - **Clustered failure guard:** A failed renewal with remaining time
-  `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly.
+  `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly. Lease
+  renewal wraps its context with `store.WithoutThrottleWaits` so storage
+  throttle backoff never steals time from the next renewal tick.
 - **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.
   The `.cordoned` notice is advisory and does not change the heartbeat or
   block routing to a pinned owner epoch. After endpoint removal and public
@@ -787,6 +796,8 @@ stateDiagram-v2
   On retries, a conflict may be caused by the first delayed PUT, so `Reconcile`
   reads the key back.
 - Backoff between retries is `10ms × 2^attempt` (or the provider's
-  `ContentionPause`).
+  `ContentionPause`); when `errors.Is(err, ErrThrottled)`, backoff uses
+  `max(delay, ThrottleWait(ctx, attempt))` unless `WithoutThrottleWaits` is set
+  on the context (as in lease renewal).
 - `GuardLost` wraps `ErrOutcomeUnknown`: the original write may have committed,
   so lease keepers stop immediately.

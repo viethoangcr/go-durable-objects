@@ -40,7 +40,7 @@ This section defines every term and mechanism referenced in this report so the d
 
 - **Durable actor (`godo`):** A single-threaded stateful entity backed by its own SQLite database file in WAL mode. Handlers execute as serialized SQLite transactions ("turns"). At most one live pod owns a given actor at any moment, fenced by a conditional object-storage lease and actor manifest epoch.
 - **LTX v3 (`internal/ltxlog`):** Compact LZ4-compressed binary format describing SQLite page changes for one or more transactions (`MinTXID..MaxTXID`) with rolling XOR page checksums.
-- **Manifest v2 (`leader.json`) & Inline Journal (`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`):** Binary-framed actor manifest containing canonical JSON header + `"\n"` + length-prefixed payload trailer. Small compressed deltas (`<= 12 KiB`) are embedded directly inside `leader.json` so a commit requires only **1 conditional PUT** instead of separate delta + manifest uploads. Once the open journal exceeds **`32` entries (`maxJournalEntries`)** or **`64 KiB` (`maxManifestBytes`)**, it seals into an immutable `"GSEG"` `.seg` object (unless fewer than **`4` entries (`minSealEntries`)** are open, in which case the new entry spills externally to prevent tiny-segment thrashing).
+- **Manifest v2 (`leader.json`) & Inline Journal (`JOURNAL_INLINE=1`; historical PR #45 runs also set removed `JOURNAL_ENABLED=1`):** Binary-framed actor manifest containing canonical JSON header + `"\n"` + length-prefixed payload trailer. Small compressed deltas (`<= 12 KiB`) are embedded directly inside `leader.json` so a commit requires only **1 conditional PUT** instead of separate delta + manifest uploads. Once the open journal exceeds **`32` entries (`maxJournalEntries`)** or **`64 KiB` (`maxManifestBytes`)**, it seals into an immutable `"GSEG"` `.seg` object (unless fewer than **`4` entries (`minSealEntries`)** are open, in which case the new entry spills externally to prevent tiny-segment thrashing).
 - **CAS fencing (`If-Match` / `If-None-Match`):** Conditional object-storage PUTs guaranteeing only the current lease/epoch owner can advance an actor's head or claim ownership.
 - **`OPEN_FRESH=1`:** Defers creating the `_do_requests` idempotency table until the first write, so cold read-only claims skip uploading an empty baseline snapshot.
 - **`GROUP_COMMIT_WINDOW_MS` (`GroupWindow`):** Batching window (e.g., `10ms` or `15ms`) allowing concurrent turns for the same actor to be compacted into one LTX delta and committed in one manifest CAS PUT.
@@ -86,7 +86,7 @@ flowchart LR
   - `PUT`: `p50=35ms`, `p95=95ms` (actual sampled avg across runs: **`41.8–42.2ms`**)
   - `LIST`: `p50=55ms`, `p95=140ms` (actual sampled avg across runs: **`54.7–75.5ms`**)
 - **Why Miniflare couldn't measure `godo`'s true ceiling:** The repository's existing `scripts/r2` fixture runs **one single-threaded Node.js + Miniflare (`workerd`) process**, which saturates at **`~180–220 PUT/s` (`~300–440` total S3 ops/s)**. In Miniflare runs, `godo` sat at **`7%–14%` CPU** while writes queued to **`2.8–4.2s`**!
-- **`gos3mock` (standalone 64-shard concurrent Go HTTPS S3 mock):** Built in scratch (`gos3mock/main.go`, `FROM scratch` container), implementing HTTP/2, per-shard `sync.RWMutex`, exact `If-Match`/`If-None-Match` CAS ETag semantics, `ListObjectsV2` XML pagination, and identical `netem` log-normal delay sleeping **outside** shard locks. On real AWS S3 (3,500 PUT/s and 5,500 GET/s *per prefix*), storage concurrency matches `gos3mock`.
+- **`gos3mock` (64-shard concurrent Go HTTPS S3 mock):** Checked into the repo at [`scripts/bench/gos3mock/main.go`](../../scripts/bench/gos3mock/main.go) (`FROM scratch` container), implementing HTTP/2, per-shard `sync.RWMutex`, exact `If-Match`/`If-None-Match` CAS ETag semantics, `ListObjectsV2` XML pagination, and identical `netem` log-normal delay sleeping **outside** shard locks. On real AWS S3 (3,500 PUT/s and 5,500 GET/s *per prefix*), storage concurrency matches `gos3mock`.
 
 ---
 
@@ -114,7 +114,7 @@ flowchart LR
 
 *\*8-second live `pprof` (CPU, `alloc_space`, `inuse_space`, `goroutine`) captured on pod 0.*
 
-Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive` (except `E1` with `static` and `E4` with `sieve`). On `gos3mock`, `MAX_CONCURRENT_UPLOADS=128` and `MAX_REQUESTS_PER_ACTOR=512` were passed; `main @ 206a97c` ignores those two new env vars and runs with its built-in defaults (`uploads=16`, `restores=4`, `MaxRequests=128`).
+Historical PR #45 shared baseline env across all modes: `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive` (except `E1` with `static` and `E4` with `sieve`; PR #45 also set `JOURNAL_ENABLED=1`, since removed). On `gos3mock`, `MAX_CONCURRENT_UPLOADS=128` and `MAX_REQUESTS_PER_ACTOR=512` were passed; `main @ 206a97c` ignores those two new env vars and runs with its built-in defaults (`uploads=16`, `restores=4`, `MaxRequests=128`).
 
 ### Deterministic HPA Simulation Suite (`durable/hpa_simulation_test.go`, `synctest`)
 
@@ -141,13 +141,13 @@ Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `
 7. **Cluster route cache & cold GET dedup** ([router.go](../../internal/cluster/router.go), [peer.go](../../internal/cluster/peer.go)): cap `16,384 → 65,536` with incremental eviction; skips duplicate local `Owner` GETs (`S2` `leaderGET` `-20%`).
 
 ### Round 2 — Buffer Pooling, Shallow Cloning & Configurable Concurrency (`8ce9b79`, `4e4fe43`)
-1. **Shallow manifest cloning & single-alloc trailer framing** ([journal.go](../../durable/journal.go), `publish_v2.go`): `slices.Clone(m.Journal)` instead of deep `bytes.Clone`ing immutable `rawData`; eliminated double `cloneManifest` in `publishV2Locked`.
+1. **Shallow manifest cloning & single-alloc trailer framing** ([journal.go](../../durable/journal.go), [journal_publish.go](../../durable/journal_publish.go)): `slices.Clone(m.Journal)` instead of deep `bytes.Clone`ing immutable `rawData`; eliminated double `cloneManifest` in `publishV2Locked`.
 2. **Pooled LTX encoder, decoder, compactor & WAL capture** ([restore.go](../../internal/ltxlog/restore.go), [tracker.go](../../internal/ltxlog/tracker.go), [compact.go](../../internal/ltxlog/compact.go), [wal.go](../../internal/sqlite/wal.go)): added `bufioReaderPool`, `pageBufPool`, `walBufPool`, and pooled `ltxlog.Compact` (byte-for-byte identical to `ltx.NewCompactor`).
 3. **Configurable limits** ([publisher.go](../../durable/publisher.go), [`internal/config`](../../internal/config), [configuration.md](configuration.md)): `MAX_CONCURRENT_UPLOADS` (default `64`, range `1..512`, durable-only), `MAX_REQUESTS_PER_ACTOR` (server default `512`; library zero value `128`; range `16..4096`), and `durable.Config.Limits.MaxRestores` (server default `32`, explicit values capped at `256`; library default `4`).
 
 ### Round 3 — Zero-Alloc `encodeManifest`, Pooled CAS Reuse & Cached `refHash` (`d68db27`)
 1. **Zero-reflection canonical v2 header serializer** ([journal.go](../../durable/journal.go)): `appendJSONReference` / `appendJSONSegRef` / `appendJSONJournalEntry` with `json.Marshal` fallback for escaped strings; verified byte-for-byte identical to `json.Marshal`.
-2. **Error-safe `manifestBufPool` & single-encode `transitionEncoded`** ([journal.go](../../durable/journal.go), `publish_v2.go`, [publisher.go](../../durable/publisher.go)): reuses trial-encoded bytes for the CAS PUT when no seal/spill/release/snapshot occurs; **never** returns buffers to the pool on error or context cancellation (prevents `net/http` `writeLoop` aliasing).
+2. **Error-safe `manifestBufPool` & single-encode `transitionEncoded`** ([journal.go](../../durable/journal.go), [journal_publish.go](../../durable/journal_publish.go), [publisher.go](../../durable/publisher.go)): reuses trial-encoded bytes for the CAS PUT when no seal/spill/release/snapshot occurs; **never** returns buffers to the pool on error or context cancellation (prevents `net/http` `writeLoop` aliasing).
 3. **Value-bound `refHash`/`hashedRef` cache** ([journal.go](../../durable/journal.go)): turns `validJournal()` from `O(N²)` JSON marshal + SHA-256 across a 32-write seal cycle into `O(1)` per cached entry while keeping `validJournal()` strictly read-only and ensuring `decodeManifest()` always recomputes every hash from scratch.
 4. **`uint64` overflow checks** before casting `Offset`/`Length`/`trailerLen` to `uint32` in `encodeManifestInto` and `encodeSegment`.
 
@@ -156,6 +156,7 @@ Shared baseline env across all modes: `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `
 ## 6. Full `gos3mock` Benchmark Comparison (`main` → Round 2 → Round 3)
 
 Every row below ran on **3 pods × `1 CPU / 2 GiB`**, `gos3mock` (64-shard), `s3_same_region` latency, **0 restarts, 0 OOMKills, `verify=True`**.
+*(Legend: `s3_sat`/`s4_sat` = unthrottled saturation stage; `3000a` = 3,000 actors; `r_p50`/`w_p50` = median read/write latency; `rssMax` = max pod RSS.)*
 
 ### Saturation Stages (Unthrottled Peak Throughput)
 
@@ -266,8 +267,12 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 
 ## 10. Recommended Parameter Matrix (3 × `1 CPU / 2 GiB`, S3 Same-Region)
 
-Shared baseline for **all** scenarios:
-`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`, `IDLE_DB_CLOSE_DELAY_S=5`, `EVICTION_POLICY=adaptive`.
+Shared baseline for **all** scenarios (most are now built-in defaults; see
+[tuning guide](../guides/tuning.md)):
+`JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `EVICTION_POLICY=adaptive`,
+`ALARM_SHARDS=1` *(low alarm volume; leave `ALARMS_ENABLED=0` if unused)*,
+`ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
+`ACTOR_RESTORE_RESERVE_MIB` unset *(auto `16 MiB` in `adaptive`)*.
 
 | Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`R3`, `gos3mock`) |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -283,7 +288,7 @@ Shared baseline for **all** scenarios:
 
 ## 11. Next Bottlenecks & Roadmap
 
-1. **Client-side consistent-hash / sticky-session routing (Issue #33):** Eliminates `~67%` inter-pod gRPC forwarding hops — directly reducing `Syscall6` CPU (`18.6%–22.1%`), `grpc` `operateHeaders` allocations (`2.6%–3.1%`), and `p99` hop latency.
-2. **Eliminate remaining `slices.Clone([]journalEntry)` on `publish_v1.go:47` (`~3%` of `alloc_space`):** Avoid cloning the entire journal slice header on read-only/fast paths or reuse a session-owned scratch slice.
-3. **Graceful termination & pressure-aware cold placement (Issue #43):** `godo_pressure_score` and `x-node-saturated` spillover placement are now implemented; add KEDA/HPA scaling examples so scaling triggers *before* `429`s arrive.
+1. **Client-side consistent-hash / sticky-session routing (Issue #33 — Shipped):** `client.Config.StickyRouting`, `STICKY_LOCAL_PLACEMENT=1`, and [`deploy/sticky-ingress.yaml`](../../deploy/sticky-ingress.yaml) are now implemented to eliminate `~67%` inter-pod gRPC forwarding hops (see [sticky routing](../guides/kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+2. **Eliminate remaining `slices.Clone([]journalEntry)` in `durable/journal.go` (`manifest.clone()`, `~3%` of `alloc_space`):** Avoid cloning the entire journal slice header on read-only/fast paths or reuse a session-owned scratch slice.
+3. **Graceful termination & pressure-aware cold placement (Issue #43 — Shipped):** `godo_pressure_score`, `x-node-saturated` spillover placement, and [`deploy/hpa.yaml`](../../deploy/hpa.yaml) (HPA v2 + KEDA + PDB templates) are now implemented.
 4. **S3 SDK overhead (`s3.addProtocolFinalizerMiddlewares`, `http.Header.Clone`):** Mostly bounded by `aws-sdk-go-v2`; meaningful only above `10k+` S3 PUT/s per pod.

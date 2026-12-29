@@ -1,104 +1,163 @@
-# Embedding godo
+# Embedding `godo`
 
-Start with the [inventory quick start](../../examples/inventory/README.md), a
-complete service in its own Go module, or generate one with deployment files from the
-[starter application](starter.md).
+Embed `godo` in a Go service when you want your own actor types, HTTP/gRPC
+endpoints, authentication, or business logic in one binary. For complete runnable
+code, see the [starter application](starter.md) or the
+[inventory quick start](../../examples/inventory/README.md).
 
-A namespace provides ordered SQL migrations, named handlers, and optional
-stream, alarm, write-behind, and idempotency settings. Keep the registry
-immutable after starting the manager.
+## Mental model
+
+You define one or more **namespaces** (actor types such as `"orders"` or
+`"chatroom"`). Each namespace declares:
+
+- **Migrations:** Ordered, append-only SQLite statements that build the actor's
+  local schema.
+- **Methods:** Named Go handlers. Requests to the same `(namespace, actor_id)`
+  execute one at a time inside a SQLite transaction (**turn**).
+- **Optional features:** Idempotency pruning, resumable streams, durable alarms,
+  and opt-in write-behind.
+
+Keep your `actor.Registry` immutable once the server starts.
+
+## Quick start (`godo.App`)
+
+The root `godo` package manages storage probes, actor lifecycle, optional
+HTTP/gRPC/health servers, clustering, and graceful shutdown:
+
+```go
+ordersDef := actor.Definition{
+	Migrations: []string{
+		`CREATE TABLE items(id TEXT PRIMARY KEY, qty INTEGER NOT NULL)`,
+	},
+	Methods: map[string]actor.Method{
+		"restock": {
+			Retryable: true, // cluster router may retry ErrUnavailable across peers
+			Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
+				_, err := t.SQL.ExecContext(ctx,
+					`INSERT INTO items(id, qty) VALUES('sku', 1)
+					 ON CONFLICT(id) DO UPDATE SET qty = qty + 1`)
+				return &actor.Response{Payload: []byte("ok")}, err
+			},
+		},
+		"get": {
+			ReadOnly:  true,
+			Retryable: true,
+			Handle: func(ctx context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+				var qty int
+				_ = t.SQL.QueryRowContext(ctx, `SELECT qty FROM items WHERE id = 'sku'`).Scan(&qty)
+				return &actor.Response{Payload: fmt.Append(nil, qty)}, nil
+			},
+		},
+	},
+}
+
+app, err := godo.New(godo.LocalConfig()) // or godo.ConfigFromEnv() for durable storage
+if err != nil {
+	return err
+}
+if err := app.Register("orders", ordersDef); err != nil {
+	return err
+}
+return app.Run(ctx)
+```
+
+- Set **`Method.ReadOnly: true`** on read methods so they skip idempotency keys
+  and can use fast lease-bounded local reads.
+- Set **`Method.Retryable: true`** when the cluster router may retry an
+  ambiguous peer error (`actor.ErrUnavailable`) across replicas (safe for
+  read-only methods and keyed mutations).
 
 ## Turns, migrations, and side effects
 
-Empty generations start at schema zero. An actor saves its pending migrations with
-its next new mutation. Until then, every read runs them in a transaction that rolls
-back, so handlers always see the current schema. Keep migrations deterministic and
-cheap, and backfill large tables in later writes. A caller that gives up does not stop
-a migration that its request started. Measured on one machine, per read:
+Empty actor generations start at schema version `0`. Pending migrations are
+saved on the actor's next new mutation; until then, every read runs pending
+migrations inside a rolled-back transaction so handlers always see the latest
+schema. Keep migrations deterministic and fast, and backfill large tables in
+normal writes (a canceled caller does not stop a running migration). Measured on
+one machine, per read:
 
 | Pending migration | Added time |
 | --- | --- |
-| `ALTER TABLE ... ADD COLUMN`, any size | about 0.05 ms |
-| `CREATE INDEX` on 1,000 rows | about 0.2 ms |
-| `CREATE INDEX` on 100,000 rows | about 18 ms, blocking that actor |
+| `ALTER TABLE ... ADD COLUMN`, any size | ~0.05 ms |
+| `CREATE INDEX` on 1,000 rows | ~0.2 ms |
+| `CREATE INDEX` on 100,000 rows | ~18 ms (blocks that actor) |
 
-See [schema design](schema-design.md) for schemas that need few migrations.
-
-If a migration fails on an actor's data, that actor's reads and writes return
-`actor.ErrMigration` and change nothing. See
+See [schema design](schema-design.md) for designing schemas with few migrations.
+If a migration fails on an actor's data, reads and writes return
+`actor.ErrMigration` (HTTP 500) and change nothing; see
 [failing migrations](../operations/operations.md#failing-migrations).
 
-- Use `turn.SQL` only inside the handler for CPU and local SQLite work. Never
-  perform external I/O inside a turn.
-- The runtime owns transactions and the reserved `_do_*` tables. A handler
-  error rolls back its turn; a panic or `turn.Abort()` also evicts the
+**Handler rules:**
+
+- **No external I/O inside turns:** Use `turn.SQL` only for local SQLite and CPU
+  work.
+- **Runtime-owned transactions & `_do_*` tables:** A returned error rolls back
+  the turn; a panic or `turn.Abort()` rolls back and evicts the actor
   incarnation.
-- Use `turn.AfterCommit` for best-effort I/O on the caller goroutine after the
-  output gate. The runtime snapshots the result before callbacks and reports
-  callback failures separately to `Options.OnEffectError`. A replay returns the
-  original result without repeating callbacks. Persist an outbox in the
-  transaction when delivery must survive cancellation or crashes.
+- **Side effects (`turn.AfterCommit`):** Runs best-effort I/O on the caller
+  goroutine *after* the turn is published (failures go to
+  `Options.OnEffectError`; idempotent replays do not re-run callbacks). For
+  crash-safe delivery, persist an outbox row inside SQLite instead.
 
 ## Idempotency and errors
 
-Mutations require a key unique within the actor. A successful key, canonical
-request fingerprint (method, payload, and metadata), and response are committed
-in `_do_requests` inside the same SQLite transaction.
+Every write must carry an `Idempotency-Key` unique within the actor's
+generation. `godo` stores the key, a SHA-256 fingerprint of the full request
+(`namespace`, `actor_id`, `method`, `payload`, `idempotency_key`, `metadata`),
+and the response in `_do_requests` inside the same SQLite transaction.
 
-- **Retention & pruning:** By default (`Definition.IdempotencyWindow == 0`),
-  keys are retained for the entire actor generation. Each is stored with its
-  response, so the database grows with every new keyed mutation, and at the
-  [1 GiB limit](storage.md#current-bounds) writes that need more space fail.
-  A [warning](../operations/operations.md#large-databases) starts at 10 MiB.
-  Setting `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
-  new-key mutation advances a cutoff watermark (`now - window`) in
-  `_do_request_watermark` and deletes up to 16 expired rows from `_do_requests`
-  and `_do_request_meta`. Keys stored while the window was 0 are never pruned, so
-  set it before actors grow. To choose a window, see
+- **Pruning (`Definition.IdempotencyWindow`):** Default `0` retains every key
+  for the entire actor generation, growing the DB toward the
+  [1 GiB limit](storage.md#current-bounds) (a
+  [warning](../operations/operations.md#large-databases) starts at 10 MiB). Set
+  `IdempotencyWindow > 0` before actors grow so each new keyed write advances a
+  monotonic watermark (`now - window`) in `_do_request_watermark` and deletes up
+  to 16 expired rows. Keys stored while the window was `0` are never pruned. See
   [limits of a key](operation-contract.md#retries).
-- **Error mapping:** Reusing a key for a different request returns HTTP 409 /
-  gRPC `AlreadyExists` (`actor.ErrConflict`). Retry an unknown outcome
-  (`actor.ErrUnavailable`, HTTP 503) with the identical request and key.
-  Admission overload returns HTTP 429 / gRPC `ResourceExhausted`
-  (`actor.ErrOverloaded`); back off with jitter. `actor.ErrUnauthenticated`
-  (401) and `actor.ErrForbidden` (403) are for
-  [auth hooks](transports-and-auth.md#authorize-callers), not handlers. The
-  [operation contract](operation-contract.md#retries) has the full retry table.
+- **Error mapping:**
+  - `actor.ErrConflict` → HTTP 409 / gRPC `AlreadyExists` (key reused with
+    different request bytes).
+  - `actor.ErrUnavailable` → HTTP 503 / gRPC `Aborted` (unknown outcome; retry
+    with identical request and key).
+  - `actor.ErrOverloaded` → HTTP 429 / gRPC `ResourceExhausted` (admission
+    limit; back off with jitter).
+  - `actor.ErrUnauthenticated` (401) / `actor.ErrForbidden` (403) are reserved
+    for [auth hooks](transports-and-auth.md#authorize-callers), not handlers.
+  - Full table: [operation contract](operation-contract.md#retries).
 
-## Optional namespace & runtime features
+## Optional features
 
-- **Streams (`Definition.Streams`):** Opt into WebSocket/gRPC resumable event
-  timelines via `Turn.EmitBroadcast`. `Turn.EmitEphemeral` and `Turn.Streams` cover
-  events and state that need no storage. See
+- **Streams (`Definition.Streams`):** Opt into resumable WebSocket/gRPC event
+  streams (`Turn.EmitBroadcast`), ephemeral broadcasts (`Turn.EmitEphemeral`),
+  and connection attachments (`Turn.Streams`). See
   [how to choose](streams.md#choose-how-to-send-state).
-- **Alarms (`Definition.Alarm`):** Opt into one durable at-least-once alarm per
-  actor via `Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`. See
-  [operations](../operations/operations.md#one-alarm-per-durable-actor).
-- **Opt-in write-behind (`Definition.WriteBehindWindow`):** When `> 0`, safe
-  mutations (no schema/alarm change, stream events, `AfterCommit`, or
-  `Method.RequireDurable`) reply provisionally with `provisional=true` in 0
-  object-store RTTs and flush durably on deadline, byte cap, pressure, or
-  `DrainErr`. See
-  [saving provisional writes on demand](#save-provisional-writes-on-demand).
-- **Read & cold-start tuning (`actor.Options`):**
-  - `Durability.OpenFresh`: defer `_do_requests` creation to the first mutation so cold
-    reads skip the baseline batch PUT (the claim CAS on `leader.json` still runs).
-  - `Durability.LeaseBoundedReads` (or per-method `Method.LeaseBoundedRead`): let clean
-    read-only groups validate against the local monotonic lease (`0` GETs)
-    except for `RequireDurable` or alarm reads. A custom `Session` without
-    `ValidateLocal(Head) error` gets a normal `Validate` call instead.
-  - `Eviction.Policy`: `"adaptive"` (default, alias of `"cost_wtinylfu"`),
-    `"static"` (fixed `Cache.IdleDBClose` / `Cache.IdleEvict` timers), or another
-    dimension-routed policy (`"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`,
-    `"sieve"`, `"gdsf"`, `"hyperbolic"`). See
+- **Alarms (`Definition.Alarm`):** One durable, at-least-once timer per actor
+  (`Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`). See [Alarms](alarms.md).
+- **Write-behind (provisional replies):** Opt in to 0-RTT provisional replies
+  (`provisional=true`) for safe mutations (no schema/alarm change, stream
+  events, `AfterCommit`, or `Method.RequireDurable`) that flush durably on a
+  window, byte cap, pressure, or drain.
+  > **Important for `godo.App`:** Configure write-behind via
+  > `godo.Config.WriteBehindWindows` (or `WRITE_BEHIND_WINDOWS`). `app.Register`
+  > **rejects** definitions that set `Definition.WriteBehindWindow != 0`
+  > directly (`Definition.WriteBehindWindow` is only for direct
+  > `actor.NewManager` callers).
+- **Read & eviction options (`actor.Options`):**
+  - `Durability.OpenFresh`: Defers `_do_requests` creation to the first write so
+    cold reads skip a baseline batch PUT (claim CAS still runs).
+  - `Durability.LeaseBoundedReads` (or `Method.LeaseBoundedRead`): Validates
+    clean reads against the local monotonic lease (`0` GETs), except
+    `RequireDurable` or alarm reads.
+  - `Eviction.Policy`: `"adaptive"` default (`"cost_wtinylfu"`), `"static"`, or
+    `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`, `"sieve"`, `"gdsf"`,
+    `"hyperbolic"`. See
     [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
 
 ### Save provisional writes on demand
 
-With write-behind, a caller may want many fast writes and then one point where
-everything is known to be saved, such as the end of a task. Add a read-only method
-that sets `RequireDurable`. Its reply waits until every earlier write to that actor is
-published:
+With write-behind enabled, add a read-only (or final write) method with
+`RequireDurable: true` to wait until all earlier provisional writes to that
+actor are durably published:
 
 ```go
 Methods: map[string]actor.Method{
@@ -114,135 +173,101 @@ Methods: map[string]actor.Method{
 }
 ```
 
-**Check what `flush` returns.** A crash before it can lose provisional writes, and
-`flush` then succeeds with fewer steps. If steps are missing, send them again with the
-same idempotency keys, then call `flush` again. Steps that were saved are not applied
-twice.
-
-If the last write is the important one, set `RequireDurable` on that method instead. Its
-reply also waits for the earlier writes, and it needs the same check.
+**Always check `flush`'s return value:** an abrupt crash before `flush` can lose
+unflushed provisional writes, causing `flush` to succeed with fewer steps.
+Resend missing steps with their original idempotency keys and call `flush`
+again.
 
 ### Defaults: library and server
 
-A `Config` built by hand uses the same storage format (small deltas inline in the
-manifest) and eviction policy (`adaptive`) as one from `godo.ConfigFromEnv`. These
-sizing and read-path defaults still differ:
+A zero-value `godo.Config` uses the same binary journal format and `adaptive`
+eviction policy as `godo.ConfigFromEnv()`, but smaller sizing limits and
+different read/listener defaults:
 
-| Setting | Library zero value | `ConfigFromEnv` |
-| --- | --- | --- |
-| `Cache.MaxActors` / `MaxOpenDBs` | 256 / same as `MaxActors` | 4096 / 1000 |
-| `Admission.MaxRequests` / `MaxStreams` | 128 / 256 | 512 / 1024 |
-| `Admission.ActivationTimeout` | 15 minutes | 6 hours |
-| `GroupWindow` | 0 | 10 ms |
-| `durable` uploads / restores | 16 / 4 | 64 / 32 |
-| `Durability.OpenFresh`, `LeaseBoundedReads` | off | on |
+| Setting | Library zero value | `godo.LocalConfig()` | `godo.ConfigFromEnv()` |
+| --- | --- | --- | --- |
+| `Server.HTTPAddr` / `GRPCAddr` | `""` (disabled) | `127.0.0.1:8080` / `:9090` | `127.0.0.1:8080` / `:9090` |
+| `Cache.MaxActors` / `MaxOpenDBs` | `256` / `256` | `256` / `256` | `4096` / `1000` |
+| `Admission.MaxRequests` / `MaxStreams` | `128` / `256` | `128` / `256` | `512` / `1024` |
+| `Admission.ActivationTimeout` | `15m` | `15m` | `6h` |
+| `GroupWindow` | `0` | `2ms` | `10ms` |
+| `durable` uploads / restores | `16` / `4` | n/a (volatile) | `64` / `32` (or `min(EVICTION_MAX_CONCURRENT_RESTORES, 256)`) |
+| `Durability.OpenFresh`, `LeaseBoundedReads` | off | off | on |
 
-For a production service, start from `ConfigFromEnv` and override fields.
+For production services, start from `godo.ConfigFromEnv()` and override fields
+in Go.
 
 ## Reusable application lifecycle (root package `godo`)
 
-Custom Go services can embed the server lifecycle directly via the
-root `godo` package (`New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
+`godo.App` exposes `New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
 `EnvHelp`, `Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
-`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`) instead of calling
-`actor.NewManager` and wiring listeners by hand:
+`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, and `Shutdown`.
 
-```go
-app, err := godo.New(godo.LocalConfig())
-if err != nil {
-    return err
-}
-if err := app.Register("orders", ordersDef); err != nil {
-    return err
-}
-return app.Run(ctx)
-```
+### Configuration & listeners
 
-- **No bundled demos:** A new `godo.App` starts with an empty registry (no
-  `counter`, `chatroom`, `document`, or `agent` namespaces and no static assets).
-- **Precedence & bind addresses:** Explicit struct fields override defaults;
-  `ConfigFromEnv` loads and validates environment variables and defaults
-  listeners to loopback (`127.0.0.1:8080`, `127.0.0.1:9090`). Pre-bound
-  `ServerOptions.HTTPListener` / `GRPCListener` / `HealthListener` take
-  precedence over `*Addr`. The app takes ownership on successful startup;
-  a failed `Start` leaves supplied listeners open for reuse.
-- **Settings help:** `EnvHelp` returns the variables that `ConfigFromEnv` reads, with
-  defaults, ranges and tuning advice, to print from a flag of your own command.
-- **Cache directory ownership:** Caller-owned `Actor.Dir` is **never** cleared
-  unless `ServerOptions.CleanOwnedCacheDir` is explicitly `true`.
-- **Redaction & opt-in write-behind:** Formatting a `Config` redacts all storage
-  credentials. Provisional write-behind acknowledgments stay off unless
-  `WriteBehindWindows` is explicitly configured on a durable app.
-- **Azure login:** `durable.AzureBlobConfig.Token` connects your Microsoft identity
-  login to storage. See [Running on Azure](azure.md).
-- **Shutdown deadlines:** `Shutdown` cancels startup or stops the running app,
-  forcing managed connections closed if graceful shutdown runs out of time.
-  If a caller times out, cleanup continues and the app keeps its publisher open
-  until admitted turns drain. Call `Shutdown` again with a fresh context to wait
-  for the final result before exiting the process or reusing the cache directory
-  or storage resources. This also applies when `Run` returns
-  `context.DeadlineExceeded`.
-- **Transports, authorization and observability:** Mount the app on your own
-  HTTP or gRPC server, authorize callers before admission, and supply your own
-  logger, metrics registry and tracer. See
-  [transports and authorization](transports-and-auth.md).
-- **Supervising an app started with `Start`:** `Wait(ctx)` reports a fatal
-  listener error or lease loss, or returns when shutdown completes. Canceling
-  `Wait` only cancels the wait; the caller still owns `Shutdown`. Use `Run` when
-  the app should wait and shut down for you.
-- **Multi-replica clustering (`Config.Cluster`):** Set `Cluster.Enabled = true`,
-  `Cluster.AdvertiseAddr`, and `Cluster.PeerTLSDir` to run any custom registry
-  across replicas while keeping peer discovery, mTLS transport, forwarding,
-  distributed alarm/GC ownership, and graceful handoff internal to `godo`.
-  - The runtime automatically advertises per-namespace migration versions and
-    cumulative chain digests (`durable.RegistrySchemas`) in peer heartbeats
-    alongside legacy `max_schema_version`. Absent namespaces and divergent
-    migration histories are rejected on routing, forwarding, streaming, alarms,
-    and handoff; append-only upgrades remain compatible at older committed
-    schemas, and draining newer pods can hand off unmigrated actors back to
-    older peers while keeping migrated actors pinned to capable owners.
-  - Embedded library calls **never** call `os.Exit`. Standalone binaries that
-    want immediate termination on lease loss or scheduling pauses configure
-    `ServerOptions.OnLeaseLoss` (for example `os.Exit(1)` when not shutting
-    down); embedded callers leave it `nil` and handle `durable.ErrFenced` from
-    `Wait`/`Run`.
+- **No bundled demos:** `godo.New` starts with an empty registry.
+- **Precedence:** Explicit struct fields override defaults; pre-bound
+  `ServerOptions.{HTTP,GRPC,Health}Listener` take precedence over `*Addr` (owned
+  by the app on successful `Start`; left open on failed `Start`).
+- **Built-in help & safety:** `godo.EnvHelp()` returns the env var catalog for
+  your own CLI flags. Formatting a `Config` redacts all storage credentials.
+  Caller-owned `Actor.Dir` is never cleared unless
+  `ServerOptions.CleanOwnedCacheDir` is `true`.
+- **Custom servers, auth & Azure:** Mount on your own HTTP/gRPC servers with
+  auth hooks and observability via
+  [transports and authorization](transports-and-auth.md). For Entra ID auth on
+  Azure, set `durable.AzureBlobConfig.Token` ([Running on Azure](azure.md)).
 
-## Publisher and manager
+### Lifecycle & shutdown
 
-If you call `durable.Open` yourself, call
-`Publisher.CheckSchemas(ctx, durable.RegistrySchemas(registry))` before creating the
-manager. It refuses [conflicting migrations](../reference/compatibility.md#sqlite-migrations);
-without it, only version numbers are compared. `godo.App` does this for you.
+- **`Run` vs `Start` + `Wait`:** `Run(ctx)` starts, waits, and shuts down on
+  context cancellation or fatal error. If you call `Start(ctx)` yourself, watch
+  `Wait(ctx)` for fatal listener errors or `durable.ErrFenced` (canceling `Wait`
+  only stops waiting; you still own `Shutdown`).
+- **Draining safely:** `Shutdown(ctx)` cancels startup or stops serving and
+  forces managed connections closed if the deadline expires, while keeping the
+  publisher open until admitted turns finish draining. If `Run` or `Shutdown`
+  returns `context.DeadlineExceeded`, call `Shutdown(context.Background())`
+  before exiting or reusing the cache directory.
 
-`actor.NewManager` requires an explicit `actor.Publisher`. Its session fences
-strong reads, atomically publishes a batch against the expected head, and
-restores only committed history on activation. Use `durable.Open` as in
-[this example](../../durable/example_test.go), watch `Publisher.Done()`, and
-close the manager before the publisher. `actor.NewVolatile` provides an
-in-memory alternative for local runs. In tests, use the
-[`godotest` harness](testing.md#test-your-own-actors).
+### Multi-replica clustering (`Config.Cluster`)
+
+Set `Cluster.Enabled = true`, `Cluster.AdvertiseAddr`, and `Cluster.PeerTLSDir`
+to run any custom registry across replicas. `godo` handles peer discovery, mTLS
+forwarding, distributed alarms/GC, and graceful handoff internally:
+
+- Peer heartbeats automatically advertise per-namespace migration versions and
+  chain digests (`durable.RegistrySchemas`). Append-only upgrades remain
+  compatible across rolling updates; divergent migrations or missing namespaces
+  are rejected.
+- Library calls never call `os.Exit`. Standalone binaries that want immediate
+  exit on lease loss configure `ServerOptions.OnLeaseLoss`; embedded callers
+  leave it `nil` and handle `durable.ErrFenced` from `Wait`/`Run`.
+
+## Advanced: direct `actor.Manager` & custom `Publisher`
+
+Most services should use `godo.App`. If you wire `durable.Open` and
+`actor.NewManager` directly (see [`durable/example_test.go`](../../durable/example_test.go)):
+
+1. Call `Publisher.CheckSchemas(ctx, durable.RegistrySchemas(registry))` before
+   creating the manager so conflicting migrations are rejected at startup.
+2. Watch `Publisher.Done()`, and close the manager before closing the publisher.
+3. For local runs without storage, use `actor.NewVolatile`; for unit tests, use
+   [`godotest`](testing.md#test-your-own-actors).
 
 ### Optional capabilities
 
-A custom publisher or session needs only `Publisher` and `Session`. It adds
-features by implementing these interfaces from the `actor` package, each one
-completely:
+A custom `actor.Publisher` or `actor.Session` adds optional runtime behaviors by
+implementing these `actor` interfaces completely (verify with compile-time
+checks like `var _ actor.LeaseWatcher = (*MyPublisher)(nil)`; embedding hides
+methods unless forwarded):
 
 | Interface | On | Without it |
 | --- | --- | --- |
 | `LeaseWatcher` | publisher | Ownership never expires. |
-| `AlarmPublisher` | publisher | Alarm hint delivery fails as unavailable; hints use 16 shards. |
-| `ImageCacher` | publisher | Disk is reserved for one copy of each database. |
-| `OwnedSession` | session | No local epoch, and actors cannot schedule alarms. |
-| `LocalValidator` | session | Lease-bounded reads call `Validate`. |
-| `FinalPublisher` | session | Ownership is released by `Close`, after `Publish`. |
+| `AlarmPublisher` | publisher | Alarm hints fail as unavailable; uses 16 shards. |
+| `ImageCacher` | publisher | Disk reserves space for one copy of each DB. |
+| `OwnedSession` | session | No local epoch; actors cannot schedule alarms. |
+| `LocalValidator` | session | Lease-bounded reads fall back to `Validate`. |
+| `FinalPublisher` | session | Ownership is released by `Close` after `Publish`. |
 | `WritePreparer` | session | No write barrier or maintenance between writes. |
-
-Check yours at compile time, for example
-`var _ actor.LeaseWatcher = (*MyPublisher)(nil)`. A wrapper that embeds
-`Publisher` or `Session` hides these methods unless it forwards them.
-
-See the [architecture overview](../architecture.md),
-[implicit state machines](../reference/state-machines.md), and
-[configuration reference](../reference/configuration.md) for package
-boundaries, lifecycles, and runtime tuning.

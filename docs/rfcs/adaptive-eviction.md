@@ -12,13 +12,13 @@
 >
 > For the exact shipped behavior and policy selection, see [eviction-policies-comparison.md](eviction-policies-comparison.md), [reference/state-machines.md](../reference/state-machines.md#27-eviction-pressure-hysteresis--policy-queues), and [reference/configuration.md](../reference/configuration.md#4-eviction-policy--pressure-configruntimeeviction).
 
-## 1. Motivation & Profiling Evidence
+## 1. Motivation & Profiling Evidence (Historical Context)
 
-`godo` currently manages actor lifetime with **static timers and static worst-case reservations**:
+`godo` originally managed actor lifetime with **static timers and static worst-case reservations**:
 
 - `IDLE_DB_CLOSE_DELAY_S` and `IdleEvict = 2 * IdleDBClose` evict actors on the same fixed schedule whether a pod is at **5% memory/FD utilization** or **95% saturation**.
 - `actor/cache.go` (`claimSlot` / `withImage`) reserves up to **`2 GiB` per concurrent cold restore** (`ltxlog.MaxPages * PageSize` doubled by `withImage()`), which caps a default `7 GiB` `DiskHigh` pod at **`3` concurrent restores**.
-- `internal/eviction/queues.go` (`oldest`, used by `static`) uses pure **FIFO/LRU** across all idle actors — a single scan over long-tail Zipf actors evicts hotter, more expensive-to-restore actors equally with one-shot cold actors.
+- `internal/eviction/static.go` (the legacy `static` policy) uses pure **FIFO/LRU** across all idle actors — a single scan over long-tail Zipf actors evicts hotter, more expensive-to-restore actors equally with one-shot cold actors.
 
 Real profiling on **2 CPU / 4 GiB** pods ([reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof)) shows why this is backwards:
 
@@ -111,9 +111,9 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 
 ## 5. Safety Invariants & Edge Cases
 
-1. **Pinned actors are never evicted:** Active streams (`!a.hub.empty()`), in-flight turns (`a.callers > 0`), and scheduled alarms (`m.alarms[key]`) stay excluded from victim selection.
+1. **Pinned actors are never evicted:** Active streams (`!a.hub.empty()`), in-flight turns (`a.callers > 0`), and **in-flight** alarm executions (`m.alarms[key]`) stay excluded from victim selection (actors waiting for a future scheduled alarm can still be evicted and woken later via `meta/alarms/`).
 2. **Dirty write-behind safety:** Never drop a close request while leaving `a.closing = true`. When selecting a dirty write-behind actor under `Scarce`/`Critical` pressure, trigger an async durable flush first; demote only after `a.dirty` clears.
-3. **Lease & fencing invariants preserved:** Moving `Hot -> WarmDormant` keeps the local ownership lease intact and performs **0** object-storage mutations; moving `WarmDormant -> Evicted` always goes through `PublishAndRelease` (fixing `s.closed` cleanup so re-acquisition on the same pod never bricks).
+3. **Lease & fencing invariants preserved:** Moving `Hot -> WarmDormant` keeps the local ownership lease intact and performs **0** object-storage mutations; moving `WarmDormant -> Evicted` always goes through `PublishAndRelease` (`s.released = true` so `session.Close` still removes `p.active`).
 4. **Warm-read cost preserved:** Keeping frequently hit actors in `Hot` or `WarmDormant` ensures `0` object-storage GETs on warm reads while `p_mem` and `p_fd` stay below `high`.
 5. **Graceful shutdown unaffected:** `SIGTERM` drain still releases all actors regardless of pressure band.
 
@@ -125,7 +125,8 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 - `EVICTION_FD_LOW_PCT=50` / `EVICTION_FD_HIGH_PCT=85`
 - `EVICTION_DISK_LOW_PCT=60` / `EVICTION_DISK_HIGH_PCT=85`
 - `EVICTION_SAMPLE_K=8`
-- `EVICTION_MAX_CONCURRENT_RESTORES=0` (auto `max(16, MaxOpenDBs/4)` in non-static modes)
+- `EVICTION_MAX_CONCURRENT_RESTORES` (leave unset for auto `max(16, MaxOpenDBs/4)` in non-static modes; range `1..1024`, passing `0` fails validation)
+- `EVICTION_ABUNDANT_EVICT_AGE_S` (leave unset for `3600s` / `60m` abundant idle floor; range `30..86400`)
 
 ### New Prometheus Metrics
 - `godo_pressure_score{dimension="mem|disk|fd|actors|dirty|composite"}` (gauge `0..1`)

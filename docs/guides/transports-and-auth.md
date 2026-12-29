@@ -1,10 +1,10 @@
 # Transports, authorization and observability
 
 By default the client ports are plaintext and accept every caller. This guide
-covers mounting `godo` on servers you own, authorizing callers before any turn
-runs, and sending logs, metrics and traces to your own sinks. The compiled
-[example](../../example_transports_test.go) mounts an HTTP mux and a gRPC server
-with unary and stream interceptors.
+covers mounting `godo` on servers you own, authorizing callers before a request
+is admitted to an actor's turn queue, and sending logs, metrics and traces to
+your own sinks. The compiled [example](../../example_transports_test.go) mounts
+an HTTP mux and a gRPC server with unary and stream interceptors.
 
 ## Choose a transport
 
@@ -102,17 +102,20 @@ is queued, for each of these:
 | Transport | Actions |
 |---|---|
 | HTTP, unary gRPC | `invoke` |
-| WebSocket | `connect` before the upgrade, then one action per frame |
-| gRPC stream | One action per frame; the first is `subscribe` |
+| WebSocket | `connect` before the upgrade, then per frame |
+| gRPC stream | Per frame; the first is `subscribe` |
 
 Stream frames map to `subscribe` (with `Tag` and `Tags`), `invoke`, `attach`,
-`broadcast` and `ping`. Default to deny in the policy so new actions stay closed.
+`broadcast` and `ping` (custom `StreamConfig.Ping` or unknown frame types also
+map to `ping`). A `subscribe` frame carrying a non-empty `attachment` runs
+**two** `Authorize` calls: `ActionSubscribe`, then `ActionAttach`. Default to
+deny in your policy so new actions stay closed.
 
 | Hook returns an error matching | HTTP and upgrade | gRPC | Open WebSocket |
 |---|---|---|---|
 | `actor.ErrUnauthenticated`, or any `Authenticate` error not listed here | 401 | `Unauthenticated` | Close 1008 |
 | `actor.ErrForbidden`, or any `Authorize` error not listed here | 403 | `PermissionDenied` | Close 1008 |
-| `actor.ErrOverloaded` (rate limited) | 429 | `ResourceExhausted` | Close 1013 |
+| `actor.ErrOverloaded` (rate limited) | 429 | `ResourceExhausted` (unary adds trailer `overloaded: true`) | Close 1013 |
 | `actor.ErrUnavailable` (verifier down) | 503 | Unary `Aborted`, stream `Unavailable` | Close 1012 |
 | `context.DeadlineExceeded`, including `RequestTimeout` | 504 | Unary `DeadlineExceeded`, stream `Unavailable` | Close 1012 |
 | `context.Canceled`, such as a caller disconnect | 408 | Unary `Canceled`, stream `Unavailable` | Close 1012 |
@@ -135,7 +138,9 @@ state, return it as a [committed result](operation-contract.md#domain-rejections
 
 - **Bearer JWT with JWKS:** verify signature, issuer, audience and expiry with
   your library, and let it refresh the key set in the background. Set `ExpiresAt`
-  so open streams disconnect when the token expires.
+  so open streams disconnect when the token expires (idle expiry closes with
+  `Unavailable` / `1012`; a frame sent after expiry closes with
+  `Unauthenticated` / `1008`).
 - **Rotating shared secrets:** keep the accepted secrets in an `atomic.Pointer`
   and compare them in constant time. Accept old and new during rotation, then
   store the new one alone. No restart is needed. An open stream keeps its
@@ -180,7 +185,7 @@ the app never replaces a global.
 |---|---|
 | `Logger`, also used by the managed HTTP and health servers | `slog.Default()` |
 | `MetricsRegisterer` | `prometheus.DefaultRegisterer` |
-| `MetricsGatherer`, served at `/metrics` | The registerer if it can gather, else the default gatherer |
+| `MetricsGatherer`, served at `/metrics` | `MetricsRegisterer` if it implements `prometheus.Gatherer`; `prometheus.DefaultGatherer` when both are nil. **Required** when `MetricsRegisterer` cannot gather (such as `WrapRegistererWith`) and the health listener is enabled (otherwise `godo.New` returns an error) |
 | `TracerProvider`, `Propagator` | The OpenTelemetry globals |
 
 Give each app in a process its own registry, or wrap a shared one with
@@ -204,7 +209,7 @@ retries and a gauge for calls in flight, then compare:
 | Latency | Your call histogram | `godo_operation_seconds{operation="invoke"}` |
 | Retries | Your retry counter | `godo_idempotent_replays_total` |
 | Saturation | Your in-flight gauge | `godo_rejections_total{reason="overloaded"}`, `godo_pending_bytes` |
-| Refused callers | 401, 403 and 429 responses | `godo_rejections_total{reason=...}` |
+| Refused callers | 401, 403 and 429 responses | `godo_rejections_total{reason=...}` (`unauthenticated`, `forbidden`, `rate_limited`, `auth_unavailable`, `overloaded`; `Authorize` returning `ErrOverloaded` increments `rate_limited`, not `overloaded`) |
 
 Slow upstream calls with a fast backend point to the network, the proxy or client
 queueing. Replays mean a retry arrived after the first attempt had committed.

@@ -1,74 +1,93 @@
-# Object storage and recovery
+# Object Storage & Recovery
 
-`godo` persists durable actors and their history in Cloudflare R2 (`r2://`),
-Amazon S3 (`s3://`), or Azure Blob Storage (`az://`). Configuration and
-credentials are centralized in `internal/config` (shared by `godo.ConfigFromEnv`
-and `cmd/doctl`). The [local mode](../../README.md#quick-start) uses a volatile
-in-memory publisher instead; stopping the process loses all state and rejects
-all durable-only environment flags.
+`godo` stores all durable actor state, ownership locks, and 7-day point-in-time
+recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
+(`s3://`)**, or **Azure Blob Storage (`az://`)**. No external database or
+consensus cluster is needed; local disk is a disposable working cache.
 
-## R2 mode
+> **Local mode:** Running with `-local` uses an in-memory volatile store
+> ([quick start](../../README.md#quick-start)), loses all state on exit, and
+> rejects durable-only env vars.
 
-> **Other providers:** For Amazon S3, set `BUCKET_URL=s3://bucket[/prefix]` with
-> standard AWS env vars (`AWS_REGION`, `AWS_ACCESS_KEY_ID`,
-> `AWS_SECRET_ACCESS_KEY`, optional `AWS_ENDPOINT_URL_S3` / `AWS_SESSION_TOKEN`
-> / `AWS_VIRTUAL_HOSTED_STYLE_REQUEST`). For Azure Blob, set
-> `BUCKET_URL=az://container[/prefix]` with `AZURE_STORAGE_ACCOUNT` and
-> `AZURE_STORAGE_KEY` (or `AZURE_STORAGE_TOKEN`) and optional
-> `AZURE_STORAGE_SERVICE_ENDPOINT`; [Running on Azure](azure.md) covers account
-> settings and login without a key. For the binary journal, `.seg` seals,
-> `LeaseBoundedReads`, `OpenFresh`, and opt-in `WRITE_BEHIND_WINDOWS`, see
-> [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md).
+## How `godo` stores an actor
 
-Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` to the account's
-HTTPS S3 endpoint (`https://<account-id>.r2.cloudflarestorage.com`), and
-provide `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` with object read, list
-and write permissions. Run `CGO_ENABLED=1 go run ./examples/cmd/godo` without flags.
-Use one exclusive prefix per cluster. The runtime appends `v1/` and checks
-the full encoded keys against R2's 1,024-byte limit. Startup writes a unique
-probe under `meta/probes/` and verifies LIST, readback, conditional create,
-update and tombstone semantics before opening listeners.
+1. **Claim:** A pod claims an actor by updating its manifest (`leader.json`) via
+   Compare-And-Swap (CAS) and increments its `epoch`.
+2. **Commit:** Each write batch captures changed SQLite WAL pages as a compact
+   LTX delta (`superfly/ltx` v3). Small deltas (`<= 12 KiB` compressed) pack
+   inline inside `leader.json` (**1 conditional PUT**); larger deltas upload as
+   separate `.ltx` objects before the manifest CAS.
+3. **Seal & compact:** When the inline journal tail fills, it seals into a
+   single immutable `.seg` object. Background compaction periodically folds
+   deltas into a fresh full snapshot so cold starts stay fast.
+4. **Recover:** Any pod (or offline `doctl`) restores the actor by following
+   hash-verified references from `leader.json`—never `LIST` order.
 
-* `LEASE_TTL_S` defaults to 20 (15–60). Each process renews its random boot
-  ID's heartbeat every TTL/6 on a separate transport. A released actor can be
-  claimed immediately. After a crash, retries on the same contender must span
-  a full local monotonic TTL with a fresh, unchanged heartbeat GET. A missing
-  heartbeat fails closed. Expiry fences the process. Use the same TTL
-  throughout the cluster. Peer routing requires the multi-replica deployment.
-  Failed releases retry independently with 5s attempts and up to 10s backoff.
-  At 256 outstanding retries, another failed release stops lease renewal so
-  peers can recover ownership.
-* `GROUP_COMMIT_WINDOW_MS` defaults to 10 (0–20). Only the conditional PUT of
-  `leader.json` commits a batch. Reads validate the generation, owner, epoch,
-  schema and head against this record (or validate via local lease when
-  `LEASE_BOUNDED_READS=1`). Small deltas (`<= 12 KiB` compressed) inline directly
-  in the 64 KiB binary-framed `leader.json` trailer (`1` PUT total) and roll over
-  into single-object `"GSEG"` `.seg` seals when the open journal fills. Larger
-  ones, or all with `JOURNAL_INLINE=0`, cost one more create-only `.ltx` PUT. The first batch is a
-  snapshot. Recovery follows hash-bound references, never LIST order.
-  [R2 limits concurrent writes per key](https://developers.cloudflare.com/r2/platform/limits/);
-  explicit 429s get two bounded retries with backoff and jitter. Timeouts
-  require [conditional reconciliation](https://developers.cloudflare.com/r2/api/s3/conditional-operations/).
-  A lost response is successful only with positive evidence of that operation.
-* Keep **both metadata and history** out of lifecycle expiry. Never delete
-  manifests or heartbeat records. Back up the prefix independently.
-  Include `meta/schemas/`, which protects each namespace's migrations. Logical
-  `Publisher.DeleteAll` takes a token from `Publisher.Generation`; retry only
-  with that same token. The next activation creates a fresh generation.
-  Idempotency and recovery points do not cross deletion.
+Key terms: a **generation** is a random 128-bit ID isolating one lifetime of an
+actor (reset by `DeleteAll`); an **epoch** increments on every claim/tombstone
+to fence stale owners; a **TXID** is a committed LTX transaction number. See
+[architecture](../architecture.md#2-core-concepts).
+
+## Provider setup
+
+Use **one exclusive bucket prefix per cluster**. `godo` appends `v1/`, checks
+key lengths against R2's 1,024-byte limit, and runs a startup capability probe
+under `meta/probes/` (testing `LIST`, readback, conditional create/update, and
+tombstone semantics) before opening listeners.
+
+| Provider | `BUCKET_URL` | Required env vars | Optional env vars |
+| --- | --- | --- | --- |
+| **Cloudflare R2** | `r2://<bucket>[/<prefix>]` | `R2_ENDPOINT` (`https://<account-id>.r2.cloudflarestorage.com`), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | — |
+| **Amazon S3** | `s3://<bucket>[/<prefix>]` | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `AWS_ENDPOINT_URL_S3` (or fallback `AWS_ENDPOINT_URL`), `AWS_SESSION_TOKEN`, `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` |
+| **Azure Blob** | `az://<container>[/<prefix>]` | `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` or `AZURE_STORAGE_TOKEN` | `AZURE_STORAGE_SERVICE_ENDPOINT` (see [Running on Azure](azure.md) for Entra ID token hooks) |
+
+Grant object `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` (for
+immutable data and alarm hints). Keep **both metadata and history** out of
+bucket lifecycle expiry rules, and back up the prefix independently (including
+`meta/schemas/`).
+
+Run the bundled server from the repository root (`go.work` enabled):
+
+```sh
+CGO_ENABLED=1 go run ./examples/cmd/godo
+```
+
+## Ownership, commits & deletion
+
+- **Node leases & fencing (`LEASE_TTL_S`, default `20`, range `15..60`):**
+  Every pod renews its random boot ID heartbeat every `TTL/6` on a separate
+  transport (use the same TTL across all pods). A cleanly released actor can be
+  claimed immediately; after a crash, a contender must observe an unchanged
+  heartbeat across a full local monotonic TTL before taking over. Missing
+  heartbeats fail closed; lease expiry fences the process. Failed releases retry
+  with 5 s attempts (up to 10 s backoff); at 256 pending release retries, lease
+  renewal stops so peers can recover ownership.
+- **Group commit & journaling (`GROUP_COMMIT_WINDOW_MS`, default `10`, range `0..20`):**
+  Only the conditional `PUT` of `leader.json` commits a batch. Clean reads
+  validate locally while the lease is valid (`LEASE_BOUNDED_READS=1`), or
+  against `leader.json` when disabled. Small deltas (`<= 12 KiB` compressed)
+  inline in the 64 KiB `leader.json` trailer and seal into `"GSEG"` `.seg`
+  objects when full; larger deltas (or all deltas when `JOURNAL_INLINE=0`) write
+  a create-only `.ltx` object first. Explicit `429`s get two bounded retries;
+  ambiguous outcomes reconcile conditionally and succeed only with positive
+  evidence.
+- **Logical deletion:** `Publisher.DeleteAll` requires a token from
+  `Publisher.Generation` (retry only with that same token). It tombstones the
+  current generation; the next activation creates a fresh one. Idempotency keys,
+  streams, and PITR never cross deletion.
 
 ## Object-storage key layout
 
-Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
+Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 
 ```text
 <prefix>/v1/
 ├── meta/
-│   ├── probes/<boot-id>/<nonce>               # startup conditional-write capability probe
+│   ├── probes/<boot-id>/<nonce>               # startup conditional-write probe
 │   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
 │   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
-│   ├── schemas/<ns-hash>.json                 # append-only migration history of a namespace (never deleted)
+│   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
@@ -79,165 +98,113 @@ Every key sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` strictly allows deleting only `data/do/`, valid alarm hints,
-and valid `.cordoned` or `.draining` notices — never `leader.json`, `schemas/` or live
-`.json` heartbeats.
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, and
+valid `.cordoned` / `.draining` notices—never `leader.json`, `meta/schemas/`, or
+live `.json` heartbeats.
 
 ### Migration history
 
-`meta/schemas/<ns-hash>.json` lists a digest for each migration that a namespace has
-used, such as `{"format":1,"namespace":"orders","history":["1f0c…","9ab2…"]}`. An app
-whose migrations differ from it [does not start](../reference/compatibility.md#sqlite-migrations).
+`meta/schemas/<ns-hash>.json` records digests of every migration a namespace has
+committed (e.g. `{"format":1,"namespace":"orders","history":["1f0c…","9ab2…"]}`).
+An app whose migrations conflict with it
+[refuses to start](../reference/compatibility.md#sqlite-migrations).
 
-- It is written before the first commit that needs a new migration, after that migration
-  has run, so one that never succeeded is not recorded.
-- Each server sends one GET per namespace with migrations at startup, and up to one GET
-  and one PUT at its first commit of a new version, however many actors need it. Until
-  then, each opened actor that already has a schema adds one GET.
-- It holds at most 16 KiB, about 800 migrations. In a cluster, all namespaces of a
-  server also share a 16 KiB heartbeat, about 400 migrations in total.
+- Written just before the first commit that uses a new migration (after it runs,
+  so failing migrations are never recorded).
+- Costs 1 `GET` per migrated namespace at startup, plus up to 1 `GET` + 1 `PUT`
+  on the first commit of a new version.
+- Capped at `16 KiB` (~800 migrations per namespace; in cluster mode, all
+  namespaces share one `16 KiB` heartbeat, ~400 migrations total).
 
 ## Offline export and retention
 
-Use the same bucket settings and read credentials, even with all pods stopped:
+Export any actor's SQLite database offline with read-only bucket credentials,
+even when all pods are stopped:
 
 ```sh
-go build -o doctl ./cmd/doctl
+CGO_ENABLED=1 go build -o doctl ./cmd/doctl
 ./doctl export counter demo -o latest.sqlite
 ./doctl export counter demo --at-txid 2 -o first.sqlite
 ./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o prior.sqlite
 ```
 
-`doctl` reads the manifest, follows exact hash-bound references and checks
-the LTX positions, SQLite `user_version` and `integrity_check`. It runs no
-migrations, probes or claims. Output includes the idempotency and stream
-tables. Use a fresh destination on a filesystem supporting hard links.
-An existing file or SQLite sidecar, missing history, tombstone or generation
-change fails the export.
+`doctl` verifies every hash-bound object, LTX position, SQLite `user_version`,
+and `integrity_check` without running migrations, probes, or claims. Write to a
+fresh path on a filesystem supporting hard links; output includes `_do_requests`
+and `_do_events`.
 
-* TXIDs are decimal and scoped to the current generation. Only published
-  batch ends are valid, including the initial runtime baseline. A grouped
-  write cannot be split. The latest head remains available even after years
-  of inactivity. Historical TXIDs have a seven-day window.
-* `--at-time` selects the last boundary **confirmed by** the RFC3339 time
-  within the last seven days, including a still-current value written before
-  the window. The next write, a release or the idle `.ack` stores the time of
-  the newest batch. The timestamp records observation of success,
-  not the exact instant the store applied the CAS. During a delayed reply
-  the preceding confirmed state can be returned. Missing or damaged evidence
-  fails time selection, except that a time before the unproven batch
-  started selects an earlier batch. So a busy actor can be exported at any
-  time before its newest batch started. Missing or damaged evidence also
-  prevents advancing collection through that gap.
-  Cold strong reads need only the verified head and ownership guard. **At 512
-  deltas or the byte barrier, a storage outage can also block an exact mutation
-  retry**: required compaction precedes the idempotency lookup. Strong reads
-  can still validate. Restore storage access and retry the original key.
-* Keep R2 hosts' UTC clocks within **one second**. Time selection adds one
-  second to the post-CAS observation. Exporters (both time and historical
-  TXID) and collectors subtract one second from their local seven-day
-  cutoff to allow for a fast clock. These guarantees assume that
-  bound; ownership, CAS and exact TXID matching are independent of UTC.
-* `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
-  check whether the tail has at least 32 delta/segment objects
-  (`COMPACTION_MIN_OBJECTS`) or reaches `max(1 MiB, ratio × snapshot size)`
-  (`COMPACTION_MIN_KIB`). Compaction streams a private, folded LTX page image,
-  reads back the new snapshot and index and moves the snapshot pointer by
-  manifest CAS. A new tail can commit during upload. No compaction input is
-  discovered by LIST or taken from the live SQLite file.
-* With delete permission on immutable actor data, collection runs after one
-  hour and daily thereafter. LIST supplies candidates only. Keep the newest
-  verified snapshot at or before the window start and every necessary delta
-  since then. That snapshot is downloaded and verified only when an object of
-  its actor is there to delete, so damage to it is reported only then. If a read,
-  the verification or a delete fails, the pass skips the rest of that actor and
-  logs `retention failed` with the last failing object keys. Failed deletes for
-  five actors in a row end the pass. The next daily pass starts from the beginning
-  and can stop at the same place, so fix the cause. A tombstone retires its
-  generation immediately; subsequent passes can collect late uploads. Exact-key
-  deletes may repeat. Collection is best effort: unproven orphans, `.ack` files,
-  interrupted scans, soft deletes and independent backups have **no physical
-  erasure deadline**.
+- **TXID & 7-day PITR window:** TXIDs are decimal, generation-scoped, and align
+  to published batch ends (grouped writes cannot be split). Latest state stays
+  exportable indefinitely; historical TXIDs and `--at-time` cover the last 7
+  days.
+- **Time selection (`--at-time`) & clocks:** Selects the last batch **confirmed
+  by** the given RFC3339 time (recorded by the next write, release, or debounced
+  idle `.ack`). Keep host UTC clocks within **1 second** (exporters and
+  collectors apply a 1 s clock-skew margin). Ownership, CAS, and exact TXID
+  matching do not depend on UTC.
+- **Compaction (`COMPACTION_RATIO`, default `1`, range `1..4`):** Every 2 s, up
+  to 32 workers check whether an actor's tail has reached
+  `COMPACTION_MIN_OBJECTS` (default `32`) or
+  `max(COMPACTION_MIN_KIB, ratio × snapshot size)` (default `1 MiB`). Background
+  compaction streams a folded LTX image, reads back and verifies the new
+  snapshot + `.idx`, and stages it (`s.prepared`) to be installed by the **next
+  write's** manifest CAS (saving 1 PUT). A standalone manifest CAS runs only at
+  the hard compaction barrier (`512` deltas or `240 MiB`).
+- **Retention GC:** With delete permission on `data/do/`, GC runs 1 hour after
+  boot and daily thereafter, keeping the newest verified snapshot at or before
+  the 7-day cutoff plus every delta after it. Snapshots are downloaded and
+  verified only when there is an older object to delete. Five consecutive actor
+  delete failures abort the pass (fix the cause before the next daily run). GC
+  is best-effort: orphans, `.ack` files, and external backups have no physical
+  erasure SLA.
 
 ## Current bounds
 
-The durable `godo` server defaults to 4,096 resident actors, 512 outstanding
-requests per actor, and 1,024 concurrent streams (`MAX_STREAMS_PER_POD`; Go
-embedders calling `actor.NewManager` with zero values default to 256, 128, and
-256). Per-actor and total request/result/captured budgets default to 8 MiB and
-128 MiB (`MAX_TOTAL_PENDING_MIB`), with a 5s mailbox wait (`MAX_WAIT_MS`) and
-30s pending batch deadline (`MAX_PENDING_AGE_S`).
-These are admission budgets, not RSS limits. The durable server allows up to
-64 simultaneous publications (`MAX_CONCURRENT_UPLOADS`) and 32 restores per
-publisher by default (`durable.Config` zero values remain 16 and 4). Batches
-are limited to 16 MiB, compacted snapshots to
-1,152 MiB including framing and index, metadata objects to 16 KiB
-(`leader.json` 128 KiB), and
-SQLite to 1 GiB per actor. Recovery streams each signed R2 object through the
-LTX decoder into a temporary file, checking its hash and intermediate position
-before advancing. The final file is hard-linked in place only at the exact head.
-The publication and SQLite trackers each retain one checksum per database
-page (2 MiB of checksums each at the actor limit).
+| Limit | Server (`ConfigFromEnv`) | Go library zero value | Notes |
+| --- | --- | --- | --- |
+| Resident actors / open DBs | `4096` / `1000` | `256` / `256` | `MAX_ACTORS_PER_POD`, `MAX_OPEN_DBS_PER_POD` |
+| Mailbox queue / concurrent streams | `512` / `1024` | `128` / `256` | `MAX_REQUESTS_PER_ACTOR`, `MAX_STREAMS_PER_POD` |
+| Pending budget (per-actor / pod) | `8 MiB` / `128 MiB` | `8 MiB` / `128 MiB` | Admission budgets (not RSS); `MAX_TOTAL_PENDING_MIB` |
+| Mailbox wait / pending batch age | `5s` / `30s` | `5s` / `30s` | `MAX_WAIT_MS`, `MAX_PENDING_AGE_S` |
+| Cold activation timeout | `6h` (`21600s`) | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore & maintenance |
+| Concurrent uploads / restores | `64` / `32` | `16` / `4` | `MAX_CONCURRENT_UPLOADS`, `EVICTION_MAX_CONCURRENT_RESTORES` |
+| Hard object & DB ceilings | `16 MiB` batch · `1,152 MiB` snapshot · `1 GiB` SQLite | Same | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
 
-Before accepting another batch at 512 deltas or 240 MiB, the
-publisher requires successful compaction, bounding new tails to 512 deltas
-and less than 256 MiB. When one more batch could reach either bound, the
-actor drains the in-flight group and validates leading reads separately.
-Required maintenance then has its own activation timeout before the first
-write starts the pending clock. Batch numbers continue across snapshots.
-Activation reads one snapshot, the `.seg` segments after it, and one `.ltx` for
-each trailing delta stored outside the manifest and segments.
-Historical export skips older segments via one index per crossed snapshot.
-The command allows 6h for cold activation by default
-(`ACTIVATION_TIMEOUT_S`, default `21600`;
-`actor.Options.Admission.ActivationTimeout` defaults to 15 minutes when embedding).
-A caller may time out while the shared restore continues; retry with backoff.
-Shutdown allows 30s for pending activations to drain.
+At **512 deltas or 240 MiB** of uncompacted tail, `godo` drains the in-flight
+group and runs required compaction before accepting the next write (note: during
+a storage outage at this barrier, even exact mutation retries fail until storage
+returns). Shutdown allows 30 s for pending activations to drain.
 
 ## Working-copy cache & eviction
 
-`godo` separates closing an idle SQLite handle (**Tier 1:** `Hot → WarmDormant`,
-`0` PUTs, `~2–5 ms` local reopen) from releasing durable ownership (**Tier 2:**
-`WarmDormant → Evicted`, `1` `PublishAndRelease` PUT). See
-[reference/configuration.md](../reference/configuration.md) for all tuning flags
-and [rfcs/eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md)
-for policy selection.
+`godo` separates closing an idle SQLite handle from releasing durable ownership:
 
-* **Adaptive / pluggable policies (`EVICTION_POLICY=adaptive` default, also `cost_wtinylfu|cost_s3fifo|s3fifo|wtinylfu|sieve|gdsf|hyperbolic`):**
-  A dimension-routed pressure controller routes FD, `MaxOpenDBs`, and transient
-  growth-reserve pressure exclusively to Tier-1 demotion (`0` PUTs) and
-  write-behind early-flush, reserving Tier-2 cold eviction for actual memory or
-  on-disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto or
-  `lastKnownSize`, capped by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
-  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`,
-  range `2..32 MiB`).
-* **Static mode (`EVICTION_POLICY=static`):** `IDLE_DB_CLOSE_DELAY_S`
-  defaults to 15 (5–300); idle eviction defaults to `2×` that delay, oldest-first
-  (`IDLE_EVICT_DELAY_S`, must be `> IDLE_DB_CLOSE_DELAY_S`).
-  A cold open reserves up to `2 GiB` (`1 GiB` DB doubled for the folded image)
-  plus bootstrap overhead.
-* `MAX_OPEN_DBS_PER_POD` defaults to 1,000 (500–10,000); the current resident
-  and disk budgets can bind sooner. Handle pressure requests a Tier-1 close
-  without dropping the session. A missing or corrupt idle copy fails the
-  current request; a later request activates fresh from the manifest.
-* Only idle actors qualify for eviction; streams, queued calls, turns,
-  publication, dirty write-behind buffers, and active alarms pin them.
-  Admission stops under the same lock as victim selection. Retry 429/503 with
-  backoff and the original key during reclamation. Each actor retains its slot
-  until release and local cleanup; eviction never deletes bucket data.
-* On a **dedicated 10 GiB disk**, reserve up to 7 GiB (`DISK_HIGH_MIB`,
-  default `0` → `7168 MiB`), targeting 5 GiB after pressure (`DISK_LOW_MIB`,
-  default `0` → `5/7` of high). On open and after WAL truncation, reserve the DB plus up to
-  `ACTOR_GROWTH_RESERVE_MIB` (default 32 MiB) growth, a full rewrite in the
-  WAL, and overhead for the prior WAL prefix, frame headers, SHM and bootstrap.
-  `max_page_count` enforces the granted DB ceiling. The runtime checkpoints
-  after the WAL exceeds 8 MiB or half the growth step, whichever is smaller.
-  Size the step for the largest single turn, including its events and receipts.
-  Dirty pages stay in memory
-  until commit; keep turns small. Charge an additional half of this working set
-  for the folded image (one descriptor per resident actor). Idle close charges
-  two checkpointed file sizes. Snapshot staging reserves at most 2 GiB
-  separately across the publisher. Embedders can set `Options.Cache`
-  (`DiskHigh`, `DiskLow`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`) and
-  `Options.Eviction.Policy`;
-  reserve at least 3 GiB + 48 MiB for a maximum-size durable actor.
+- **Tier 1 (`Hot → WarmDormant`):** Closes the SQLite handle (`0` PUTs, frees
+  `~5.4` FDs and growth reserve) while keeping the local file and lease (`~2–5 ms`
+  reopen, `0` GETs).
+- **Tier 2 (`WarmDormant → Cold`):** Releases the lease (`1` `PublishAndRelease`
+  PUT) and deletes local files; next request cold-restores from object storage.
+
+Active turns, queued calls, open streams, dirty write-behind buffers, and
+in-flight alarms pin actors against eviction. Eviction never deletes bucket data.
+
+- **Adaptive policies (`EVICTION_POLICY=adaptive` default; also `cost_wtinylfu`,
+  `cost_s3fifo`, `s3fifo`, `wtinylfu`, `sieve`, `gdsf`, `hyperbolic`):** Routes
+  FD, `MaxOpenDBs`, and growth-reserve pressure to Tier-1 demotion (`0` PUTs)
+  and write-behind early-flush, reserving Tier-2 eviction for container RAM or
+  actual disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto
+  or `lastKnownSize`, bounded by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
+  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`). See
+  [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
+- **Static mode (`EVICTION_POLICY=static`):** Fixed timers
+  (`IDLE_DB_CLOSE_DELAY_S` default `15s`, `IDLE_EVICT_DELAY_S` default `2×`
+  close) and `1 GiB` cold-restore reservations (doubled for the folded image).
+- **Disk budget (`DISK_HIGH_MIB` / `DISK_LOW_MIB`):** On a dedicated `10 GiB`
+  disk, defaults reserve up to `7 GiB` (`7168 MiB`) and target `5 GiB` (`5/7`)
+  under pressure. Each open writer in durable mode reserves `4.5 ×
+  ACTOR_GROWTH_RESERVE_MIB + 3 × DB size` (including WAL, overhead, and the
+  folded compaction image); WAL checkpoints trigger at `min(8 MiB, step/2)`.
+  Embedders configure these via `Options.Cache` (`DiskHigh`, `DiskLow`,
+  `MaxActors`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`, `GrowthReserveBytes`,
+  `RestoreReserveBytes`) and `Options.Eviction.Policy`—reserve at least
+  `3 GiB + 48 MiB` to host a max-size 1 GiB durable actor.

@@ -171,7 +171,7 @@ All non-static policies share the **dimension-routed pressure controller** (`int
   - No Count-Min Sketch, no time-decay constants.
 - **Cons:**
   - Slightly trails `cost_wtinylfu` on cyclic over-capacity loops (`S6: 57.47%` vs `67.95%`).
-  - Slightly higher mean latency on S3 (`39.92 ms` vs `gdsf`'s `31.98 ms`) because it samples `k = 16` without continuous EWMA rates.
+  - Slightly higher mean latency on S3 (`39.92 ms` vs `gdsf`'s `31.98 ms`) because it samples `k` candidates without continuous EWMA rates (`k = 16` in the simulation matrix below; production default `EVICTION_SAMPLE_K=8`).
 
 ---
 
@@ -206,7 +206,7 @@ All non-static policies share the **dimension-routed pressure controller** (`int
 
 ## 6. Benchmark Methodology & 8 Workload Scenarios
 
-All benchmarks execute the **exact production `internal/eviction.Policy` and `internal/eviction.Controller`** code in [`internal/eviction/sim_test.go`](../../internal/eviction/sim_test.go) and [`internal/eviction/sim_scenarios_test.go`](../../internal/eviction/sim_scenarios_test.go) (`299,094` requests per policy, deterministic PRNG seeds).
+All benchmarks execute the **exact production `internal/eviction.Policy` and `internal/eviction.Controller`** code in [`internal/eviction/sim_test.go`](../../internal/eviction/sim_test.go) and [`internal/eviction/sim_scenarios_test.go`](../../internal/eviction/sim_scenarios_test.go) (`299,094` requests per policy, deterministic PRNG seeds, run with `SampleK = 16` vs. production default `EVICTION_SAMPLE_K=8`).
 
 Cost model uses published cloud pricing:
 - **Cloudflare R2 Standard:** `$4.50/M` Class A (`PUT`/`LIST`), `$0.36/M` Class B (`GET`)
@@ -321,7 +321,9 @@ EVICTION_FD_HIGH_PCT=85
 EVICTION_DISK_LOW_PCT=60
 EVICTION_DISK_HIGH_PCT=85
 EVICTION_SAMPLE_K=8
-EVICTION_MAX_CONCURRENT_RESTORES=0 # 0 = auto max(16, MaxOpenDBs/4) in non-static modes
+# Leave unset for auto (passing 0 fails startup validation):
+# EVICTION_MAX_CONCURRENT_RESTORES=16   # auto: max(16, MaxOpenDBs/4) in non-static modes
+# EVICTION_ABUNDANT_EVICT_AGE_S=3600    # auto: 3600s (60m) idle floor when abundant
 ```
 
 All `EVICTION_*` variables are durable-only and are rejected when starting `godo -local`.

@@ -1,6 +1,15 @@
 # `godo` Architecture Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmark Compendium
 
-> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist.
+> [!NOTE]
+> **Historical Reference:** This compendium documents the internal `v1 → v2 → v3`
+> design milestones (unrelated to the `v0.1.x` Go module version, `v1/` bucket
+> prefix, or `format: 2` manifest). The v1 storage format and its flags
+> (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) have since been
+> removed, and all follow-ups in [Section 6](#6-post-v3-follow-ups-completed)
+> (including adaptive eviction and hot-path allocation fixes) are now shipped.
+> For current benchmarks and sizing, see
+> [performance-benchmarks.md](performance-benchmarks.md) and
+> [eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md).
 
 > **Status:** Technical Reference · **Date:** 2026-12-19  
 > **Self-contained guide:** This document provides all background, design rationale, safety invariants, Litestream/`superfly/ltx` mechanics, Cloudflare `workerd` (`12d79f4`) comparison, and measured benchmarks across local loopback, AWS S3, Cloudflare R2, brownout/blackout chaos, and 2-pod `2 CPU / 4 GiB` 1,000 RPS stress profiling.  
@@ -250,7 +259,7 @@ Version 2 eliminated unnecessary round trips and object-storage operations while
    - Configured per namespace (`WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`; default `0s` = fully durable). Allows provisional replies after local SQLite commit checked against the live monotonic lease (`p.Live()`, **0 object-store RTTs**), flushing atomically on deadline, pressure, or `SIGTERM` via `PublishAndRelease`. The window is a flush target, not a hard loss bound: a crash can lose provisional writes since the last publication, and stalled or failed flushes can extend that beyond `X` seconds. Only the published prefix enters recovery or PITR.
 7. **Parallel pre-CAS staging, early-stop alarm `Walk`, compaction break-even & multi-cloud factory:**
    - `ALARM_SHARDS=1` + `ALARM_REPAIR_INTERVAL_S=3600` cuts idle alarm LISTs by **94%** and pod goroutines by **42.9%**.
-   - Compaction triggers use `COMPACTION_MIN_KIB` (default `1 MiB` for the v2 journal, `128 KiB` for v1), `COMPACTION_MIN_OBJECTS` (`32` in v2, off in v1), and `COMPACTION_RATIO` times snapshot bytes; the earlier provider-specific GET break-even estimate was analytical rationale, not a shipped runtime rule.
+   - Compaction triggers use `COMPACTION_MIN_KIB` (default `1 MiB`), `COMPACTION_MIN_OBJECTS` (default `32`), and `COMPACTION_RATIO` times snapshot bytes; the earlier provider-specific GET break-even estimate was analytical rationale, not a shipped runtime rule.
    - Unified provider factory supporting `r2://`, `s3://`, and `az://` with strict status+code classification (handling R2 `409` on concurrent conditional writes, S3 `409 ConditionalRequestConflict`, Azure `409`/`412` and ETag normalization) and Prometheus metrics (`godo_store_requests_total`, `godo_store_bytes_total`, `godo_clock_skew_seconds`).
 
 ### 3.3 Version 3 — High-RPS & High-Density Pod Scaling
@@ -259,9 +268,9 @@ When we moved from single-actor microbenchmarks to a **2-pod (`2 CPU / 4 GiB`), 
 
 1. **Uniform `128`-actor / `128`-worker client ceiling:** The initial stress run capped both actors and concurrency at `128`, masking real Zipf multi-tenant working sets. Replaced with a pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)) supporting `zipf`, `tiered`, and `uniform` distributions up to `5,000+` actors and `512+` workers, open-loop 1 ms pacing, separate read/write percentiles, and post-run replay verification.
 2. **Route-cache churn (`5s` TTL + `429` invalidation loop):** Every `429 ErrOverloaded` cleared `r.routes[key]`, triggering a positive feedback loop (`429` → delete route → `~26 ms` `get:route` GET → more `429`s). Under `stress_warm_reads`, that caused **`18,423` `get:route` GETs (`7.19` GETs/read)**!
-   - **Fix (`internal/cluster/router.go`, `actor/manager.go`):** Raised route cache TTL **`5s → 30s`**, cap **`4,096 → 16,384`**, added `actor.(*Manager).LocalEpoch(key)`, and refreshed `r.routes[key]` on successful local and remote calls (including cold local claims).
+   - **Fix (`internal/cluster/router.go`, `actor/manager.go`):** Raised route cache TTL **`5s → 30s`**, cap **`4,096 → 16,384`** (later raised to **`65,536`**), added `actor.(*Manager).LocalEpoch(key)`, and refreshed `r.routes[key]` on successful local and remote calls (including cold local claims).
 3. **Worst-case `2 GiB` restore & `32 MiB` growth reservations:** Inside `7 GiB` `DiskHigh`, reserving `2 GiB` per concurrent cold restore capped each pod to **`3` concurrent restores** (`6` across 2 pods).
-   - **Fix (`internal/sqlite/db.go`, `actor/`, `cmd/godo/main.go`):** Exposed backward-compatible flags (keeping defaults unchanged for `single.py` and `actor/cache_test.go`):
+   - **Fix (`internal/sqlite/db.go`, `actor/`, `internal/config/`):** Exposed backward-compatible flags (keeping defaults unchanged for `single.py` and `actor/cache_test.go`):
      - `ACTOR_GROWTH_RESERVE_MIB` (`2..32`, default `32`)
      - `ACTOR_RESTORE_RESERVE_MIB` (`4..1024`, default `0` auto: `1 GiB` in `static`, `16 MiB` in non-static)
      - `MAX_ACTORS_PER_POD` (`256..100000`, default `4096`; library `actor.Options` zero value remains `256`)
@@ -313,11 +322,11 @@ stateDiagram-v2
     Evicted --> [*]
 ```
 
-| Tier / Mechanism | `v1 / v2` (Static) | `v3` (Tuned Bounds) | Proposed Adaptive RFC |
+| Tier / Mechanism | `v1 / v2` (Static) | `v3` (Tuned Bounds) | Shipped Adaptive (`EVICTION_POLICY=adaptive`) |
 | --- | --- | --- | --- |
 | **Restore reservation** | Fixed `2 GiB` (`max 3` concurrent in `7 GiB`) | Configurable `ACTOR_RESTORE_RESERVE_MIB` (`4..1024`) | Two-stage: `max(16 MiB, last_known_size)` → actual + growth step |
-| **Idle DB close & eviction** | Fixed `IDLE_DB_CLOSE_DELAY_S` / `2×` evict | Tuned `IDLE_DB_CLOSE_DELAY_S=60` | Pressure-aware `P ∈ [0,1]` (Abundant `10m/60m` → Critical immediate) |
-| **Victim selection** | Pure FIFO/LRU (`a.last`) | Pure FIFO/LRU (`a.last`) | Scan-resistant cost-aware GDSF (`EWMA_Rate × RestoreCost / Footprint`) + 2-bit hit hint |
+| **Idle DB close & eviction** | Fixed `IDLE_DB_CLOSE_DELAY_S` / `2×` evict | Tuned `IDLE_DB_CLOSE_DELAY_S=60` | Dimension-routed pressure controller (`Abundant 10m/60m` → `Critical` immediate) |
+| **Victim selection** | Pure FIFO/LRU (`a.last`) | Pure FIFO/LRU (`a.last`) | Hybrid W-TinyLFU + disk-pressure cost-density (`cost_wtinylfu`; originally proposed as GDSF in RFC) |
 
 ---
 
@@ -402,20 +411,19 @@ Analytical latency assumes illustrative `1 RTT ≈ 30 ms` same-region object sto
 
 #### Layer 2 — Storage Adapter Integration Tests
 
-- **`scripts/test-integration.sh`:** Runs `adobe/s3mock:5.2.3` via Testcontainers for both legacy and PITR storage formats (startup probes, conditional writes, recovery, alarms, streams, export, deletion).
+- **`scripts/test-integration.sh`:** Runs Testcontainers S3Mock (R2 & S3 configs) and Azurite (`az://`) suites for the current v2 format (startup probes, conditional writes, recovery, alarms, streams, export, deletion).
 - **`scripts/test-r2.sh`:** Runs a temporary loopback Miniflare R2 bucket (Node 24) to test SigV4 signing, invalid-signature rejection, restart recovery, snapshots, retention, and offline `doctl` export.
-- **`scripts/test-rollback.sh`:** Builds a prior pinned commit from Git history, seeds a bucket, upgrades, and verifies rollback compatibility.
 
 #### Layer 3 — Kubernetes (`kind`) Functional & Failure Tests (`scripts/test-kind.sh`)
 
-Runs on disposable `kind` clusters with an in-cluster signed Miniflare R2 pod (`scripts/r2/barrier.mjs`):
+Runs on disposable `kind` clusters with an in-cluster signed Miniflare R2 pod (`scripts/r2/barrier.mjs`). Beyond the 4 historical modes below, `test-kind.sh` now also includes `failover`, `chat`, `editor`, `agents`, `starter`, `soak`, and `fleet` ([testing guide](../guides/testing.md#distributed-verification)):
 
 | Mode | Topology | What It Validates |
 | --- | --- | --- |
 | `single` | 1 pod (`deploy/single.yaml`) | 10,000 acknowledged increments + exact replays, `SIGKILL` & forced pod replacement while holding a committed manifest PUT response, and 96 cold actors disk reclamation / `429` backpressure. |
 | `multi` | 3 workers / 3 pods (`deploy/multi.yaml`) | Concurrent conditional claims, warm handoffs, stale epoch rejection, gRPC/WebSocket streams through owner/proxy failures, mid-takeover `SIGKILL` recovery, remote alarms, and `doctl` export parity. |
 | `mixed` | Stable + canary Deployments | Disjoint migration sets sharing one bucket; ensures migrated state routes only to schema-capable owners and survives targeted GET/PUT interruptions. |
-| `rolling` | 3 pods (`ffa7edc9` ↔ current) | Zero-downtime forward upgrade and rollback under continuous traffic with **0** retries, **0** failures, and **0** traffic gaps. |
+| `rolling` | 3 pods (`ad720a5` ↔ current; historically `ffa7edc9`) | Zero-downtime forward upgrade and rollback under continuous traffic with **0** retries, **0** failures, and **0** traffic gaps. |
 
 #### Layer 4 — Parameterized Benchmark, Cloud Latency & Resilience Suite (`scripts/bench/`)
 
@@ -426,11 +434,11 @@ Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured d
 2. Places [`scripts/r2/netem.mjs`](../../scripts/r2/netem.mjs) in front of Miniflare R2 to inject seeded log-normal latency per S3 verb, tail spikes, `503`s, drop-after-apply faults, and full blackouts.
 3. For each **mode** below, patches the `godo` Deployment env vars (feature flags + isolated bucket suffix), waits for rollout, executes the mode's **scenarios** (`scripts/bench/scenarios.py`), diffs Prometheus counters (`:7001/metrics`) before/after, and projects R2/S3/Azure USD per 1M ops.
 
-| Mode | Pod Env Flags | Scenarios Executed & Purpose |
+| Mode | Historical Pod Env Flags (v1 flags since removed) | Scenarios Executed & Purpose |
 | --- | --- | --- |
-| `baseline` | v1 defaults, `GROUP_COMMIT_WINDOW_MS=0` | `warm_single` (40 serial writes), `warm_reads` (40 sequential reads), `cold_open_fresh` (cold read + 1st write), `idle_fleet` (15s idle ops), `docker_stats`. |
-| `baseline_batched` | v1 defaults, `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` (8 workers × 20 writes to 1 hot actor), `pprof`. |
-| `optimized` | v2 (`JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `LEASE_BOUNDED_READS=1`, unbatched) | Same as `baseline` **plus** `restore_and_pitr` (100 mutations → idle evict → cold `.seg` restore + offline `doctl export` at `latest`, `--at-txid 50`, `--at-time`). |
+| `baseline` *(removed with v1)* | v1 defaults, `GROUP_COMMIT_WINDOW_MS=0` | `warm_single` (40 serial writes), `warm_reads` (40 sequential reads), `cold_open_fresh` (cold read + 1st write), `idle_fleet` (15s idle ops), `docker_stats`. |
+| `baseline_batched` *(removed with v1)* | v1 defaults, `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` (8 workers × 20 writes to 1 hot actor), `pprof`. |
+| `optimized` | v2 (`JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `LEASE_BOUNDED_READS=1`, unbatched; historically also set removed `JOURNAL_ENABLED=1`) | Same as `baseline` **plus** `restore_and_pitr` (100 mutations → idle evict → cold `.seg` restore + offline `doctl export` at `latest`, `--at-txid 50`, `--at-time`). |
 | `optimized_batched` | v2 + `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` + `pprof`. |
 | `write_behind` | v2 + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `write_behind` (`X-Actor-Provisional: true`, `0` buffering PUTs, graceful `SIGTERM` drain, abrupt `SIGKILL` recovery), `docker_stats`. |
 | `resilience` | v2 batched | `brownout_chaos` (4 workers, `8%` `503` + `5%` drop-after-apply) and `outage_blackout` (`4s` short `< LEASE_TTL_S` + `18s` long `> LEASE_TTL_S` full hangs triggering self-fencing/restart); verifies exact replays & `doctl` integrity. |
@@ -447,7 +455,7 @@ All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scri
 - After steady state completes, verifies sampled actors' final counter values and idempotent replays (`verify_ok = true`).
 
 **How `stress_warm_reads` specifically is set up:**
-1. **Pod environment:** v2/v3 flags enabled (`LEASE_BOUNDED_READS=1`, `OPEN_FRESH=1`, `JOURNAL_ENABLED=1`, `JOURNAL_INLINE=1`, `ALARM_SHARDS=1`, `MAX_ACTORS_PER_POD=16384`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`), typically deployed with `--replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --idle-close-s 60 --net-profile s3_same_region`.
+1. **Pod environment:** v2/v3 flags enabled (`LEASE_BOUNDED_READS=1`, `OPEN_FRESH=1`, `JOURNAL_INLINE=1`, `ALARM_SHARDS=1`, `MAX_ACTORS_PER_POD=16384`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`; historical runs also passed removed `JOURNAL_ENABLED=1`), typically deployed with `--replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --idle-close-s 60 --net-profile s3_same_region`.
 2. **Pre-warm phase (`warmup_s = 6s`, `stress_hot_actors = 256`):** Sends one initial `increment` to each of the **256 actors** (`stress_warm_reads-st-0000` .. `0255`) so all 256 are claimed, opened on the pods, and cached in `cluster.Router`'s 30s route cache. *(By contrast, `stress` sets `stress_actors = 5000` and `stress_hot_actors = 0`, which only pre-warms 5% = 250 actors and forces cold claims/restores on the remaining 4,750 Zipf tail actors during measurement.)*
 3. **Steady state (`duration_s = 20s`, `stress_rps = 1000`, `stress_read_ratio = 1.0`, `concurrency = 512`):** Dispatches 1,000 req/s of `POST /v1/actors/counter/{id}/get` across the 256 warm actors (Zipf `s=1.15`). With `LEASE_BOUNDED_READS=1` and warm routes, reads execute locally in SQLite with near-zero object-storage GETs (`0.072` GETs/read in our 2C/4G run).
 4. **Post-run verification:** Diffs Prometheus metrics before/after, captures 8s CPU/heap/`alloc_space`/goroutine `pprof` profiles, and confirms sampled actors return the exact expected counter value (`1`, from the pre-warm increment).
@@ -589,7 +597,10 @@ Driven by [`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)
 All suites are driven by [`scripts/run-validation.sh`](../../scripts/run-validation.sh) and parameterized via [`scripts/bench/config.json`](../../scripts/bench/config.json):
 
 ```sh
-# Fast unit, lint, and dry-run comparison check
+# Offline fast loop (~1 min: lint + -short -race with 5 DST seeds)
+./scripts/run-validation.sh --suite fast
+
+# Pre-PR integration loop (lint, unit, node, starter, integration, r2)
 ./scripts/run-validation.sh --suite quick
 
 # Full local loopback benchmark against scripts/bench/baseline.json
@@ -597,7 +608,7 @@ All suites are driven by [`scripts/run-validation.sh`](../../scripts/run-validat
 
 # Realistic AWS S3 same-region or Cloudflare R2 + blackout chaos
 ./scripts/run-validation.sh --suite bench --net-profile s3_same_region --net-seed 42
-./scripts/run-validation.sh --suite bench --net-profile r2_typical --modes baseline,optimized,resilience
+./scripts/run-validation.sh --suite bench --net-profile r2_typical --modes optimized,resilience
 
 # 2-pod (2 CPU / 4 GiB) 1,000 RPS stress & live pprof capture
 ./scripts/run-validation.sh --suite bench --replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi \
@@ -612,7 +623,7 @@ The bottlenecks surfaced by the v3 `pprof` profiles and stress runs above have
 since been implemented on `main`:
 
 1. **Hot-path allocation reductions:** Eliminated repeated `regexp` compilation
-   and pooled LTX encoder buffers (`internal/ltxlog/encoder.go`).
+   and pooled LTX encoder buffers (`internal/ltxlog/`).
 2. **Pluggable dimension-routed eviction (`internal/eviction/`):** Implemented
    two-tier `Hot → WarmDormant → Evicted` lifecycle, dimension-routed pressure
    controller, Stage-1/Stage-2 restore reservations, write-behind early-flush,
@@ -620,5 +631,6 @@ since been implemented on `main`:
    [eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md).
 3. **Code-review hardening & repository ergonomics:** Centralized runtime
    configuration into scoped subsystem structs (`internal/config/runtime.go`),
-   split `cmd/godo`, deduplicated `s3api`, added the `<15s` `--suite fast` loop,
-   and added the high-concurrency multi-replica `failover` harness.
+   moved the bundled server to `examples/cmd/godo`, deduplicated `s3api`, added
+   the `~1 min` `--suite fast` loop, and added the high-concurrency
+   multi-replica `failover` harness.

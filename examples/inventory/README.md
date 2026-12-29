@@ -1,7 +1,9 @@
 # Inventory: embed godo in your own module
 
-A small service that keeps stock per item. It uses only the public `godo`, `actor`
-and `godotest` packages: no fork, `internal/` imports, `protoc` or demo assets.
+A minimal durable-actor service built on `godo` (one isolated SQLite database
+per item SKU, addressed by `/v1/actors/<namespace>/<actor-id>/<method>`). It
+uses only the public `godo`, `actor` and `godotest` packages: no fork,
+`internal/` imports, `protoc` or demo assets.
 
 | File | What you change |
 | --- | --- |
@@ -21,7 +23,7 @@ compiled in, so a build without CGO fails.
 
 ```sh
 mkdir inventory && cd inventory
-# Copy the .go files, contract/ and testbucket/ from this directory, then:
+# Copy the .go files, Dockerfile, contract/ and testbucket/ from this directory, then:
 go mod init example.com/inventory
 go get github.com/viethoangcr/go-durable-objects@<version>
 go mod tidy
@@ -35,8 +37,11 @@ Until the first one is published, use a full commit hash from `main`. Avoid
 
 ```sh
 curl -H 'Idempotency-Key: restock-1' -d '{"quantity":10}' http://127.0.0.1:8080/v1/actors/inventory/widget/restock
+# {"available":10}
 curl -H 'Idempotency-Key: order-1' -d '{"quantity":3}' http://127.0.0.1:8080/v1/actors/inventory/widget/reserve
+# {"outcome":"reserved","available":7,"reservation_id":1}
 curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
+# {"available":7}
 ```
 
 Repeat the `order-1` request: it returns the same reservation and takes no more
