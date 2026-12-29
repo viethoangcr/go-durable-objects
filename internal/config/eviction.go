@@ -69,14 +69,14 @@ var (
 		tuning:  "8 is balanced; raise to 16 for slightly better victim quality under extreme size skew at minimal CPU cost.",
 	}
 	evictMaxRestores = intSpec{
-		name: "EVICTION_MAX_CONCURRENT_RESTORES", def: 0, min: 1, max: 1024, durableOnly: true, defText: "0 (auto)",
-		meaning: "Caps concurrent Stage-1 cold restores (0 = max(16, MaxOpenDBs/4) non-static; godo caps durable.Config at 256).",
+		name: "EVICTION_MAX_CONCURRENT_RESTORES", def: 0, min: 1, max: 1024, durableOnly: true, defText: "unset (auto)",
+		meaning: "Caps concurrent Stage-1 cold restores (unset = max(16, MaxOpenDBs/4) non-static; godo caps durable.Config at 256).",
 		tuning:  "Set 16-32 explicitly when large DBs restore simultaneously to prevent disk/RSS spikes.",
 	}
 	evictAbundantEvictAgeSec = intSpec{
-		name: "EVICTION_ABUNDANT_EVICT_AGE_S", def: 0, min: 30, max: 86400, durableOnly: true, defText: "0 (auto: 3600s)",
+		name: "EVICTION_ABUNDANT_EVICT_AGE_S", def: 0, min: 30, max: 86400, durableOnly: true, defText: "unset (auto: 3600s)",
 		meaning: "Overrides the 60m default idle eviction age floor in non-static policies when not under pressure.",
-		tuning:  "Lower (e.g. 300-900s) to shed idle actors sooner on scale-up/cost-sensitive clusters; keep 0 to avoid cold restores.",
+		tuning:  "Lower (e.g. 300-900s) to shed idle actors sooner on scale-up/cost-sensitive clusters; leave unset to avoid cold restores.",
 	}
 )
 
