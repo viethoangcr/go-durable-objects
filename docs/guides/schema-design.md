@@ -49,7 +49,8 @@ JSON moves the schema into your code; it does not remove it.
 - **Handle a missing field.** Old rows do not have it. Give it a default.
 - **Keep fields you do not know.** Change single fields with `json_set`. Decoding
   into a Go struct and writing it back drops fields added by a newer build, which
-  loses data during a rollout or rollback.
+  loses data during a rollout or rollback. Wrap objects, arrays and booleans in
+  `json(?)`, or `json_set` stores them as strings or numbers.
 - **Never change what a field means.** Add a new name instead.
 - **Validate in the handler.** SQLite checks only that the JSON is valid.
 - **Keep values small.** Changing one field rewrites the whole value. Use a table
@@ -77,6 +78,8 @@ CREATE INDEX orders_by_customer ON orders(customer);
   actor with rows: `ADD COLUMN` with `NOT NULL` and no default, with a computed default
   such as `CURRENT_TIMESTAMP`, with `REFERENCES` and a non-null default, or with
   `STORED`; and a `UNIQUE` index over duplicates.
+- **Add a `CHECK` separately.** `ADD COLUMN ... CHECK(...)` always fails with `not
+  authorized`. Add the column, then the [constraint](#change-a-constraint-or-type).
 - **Test on filled actors.** Write with the old list, open the same `godotest.Store`
   with the new one, then read and write: some failures appear only on the write.
 - **Keep them small and cheap.** They run inside a caller's request, and reads repeat
@@ -85,8 +88,8 @@ CREATE INDEX orders_by_customer ON orders(customer);
   than 8 MiB or run too long, [they can never be saved](../operations/operations.md#failing-migrations).
   An index counts too. For large tables, create a new table with its indexes and copy
   the rows in later writes.
-- **Do not drop a table that others reference.** That can delete their rows: see
-  [Rebuild a table](#rebuild-a-table).
+- **Do not drop a table that others reference.** That can
+  [delete their rows](#change-a-constraint-or-type), without an error.
 - **Keep them deterministic.** Do not use the current time or random values.
 - **Change the schema only in migrations,** never in a handler. godo cannot see or
   compare those changes.
@@ -96,30 +99,48 @@ CREATE INDEX orders_by_customer ON orders(customer);
 
 To undo a migration, see [rollback](../reference/compatibility.md#rollback).
 
-### Rebuild a table
+### Change a constraint or type
 
-SQLite cannot change most constraints in place, so the table must be copied. Foreign
-keys are always on, and a migration cannot turn them off. Dropping the old table
-therefore also deletes the rows of its `ON DELETE CASCADE` children, without an error.
-
-Copy the children too, and make each copy reference the **new** parent. If it references
-the old name, its rows are deleted as well. Here, `items` references `orders`:
+These need no copy of the table, but fail if an existing row breaks the new rule:
 
 ```sql
-CREATE TABLE new_orders(id TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status <> ''));
-INSERT INTO new_orders SELECT id, status FROM orders;
+ALTER TABLE orders ADD CONSTRAINT status_set CHECK(status <> '');
+ALTER TABLE orders ALTER COLUMN status SET NOT NULL;
+```
+
+`DROP CONSTRAINT status_set` and `ALTER COLUMN status DROP NOT NULL` undo them. For
+`UNIQUE`, create a unique index.
+
+Other changes, such as a type, a primary key or a foreign key, need a new table. Avoid
+that for a table that others reference. Foreign keys are always on, and a migration
+cannot turn them off, so dropping the old table deletes `ON DELETE CASCADE` rows and
+clears `ON DELETE SET NULL` references, without an error.
+
+If you must, copy **every** table that references it, and every table that references
+those. Each copy must reference the **new** table, or its rows are lost too. List every
+column, since one you leave out is lost. Drop views on these tables first. Here, only
+`items` references `orders`:
+
+```sql
+CREATE TABLE new_orders(
+  id     TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  data   TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(data))
+) STRICT;
+INSERT INTO new_orders(id, status, data) SELECT id, status, data FROM orders;
 CREATE TABLE new_items(
   id       TEXT PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES new_orders(id) ON DELETE CASCADE
 );
-INSERT INTO new_items SELECT id, order_id FROM items;
+INSERT INTO new_items(id, order_id) SELECT id, order_id FROM items;
 DROP TABLE items;
 DROP TABLE orders;
 ALTER TABLE new_orders RENAME TO orders; -- also updates the reference in new_items
 ALTER TABLE new_items RENAME TO items;
 ```
 
-Then create their indexes and triggers again. Compare row counts in a test.
+Then create their indexes, triggers and views again. In a test, compare the rows of
+every table before and after.
 
 ## Long histories
 
@@ -128,9 +149,7 @@ repeats them on every read until its first write.
 
 godo does not squash migrations: an idle actor may still need the old ones. Leave
 deployed migrations where they are. Moving one to a file can add a final newline, which
-[can stop the app from starting](../reference/compatibility.md#sqlite-migrations). If you
-keep new ones in `.sql` files, use names such as `0001_orders.sql`, since Go sorts files
-by name.
+[can stop the app from starting](../reference/compatibility.md#sqlite-migrations).
 
 The [hard limit](storage.md#migration-history) is about 800 per namespace, or about 400
 across all namespaces of a clustered server.
