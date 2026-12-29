@@ -106,7 +106,7 @@ written; every build that reads the format reads all of it.
 
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
-| `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
+| `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 24 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
 | `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
 | `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
 | `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |

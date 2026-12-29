@@ -15,7 +15,7 @@ type StorageRuntime struct {
 var (
 	storageJournalInline = boolSpec{
 		name: "JOURNAL_INLINE", def: true, durableOnly: true,
-		meaning: "Inline small (<= 12 KiB compressed) LTX deltas directly inside the leader.json trailer (1 PUT per commit).",
+		meaning: "Inline small (<= 24 KiB compressed) LTX deltas directly inside the leader.json trailer (1 PUT per commit).",
 		tuning:  "Keep 1 to save one PUT on each small mutation; 0 stores every delta as a separate object.",
 	}
 	storageJournalIdleConfirmMS = intSpec{

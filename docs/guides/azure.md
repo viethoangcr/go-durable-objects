@@ -122,6 +122,7 @@ replica, each replica also needs a direct connection to every other one.
 | Setting | Use | Why |
 | --- | --- | --- |
 | Account type | Standard general-purpose v2, **without** [hierarchical namespace](https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-namespace) | The client is written for this type. We found no Microsoft page that confirms conditional writes with a hierarchical namespace |
+| [Default access tier](https://learn.microsoft.com/en-us/azure/storage/blobs/access-tiers-overview) | Hot | `godo` does not set a tier. Cool and Cold charge more per write and bill at least 30 or 90 days, but `godo` replaces or deletes most blobs sooner |
 | [Redundancy](https://learn.microsoft.com/en-us/azure/storage/common/storage-redundancy) | ZRS or LRS | Geo-redundant copies are asynchronous, so an [unplanned failover](https://learn.microsoft.com/en-us/azure/storage/common/storage-disaster-recovery-guidance) can lose writes that `godo` already confirmed |
 | [Blob versioning](https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview) and [soft delete](https://learn.microsoft.com/en-us/azure/storage/blobs/soft-delete-blob-overview) | Off | Each overwrite is kept and billed. Heartbeats alone overwrite a blob about 26,000 times a day per replica |
 | Lifecycle rules | None on the `godo` prefix | Deleting its records can break ownership or recovery |

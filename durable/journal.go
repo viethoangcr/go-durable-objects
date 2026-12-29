@@ -25,7 +25,7 @@ const (
 	maxManifestBytes     = 64 << 10
 	maxManifestWireBytes = maxManifestBytes + 16<<10
 	maxJournalEntries    = 32
-	inlineCandidateCap   = 12 << 10
+	inlineCandidateCap   = 24 << 10 // stores bill PUTs, not bytes; above this, maxManifestBytes is the limit
 	minSealEntries       = 4
 	segmentMagic         = "GSEG"
 	maxSegmentBytes      = store.MaxBatchBytes

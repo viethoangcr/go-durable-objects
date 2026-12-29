@@ -14,7 +14,7 @@ consensus cluster is needed; local disk is a disposable working cache.
 1. **Claim:** A pod claims an actor by updating its manifest (`leader.json`) via
    Compare-And-Swap (CAS) and increments its `epoch`.
 2. **Commit:** Each write batch captures changed SQLite WAL pages as a compact
-   LTX delta (`superfly/ltx` v3). Small deltas (`<= 12 KiB` compressed) pack
+   LTX delta (`superfly/ltx` v3). Small deltas (`<= 24 KiB` compressed) pack
    inline inside `leader.json` (**1 conditional PUT**); larger deltas upload as
    separate `.ltx` objects before the manifest CAS.
 3. **Seal & compact:** When the inline journal tail fills, it seals into a
@@ -46,6 +46,14 @@ immutable data and alarm hints). Keep **both metadata and history** out of
 bucket lifecycle expiry rules, and back up the prefix independently (including
 `meta/schemas/`).
 
+Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
+never sets one, so R2 and Azure use the default of the bucket or account.
+Classes for infrequent access charge about twice as much per write and bill at
+least 30 days, but `leader.json` is replaced on every commit and most history is
+deleted after about 7 days. S3 Standard-IA also bills every object as at least
+128 KB, and most `godo` objects are smaller. Do not add lifecycle rules that
+move objects to such a class.
+
 Run the bundled server from the repository root (`go.work` enabled):
 
 ```sh
@@ -65,7 +73,7 @@ CGO_ENABLED=1 go run ./examples/cmd/godo
 - **Group commit & journaling (`GROUP_COMMIT_WINDOW_MS`, default `10`, range `0..20`):**
   Only the conditional `PUT` of `leader.json` commits a batch. Clean reads
   validate locally while the lease is valid (`LEASE_BOUNDED_READS=1`), or
-  against `leader.json` when disabled. Small deltas (`<= 12 KiB` compressed)
+  against `leader.json` when disabled. Small deltas (`<= 24 KiB` compressed)
   inline in the 64 KiB `leader.json` trailer and seal into `"GSEG"` `.seg`
   objects when full; larger deltas (or all deltas when `JOURNAL_INLINE=0`) write
   a create-only `.ltx` object first. Explicit `429`s get two bounded retries;

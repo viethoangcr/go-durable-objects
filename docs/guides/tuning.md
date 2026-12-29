@@ -38,7 +38,7 @@ by hand get the same storage format and `adaptive` eviction policy, but
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `JOURNAL_INLINE` | `1` | Packs small deltas (`<= 12 KiB` compressed) inside `leader.json` (`1` PUT per commit instead of `2`). |
+| `JOURNAL_INLINE` | `1` | Packs small deltas (`<= 24 KiB` compressed) inside `leader.json` (`1` PUT per commit instead of `2`). |
 | `OPEN_FRESH` | `1` | Skips creating `_do_requests` until an actor's first write (cold reads do 0 baseline PUTs). |
 | `LEASE_BOUNDED_READS` | `1` | Serves warm clean reads locally while the node lease is valid (`0` GETs, `~0.5 ms` p50 vs `~11+ ms` remote). |
 | `EVICTION_POLICY` | `adaptive` | Two-tier pressure-aware eviction (`cost_wtinylfu`): closes idle handles at `0` PUTs before cold-evicting actors. |

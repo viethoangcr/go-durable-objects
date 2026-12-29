@@ -671,8 +671,8 @@ stateDiagram-v2
 stateDiagram-v2
     direction LR
     [*] --> NewBatch: encode LTX
-    NewBatch --> InlineOpen: inline fits (≤12 KiB)
-    NewBatch --> ExternalOpen: batch 1, >12 KiB, or spill
+    NewBatch --> InlineOpen: inline fits (≤24 KiB)
+    NewBatch --> ExternalOpen: batch 1, >24 KiB, or spill
     InlineOpen --> SealedPacked: overflow seals .seg
     ExternalOpen --> SealedExternalRef: overflow seals .seg
     SealedPacked --> [*]
