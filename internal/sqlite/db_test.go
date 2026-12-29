@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 )
@@ -319,6 +318,8 @@ func TestCaptureFailurePoisonsInstance(t *testing.T) {
 	}
 }
 
+// Only a full database stays open after SQLite ended the transaction itself. An
+// I/O error does the same, and then the actor must replace its local files.
 func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 	ctx := t.Context()
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
@@ -332,7 +333,7 @@ func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 		_, err := tx.ExecContext(ctx, "INSERT INTO t VALUES(2)")
 		return err
 	})
-	if err == nil || out.Len() != 0 || db.Pos() != pos {
+	if !errors.Is(err, ErrBroken) || out.Len() != 0 || db.Pos() != pos {
 		t.Fatalf("implicit rollback escaped capture: %v", err)
 	}
 	if err := db.Discard(); err != nil {
@@ -433,25 +434,4 @@ func TestFullDatabaseStaysUsable(t *testing.T) {
 	}
 	checkDB(t, db.path, db.Pos())
 	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), batches...)
-}
-
-// SQLite also rolls back by itself on an I/O error, but then the local files
-// cannot be trusted, and the actor must restore them.
-func TestIOErrorBreaksDatabase(t *testing.T) {
-	ctx := t.Context()
-	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
-	write(t, db, "CREATE TABLE t(x)")
-	if _, err := db.conn.ExecContext(ctx, "PRAGMA max_page_count=20"); err != nil {
-		t.Fatal(err)
-	}
-	_, err := db.Turn(ctx, io.Discard, func(tx Tx) error {
-		// A full disk stands for the I/O error: both end the transaction.
-		if _, err := tx.ExecContext(ctx, "INSERT INTO t VALUES(zeroblob(1<<20))"); !IsFull(err) {
-			t.Fatal(err)
-		}
-		return sqlite3.Error{Code: sqlite3.ErrIoErr}
-	})
-	if !errors.Is(err, ErrBroken) {
-		t.Fatalf("I/O error: %v", err)
-	}
 }
