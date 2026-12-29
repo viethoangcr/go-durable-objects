@@ -42,13 +42,18 @@ integration + inventory Compose tests, and signed Miniflare R2 tests.
 *(Without `--out-dir`, `results.json` is written to
 `${TMPDIR:-/tmp}/godo-validation-<timestamp>/results.json`.)*
 
+The baseline covers `optimized`, `optimized_batched` and `write_behind` on the
+`local` network profile. Other modes print a warning, and their metrics are not
+gated unless you compare against your own `--baseline`. A run with another `--net-profile` prints a warning and
+checks only the correctness proofs, because latency changes every metric.
+
 ## 4. Realistic Cloud Latency & Blackout Resilience
 
 ```sh
 # AWS S3 same-region latency profile (seeded log-normal)
 ./scripts/run-validation.sh --suite bench --net-profile s3_same_region --net-seed 42
 
-# Cloudflare R2 latency + brownout 503/drop + 4s & 18s blackout resilience
+# Cloudflare R2 latency + brownout 503/drop + short & lease-expiry blackout resilience
 ./scripts/run-validation.sh --suite bench --net-profile r2_typical --modes optimized,resilience
 ```
 
@@ -67,6 +72,8 @@ integration + inventory Compose tests, and signed Miniflare R2 tests.
 ./scripts/run-validation.sh --compare-only /path/to/results.json --fail-on-regression
 ./scripts/run-validation.sh --update-baseline /path/to/results.json
 ```
+
+Promote only a full run of the three baseline modes on an otherwise idle host.
 
 ## 7. Multi-Pod & Pod-Sizing Matrix
 

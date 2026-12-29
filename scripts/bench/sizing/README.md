@@ -51,6 +51,15 @@ matrix run uses 7 containers and recommends a 16-CPU / 16+ GiB RAM host (use
   --workloads W2_zipf_sat,W3_uniform_mixed,W4_uniform_read,W6_high_card
 ```
 
+A run is `ok` only if `loadgen` verified its actors and no pod restarted or was
+OOM-killed; otherwise it is `failed` with its reasons and full metrics saved.
+`matrix.py` lists such runs and exits `1`, and `--resume` runs them again.
+
+`puts_per_op`, `gets_per_op`, `lists_per_op` and `projected_cost` use steady-state
+rates. `store_delta` and `whole_wall_projected_cost` cover the whole run,
+including warmup and verification. Results saved before this split, such as
+`2026-12-21-e51b944`, report whole-run costs, which overstate the steady cost.
+
 ## Offline Unit Tests
 
 ```sh

@@ -48,4 +48,6 @@ Conventional Commits: `<type>(<scope>): <summary>`. Types: `feat`, `fix`, `refac
 
 ## Checklist
 
+Before building, state the need and the smallest option, including no code. In the PR, explain any large net addition and show before/after usage for public API changes.
+
 Add focused tests for behavior changes and regression tests for bug fixes; update exported comments and `docs/guides/upgrading.md` for breaking or deprecated public APIs; run `./scripts/verify.sh` and the relevant integration suite; keep `.github/workflows/release.yml`, `go.work`, `Dockerfile`, `examples/inventory/Dockerfile`, `examples/starter/template/{Dockerfile,go.mod.tmpl}` and `internal/version` consistent on releases.
