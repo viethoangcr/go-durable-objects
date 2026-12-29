@@ -159,6 +159,21 @@ change fails the export.
   interrupted scans, soft deletes and independent backups have **no physical
   erasure deadline**.
 
+### Free pages
+
+Deleting rows leaves free pages in the SQLite file, and every snapshot and restore copies
+them. Once at least 1 MiB **and** a quarter of the file is free, each group of writes also
+returns up to 1 MiB of it, until less than that is free.
+
+* The change joins the group's own publication, so it needs no manifest `PUT` of its own.
+  It can add one object `PUT` when it makes the group too large to store inline.
+* It runs after the writes, in its own transaction, and usually takes 2 to 6 ms. It cannot
+  change their results. An actor that is short of memory skips it until a later group.
+* Reads never shrink a file, and an idle actor keeps its free pages until its next write.
+* A handler can return more at once with `PRAGMA incremental_vacuum(N)`. Run it with
+  `QueryContext` and read every row: SQLite frees one page per row, so `ExecContext` frees
+  only one page.
+
 ## Current bounds
 
 The durable `godo` server defaults to 4,096 resident actors, 512 outstanding
