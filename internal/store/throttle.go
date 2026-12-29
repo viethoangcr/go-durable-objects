@@ -10,7 +10,7 @@ type noThrottleWaitsKey struct{}
 
 // WithoutThrottleWaits returns a context for which ThrottleWait allows no wait.
 // Adapters then report a throttled read, list or delete at once, and PutIfSettled
-// keeps its short pause. The longer 429 waits of the S3 adapters are not affected.
+// keeps its short pause. The longer 429 waits on writes are not affected.
 func WithoutThrottleWaits(ctx context.Context) context.Context {
 	return context.WithValue(ctx, noThrottleWaitsKey{}, true)
 }

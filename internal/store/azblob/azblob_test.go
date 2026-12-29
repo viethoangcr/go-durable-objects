@@ -297,7 +297,7 @@ func TestAzureThrottling(t *testing.T) {
 		{"put", "ServerBusy", 503, 9, 1, true, true},
 		{"put", "OperationTimedOut", 500, 9, 1, true, true},
 		{"put", "InternalError", 500, 9, 1, false, true},
-		{"put", "TooManyRequests", 429, 9, 1, true, false},
+		{"put", "TooManyRequests", 429, 9, 3, true, false},
 	} {
 		t.Run(fmt.Sprint(tc.op, tc.status, tc.code, tc.failures), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -332,10 +332,136 @@ func TestAzureThrottling(t *testing.T) {
 					errors.Is(err, store.ErrThrottled) != tc.throttled || errors.Is(err, store.ErrOutcomeUnknown) != tc.unknown {
 					t.Fatalf("%d requests, want %d: %v", requests, tc.requests, err)
 				}
-				if waited := time.Since(start); waited > 1050*time.Millisecond {
-					t.Fatalf("waited %v", waited)
+				maxWait := 1050 * time.Millisecond
+				if tc.op == "put" && tc.status == http.StatusTooManyRequests {
+					maxWait = 4 * time.Second
+				}
+				if waited := time.Since(start); waited > maxWait {
+					t.Fatalf("waited %v (max %v)", waited, maxWait)
 				}
 			})
 		})
 	}
+}
+
+func TestAzureDeleteImmutableRejectsContainerNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		headerCode string
+		body       string
+		wantErr    bool
+	}{
+		{name: "blob not found header", headerCode: "BlobNotFound", wantErr: false},
+		{name: "empty 404 code", wantErr: false},
+		{name: "container not found header", headerCode: "ContainerNotFound", wantErr: true},
+		{name: "container not found xml", body: `<Error><Code>ContainerNotFound</Code><Message>missing</Message></Error>`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := New(Config{Account: "a", Container: "c", BearerToken: "t"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.httpClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if tc.headerCode != "" {
+					w.Header().Set("x-ms-error-code", tc.headerCode)
+				}
+				w.WriteHeader(http.StatusNotFound)
+				if tc.body != "" {
+					_, _ = w.WriteString(tc.body)
+				}
+				return w.Result(), nil
+			})
+			err = c.DeleteImmutable(t.Context(), "data/do/x")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("DeleteImmutable err = %v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAzurePut429Retries(t *testing.T) {
+	t.Run("transient_429_succeeds_on_retry", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c, err := New(Config{Account: "a", Container: "c", BearerToken: "t"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var attempts int
+			var lastBody string
+			c.httpClient.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				attempts++
+				var buf strings.Builder
+				if r.Body != nil {
+					b := make([]byte, 64)
+					n, _ := r.Body.Read(b)
+					buf.Write(b[:n])
+				}
+				lastBody = buf.String()
+				w := httptest.NewRecorder()
+				if attempts <= 2 {
+					w.Header().Set("x-ms-error-code", "TooManyRequests")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return w.Result(), nil
+				}
+				w.Header().Set("ETag", "0x2")
+				w.WriteHeader(http.StatusCreated)
+				return w.Result(), nil
+			})
+			start := time.Now()
+			v, ok, err := c.PutIfAbsent(t.Context(), "data/do/x", []byte("payload"))
+			if err != nil || !ok || v != `"0x2"` || attempts != 3 || lastBody != "payload" {
+				t.Fatalf("PutIfAbsent 429 retry: v=%q ok=%v err=%v attempts=%d body=%q", v, ok, err, attempts, lastBody)
+			}
+			if waited := time.Since(start); waited < 3*time.Second || waited > 4*time.Second {
+				t.Fatalf("waited %v, want ~3s..3.5s", waited)
+			}
+		})
+	})
+
+	t.Run("exhausted_429_returns_throttled_not_unknown", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c, err := New(Config{Account: "a", Container: "c", BearerToken: "t"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var attempts int
+			c.httpClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+				attempts++
+				w := httptest.NewRecorder()
+				w.Header().Set("x-ms-error-code", "TooManyRequests")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return w.Result(), nil
+			})
+			start := time.Now()
+			_, ok, err := c.PutIfMatch(t.Context(), "data/do/x", []byte("payload"), `"0x1"`)
+			if ok || !errors.Is(err, store.ErrThrottled) || errors.Is(err, store.ErrOutcomeUnknown) || attempts != 3 {
+				t.Fatalf("exhausted 429: ok=%v err=%v attempts=%d", ok, err, attempts)
+			}
+			if waited := time.Since(start); waited < 3*time.Second || waited > 4*time.Second {
+				t.Fatalf("waited %v, want ~3s..3.5s", waited)
+			}
+		})
+	})
+
+	t.Run("canceled_during_429_wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			c, err := New(Config{Account: "a", Container: "c", BearerToken: "t"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			c.httpClient.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.Header().Set("x-ms-error-code", "TooManyRequests")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return w.Result(), nil
+			})
+			_, _, err = c.PutIfAbsent(ctx, "data/do/x", []byte("payload"))
+			if !errors.Is(err, store.ErrThrottled) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrOutcomeUnknown) {
+				t.Fatalf("canceled 429 wait err = %v, want ErrThrottled + DeadlineExceeded", err)
+			}
+		})
+	})
 }
