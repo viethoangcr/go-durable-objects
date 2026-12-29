@@ -171,9 +171,10 @@ when explicitly raised). Adjust only when observing specific pressure:
 - **`COMPACTION_RATIO`:** Default `1` keeps restore chains shortest (lowest cold
   restore latency); raise to `2`–`4` only if you want fewer background
   compaction PUTs and can tolerate slightly longer cold-restore GET chains.
-- **`COMPACTION_MIN_OBJECTS`:** Applies to snapshots up to `32 MiB`. A larger one
-  waits for one object per MiB, so each stored batch pays for about `1 MiB` of
-  snapshot. The price is up to one more `GET` per MiB on a cold restore.
+- **`COMPACTION_MIN_OBJECTS`:** A snapshot of more MiB than this waits for one stored
+  object per MiB instead, but for at most about 350 batches or 176 MiB of them. The
+  price is up to one more `GET` per MiB on a cold restore. Small batches are stored
+  inside the manifest and are not objects.
 
 ### 4.6 Compressing Values
 
@@ -185,7 +186,7 @@ actor. Then consider compressing values in your handlers:
 | Value | Compress it? | Why |
 | --- | --- | --- |
 | Under 1 KiB | No | The file shrinks, but snapshots can **grow** |
-| 1 to 4 KiB of text or JSON | Only to save local disk | Snapshots stay about the same size |
+| 1 to 4 KiB of text or JSON | If the file is too large | The file shrinks; snapshots shrink less, or not at all |
 | Over 4 KiB of text or JSON | Yes | Both shrink |
 | Images, archives, encrypted data | No | They do not shrink |
 | Anything SQL filters, indexes or reads with `json_extract` | No | SQLite cannot see inside it |

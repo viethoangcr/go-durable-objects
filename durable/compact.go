@@ -171,7 +171,9 @@ func (s *session) due() bool {
 	if s.prepared != nil {
 		return false
 	}
-	if s.full() {
+	// Start before the hard bounds, where writes wait for the snapshot. This much
+	// room lets an upload finish in the background.
+	if s.atLimit(160, 64<<20) {
 		return true
 	}
 	// Each object costs a cold restore one GET, but a snapshot costs its whole

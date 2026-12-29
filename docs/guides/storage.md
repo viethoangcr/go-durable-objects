@@ -141,8 +141,8 @@ change fails the export.
 * `COMPACTION_RATIO` defaults to 1 (1–4). Every two seconds up to 32 workers
   check whether the tail has at least 32 delta/segment objects
   (`COMPACTION_MIN_OBJECTS`), or one per MiB of snapshot if that is more, or
-  reaches `max(1 MiB, ratio × snapshot size)`
-  (`COMPACTION_MIN_KIB`). Compaction streams a private, folded LTX page image,
+  reaches `max(1 MiB, ratio × snapshot size)` (`COMPACTION_MIN_KIB`), 352 batches or
+  176 MiB. Compaction streams a private, folded LTX page image,
   reads back the new snapshot and index and moves the snapshot pointer by
   manifest CAS. A new tail can commit during upload. No compaction input is
   discovered by LIST or taken from the live SQLite file.
