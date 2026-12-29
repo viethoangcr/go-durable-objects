@@ -737,10 +737,11 @@ func (c *hpaCluster) incWithKey(ctx context.Context, actorID, idemKey string, me
 
 // incSettled replays a failed increment with the same key until its outcome is
 // known, so the caller can expect exactly one increment. Metrics record only
-// the first attempt.
+// the first attempt. The static policy can reject restores as overloaded for
+// several seconds, so it replays for up to 30s of simulated time.
 func (c *hpaCluster) incSettled(ctx context.Context, actorID, idemKey string, metrics *hpaPhaseMetrics) (replays int64, err error) {
 	_, err = c.incWithKey(ctx, actorID, idemKey, metrics)
-	for err != nil && replays < 6 {
+	for err != nil && replays < 60 {
 		replays++
 		time.Sleep(500 * time.Millisecond)
 		_, _, err = c.invokeRaw(ctx, c.pickReadyPod(), actorID, "inc", idemKey)
