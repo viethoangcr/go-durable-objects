@@ -440,8 +440,8 @@ Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured d
 | `baseline_batched` *(removed with v1)* | v1 defaults, `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` (8 workers × 20 writes to 1 hot actor), `pprof`. |
 | `optimized` | v2 (`JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `ALARM_SHARDS=1`, `ALARM_REPAIR_INTERVAL_S=3600`, `LEASE_BOUNDED_READS=1`, unbatched; historically also set removed `JOURNAL_ENABLED=1`) | Same as `baseline` **plus** `restore_and_pitr` (100 mutations → idle evict → cold `.seg` restore + offline `doctl export` at `latest`, `--at-txid 50`, `--at-time`). |
 | `optimized_batched` | v2 + `GROUP_COMMIT_WINDOW_MS=10` | `hot_batch` + `pprof`. |
-| `write_behind` | v2 + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `write_behind` (`X-Actor-Provisional: true`, `0` buffering PUTs, graceful `SIGTERM` drain, abrupt `SIGKILL` recovery), `docker_stats`. |
-| `resilience` | v2 batched | `brownout_chaos` (4 workers, `8%` `503` + `5%` drop-after-apply) and `outage_blackout` (`4s` short `< LEASE_TTL_S` + `18s` long `> LEASE_TTL_S` full hangs triggering self-fencing/restart); verifies exact replays & `doctl` integrity. |
+| `write_behind` | v2 + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `write_behind` (`X-Actor-Provisional: true`, `0` buffering PUTs, `SIGTERM` and `SIGKILL` of the dirty owner), `docker_stats`. |
+| `resilience` | v2 batched | `brownout_chaos` (4 workers, `8%` `503` + `10%` drop-after-apply, until both faults fire) and `outage_blackout` (`4s` short `< LEASE_TTL_S` + long `>= LEASE_TTL_S + 6s` full hangs; reads stop when the lease expires and pods self-fence/restart); verifies exact replays & `doctl` integrity. |
 | `stress` | v2 batched + v3 density (`MAX_ACTORS_PER_POD=16384`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ACTOR_RESTORE_RESERVE_MIB=16`) | `stress_load` (70/30 R/W, `1,000 RPS`, `5,000` Zipf actors `s=1.15`, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
 | `stress_warm_reads` | Same as `stress` | `stress_load` (**100% reads**, **`256` pre-warmed actors**, `1,000 RPS`, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
 | `stress_write_behind` | Same as `stress` + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `stress_load` (**100% writes**, `1,000 RPS`, `5,000` Zipf actors, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
@@ -478,7 +478,9 @@ All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scri
 
 ### 5.3 Suite 1 — Local Loopback (`kind` 3-Worker, `godo-bench-b91e5899d3c4`)
 
-#### Foreground Workloads (`scripts/bench/baseline.json`)
+These are historical results from commit `00da22a`. [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json) holds the current numbers.
+
+#### Foreground Workloads
 
 | Scenario | Mode | Ops | Req/s | p50 / p95 / p99 (ms) | PUT / op | GET / op | LIST / op | R2 $/M | S3 $/M | Azure $/M |
 | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -512,14 +514,14 @@ All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scri
 
 | Proof | Result | Detail |
 | --- | --- | --- |
-| 100-mutation cold restore after idle eviction (`IDLE_DB_CLOSE_DELAY_S=5`) | **PASS** | `restore_ms = 4.98 ms`, `puts = 0`, `gets = 1` (`get:route`) |
+| 100-mutation reopen after idle close (`IDLE_DB_CLOSE_DELAY_S=5`) | **PASS** | `4.98 ms`, `puts = 0`, `gets = 1` (`get:route`). This run woke the actor before its eviction, so it measured a local reopen, not a cold restore. |
 | Idempotent replay (`rst-10`) post-restore | **PASS** | Exact recorded value `10` |
 | `doctl export counter o-restore -o latest.sqlite` | **PASS** | `value = 100`, `PRAGMA integrity_check = ok` |
 | `doctl export counter o-restore --at-txid 50 -o txid50.sqlite` | **PASS** | `value = 50`, `PRAGMA integrity_check = ok` |
 | `doctl export counter o-restore --at-time <mid_time> -o time50.sqlite` | **PASS** | `value = 50`, `PRAGMA integrity_check = ok` (conservative `r2ClockError = 1s` boundary enforced) |
 | Write-behind provisional replies | **PASS** | `20/20` `X-Actor-Provisional: true`, `0` PUTs during buffering |
-| Write-behind graceful `SIGTERM` drain (`kubectl rollout restart`) | **PASS** | `11/11` buffered writes persisted atomically via `PublishAndRelease` |
-| Write-behind abrupt `SIGKILL` (`--grace-period=0 --force`) | **PASS** | `7/7` recovered cleanly with zero corruption |
+| Write-behind graceful `SIGTERM` drain (`kubectl rollout restart`) | **PASS** | `11/11` writes survived. The rollout stopped the old pods well after the `2s` window, so this run did not prove that the drain publishes buffered writes. |
+| Write-behind forced pod deletion (`--grace-period=0 --force`) | **PASS** | `7/7` recovered cleanly with zero corruption. This run did not check that the deleted pod owned the actor, so it did not prove crash recovery. |
 
 ### 5.4 Suite 2 — Realistic Cloud Latency (`s3_same_region` & `r2_typical`)
 

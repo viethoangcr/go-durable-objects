@@ -1,11 +1,5 @@
 {
   "schema_version": 1,
-  "cluster": {
-    "replicas": 3,
-    "lease_ttl_s": 15,
-    "idle_db_close_delay_s": 5,
-    "pprof_enabled": true
-  },
   "pricing": {
     "r2": {"class_a": 4.50, "class_b": 0.36},
     "s3": {"class_a": 5.00, "class_b": 0.40},
@@ -71,7 +65,9 @@
     "max_gets_per_op_increase_pct": 20.0,
     "max_lists_per_s_increase_pct": 25.0,
     "max_p50_ms_increase_pct": 35.0,
-    "max_r2_usd_per_m_increase_pct": 15.0
+    "max_r2_usd_per_m_increase_pct": 15.0,
+    "max_p99_ms_increase_pct": 100.0,
+    "max_error_rate_increase_pct": 50.0
   },
   "params": {
     "warm_single_ops": 40,
@@ -81,17 +77,16 @@
     "restore_mutations": 100,
     "restore_pitr_txid": 50,
     "restore_clock_sleep_s": 1.5,
-    "restore_evict_sleep_s": 7.0,
     "idle_window_s": 15,
     "write_behind_ops": 20,
-    "write_behind_drain_ops": 11,
     "write_behind_kill_ops": 7,
     "pprof_seconds": 8,
     "rollout_settle_s": 4,
     "brownout_ops": 24,
+    "brownout_max_ops": 240,
     "brownout_workers": 4,
     "brownout_503_prob": 0.08,
-    "brownout_drop_after_apply_prob": 0.05,
+    "brownout_drop_after_apply_prob": 0.10,
     "blackout_short_s": 4,
     "blackout_long_s": 18,
     "stress_rps": 1000,
@@ -118,6 +113,9 @@
         "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
+        "MAX_ACTORS_PER_POD": null,
+        "ACTOR_GROWTH_RESERVE_MIB": null,
+        "ACTOR_RESTORE_RESERVE_MIB": null,
         "WRITE_BEHIND_WINDOWS": null,
         "GROUP_COMMIT_WINDOW_MS": "0"
       },
@@ -146,6 +144,9 @@
         "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
+        "MAX_ACTORS_PER_POD": null,
+        "ACTOR_GROWTH_RESERVE_MIB": null,
+        "ACTOR_RESTORE_RESERVE_MIB": null,
         "WRITE_BEHIND_WINDOWS": null,
         "GROUP_COMMIT_WINDOW_MS": "10"
       },
@@ -165,6 +166,9 @@
         "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
+        "MAX_ACTORS_PER_POD": null,
+        "ACTOR_GROWTH_RESERVE_MIB": null,
+        "ACTOR_RESTORE_RESERVE_MIB": null,
         "WRITE_BEHIND_WINDOWS": "{\"counter\":\"2s\"}",
         "GROUP_COMMIT_WINDOW_MS": "10"
       },
@@ -184,6 +188,9 @@
         "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
+        "MAX_ACTORS_PER_POD": null,
+        "ACTOR_GROWTH_RESERVE_MIB": null,
+        "ACTOR_RESTORE_RESERVE_MIB": null,
         "WRITE_BEHIND_WINDOWS": null,
         "GROUP_COMMIT_WINDOW_MS": "10"
       },

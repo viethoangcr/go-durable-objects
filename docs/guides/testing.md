@@ -285,7 +285,8 @@ parameterized cost/latency benchmarks compared against
 | `r2_degraded` | Congested / cross-region R2 | 150 / 500 | 320 / 900 | 220 / 700 | 3% 503, 3% +2.5s spike |
 
 `--modes resilience` runs `brownout_chaos` (503s + lost PUT replies) and
-`outage_blackout` (4 s short hang + 18 s lease-expiry blackout), verifying zero
-lost acks, exact replay, and offline `doctl` export. Key files:
+`outage_blackout` (4 s short hang + a blackout that outlasts the lease by at least
+6 s), verifying that the faults fired, reads stop once the lease expires, pods fence
+themselves, zero lost acks, exact replay, and offline `doctl` export. Key files:
 `scripts/bench/{config.json,baseline.json,scenarios.py,metrics.py,compare.py,runner.py,test_bench.py}`
 (Python unit tests: `python3 -B -m unittest discover -s scripts/bench -v`).
