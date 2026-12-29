@@ -243,3 +243,69 @@ func TestWriteBehindStreamInvokeIsDurable(t *testing.T) {
 		t.Fatalf("stream read did not flush dirty writes: publishes=%d head=%+v", sess.publishes.Load()-pubsBefore, sess.head)
 	}
 }
+
+// A durable call that shares a group with a provisional write must not wait for
+// the write-behind timer once the publication ahead of it finishes.
+func TestWriteBehindDurableCallSkipsFlushTimer(t *testing.T) {
+	for _, order := range [][]string{{"inc", "sync"}, {"sync", "inc"}} {
+		t.Run(order[0]+"_first", func(t *testing.T) {
+			var gate atomic.Bool
+			started, release := make(chan struct{}), make(chan struct{})
+			sess := &wbSession{onPublish: func() {
+				if gate.CompareAndSwap(true, false) {
+					close(started)
+					<-release
+				}
+			}}
+			ran := make(chan struct{}, 8)
+			inc := func(ctx context.Context, tr *Turn, _ *Request) (*Response, error) {
+				_, err := tr.SQL.ExecContext(ctx, "UPDATE c SET n=n+1")
+				ran <- struct{}{}
+				return nil, err
+			}
+			m, err := NewManager(Registry{"telemetry": {
+				WriteBehindWindow: time.Minute,
+				Migrations:        []string{"CREATE TABLE c(n INTEGER NOT NULL); INSERT INTO c VALUES(0)"},
+				Methods: map[string]Method{
+					"inc":  {Retryable: true, Handle: inc},
+					"sync": {Retryable: true, RequireDurable: true, Handle: inc},
+				},
+			}}, wbPub{sess: sess}, Options{Dir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer m.Close()
+			done := make(chan error, 8)
+			invoke := func(method, key string) {
+				go func() {
+					_, err := m.Invoke(t.Context(), &Request{Namespace: "telemetry", ActorId: "a1", Method: method, IdempotencyKey: key})
+					done <- err
+				}()
+				<-ran
+			}
+			// The first write also migrates, so it is durable.
+			invoke("sync", "warm")
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			gate.Store(true)
+			invoke("sync", "ahead")
+			<-started
+			// The loop runs one turn at a time, so both join the next group
+			// before it can see the publication finish.
+			invoke(order[0], "k1")
+			invoke(order[1], "k2")
+			close(release)
+			for range 3 {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("durable call waited for the write-behind timer")
+				}
+			}
+		})
+	}
+}

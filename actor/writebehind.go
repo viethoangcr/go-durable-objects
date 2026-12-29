@@ -130,6 +130,9 @@ func (w *wbState) onFlightDone(pending *batch, flush <-chan time.Time) <-chan ti
 	if w.window > 0 && !pending.firstDirtyAt.IsZero() {
 		w.deadline = pending.firstDirtyAt.Add(w.window)
 		w.a.dirtySince.Store(pending.firstDirtyAt.UnixNano())
+		if len(pending.results) > 0 {
+			return nil // callers wait for this group: publish it now
+		}
 		return w.flushTimer(w.deadline)
 	}
 	return flush
