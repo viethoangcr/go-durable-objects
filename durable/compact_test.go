@@ -307,6 +307,9 @@ func TestCompactionDue(t *testing.T) {
 	}{
 		{"below every limit", 1, 1, 31, 0, mib - 1, false},
 		{"objects", 1, 1, 32, 0, 0, true},
+		{"objects of a small database", 1, 1, 32, 10 * mib, 0, true},
+		{"below one object per MiB", 1, 1, 99, 100 * mib, 0, false},
+		{"one object per MiB", 1, 1, 100, 100 * mib, 0, true},
 		{"minimum bytes", 1, 1, 1, 0, mib, true},
 		{"below the snapshot size", 1, 1, 1, 4 * mib, 4*mib - 1, false},
 		{"snapshot size", 1, 1, 1, 4 * mib, 4 * mib, true},

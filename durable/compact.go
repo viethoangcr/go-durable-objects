@@ -174,7 +174,10 @@ func (s *session) due() bool {
 	if s.full() {
 		return true
 	}
-	if s.p.minCompactObjects > 0 && s.objectCount >= s.p.minCompactObjects {
+	// Each object costs a cold restore one GET, but a snapshot costs its whole
+	// size in upload, verification and retention. Allow one object per MiB, so a
+	// large database is not rewritten for a few small batches.
+	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), s.snapshotBytes>>20) {
 		return true
 	}
 	return float64(s.logBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))
@@ -315,14 +318,14 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 
 func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte) error {
 	key := r.key(s.key, generation)
-	applied, err := s.p.data.PutSnapshot(ctx, key, out, r.Size)
+	cctx := telemetry.WithPurpose(ctx, "compact")
+	applied, err := s.p.data.PutSnapshot(cctx, key, out, r.Size)
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
 		return err
 	}
 	if !applied && err == nil {
 		return errors.New("snapshot already exists")
 	}
-	cctx := telemetry.WithPurpose(ctx, "compact")
 	if err := s.create(cctx, indexKey(key), link); err != nil {
 		return err
 	}

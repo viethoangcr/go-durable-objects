@@ -87,7 +87,7 @@ written; every build that reads the format reads all of it.
 | `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
 | `JOURNAL_IDLE_CONFIRM_MS` | `0` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
 | `COMPACTION_MIN_KIB` | `0` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `0` (auto: `32`) | `1..10000` | Minimum delta/segment object count before compaction triggers. |
+| `COMPACTION_MIN_OBJECTS` | `0` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
