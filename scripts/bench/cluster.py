@@ -31,6 +31,7 @@ class ClusterEnv:
     net_profile_cfg: dict = field(default_factory=lambda: {"enabled": False})
     net_seed: int = 42
     loadgen_bin: str = ""
+    lease_ttl_s: float = 15.0
 
     def kubectl(self, *args, check=True, timeout=120):
         cmd = ["kubectl", "--context", self.kube_ctx, *args]
@@ -41,17 +42,63 @@ class ClusterEnv:
             )
         return res.stdout
 
+    def _pod_items(self):
+        return json.loads(self.kubectl("get", "pods", "-l", "app=godo", "-o", "json"))["items"]
+
     def list_pods(self):
-        raw = self.kubectl("get", "pods", "-l", "app=godo", "-o", "json")
-        data = json.loads(raw)
         pods = []
-        for item in data["items"]:
+        for item in self._pod_items():
             if item["metadata"].get("deletionTimestamp"):
                 continue
             conds = {c["type"]: c["status"] for c in item.get("status", {}).get("conditions", [])}
             if conds.get("Ready") == "True":
                 pods.append(item["metadata"]["name"])
         return sorted(pods)
+
+    def restart_counts(self):
+        """Map each godo pod to its container restarts."""
+        return {
+            item["metadata"]["name"]: sum(
+                cs.get("restartCount", 0) for cs in item.get("status", {}).get("containerStatuses", [])
+            )
+            for item in self._pod_items()
+        }
+
+    def wait_released(self, pf, prefix, timeout_s):
+        """Wait until idle eviction has released every actor whose ID starts with prefix."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            owners = {
+                actor: m["owner"] for actor, m in self.fixture_state(pf)["actors"].items() if actor.startswith(prefix)
+            }
+            if not owners:
+                raise RuntimeError(f"no manifest seen for actors {prefix}*")
+            held = sorted(actor for actor, owner in owners.items() if owner.strip("0"))
+            if not held:
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"actors were not evicted within {timeout_s}s: {held}")
+            time.sleep(0.5)
+
+    def owner_container(self, pf, actor):
+        """Return the pod, kind node and container ID that own an actor, from its stored manifest."""
+        state = self.fixture_state(pf)
+        owner = state["actors"][actor]["owner"]
+        if not owner.strip("0"):
+            raise RuntimeError(f"{actor} has no owner")
+        pod_ip = state["nodes"][owner]["address"].rsplit(":", 1)[0]
+        for item in self._pod_items():
+            if item["status"].get("podIP") == pod_ip:
+                cid = item["status"]["containerStatuses"][0]["containerID"].split("//")[1]
+                return item["metadata"]["name"], item["spec"]["nodeName"], cid
+        raise RuntimeError(f"no pod has the address of {actor}'s owner: {pod_ip}")
+
+    def sigkill(self, node, cid):
+        """SIGKILL a container. A forced pod deletion still sends SIGTERM first."""
+        subprocess.run(
+            ["docker", "exec", node, "ctr", "-n", "k8s.io", "tasks", "kill", "--signal", "SIGKILL", cid],
+            check=True, capture_output=True, text=True, timeout=30,
+        )
 
     def set_mode_env(self, bucket_suffix, env_dict, settle_s=4):
         pairs = [f"BUCKET_URL=r2://proof-bucket/{self.prefix_base}-{bucket_suffix}"]
@@ -217,6 +264,10 @@ class ClusterEnv:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def fixture_state(self, pf):
+        """Return the latest manifests and node heartbeats written through the storage proxy."""
+        return self._netem_request(pf, "GET", "/state")
 
     def set_netem(self, pf, cfg):
         return self._netem_request(pf, "POST", "/netem", cfg)

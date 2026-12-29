@@ -138,6 +138,7 @@ def main(argv=None):
         net_profile_cfg=net_cfg,
         net_seed=args.net_seed,
         loadgen_bin=os.environ.get("LOADGEN_BIN", ""),
+        lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "15")),
     )
 
     results = {
@@ -145,6 +146,7 @@ def main(argv=None):
         "suite_version": VERSION,
         "cluster": env.cluster_name,
         "source_cluster": env.cluster_name,
+        "source_commit": os.environ.get("SOURCE_COMMIT", ""),
         "net_profile": args.net_profile,
         "net_seed": args.net_seed,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),

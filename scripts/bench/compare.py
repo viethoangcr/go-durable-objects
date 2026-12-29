@@ -12,6 +12,19 @@ DEFAULT_THRESHOLDS = {
     "max_lists_per_s_increase_pct": 25.0,
     "max_p50_ms_increase_pct": 35.0,
     "max_r2_usd_per_m_increase_pct": 15.0,
+    "max_p99_ms_increase_pct": 100.0,
+    "max_error_rate_increase_pct": 50.0,
+}
+
+# Values up to a floor are background noise, such as one lease renewal during
+# 20 buffered writes or each pod's first route lookup, so percentages count
+# from the floor instead of from ~0.
+NOISE_FLOORS = {
+    ("warm_single", "gets_per_op"): 0.15,
+    ("warm_reads", "gets_per_op"): 0.1,
+    ("write_behind", "puts_per_op"): 0.15,
+    ("write_behind", "projected_cost.r2_usd_per_m"): 0.75,
+    ("stress_load", "error_rate_pct"): 0.5,
 }
 
 # (scenario, dotted_path, label, lower_is_better, threshold_key_or_None)
@@ -45,9 +58,9 @@ METRIC_SPECS = [
     ("stress_load", "achieved_rps", "achieved_rps", False, None),
     ("stress_load", "p50_ms", "p50 (ms)", True, "max_p50_ms_increase_pct"),
     ("stress_load", "p95_ms", "p95 (ms)", True, None),
-    ("stress_load", "p99_ms", "p99 (ms)", True, None),
+    ("stress_load", "p99_ms", "p99 (ms)", True, "max_p99_ms_increase_pct"),
     ("stress_load", "puts_per_op", "PUTs/op", True, "max_puts_per_op_increase_pct"),
-    ("stress_load", "error_rate_pct", "error_rate (%)", True, None),
+    ("stress_load", "error_rate_pct", "error_rate (%)", True, "max_error_rate_increase_pct"),
 ]
 
 
@@ -60,9 +73,10 @@ def _get_nested(obj, path):
     return cur
 
 
-def _classify(base_val, cur_val, lower_is_better, max_reg_pct):
-    if base_val == cur_val:
+def _classify(base_val, cur_val, lower_is_better, max_reg_pct, floor=0.0):
+    if base_val == cur_val or max(base_val, cur_val) <= floor:
         return "SAME", 0.0
+    base_val, cur_val = max(base_val, floor), max(cur_val, floor)
     if base_val == 0:
         if (lower_is_better and cur_val > 0) or (not lower_is_better and cur_val < 0):
             return ("REGRESSION" if max_reg_pct is not None else "WARN"), None
@@ -83,10 +97,18 @@ def _check_proofs(modes):
     rst = opt.get("restore_and_pitr")
     if isinstance(rst, dict):
         proofs.append(("optimized.restore_and_pitr.replay_ok", rst.get("replay_ok") is True))
+        ops = _get_nested(rst, "restore_delta.by_purpose") or {}
+        proofs.append((
+            "optimized.restore_and_pitr.cold_restore",
+            ops.get("get:restore", 0) >= 1 and ops.get("put_match:claim", 0) >= 1,
+        ))
         for k in ("export_latest", "export_txid50", "export_time"):
             if k in rst:
                 ok = isinstance(rst[k], dict) and rst[k].get("integrity") == "ok"
                 proofs.append((f"optimized.restore_and_pitr.{k}", ok))
+        if "export_time" in rst:
+            value = _get_nested(rst, "export_time.value")
+            proofs.append(("optimized.restore_and_pitr.export_time_exact", value is not None and value == rst.get("pitr_txid")))
     wb = modes.get("write_behind", {}).get("write_behind")
     if isinstance(wb, dict):
         if "buffered_ops" in wb and "provisional_replies" in wb:
@@ -95,9 +117,12 @@ def _check_proofs(modes):
                 wb["provisional_replies"] == wb["buffered_ops"],
             ))
         if "sigterm_drain_persisted" in wb:
-            proofs.append(("write_behind.sigterm_drain_persisted", wb["sigterm_drain_persisted"] > 0))
+            proofs.append(("write_behind.sigterm_drain_persisted", wb["sigterm_drain_persisted"] == wb.get("drain_ops")))
         if "sigkill_recovered_value" in wb:
-            proofs.append(("write_behind.sigkill_recovered_value", wb["sigkill_recovered_value"] >= 1))
+            unpublished = wb.get("sigkill_provisional_replies", 0)
+            durable = wb.get("kill_ops", 0) - unpublished
+            ok = unpublished > 0 and max(1, durable) <= wb["sigkill_recovered_value"] <= wb.get("kill_ops", 0)
+            proofs.append(("write_behind.sigkill_recovered_value", ok))
     res_mode = modes.get("resilience", {})
     bo = res_mode.get("brownout_chaos")
     if isinstance(bo, dict):
@@ -105,16 +130,27 @@ def _check_proofs(modes):
             "resilience.brownout_chaos.exact_replays",
             bo.get("exact_replays") == bo.get("ops") and bo.get("export_ok") is True,
         ))
+        chaos = bo.get("chaos_stats", {})
+        proofs.append((
+            "resilience.brownout_chaos.faults_fired",
+            chaos.get("errors_503", 0) > 0 and chaos.get("dropped_after_apply", 0) > 0,
+        ))
     ob = res_mode.get("outage_blackout")
     if isinstance(ob, dict):
         proofs.append((
             "resilience.outage_blackout.exact_replays",
             ob.get("exact_replays") == ob.get("total_unique_commits") and ob.get("export_ok") is True,
         ))
+        proofs.append((
+            "resilience.outage_blackout.fenced",
+            all(ob.get(k, 0) > 0 for k in ("short_blackout_hits", "long_blackout_hits", "pods_fenced"))
+            and ob.get("expired_read_refused") is True,
+        ))
     for st_mode in ("stress", "stress_warm_reads", "stress_write_behind", "stress_saturation"):
         sl = modes.get(st_mode, {}).get("stress_load")
         if isinstance(sl, dict):
-            proofs.append((f"{st_mode}.stress_load.verify_ok", sl.get("verify_ok") is True))
+            ok = sl.get("verify_ok") is True and sl.get("verified_actors", 0) > 0
+            proofs.append((f"{st_mode}.stress_load.verify_ok", ok))
     return proofs
 
 
@@ -126,6 +162,12 @@ def compare_results(baseline, current, thresholds=None):
     base_modes = baseline.get("modes", {})
     cur_modes = current.get("modes", {})
     rows = []
+    warnings = []
+    base_net, cur_net = (r.get("net_profile", "local") for r in (baseline, current))
+    if base_net != cur_net:
+        # Latency also changes batching and how many background ops a run includes.
+        warnings.append(f"metrics not compared: baseline net_profile={base_net}, current net_profile={cur_net}")
+        base_modes = {}
     for mode_name, cur_mode in cur_modes.items():
         base_mode = base_modes.get(mode_name)
         if not isinstance(base_mode, dict):
@@ -142,7 +184,8 @@ def compare_results(baseline, current, thresholds=None):
             if not isinstance(b_val, (int, float)) or not isinstance(c_val, (int, float)):
                 continue
             max_reg = th.get(th_key) if th_key else None
-            status, pct = _classify(float(b_val), float(c_val), lower_is_better, max_reg)
+            floor = NOISE_FLOORS.get((scenario, path), 0.0)
+            status, pct = _classify(float(b_val), float(c_val), lower_is_better, max_reg, floor)
             rows.append({
                 "mode": mode_name,
                 "scenario": scenario,
@@ -158,7 +201,8 @@ def compare_results(baseline, current, thresholds=None):
     return {
         "baseline_cluster": baseline.get("source_cluster", baseline.get("cluster", "unknown")),
         "current_cluster": current.get("source_cluster", current.get("cluster", "unknown")),
-        "net_profile": current.get("net_profile", "local"),
+        "net_profile": cur_net,
+        "warnings": warnings,
         "rows": rows,
         "proofs": proofs,
         "regressions": regressions,
@@ -184,6 +228,7 @@ def format_text(report):
             f"{r['mode']:<18} {r['scenario']:<17} {r['metric']:<16} "
             f"{r['baseline']:>9.3f} {r['current']:>9.3f} {_fmt_pct(r['pct']):>8}  {r['status']}"
         )
+    lines.extend(f"WARNING: {w}" for w in report["warnings"])
     if report["proofs"]:
         lines.append("")
         lines.append("Correctness proofs:")
@@ -210,6 +255,8 @@ def format_markdown(report):
             f"| `{r['mode']}` | `{r['scenario']}` | {r['metric']} | "
             f"{r['baseline']:.3f} | {r['current']:.3f} | {_fmt_pct(r['pct'])} | **{r['status']}** |"
         )
+    for w in report["warnings"]:
+        lines.extend(["", f"> **Warning:** {w}"])
     if report["proofs"]:
         lines.extend(["", "### Correctness Proofs", "", "| Check | Result |", "| --- | --- |"])
         for name, ok in report["proofs"]:

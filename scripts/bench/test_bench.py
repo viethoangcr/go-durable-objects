@@ -20,12 +20,11 @@ class BenchSuiteTest(unittest.TestCase):
                 self.assertIn(sc, scenarios.SCENARIOS, f"unregistered scenario {sc} in {mode['name']}")
 
     def test_modes_do_not_inherit_env(self):
-        # Modes roll one Deployment in turn, so a setting that a later mode
-        # omits would depend on which modes ran before it.
-        earlier = set()
+        # Modes roll one Deployment in any order, so a mode that omits a
+        # setting would inherit it from whichever mode ran before.
+        every = set().union(*(mode["env"] for mode in self.cfg["modes"]))
         for mode in self.cfg["modes"]:
-            self.assertEqual(earlier - set(mode["env"]), set(), mode["name"])
-            earlier |= set(mode["env"])
+            self.assertEqual(every - set(mode["env"]), set(), mode["name"])
 
     def test_param_overrides_and_coercion(self):
         parsed = runner.parse_param_overrides(["warm_single_ops=12", "do_export=false", "idle_window_s=2.5", "tag=abc"])
@@ -91,16 +90,62 @@ class BenchSuiteTest(unittest.TestCase):
         self.assertIn("outage_blackout", scenarios.SCENARIOS)
         self.assertIn("stress_load", scenarios.SCENARIOS)
 
-        cur = copy.deepcopy(self.baseline)
-        cur["modes"]["resilience"] = {
-            "brownout_chaos": {"ops": 10, "exact_replays": 10, "export_ok": True},
-            "outage_blackout": {"total_unique_commits": 18, "exact_replays": 17, "export_ok": True},
+    def failed_proofs(self, mode, scenario, result):
+        cur = {"modes": {mode: {scenario: result}}}
+        return [name for name, ok in compare.compare_results({}, cur)["proofs"] if not ok]
+
+    def test_proofs_fail_when_broken(self):
+        good = {
+            ("optimized", "restore_and_pitr"): {
+                "replay_ok": True, "pitr_txid": 50, "export_time": {"value": 50, "integrity": "ok"},
+                "restore_delta": {"by_purpose": {"get:restore": 1, "put_match:claim": 1}},
+            },
+            ("write_behind", "write_behind"): {
+                "drain_ops": 11, "sigterm_drain_persisted": 11,
+                "kill_ops": 7, "sigkill_provisional_replies": 6, "sigkill_recovered_value": 1,
+            },
+            ("resilience", "brownout_chaos"): {
+                "ops": 10, "exact_replays": 10, "export_ok": True,
+                "chaos_stats": {"errors_503": 1, "dropped_after_apply": 1},
+            },
+            ("resilience", "outage_blackout"): {
+                "total_unique_commits": 18, "exact_replays": 18, "export_ok": True,
+                "short_blackout_hits": 1, "long_blackout_hits": 1, "pods_fenced": 1, "expired_read_refused": True,
+            },
+            ("stress_warm_reads", "stress_load"): {"verify_ok": True, "verified_actors": 1},
         }
-        cur["modes"]["stress"] = {
-            "stress_load": {"verify_ok": False},
+        broken = {
+            ("optimized", "restore_and_pitr"): [
+                {"restore_delta": {"by_purpose": {"get:route": 1}}}, {"export_time": {"value": 49, "integrity": "ok"}},
+            ],
+            ("write_behind", "write_behind"): [
+                {"sigterm_drain_persisted": 10}, {"sigkill_provisional_replies": 0}, {"sigkill_recovered_value": 0},
+            ],
+            ("resilience", "brownout_chaos"): [
+                {"exact_replays": 9}, {"chaos_stats": {"errors_503": 1, "dropped_after_apply": 0}},
+            ],
+            ("resilience", "outage_blackout"): [
+                {"exact_replays": 17}, {"long_blackout_hits": 0}, {"pods_fenced": 0}, {"expired_read_refused": False},
+            ],
+            ("stress_warm_reads", "stress_load"): [{"verify_ok": False}, {"verified_actors": 0}],
         }
-        report = compare.compare_results(self.baseline, cur, thresholds=self.cfg["thresholds"])
-        self.assertEqual(report["failed_proofs"], 2)
+        for (mode, scenario), result in good.items():
+            self.assertEqual(self.failed_proofs(mode, scenario, result), [])
+            for change in broken[mode, scenario]:
+                with self.subTest(scenario=scenario, change=change):
+                    self.assertEqual(len(self.failed_proofs(mode, scenario, {**result, **change})), 1)
+
+    def test_other_net_profile_skips_metrics(self):
+        report = compare.compare_results(self.baseline, {**self.baseline, "net_profile": "r2_typical"})
+        self.assertEqual(report["rows"], [])
+        self.assertTrue(report["proofs"])
+        self.assertIn("WARNING: metrics not compared", compare.format_text(report))
+        self.assertIn("**Warning:** metrics not compared", compare.format_markdown(report))
+
+    def test_noise_floor(self):
+        for base, cur, want in ((0.0, 0.1, "SAME"), (0.05, 0.15, "SAME"), (0.0, 0.17, "WARN"), (0.0, 1.0, "REGRESSION")):
+            self.assertEqual(compare._classify(base, cur, True, 15.0, 0.15)[0], want, (base, cur))
+        self.assertEqual(compare._classify(0.0, 0.1, True, 15.0)[0], "REGRESSION")
 
     def test_compare_detects_regression_and_improvement(self):
         cur = copy.deepcopy(self.baseline)

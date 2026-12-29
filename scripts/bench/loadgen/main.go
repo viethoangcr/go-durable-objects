@@ -15,6 +15,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,9 +47,23 @@ type writeSample struct {
 }
 
 type actorLedger struct {
-	writes int64
-	sample writeSample
-	has    bool
+	writes      int64 // acknowledged, including warmup
+	ambiguous   int64 // failed with an unknown outcome
+	first, last writeSample
+}
+
+// record adds the outcome of one write. Only 429 rules out that it applied.
+func (l *actorLedger) record(key string, code int, val int64, err error) {
+	switch {
+	case err == nil && code == http.StatusOK:
+		l.last = writeSample{key: key, val: val}
+		if l.writes == 0 {
+			l.first = l.last
+		}
+		l.writes++
+	case err != nil || code != http.StatusTooManyRequests:
+		l.ambiguous++
+	}
 }
 
 type summary struct {
@@ -217,6 +232,8 @@ func run(ctx context.Context, cfg config) summary {
 	client := newClient(cfg)
 	defer client.CloseIdleConnections()
 	pickActor := makePicker(cfg)
+	ledgers := make([]actorLedger, cfg.actors)
+	var ledMu sync.Mutex
 
 	hotCount := cfg.hotActors
 	if hotCount <= 0 {
@@ -238,7 +255,10 @@ func run(ctx context.Context, cfg config) summary {
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				_, _, _, _ = sendOp(wCtx, client, cfg.target, actor, "increment", key)
+				code, val, _, err := sendOp(wCtx, client, cfg.target, actor, "increment", key)
+				ledMu.Lock()
+				ledgers[i].record(key, code, val, err)
+				ledMu.Unlock()
 			}()
 		}
 		wg.Wait()
@@ -264,9 +284,7 @@ func run(ctx context.Context, cfg config) summary {
 		lats      = make([]float64, 0, capHint)
 		readLats  = make([]float64, 0, capHint)
 		writeLats = make([]float64, 0, capHint)
-		ledgers   = make([]actorLedger, cfg.actors)
 		hitActor  = make([]bool, cfg.actors)
-		ledMu     sync.Mutex
 	)
 
 	mCtx, cancel := context.WithTimeout(ctx, cfg.duration)
@@ -288,6 +306,11 @@ func run(ctx context.Context, cfg config) summary {
 		t0 := time.Now()
 		code, val, prov, err := sendOp(mCtx, client, cfg.target, actor, method, idemKey)
 		ms := float64(time.Since(t0).Microseconds()) / 1000.0
+		if !isRead {
+			ledMu.Lock()
+			ledgers[actorIdx].record(idemKey, code, val, err)
+			ledMu.Unlock()
+		}
 		if err != nil && mCtx.Err() != nil {
 			return
 		}
@@ -317,14 +340,6 @@ func run(ctx context.Context, cfg config) summary {
 				if prov {
 					provWrites.Add(1)
 				}
-				ledMu.Lock()
-				l := &ledgers[actorIdx]
-				l.writes++
-				if !l.has {
-					l.sample = writeSample{key: idemKey, val: val}
-					l.has = true
-				}
-				ledMu.Unlock()
 			}
 		case http.StatusTooManyRequests:
 			status429.Add(1)
@@ -424,47 +439,73 @@ doneEmit:
 		WriteP95MS:        pct(writeLats, 0.95),
 		WriteP99MS:        pct(writeLats, 0.99),
 		MaxMS:             pct(lats, 1.00),
-		VerifyOK:          true,
 	}
 	if cfg.dist == "zipf" {
 		res.ZipfS = cfg.zipfS
 	}
 
-	checked := 0
-	for i := 0; i < cfg.actors && checked < cfg.verifySample; i++ {
-		l := ledgers[i]
-		if !l.has {
-			continue
-		}
-		checked++
-		actor := fmt.Sprintf("%s-%04d", cfg.prefix, i)
-		vCtx, vCancel := context.WithTimeout(ctx, 15*time.Second)
-		gotCounter, err := retryGet(vCtx, client, cfg.target, actor)
-		if err != nil {
-			res.VerifyErrors = append(res.VerifyErrors, fmt.Sprintf("%s get: %v", actor, err))
-			res.VerifyOK = false
-			vCancel()
-			continue
-		}
-		if gotCounter < l.writes {
-			res.VerifyErrors = append(res.VerifyErrors, fmt.Sprintf("%s counter=%d < acked=%d", actor, gotCounter, l.writes))
-			res.VerifyOK = false
-		}
-		gotReplay, err := retryReplay(vCtx, client, cfg.target, actor, l.sample.key)
-		vCancel()
-		if err != nil {
-			res.VerifyErrors = append(res.VerifyErrors, fmt.Sprintf("%s replay %s: %v", actor, l.sample.key, err))
-			res.VerifyOK = false
-			continue
-		}
-		if gotReplay != l.sample.val {
-			res.VerifyErrors = append(res.VerifyErrors, fmt.Sprintf("%s replay %s=%d != %d", actor, l.sample.key, gotReplay, l.sample.val))
-			res.VerifyOK = false
-		}
+	sampled := sampleActors(ledgers, cfg.verifySample)
+	for _, i := range sampled {
+		res.VerifyErrors = append(res.VerifyErrors, verifyActor(ctx, client, cfg, i, ledgers[i])...)
 	}
-	res.VerifiedActors = checked
+	if cfg.verifySample > 0 && len(sampled) == 0 {
+		res.VerifyErrors = append(res.VerifyErrors, "no actor has an acknowledged write to verify")
+	}
+	res.VerifyOK = len(res.VerifyErrors) == 0
+	res.VerifiedActors = len(sampled)
 	res.VerifyElapsedS = round2(time.Since(verifyStart).Seconds())
 	return res
+}
+
+// sampleActors picks up to n written actors: half are the lowest, and under
+// skewed distributions hottest, indexes. The rest spread to the coldest one.
+func sampleActors(ledgers []actorLedger, n int) []int {
+	var written []int
+	for i, l := range ledgers {
+		if l.writes > 0 {
+			written = append(written, i)
+		}
+	}
+	if n <= 0 || len(written) <= n {
+		return written[:min(len(written), max(n, 0))]
+	}
+	tail := n / 2
+	hot := n - tail
+	picked := slices.Clone(written[:hot])
+	rest := written[hot:]
+	for j := 1; j <= tail; j++ {
+		picked = append(picked, rest[j*len(rest)/tail-1])
+	}
+	return picked
+}
+
+// verifyActor checks that every acknowledged write applied exactly once, and
+// that the first and last acknowledged keys still replay their results.
+func verifyActor(ctx context.Context, client *http.Client, cfg config, i int, l actorLedger) []string {
+	actor := fmt.Sprintf("%s-%04d", cfg.prefix, i)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	got, err := retryGet(ctx, client, cfg.target, actor)
+	if err != nil {
+		return []string{fmt.Sprintf("%s get: %v", actor, err)}
+	}
+	var errs []string
+	if got < l.writes || got > l.writes+l.ambiguous {
+		errs = append(errs, fmt.Sprintf("%s counter=%d, want acked=%d plus at most %d ambiguous", actor, got, l.writes, l.ambiguous))
+	}
+	samples := []writeSample{l.first}
+	if l.last != l.first {
+		samples = append(samples, l.last)
+	}
+	for _, sample := range samples {
+		replay, err := retryReplay(ctx, client, cfg.target, actor, sample.key)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s replay %s: %v", actor, sample.key, err))
+		} else if replay != sample.val {
+			errs = append(errs, fmt.Sprintf("%s replay %s=%d != %d", actor, sample.key, replay, sample.val))
+		}
+	}
+	return errs
 }
 
 func retryGet(ctx context.Context, client *http.Client, target, actor string) (int64, error) {

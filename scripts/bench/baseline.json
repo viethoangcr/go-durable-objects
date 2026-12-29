@@ -1,52 +1,54 @@
 {
   "schema_version": 1,
-  "source_cluster": "godo-bench-b91e5899d3c4",
-  "source_commit": "00da22a",
-  "timestamp": "2026-12-19T05:13:01.083846+00:00",
-  "notes": "Measured on 3-worker kind v0.33.0 cluster + in-cluster Miniflare R2 fixture (docs/reference/evolution-v1-to-v3.md).",
+  "source_cluster": "godo-bench-53d08feb1db7",
+  "source_commit": "c299ddb",
+  "net_profile": "local",
+  "timestamp": "2026-12-29T09:25:59.087831+00:00",
+  "notes": "Measured on an idle host with a 3-worker kind v0.33.0 cluster and the in-cluster Miniflare R2 fixture.",
   "modes": {
     "optimized": {
       "warm_single": {
         "ops": 40,
-        "elapsed_s": 0.418,
-        "rps": 95.76,
-        "p50_ms": 9.7,
-        "p95_ms": 15.72,
-        "p99_ms": 18.45,
+        "elapsed_s": 0.385,
+        "rps": 103.9,
+        "p50_ms": 9.12,
+        "p95_ms": 12.38,
+        "p99_ms": 16.3,
         "puts_per_op": 1.05,
         "gets_per_op": 0.1,
-        "lists_per_op": 0.025,
+        "lists_per_op": 0.05,
+        "projected_cost": {
+          "r2_usd_per_m": 4.99,
+          "s3_usd_per_m": 5.54,
+          "az_usd_per_m": 7.2
+        },
         "store_delta": {
           "puts": 42.0,
           "gets": 4.0,
-          "lists": 1.0,
+          "lists": 2.0,
           "deletes": 0.0,
-          "bytes_out": 767131.0,
-          "bytes_in": 49011.0,
+          "bytes_out": 776418.0,
+          "bytes_in": 49552.0,
           "by_purpose": {
-            "get:restore": 1.0,
             "get:route": 3.0,
+            "get:seal": 1.0,
             "list:discover": 1.0,
             "put_absent:seal": 1.0,
             "put_match:lease": 1.0,
-            "put_match:publish": 40.0
+            "put_match:publish": 40.0,
+            "walk:alarm": 1.0
           },
           "avg_journal_group_size": 1.0,
           "avg_journal_seal_entries": 32.0
-        },
-        "projected_cost": {
-          "r2_usd_per_m": 4.87,
-          "s3_usd_per_m": 5.42,
-          "az_usd_per_m": 7.04
         }
       },
       "warm_reads": {
         "ops": 40,
-        "elapsed_s": 0.039,
-        "rps": 1025.01,
-        "p50_ms": 0.59,
-        "p95_ms": 3.76,
-        "p99_ms": 7.38,
+        "elapsed_s": 0.032,
+        "rps": 1263.21,
+        "p50_ms": 0.53,
+        "p95_ms": 2.52,
+        "p99_ms": 5.93,
         "puts_per_op": 0.0,
         "gets_per_op": 0.075,
         "lists_per_op": 0.0,
@@ -63,28 +65,27 @@
         }
       },
       "cold_open_fresh": {
-        "cold_read_ms": 38.71,
+        "cold_read_ms": 31.55,
         "cold_read_delta": {
           "puts": 1.0,
-          "gets": 4.0,
+          "gets": 2.0,
           "lists": 0.0,
           "deletes": 0.0,
           "bytes_out": 594.0,
-          "bytes_in": 594.0,
+          "bytes_in": 0.0,
           "by_purpose": {
             "get:other": 1.0,
-            "get:route": 2.0,
-            "get:validate": 1.0,
+            "get:route": 1.0,
             "put_absent:claim": 1.0
           }
         },
-        "first_write_ms": 26.53,
+        "first_write_ms": 25.21,
         "first_write_delta": {
           "puts": 2.0,
           "gets": 1.0,
           "lists": 0.0,
           "deletes": 0.0,
-          "bytes_out": 1768.0,
+          "bytes_out": 1775.0,
           "bytes_in": 594.0,
           "by_purpose": {
             "get:route": 1.0,
@@ -96,120 +97,129 @@
       },
       "restore_and_pitr": {
         "mutations": 100,
-        "restore_ms": 4.98,
+        "pitr_txid": 50,
+        "restore_ms": 341.67,
         "restore_delta": {
-          "puts": 0.0,
-          "gets": 1.0,
+          "puts": 1.0,
+          "gets": 10.0,
           "lists": 0.0,
           "deletes": 0.0,
-          "bytes_out": 0.0,
-          "bytes_in": 20123.0,
+          "bytes_out": 4763.0,
+          "bytes_in": 258627.0,
           "by_purpose": {
-            "get:route": 1.0
+            "get:other": 1.0,
+            "get:restore": 5.0,
+            "get:route": 3.0,
+            "get:validate": 1.0,
+            "put_match:claim": 1.0
           }
         },
         "replay_ok": true,
         "export_latest": {
           "value": 100,
           "integrity": "ok",
-          "stdout": "exported TXID 100 schema 1 to /tmp/tmpqtrbpd5p/latest.sqlite"
+          "stdout": "exported TXID 100 schema 1 to /tmp/tmpj4uxarcu/latest.sqlite"
         },
         "export_txid50": {
           "value": 50,
           "integrity": "ok",
-          "stdout": "exported TXID 50 schema 1 to /tmp/tmpqtrbpd5p/txid50.sqlite"
+          "stdout": "exported TXID 50 schema 1 to /tmp/tmpj4uxarcu/txid.sqlite"
         },
         "export_time": {
           "value": 50,
           "integrity": "ok",
-          "stdout": "exported TXID 50 schema 1 to /tmp/tmpqtrbpd5p/time50.sqlite"
+          "stdout": "exported TXID 50 schema 1 to /tmp/tmpj4uxarcu/time.sqlite"
         }
       },
       "idle_fleet": {
-        "window_s": 15,
-        "puts_per_s": 1.467,
+        "window_s": 15.0,
+        "puts_per_s": 1.2,
         "gets_per_s": 0.0,
         "lists_per_s": 1.4,
-        "goroutines_total": 121.0,
+        "goroutines_total": 166.0,
         "open_fds_total": 49.0,
-        "clock_skew_max_s": 0.640150581,
+        "clock_skew_max_s": 0.994579023,
+        "wb_dirty_actors": 0.0,
+        "wb_oldest_unpublished_s": 0.0,
         "store_delta": {
-          "puts": 22.0,
+          "puts": 18.0,
           "gets": 0.0,
           "lists": 21.0,
           "deletes": 0.0,
-          "bytes_out": 47767.0,
+          "bytes_out": 11124.0,
           "bytes_in": 0.0,
           "by_purpose": {
             "list:discover": 18.0,
             "put_match:lease": 18.0,
-            "put_match:release": 4.0,
             "walk:alarm": 3.0
           }
         }
       },
       "docker_stats": [
         {
-          "name": "godo-bench-b91e5899d3c4-worker",
-          "cpu": "1.19%",
-          "mem": "141.1MiB / 58.63GiB",
-          "net": "2.56MB / 1.48MB",
-          "pids": "112"
+          "name": "godo-bench-53d08feb1db7-control-plane",
+          "cpu": "9.92%",
+          "mem": "873.4MiB / 58.63GiB",
+          "net": "8.36MB / 12.4MB",
+          "pids": "359"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-worker3",
-          "cpu": "1.32%",
-          "mem": "181.9MiB / 58.63GiB",
-          "net": "3.07MB / 5.19MB",
-          "pids": "145"
+          "name": "godo-bench-53d08feb1db7-worker3",
+          "cpu": "7.61%",
+          "mem": "162.1MiB / 58.63GiB",
+          "net": "1.65MB / 1.12MB",
+          "pids": "144"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-worker2",
-          "cpu": "2.28%",
-          "mem": "209.4MiB / 58.63GiB",
-          "net": "4.77MB / 5.09MB",
-          "pids": "169"
+          "name": "godo-bench-53d08feb1db7-worker",
+          "cpu": "4.58%",
+          "mem": "199.6MiB / 58.63GiB",
+          "net": "2.76MB / 6.12MB",
+          "pids": "172"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-control-plane",
-          "cpu": "7.59%",
-          "mem": "991.4MiB / 58.63GiB",
-          "net": "12.4MB / 18.2MB",
-          "pids": "378"
+          "name": "godo-bench-53d08feb1db7-worker2",
+          "cpu": "1.02%",
+          "mem": "138.7MiB / 58.63GiB",
+          "net": "1.36MB / 626kB",
+          "pids": "113"
         }
       ]
     },
     "optimized_batched": {
       "hot_batch": {
         "ops": 160,
-        "elapsed_s": 0.445,
-        "rps": 359.62,
-        "p50_ms": 21.43,
-        "p95_ms": 24.66,
-        "p99_ms": 34.94,
-        "puts_per_op": 0.131,
+        "elapsed_s": 0.451,
+        "rps": 354.59,
+        "p50_ms": 21.81,
+        "p95_ms": 26.97,
+        "p99_ms": 31.36,
+        "puts_per_op": 0.138,
         "gets_per_op": 0.025,
-        "lists_per_op": 0.0,
+        "lists_per_op": 0.013,
+        "projected_cost": {
+          "r2_usd_per_m": 0.69,
+          "s3_usd_per_m": 0.77,
+          "az_usd_per_m": 0.99
+        },
         "store_delta": {
-          "puts": 21.0,
+          "puts": 22.0,
           "gets": 4.0,
-          "lists": 0.0,
+          "lists": 2.0,
           "deletes": 0.0,
-          "bytes_out": 535138.0,
-          "bytes_in": 63635.0,
+          "bytes_out": 563736.0,
+          "bytes_in": 62536.0,
           "by_purpose": {
-            "get:restore": 1.0,
             "get:route": 3.0,
+            "get:seal": 1.0,
+            "list:discover": 1.0,
             "put_absent:seal": 1.0,
-            "put_match:publish": 20.0
+            "put_match:lease": 1.0,
+            "put_match:publish": 20.0,
+            "walk:alarm": 1.0
           },
           "avg_journal_group_size": 8.0,
           "avg_journal_seal_entries": 16.0
-        },
-        "projected_cost": {
-          "r2_usd_per_m": 0.6,
-          "s3_usd_per_m": 0.67,
-          "az_usd_per_m": 0.86
         }
       }
     },
@@ -217,59 +227,62 @@
       "write_behind": {
         "buffered_ops": 20,
         "provisional_replies": 20,
-        "p50_ms": 0.84,
-        "p95_ms": 6.66,
-        "p99_ms": 8.18,
+        "p50_ms": 0.66,
+        "p95_ms": 8.4,
+        "p99_ms": 8.51,
         "puts_per_op": 0.0,
-        "gets_per_op": 0.15,
+        "gets_per_op": 0.1,
         "lists_per_op": 0.0,
         "projected_cost": {
-          "r2_usd_per_m": 0.05,
-          "s3_usd_per_m": 0.06,
-          "az_usd_per_m": 0.07
+          "r2_usd_per_m": 0.04,
+          "s3_usd_per_m": 0.04,
+          "az_usd_per_m": 0.05
         },
         "buffer_store_delta": {
           "puts": 0.0,
-          "gets": 3.0,
+          "gets": 2.0,
           "lists": 0.0,
           "deletes": 0.0,
           "bytes_out": 0.0,
-          "bytes_in": 3414.0,
+          "bytes_in": 2276.0,
           "by_purpose": {
-            "get:route": 3.0
+            "get:route": 2.0
           }
         },
+        "drain_ops": 11,
         "sigterm_drain_persisted": 11,
-        "sigkill_recovered_value": 7
+        "kill_ops": 7,
+        "sigkill_provisional_replies": 6,
+        "sigkill_recovered_value": 1
       },
       "docker_stats": [
         {
-          "name": "godo-bench-b91e5899d3c4-worker",
-          "cpu": "1.36%",
-          "mem": "167.7MiB / 58.63GiB",
-          "net": "5.28MB / 2.15MB",
-          "pids": "140"
+          "name": "godo-bench-53d08feb1db7-control-plane",
+          "cpu": "12.68%",
+          "mem": "983.6MiB / 58.63GiB",
+          "net": "28.5MB / 25.7MB",
+          "pids": "377"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-worker3",
-          "cpu": "2.99%",
-          "mem": "160.3MiB / 58.63GiB",
-          "net": "5.41MB / 5.87MB",
-          "pids": "140"
+          "name": "godo-bench-53d08feb1db7-worker3",
+          "cpu": "2.78%",
+          "mem": "139.9MiB / 58.63GiB",
+          "net": "3.83MB / 1.91MB",
+          "pids": "110"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-worker2",
-          "cpu": "0.86%",
-          "mem": "167.5MiB / 58.63GiB",
-          "net": "8.99MB / 7.17MB",
-          "pids": "138"
+          "name": "godo-bench-53d08feb1db7-worker",
+          "cpu": "7.64%",
+          "mem": "186.6MiB / 58.63GiB",
+          "net": "9.18MB / 23.6MB",
+          "pids": "170"
         },
         {
-          "name": "godo-bench-b91e5899d3c4-control-plane",
-          "cpu": "7.63%",
-          "mem": "1.018GiB / 58.63GiB",
-          "net": "16.2MB / 29.1MB",
-          "pids": "378"
+          "name": "godo-bench-53d08feb1db7-worker2",
+          "cpu": "3.02%",
+          "mem": "161.8MiB / 58.63GiB",
+          "net": "3.98MB / 1.81MB",
+          "pids": "141"
         }
       ]
     }
