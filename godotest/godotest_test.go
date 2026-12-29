@@ -130,6 +130,32 @@ func TestAlarmRetriesExternalWork(t *testing.T) {
 	})
 }
 
+// The handler's external work must not repeat while its result cannot commit.
+func TestAlarmWaitsForFailingMigration(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sent := 0
+		send := func(context.Context) error { sent++; return nil }
+		bucket := godotest.NewStore()
+		old := godotest.New(t, notes(send), godotest.Options{Publisher: bucket})
+		old.MustInvoke(t.Context(), request("add_later", "1", ""))
+		old.Close()
+		reg := notes(send)
+		def := reg[key.Namespace]
+		def.Migrations = append(def.Migrations, "SELECT missing")
+		reg[key.Namespace] = def
+		broken := godotest.New(t, reg, godotest.Options{Publisher: bucket})
+		if err := broken.DeliverAlarm(t.Context(), key); !errors.Is(err, actor.ErrMigration) || sent != 0 {
+			t.Fatalf("DeliverAlarm = %v after %d sends", err, sent)
+		}
+		broken.Close()
+		fixed := godotest.New(t, notes(send), godotest.Options{Publisher: bucket})
+		if err := fixed.DeliverAlarm(t.Context(), key); err != nil || sent != 1 {
+			t.Fatalf("DeliverAlarm = %v after %d sends", err, sent)
+		}
+	})
+}
+
 // A clock jump must not start an eviction that races the next call.
 func TestIdleActorStaysResident(t *testing.T) {
 	t.Parallel()

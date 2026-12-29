@@ -69,14 +69,17 @@ CREATE INDEX orders_by_customer ON orders(customer);
 ## Write safe migrations
 
 - **Append only.** Never edit, reorder or remove a deployed migration. Only
-  [formatting may change](../reference/compatibility.md#sqlite-migrations).
+  [some formatting may change](../reference/compatibility.md#sqlite-migrations), so keep
+  SQL formatters away from it.
 - **Prefer additions:** a table, an index, or a column that is nullable or has a
   default.
 - **Expect any existing data.** These work on an empty table but can fail on an
   actor with rows: `ADD COLUMN ... NOT NULL` without a default, `ADD COLUMN ...
   STORED`, and a `UNIQUE` index over duplicates. Test migrations on filled actors.
-- **Keep them cheap.** They run inside a caller's request, and reads repeat them
-  until the actor is written. Backfill large tables in later writes.
+- **Keep them small and cheap.** They run inside a caller's request, and reads repeat
+  them until the actor is written. One that changes more than 8 MiB or runs too long
+  [can never be saved](../operations/operations.md#failing-migrations). Backfill large
+  tables in later writes.
 - **Keep them deterministic.** Do not use the current time or random values.
 - **Change the schema only in migrations,** never in a handler. godo cannot see or
   compare those changes.
@@ -93,4 +96,5 @@ long history, once. In plain in-memory SQLite, 100 small migrations took about
 
 godo does not squash migrations: an idle actor may still need the old ones. If the
 list gets long, move small changes to JSON and keep the migrations in ordered `.sql`
-files.
+files. The [hard limit](storage.md#migration-history) is about 800 per namespace, or
+about 400 across all namespaces of a clustered server.

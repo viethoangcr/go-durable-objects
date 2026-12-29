@@ -143,10 +143,14 @@ schema are always durable. See
   each namespace's [migration history](../guides/storage.md#migration-history), and an
   app that differs from it fails to start with `durable.ErrSchemaConflict`. Older builds
   and appended migrations start normally.
-- Only formatting may change: comments, spacing, line endings and trailing semicolons.
-  A migration that contains `SELECT`, `VIRTUAL` or one of `$ @ : #` must stay exactly
-  the same, because SQLite can keep its text. Exclude those from SQL formatters, and
-  pin line endings in `.gitattributes`.
+- Exclude deployed migrations from SQL formatters, and pin their line endings in
+  `.gitattributes`. Only this may change: comments, line endings, trailing semicolons, how
+  much space separates words, and space next to `(`, `)`, `,` and `;`. Anything else is a
+  conflict, including keyword case and space around operators (`n=1` and `n = 1`). A
+  comment counts as a space. A migration that contains `SELECT`, `VIRTUAL` or one of
+  `$ @ : #` must stay exactly the same, because SQLite can keep its text. So must one
+  with a comment that contains `INT`, `CHAR`, `CLOB`, `TEXT`, `BLOB`, `REAL`, `FLOA` or
+  `DOUB`, even inside a word: SQLite reads comments inside a column type.
 - Design schemas that rarely need one: see [schema design](../guides/schema-design.md).
 - An actor migrates in its first committed write, not at deployment. Until then,
   reads run its pending migrations without saving them.

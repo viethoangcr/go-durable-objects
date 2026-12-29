@@ -171,7 +171,8 @@ func validateLeaseTTL(ttl time.Duration) error {
 }
 
 // Open runs the conditional-write probe and registers a fresh boot identity
-// before returning. Stop serving on Done; drain the manager before Close.
+// before returning. Call CheckSchemas before activating actors. Stop serving on
+// Done; drain the manager before Close.
 func Open(ctx context.Context, cfg Config) (*Publisher, error) {
 	cfg.defaults()
 	if err := cfg.Validate(); err != nil {

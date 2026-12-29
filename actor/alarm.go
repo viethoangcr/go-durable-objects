@@ -231,7 +231,9 @@ func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	req := &Request{Namespace: key.Namespace, ActorId: key.ID}
 	var info AlarmInfo
 	var owner *instance
-	read := Method{ReadOnly: true, storedSchema: true, alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
+	// This read previews pending migrations: if a script fails, the handler must
+	// not repeat external work that cannot commit.
+	read := Method{ReadOnly: true, alarmHint: hint, Handle: func(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 		if t.alarm == nil || t.alarm.head.Alarm != hint {
 			return nil, errStaleAlarm
 		}

@@ -13,7 +13,8 @@ immutable after starting the manager.
 Empty generations start at schema zero. An actor saves its pending migrations with
 its next new mutation. Until then, every read runs them in a transaction that rolls
 back, so handlers always see the current schema. Keep migrations deterministic and
-cheap, and backfill large tables in later writes. Measured on one machine, per read:
+cheap, and backfill large tables in later writes. A caller that gives up does not stop
+a migration that its request started. Measured on one machine, per read:
 
 | Pending migration | Added time |
 | --- | --- |

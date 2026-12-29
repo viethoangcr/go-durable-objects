@@ -81,7 +81,8 @@ func chainDigests(seed string, migrations []string, text func(string) string) []
 // canonicalMigration drops comments and redundant whitespace, so formatting does
 // not change a digest. It returns sql unchanged when it contains SELECT, since
 // SQLite can name columns after an expression's text, or VIRTUAL, since modules
-// see their raw arguments, or when it is malformed or has parameters.
+// see their raw arguments, or when it is malformed or has parameters. A comment
+// that names a type also counts: inside a column's type, SQLite reads it too.
 //
 // Its output is part of the stored history: never change it.
 func canonicalMigration(sql string) string {
@@ -105,6 +106,9 @@ func canonicalMigration(sql string) string {
 			} else {
 				i = len(s)
 			}
+			if namesType(s[start:i]) {
+				return sql
+			}
 			gap = true
 			continue
 		case strings.HasPrefix(s[i:], "/*"):
@@ -113,6 +117,9 @@ func canonicalMigration(sql string) string {
 				return sql
 			}
 			i += n + 4
+			if namesType(s[start:i]) {
+				return sql
+			}
 			gap = true
 			continue
 		case strings.IndexByte("'\"`[", c) >= 0:
@@ -135,6 +142,15 @@ func canonicalMigration(sql string) string {
 		out = append(out, s[start:i]...)
 	}
 	return strings.TrimRight(string(out), ";")
+}
+
+// namesType reports whether text can decide a column's affinity. See
+// https://sqlite.org/datatype3.html#determination_of_column_affinity.
+func namesType(text string) bool {
+	text = strings.ToUpper(text)
+	return slices.ContainsFunc([]string{"INT", "CHAR", "CLOB", "TEXT", "BLOB", "REAL", "FLOA", "DOUB"}, func(name string) bool {
+		return strings.Contains(text, name)
+	})
 }
 
 func cloneNamespaces(in map[string]NamespaceSchema) map[string]NamespaceSchema {

@@ -80,6 +80,11 @@ a namespace's migrations differ from the
 - An existing prefix has no history yet: the first upgraded app to write defines it, so
   make sure that is the correct one.
 - Servers without this check ignore the history. Upgrade every app on the prefix.
+- Do not reformat migrations in the same release. Older servers compare their exact text,
+  so old and new servers would refuse each other's actors during the rollout.
+- In a cluster, a server now fits about 400 migrations in total across its namespaces,
+  down from about 800. Above that it fails to start with `heartbeat metadata exceeds 16
+  KiB limit`. Without a cluster, the limit is about 800 per namespace.
 
 **Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
 `godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
