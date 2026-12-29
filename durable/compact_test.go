@@ -307,14 +307,16 @@ func TestCompactionDue(t *testing.T) {
 	}{
 		{"below every limit", 1, 1, 31, 0, mib - 1, false},
 		{"objects", 1, 1, 32, 0, 0, true},
+		{"below one object per MiB", 1, 1, 99, 100 * mib, 0, false},
+		{"one object per MiB", 1, 1, 100, 100 * mib, 0, true},
 		{"minimum bytes", 1, 1, 1, 0, mib, true},
 		{"below the snapshot size", 1, 1, 1, 4 * mib, 4*mib - 1, false},
 		{"snapshot size", 1, 1, 1, 4 * mib, 4 * mib, true},
 		{"below the ratio", 2, 1, 1, 4 * mib, 8*mib - 1, false},
 		{"ratio", 2, 1, 1, 4 * mib, 8 * mib, true},
-		{"below the hard limits", 1, 511, 1, 1024 * mib, 240*mib - 1, false},
-		{"batches", 1, 512, 1, 1024 * mib, 0, true},
-		{"log bytes", 1, 1, 1, 1024 * mib, 240 * mib, true},
+		{"room before the hard limits", 1, 351, 1, 1024 * mib, 176*mib - 1, false},
+		{"batches", 1, 352, 1, 1024 * mib, 0, true},
+		{"log bytes", 1, 1, 1, 1024 * mib, 176 * mib, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := node(t, storetest.New(time.Now), 20*time.Second)
@@ -382,6 +384,33 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 		expect(t, m, "three", "3")
 		if after, _ := current(t, p); !after.Snapshot.covers(before.Latest) || held() {
 			t.Fatal("next write did not install the snapshot", after)
+		}
+	})
+}
+
+// A large actor starts its snapshot with room to spare. At the batch limit, a
+// write would wait for the whole upload.
+func TestLargeActorSnapshotsBeforeBatchLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := slowSnapshot{Memory: storetest.New(time.Now), started: make(chan struct{}, 1), delay: 20 * time.Second}
+		p := node(t, st, 20*time.Second)
+		p.runMaintenance(1)
+		m := manager(t, p, 1)
+		expect(t, m, "1", "1")
+		s := resident(t, p)
+		s.mu.Lock()
+		s.snapshotBytes = 900 << 20
+		s.mu.Unlock()
+		for i := 2; i <= 520; i++ {
+			start := time.Now()
+			expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("write %d waited %v", i, took)
+			}
+			time.Sleep(time.Second)
+		}
+		if len(st.started) == 0 {
+			t.Fatal("no snapshot in 520 batches")
 		}
 	})
 }

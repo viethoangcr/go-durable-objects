@@ -204,6 +204,7 @@ Every retry sends the same bytes.
 | Overload or rate limit | 429 | `ResourceExhausted` with the trailer | Not applied | Retry with backoff |
 | Handler failure | 500 | `Internal` | Rolled back | Stop and alert; often deterministic |
 | Schema migration failure | 500, `schema migration failed` | `Internal` | Rolled back | Stop and alert; [the service must fix it](../operations/operations.md#failing-migrations) |
+| Actor storage full | 507 | `FailedPrecondition` | Rolled back | Stop and alert; [free space](../operations/operations.md#large-databases) first |
 | Unavailable | 503, or 502 from a proxy | `Aborted`, `Unavailable` | **Unknown** | Retry with backoff |
 | Timeout or cancellation | 504, 408 | `DeadlineExceeded`, `Canceled` | **Unknown** | Retry while budget remains, unless your caller canceled |
 | Lost response or connection | – | `Unavailable` | **Unknown** | Retry with backoff |

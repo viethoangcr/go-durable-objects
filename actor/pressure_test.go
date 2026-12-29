@@ -43,22 +43,34 @@ func TestBudgetPressurePreservesEarlierWrites(t *testing.T) {
 				// Fits by itself, but not alongside the blocked publication.
 				return &Response{Payload: make([]byte, limit-128)}, nil
 			}}
+			added, add := make(chan struct{}, 4), defs["test"].Methods["add"]
+			defs["test"].Methods["add"] = Method{Handle: func(ctx context.Context, turn *Turn, req *Request) (*Response, error) {
+				defer func() { added <- struct{}{} }()
+				return add.Handle(ctx, turn, req)
+			}}
 			m := manager(t, defs, p, Options{Admission: AdmissionOptions{MaxBytes: limit}})
 			first := invokeAsync(t.Context(), m, request("add", "first"))
 			await(t, started)
+			await(t, added)
+			// Waits behind the blocked publication, in a group of its own.
+			queued := invokeAsync(t.Context(), m, request("add", "queued"))
+			await(t, added)
 			excess := invokeAsync(t.Context(), m, request("large", "second"))
 			await(t, executed)
 			close(release)
 			if r := await(t, first); r.err != nil || string(r.response.GetPayload()) != "1" {
 				t.Fatalf("budget pressure broke earlier publication: %+v", r)
 			}
-			if r := await(t, excess); !errors.Is(r.err, ErrOverloaded) || writes.Load() != 1 {
+			if r := await(t, queued); r.err != nil || string(r.response.GetPayload()) != "2" {
+				t.Fatalf("budget pressure lost a queued write: %+v", r)
+			}
+			if r := await(t, excess); !errors.Is(r.err, ErrOverloaded) || writes.Load() != 2 {
 				t.Fatalf("expected only unpublished work rejected: %+v (%d writes)", r, writes.Load())
 			}
 			m.Close()
 			restore := manager(t, defs, p, Options{})
-			expect(t, restore, "get", "", "1")
-			expect(t, restore, "add", "second", "2")
+			expect(t, restore, "get", "", "2")
+			expect(t, restore, "add", "second", "3")
 		})
 	}
 }

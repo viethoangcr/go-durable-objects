@@ -165,7 +165,7 @@ function backendURL(cfg: Config, actorId: string, method: "reserve" | "get" | "w
 }
 
 const RETRIED = new Set([0, 408, 429, 502, 503, 504]); // 0: no response
-const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500]);
+const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500, 507]);
 
 /** Calls the backend, retrying the identical request within the budget. */
 async function invoke(cfg: Config, actorId: string, method: "reserve" | "get", body: string, key?: string): Promise<string> {

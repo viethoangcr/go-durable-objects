@@ -137,11 +137,32 @@ func (a *instance) resize(n int64) bool {
 	return true
 }
 
+// reserveDisk covers an open database: ReserveGrowthStep asks for the database
+// and a full WAL rewrite plus overhead, and the publisher may add an image.
+// An actor that would not fit in an empty cache is full, not overloaded.
 func (a *instance) reserveDisk(n int64) error {
+	total := n/2 + a.withImage(n/2)
+	if limit := a.m.opts.Cache.DiskHigh; total > limit {
+		a.m.tel.Log().Error("actor needs more than the whole disk budget",
+			"namespace", a.key.Namespace, "actor", a.key.ID, "bytes", total, "limit_bytes", limit)
+		return ErrStorageFull
+	}
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
-	// ReserveGrowth includes the DB and a full WAL rewrite plus overhead.
-	if !a.resize(n/2 + a.withImage(n/2)) {
+	if !a.resize(total) {
+		return ErrOverloaded
+	}
+	return nil
+}
+
+// reserveRestore runs before a restore writes a database of this size, which can
+// be far more than an unknown actor claimed. Later batches can still shrink it,
+// so only reserveDisk decides whether the actor fits at all.
+func (a *instance) reserveRestore(size int64) error {
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	if total := a.withImage(size) + 1<<20; total > a.disk && !a.resize(total) {
+		a.m.recordKnownSizeLocked(a.key, size) // the next attempt claims it first
 		return ErrOverloaded
 	}
 	return nil

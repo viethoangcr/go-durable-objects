@@ -489,7 +489,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 		return nil, actor.ErrUnavailable
 	case errors.Is(err, store.ErrThrottled):
 		return nil, actor.ErrOverloaded
-	case errors.Is(err, actor.ErrInvalid), errors.Is(err, actor.ErrConflict), errors.Is(err, actor.ErrNotFound), errors.Is(err, actor.ErrOverloaded), errors.Is(err, actor.ErrMigration):
+	case errors.Is(err, actor.ErrInvalid), errors.Is(err, actor.ErrConflict), errors.Is(err, actor.ErrNotFound), errors.Is(err, actor.ErrOverloaded), errors.Is(err, actor.ErrMigration), errors.Is(err, actor.ErrStorageFull):
 		return nil, err
 	default:
 		return nil, actor.ErrUnavailable

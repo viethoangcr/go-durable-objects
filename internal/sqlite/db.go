@@ -64,6 +64,21 @@ func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int
 	return nil
 }
 
+// IsFull reports whether err comes from a statement that ran out of space: the
+// page limit of ReserveGrowthStep, or the disk itself.
+func IsFull(err error) bool {
+	e, ok := errors.AsType[sqlite3.Error](err)
+	return ok && e.Code == sqlite3.ErrFull
+}
+
+func (d *DB) autoCommit() (on bool) {
+	err := d.conn.Raw(func(c any) error {
+		on = c.(*sqlite3.SQLiteConn).AutoCommit()
+		return nil
+	})
+	return on && err == nil
+}
+
 var (
 	ErrBroken  = errors.New("SQLite incarnation must be discarded")
 	ErrPending = errors.New("durable position does not match captured WAL")
@@ -80,6 +95,7 @@ type DB struct {
 	inTurn          bool
 	readOnly        bool
 	broken          bool
+	full            bool // this turn ran out of space and SQLite rolled it back
 	checkpointLimit int64
 }
 
@@ -185,14 +201,29 @@ func (d *DB) authorize(op int, name, _, _ string) int {
 }
 
 // Tx intentionally does not expose Commit, Rollback or the connection.
-type Tx struct{ tx *sql.Tx }
+type Tx struct {
+	tx *sql.Tx
+	db *DB
+}
+
+// noteFull remembers why SQLite ended the transaction, since handlers may hide
+// the error.
+func (tx Tx) noteFull(err error) {
+	if IsFull(err) && tx.db.autoCommit() {
+		tx.db.full = true
+	}
+}
 
 func (tx Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	return tx.tx.ExecContext(ctx, query, args...)
+	result, err := tx.tx.ExecContext(ctx, query, args...)
+	tx.noteFull(err)
+	return result, err
 }
 
 func (tx Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return tx.tx.QueryContext(ctx, query, args...)
+	rows, err := tx.tx.QueryContext(ctx, query, args...)
+	tx.noteFull(err)
+	return rows, err
 }
 
 func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
@@ -254,14 +285,21 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	}
 	defer func() {
 		d.inTurn = false
-		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+		rollbackErr := tx.Rollback()
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && (d.full || IsFull(err) && d.autoCommit()) {
+			// SQLite already rolled back, and the commit hook refused every
+			// later write. After any other cause, such as an I/O error, the
+			// local files need replacing.
+			return
+		}
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
 			d.broken = true
 			pos = ltx.Pos{}
 			err = errors.Join(ErrBroken, err, rollbackErr)
 		}
 	}()
-	d.inTurn = true
-	if err := fn(Tx{tx}); err != nil {
+	d.inTurn, d.full = true, false
+	if err := fn(Tx{tx, d}); err != nil {
 		return d.Pos(), err
 	}
 	d.inTurn = false
@@ -304,6 +342,40 @@ func (d *DB) capture(dst io.Writer) error {
 		return err
 	}
 	return d.tracker.Encode(dst, commit, pages)
+}
+
+// vacuumPages is how many free pages one Vacuum returns, and the least it runs
+// for: 1 MiB, which usually takes a few milliseconds.
+const vacuumPages = 256
+
+// VacuumDue reports whether at least that much, and a quarter of the file, is
+// free: a smaller share is likely to be reused. The WAL must also have room.
+func (d *DB) VacuumDue(ctx context.Context) (bool, error) {
+	if d.broken || d.inTurn {
+		return false, ErrBroken
+	}
+	if d.NeedsCheckpoint() {
+		return false, nil
+	}
+	var free int64
+	err := d.conn.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&free)
+	return err == nil && free >= vacuumPages && free*4 >= int64(d.tracker.Pages()), err
+}
+
+// Vacuum returns up to 1 MiB of free pages to the file system in its own
+// transaction and writes its LTX to dst.
+func (d *DB) Vacuum(ctx context.Context, dst io.Writer) (ltx.Pos, error) {
+	return d.Turn(ctx, dst, func(tx Tx) error {
+		// SQLite frees one page per result row, so Exec would free only one.
+		rows, err := tx.QueryContext(ctx, fmt.Sprintf("PRAGMA incremental_vacuum(%d)", vacuumPages))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+		}
+		return rows.Err()
+	})
 }
 
 // Checkpoint is called with the latest manifest-confirmed position. A partial

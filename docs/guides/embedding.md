@@ -121,6 +121,8 @@ and the response in `_do_requests` inside the same SQLite transaction.
     with identical request and key).
   - `actor.ErrOverloaded` → HTTP 429 / gRPC `ResourceExhausted` (admission
     limit; back off with jitter).
+  - `actor.ErrStorageFull` → HTTP 507 / gRPC `FailedPrecondition` (turn ran out
+    of space and rolled back; do not retry).
   - `actor.ErrUnauthenticated` (401) / `actor.ErrForbidden` (403) are reserved
     for [auth hooks](transports-and-auth.md#authorize-callers), not handlers.
   - Full table: [operation contract](operation-contract.md#retries).

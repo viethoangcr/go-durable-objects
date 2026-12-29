@@ -103,9 +103,32 @@ auto; passing `0` fails startup validation.)*
 - **Storage concurrency (`MAX_CONCURRENT_UPLOADS`):** `64–128` for cloud object
   stores; cap at `32–48` against local/single-node emulators so lease heartbeats
   never starve.
-- **Compaction (`COMPACTION_RATIO`):** Default `1` keeps cold restores fastest;
-  raise to `2–4` to trade slightly longer cold-restore chains for fewer
-  compaction PUTs. PITR (7-day history) is always enabled.
+- **Compaction (`COMPACTION_RATIO` & `COMPACTION_MIN_OBJECTS`):** Default ratio
+  `1` keeps cold restores fastest; raise to `2–4` to trade slightly longer
+  cold-restore chains for fewer compaction PUTs. A snapshot larger than
+  `COMPACTION_MIN_OBJECTS` MiB waits for 1 stored object per MiB instead (capped
+  at ~350 batches or `176 MiB`; inline manifest batches do not count as
+  objects). PITR (7-day history) is always enabled.
+
+### Compressing values in handlers
+
+Published data is already compressed (LZ4 per 4 KiB page, zstd for small
+batches), but the local SQLite file is not. If an actor grows large, first set
+[`IdempotencyWindow`](embedding.md#idempotency-and-errors), delete old rows, or
+split the actor; then consider compressing large values in handlers:
+
+| Value | Compress? | Why |
+| --- | --- | --- |
+| Under `1 KiB` | No | Local file shrinks, but snapshots can **grow** |
+| `1–4 KiB` text or JSON | If file is too large | Local file shrinks; snapshots shrink less or not at all |
+| Over `4 KiB` text or JSON | Yes | Both shrink |
+| Images, archives, encrypted data | No | Already incompressible |
+| Fields queried/indexed by SQL or `json_extract` | No | SQLite cannot inspect compressed bytes |
+
+Measured on 40,000 ~400-byte JSON rows, per-value zstd shrank the local file
+from `19.6` to `11.1 MiB` while the snapshot grew from `8.5` to `10.7 MiB`
+(whereas `1 KiB` compressed to 41% and `16 KiB` to 23%). Measure your own data
+before enabling it.
 
 ## 5. Copy-pasteable presets (3 × `1 CPU / 2 GiB` reference)
 

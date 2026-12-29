@@ -445,6 +445,8 @@ stateDiagram-v2
 - Idempotency replays run before `mutate`, so replays never migrate. Migrations
   commit atomically with the first new mutation and verify
   `PRAGMA user_version == next.Schema`.
+- A group with writes can gain one more local transaction before it is published, which
+  [returns free pages](../guides/storage.md#free-pages). It changes only the position.
 - Every handler read with migrations pending previews them from the committed
   version. Internal reads (stream replay, `Warm`) use only `_do_*`
   tables and skip the preview.

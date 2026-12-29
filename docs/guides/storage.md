@@ -144,12 +144,13 @@ and `_do_events`.
   matching do not depend on UTC.
 - **Compaction (`COMPACTION_RATIO`, default `1`, range `1..4`):** Every 2 s, up
   to 32 workers check whether an actor's tail has reached
-  `COMPACTION_MIN_OBJECTS` (default `32`) or
-  `max(COMPACTION_MIN_KIB, ratio × snapshot size)` (default `1 MiB`). Background
-  compaction streams a folded LTX image, reads back and verifies the new
-  snapshot + `.idx`, and stages it (`s.prepared`) to be installed by the **next
-  write's** manifest CAS (saving 1 PUT). A standalone manifest CAS runs only at
-  the hard compaction barrier (`512` deltas or `240 MiB`).
+  `COMPACTION_MIN_OBJECTS` (default `32`, or 1 object per MiB of snapshot if
+  more), `max(COMPACTION_MIN_KIB, ratio × snapshot size)` (default `1 MiB`),
+  `352` batches, or `176 MiB`. Background compaction streams a folded LTX image,
+  reads back and verifies the new snapshot + `.idx`, and stages it (`s.prepared`)
+  to be installed by the **next write's** manifest CAS (saving 1 PUT). A
+  standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
+  or `240 MiB`).
 - **Retention GC:** With delete permission on `data/do/`, GC runs 1 hour after
   boot and daily thereafter, keeping the newest verified snapshot at or before
   the 7-day cutoff plus every delta after it. Snapshots are downloaded and
@@ -157,6 +158,25 @@ and `_do_events`.
   delete failures abort the pass (fix the cause before the next daily run). GC
   is best-effort: orphans, `.ack` files, and external backups have no physical
   erasure SLA.
+
+### Free pages
+
+Deleting rows leaves free pages in the SQLite file, and every snapshot and restore copies
+them. Once at least 1 MiB **and** a quarter of the file is free, each group of writes also
+returns up to 1 MiB of it, until less than that is free.
+
+* The change joins the group's own publication, so it needs no manifest `PUT` of its own.
+  It can add one object `PUT`, and its latency, when it makes the group too large to store
+  inline.
+* It runs after the writes, in its own transaction. It usually takes 2 to 6 ms, but tens
+  of milliseconds when hundreds of MiB are free. Until the group is published, its change
+  log (about 1 MiB) counts against the actor's memory budget.
+* An actor that is short of memory, or just had a very large write, skips it until a later
+  group.
+* Reads never shrink a file, and an idle actor keeps its free pages until its next write.
+* A handler can return more at once with `PRAGMA incremental_vacuum(N)`. Run it with
+  `QueryContext` and read every row: SQLite frees one page per row, so `ExecContext` frees
+  only one page.
 
 ## Current bounds
 
@@ -193,7 +213,8 @@ in-flight alarms pin actors against eviction. Eviction never deletes bucket data
   FD, `MaxOpenDBs`, and growth-reserve pressure to Tier-1 demotion (`0` PUTs)
   and write-behind early-flush, reserving Tier-2 eviction for container RAM or
   actual disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto
-  or `lastKnownSize`, bounded by `EVICTION_MAX_CONCURRENT_RESTORES`) followed by
+  or `lastKnownSize`, bounded by `EVICTION_MAX_CONCURRENT_RESTORES`), raised
+  once the manifest's snapshot shows the database is larger, followed by
   Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`). See
   [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
 - **Static mode (`EVICTION_POLICY=static`):** Fixed timers
@@ -207,4 +228,4 @@ in-flight alarms pin actors against eviction. Eviction never deletes bucket data
   Embedders configure these via `Options.Cache` (`DiskHigh`, `DiskLow`,
   `MaxActors`, `MaxOpenDBs`, `IdleDBClose`, `IdleEvict`, `GrowthReserveBytes`,
   `RestoreReserveBytes`) and `Options.Eviction.Policy`—reserve at least
-  `3 GiB + 48 MiB` to host a max-size 1 GiB durable actor.
+  `3 GiB + 48 MiB` (`3120 MiB`) to host a max-size 1 GiB durable actor.

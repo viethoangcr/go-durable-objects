@@ -242,19 +242,55 @@ func TestCaptureCheckpointAndIdleReopen(t *testing.T) {
 	}
 }
 
-func TestShrink(t *testing.T) {
+// The replayed batches must give the same smaller file, whatever the vacuum moved.
+func TestVacuum(t *testing.T) {
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
-	first := write(t, db, "CREATE TABLE t(x); INSERT INTO t VALUES(zeroblob(200000))")
+	vacuum := func() []byte {
+		t.Helper()
+		if err := db.Checkpoint(t.Context(), db.Pos()); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		due, err := db.VacuumDue(t.Context())
+		if due {
+			_, err = db.Vacuum(t.Context(), &out)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	batches := [][]byte{
+		write(t, db, "CREATE TABLE t(id INTEGER PRIMARY KEY, x)"),
+		write(t, db, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1600)
+			INSERT INTO t SELECT i, randomblob(4000) FROM n`),
+		write(t, db, "DELETE FROM t WHERE id%8=0"), // 200 rows
+	}
+	if vacuum() != nil {
+		t.Fatal("vacuumed less than 1 MiB of free pages")
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id%8=1 AND id<1200")) // 150 more
+	if vacuum() != nil {
+		t.Fatal("vacuumed less than a quarter of the file")
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id%8<4"))
+	// After a huge write, another transaction could exceed the capture limit.
+	limit := db.checkpointLimit
+	db.checkpointLimit = -1
+	if vacuum() != nil {
+		t.Fatal("vacuumed while the WAL needs a checkpoint")
+	}
+	db.checkpointLimit = limit
 	before := pageCount(t, db)
-	second := write(t, db, "DELETE FROM t; PRAGMA incremental_vacuum")
-	if after := pageCount(t, db); after >= before {
-		t.Fatalf("database did not shrink: %d -> %d", before, after)
+	batches = append(batches, vacuum())
+	if freed := before - pageCount(t, db); freed < vacuumPages {
+		t.Fatalf("one vacuum freed %d pages, want %d", freed, vacuumPages)
 	}
 	if err := db.Close(db.Pos()); err != nil {
 		t.Fatal(err)
 	}
 	checkDB(t, db.path, db.Pos())
-	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), first, second)
+	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), batches...)
 }
 
 func pageCount(t *testing.T, db *DB) int {
@@ -282,6 +318,8 @@ func TestCaptureFailurePoisonsInstance(t *testing.T) {
 	}
 }
 
+// Only a full database stays open after SQLite ended the transaction itself. An
+// I/O error does the same, and then the actor must replace its local files.
 func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 	ctx := t.Context()
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
@@ -295,7 +333,7 @@ func TestImplicitRollbackCannotEscapeTurn(t *testing.T) {
 		_, err := tx.ExecContext(ctx, "INSERT INTO t VALUES(2)")
 		return err
 	})
-	if err == nil || out.Len() != 0 || db.Pos() != pos {
+	if !errors.Is(err, ErrBroken) || out.Len() != 0 || db.Pos() != pos {
 		t.Fatalf("implicit rollback escaped capture: %v", err)
 	}
 	if err := db.Discard(); err != nil {
@@ -359,4 +397,41 @@ func TestAddCheckedColumn(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
 		t.Fatalf("a default that breaks the CHECK: %v", err)
 	}
+}
+
+// SQLite rolls the whole transaction back when a single-row insert finds no
+// space. Later statements in the turn must not escape it, and the database must
+// stay usable so that a delete can make room.
+func TestFullDatabaseStaysUsable(t *testing.T) {
+	ctx := t.Context()
+	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
+	batches := [][]byte{write(t, db, "CREATE TABLE t(id INTEGER PRIMARY KEY, x)")}
+	if _, err := db.conn.ExecContext(ctx, "PRAGMA max_page_count=20"); err != nil {
+		t.Fatal(err)
+	}
+	const insert = "INSERT INTO t(x) VALUES(randomblob(3000))"
+	var err error
+	for err == nil {
+		var out bytes.Buffer
+		if _, err = db.Turn(ctx, &out, func(tx Tx) error {
+			_, err := tx.ExecContext(ctx, insert)
+			if err != nil {
+				if _, later := tx.ExecContext(ctx, "DELETE FROM t"); later == nil {
+					t.Error("a statement ran after the rollback")
+				}
+			}
+			return err
+		}); err == nil {
+			batches = append(batches, bytes.Clone(out.Bytes()))
+		}
+	}
+	if !IsFull(err) || errors.Is(err, ErrBroken) {
+		t.Fatal(err)
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id<3"), write(t, db, insert))
+	if err := db.Close(db.Pos()); err != nil {
+		t.Fatal(err)
+	}
+	checkDB(t, db.path, db.Pos())
+	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), batches...)
 }

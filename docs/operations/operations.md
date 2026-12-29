@@ -105,9 +105,20 @@ Plan to shrink or split an actor before it reaches 100 MiB:
 1. Set [`IdempotencyWindow`](../guides/embedding.md#idempotency-and-errors) so
    new idempotency receipts prune automatically (keys written while the window
    was `0` are never pruned).
-2. Delete or archive old rows (SQLite reuses freed pages, though the file size
-   does not shrink automatically).
+2. Delete or archive old rows. Later writes
+   [shrink the file](../guides/storage.md#free-pages).
 3. Split the actor along a finer key—for example, by month or by user.
+
+A turn that runs out of space answers 507 `actor storage is full`. It is rolled back and
+the actor stays usable, so your own methods can still delete data. There are three limits:
+
+- 1 GiB for one actor.
+- `ACTOR_GROWTH_RESERVE_MIB` (32 MiB) of growth in one turn. Up to 8 MiB of it, and at
+  most half, can be used by earlier turns. Split larger writes.
+- The pod's whole `DISK_HIGH_MIB`. The log then says `actor needs more than the whole disk
+  budget`, and the actor cannot open until you raise it. An open actor needs up to three
+  times its size plus 144 MiB: allow `3120` for a full 1 GiB actor. Each attempt restores
+  the actor first, and streams and due alarms keep trying, so act on this line.
 
 ## Failing migrations
 

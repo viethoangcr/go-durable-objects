@@ -109,7 +109,7 @@ written; every build that reads the format reads all of it.
 | `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
 | `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
 | `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Minimum delta/segment object count before compaction triggers. |
+| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
@@ -152,7 +152,8 @@ only with `-pod`, and honors `COUNTER_SCHEMA` only when `POD_IP` is also set.
   current SQLite size (so `1,000` open small writers reserve **`~8.8 GiB`** at a
   `2 MiB` growth step, or **`~141 GiB`** at `32 MiB`). Size `DISK_HIGH_MIB`
   below your `emptyDir` limit and keep a `15–30%` gap to `DISK_LOW_MIB`. Minimum
-  is `2080 MiB` (`sqlite.MaxWorkingSet`).
+  is `2080 MiB` (`sqlite.MaxWorkingSet`), which opens actors up to about
+  `645 MiB`; a full `1 GiB` actor needs `3120 MiB`.
 - **Admission backpressure (`MAX_TOTAL_PENDING_MIB`, `MAX_WAIT_MS`, `MAX_PENDING_AGE_S`):**
   Keep `MAX_TOTAL_PENDING_MIB` around `5–15%` of pod RAM. For interactive APIs
   behind retryable gateways, lower `MAX_WAIT_MS` to `500–2000`. Keep

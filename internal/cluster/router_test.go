@@ -191,6 +191,7 @@ func TestForwardingPolicy(t *testing.T) {
 		{"transport limit", status.Error(codes.ResourceExhausted, "message too large"), true, actor.ErrUnavailable, 1},
 		{"ambiguous", status.Error(codes.Unavailable, "lost reply"), false, actor.ErrUnavailable, 1},
 		{"migration", status.Error(codes.Internal, "MigrationFailed"), true, actor.ErrMigration, 1},
+		{"storage full", status.Error(codes.Internal, "StorageFull"), true, actor.ErrStorageFull, 1},
 		{"migration after a lost reply", status.Error(codes.Unavailable, "lost reply"), true, actor.ErrUnavailable, 2},
 		{"unknown peer failure", status.Error(codes.Internal, "other"), false, actor.ErrUnavailable, 1},
 		{"replay", status.Error(codes.Unavailable, "lost reply"), true, nil, 2},
