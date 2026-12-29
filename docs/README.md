@@ -50,6 +50,8 @@ reflects the current implementation or an active proposal.
   authorization, safe retries, durable Compose setup, and adding an operation.
 - **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
   `AfterCommit`, idempotency, and error semantics.
+- **[Schema design](guides/schema-design.md)** — Choosing columns or JSON, safe
+  migrations and long histories.
 - **[Transports, Authorization & Observability](guides/transports-and-auth.md)** —
   Caller-owned HTTP and gRPC servers, TLS and proxies, auth hooks, and per-app
   logging, metrics and tracing.
