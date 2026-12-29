@@ -50,7 +50,7 @@ credentials—then scale horizontally by adding replicas.
 
 | Setting | Default | Purpose & measured impact |
 | --- | --- | --- |
-| `JOURNAL_INLINE=1` | On | Embeds small compressed LTX deltas (`<= 12 KiB`) directly inside `leader.json` (`1` conditional PUT per commit instead of an `.ltx` PUT plus the manifest PUT). Benchmark `T6` measured **`$0.53/1M ops`**. |
+| `JOURNAL_INLINE=1` | On | Embeds small compressed LTX deltas (`<= 24 KiB`) directly inside `leader.json` (`1` conditional PUT per commit instead of an `.ltx` PUT plus the manifest PUT). Benchmark `T6` measured **`$0.53/1M ops`**. |
 | `OPEN_FRESH=1` | On | Defers creating `_do_requests` until an actor's first write, skipping baseline snapshot PUTs on cold read-only actors. |
 | `LEASE_BOUNDED_READS=1` | On | Serves clean reads locally while the pod's monotonic lease is valid, skipping per-read `GET leader.json` and the `GroupWindow` wait (read-your-writes preserved). Cuts warm read `p50` from **`10.7–11.1 ms` → `0.41–0.65 ms`**. |
 | `EVICTION_POLICY=adaptive` | `adaptive` | Two-tier pressure routing (`Hot → WarmDormant` at `0` PUTs, `WarmDormant → Evicted` at `1` PUT) + W-TinyLFU + disk-pressure cost-density. **`-38%` R2/S3 cost** and **`0.00%` `429`s** vs `static` in matrix; **`6.6×` higher RPS** than `static` on Miniflare `E1`/`E2`. |

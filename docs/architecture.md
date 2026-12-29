@@ -102,7 +102,7 @@ stateDiagram-v2
     GroupWait --> Flush: window elapsed / checkpoint / drain
     Flush --> InlineCAS: fits in 64 KiB manifest & <= 32 entries (1 PUT)
     Flush --> SealThenCAS: tail full -> PUT .seg, then CAS leader.json
-    Flush --> ExternalThenCAS: batch 1, over 12 KiB compressed, JOURNAL_INLINE=0 or spill -> PUT .ltx, then CAS
+    Flush --> ExternalThenCAS: batch 1, over 24 KiB compressed, JOURNAL_INLINE=0 or spill -> PUT .ltx, then CAS
     InlineCAS --> Committed: CAS OK -> record observed_ns in memory
     SealThenCAS --> Committed: CAS OK -> record observed_ns in memory
     ExternalThenCAS --> Committed: CAS OK -> record observed_ns in memory

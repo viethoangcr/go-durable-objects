@@ -3,6 +3,7 @@ package durable
 import (
 	"bytes"
 	"errors"
+	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
@@ -119,6 +120,43 @@ func TestPublishRefusesUnsafeWrite(t *testing.T) {
 				t.Errorf("a refused write changed the manifest: %+v, %v", after.Latest, err)
 			}
 		})
+	}
+}
+
+// A delta up to the inline limit costs one PUT; a larger one costs two.
+func TestInlineLimit(t *testing.T) {
+	ctx := t.Context()
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	s, base, err := p.Acquire(ctx, testKey, dbPath(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(ctx)
+	var tr ltxlog.Tracker
+	random := rand.NewChaCha8([32]byte{}) // does not compress
+	for i, tc := range []struct {
+		pages  uint32
+		inline bool
+	}{{1, false}, {5, true}, {6, false}} { // the first batch is always an object
+		pages := map[uint32][]byte{}
+		for n := range tc.pages {
+			page := make([]byte, ltxlog.PageSize)
+			random.Read(page)
+			pages[n+1] = page
+		}
+		var b bytes.Buffer
+		if err := tr.Encode(&b, tc.pages, pages); err != nil {
+			t.Fatal(err)
+		}
+		next := actor.Head{Pos: tr.Pos()}
+		if err := s.Publish(ctx, base, next, b.Bytes()); err != nil {
+			t.Fatal(i, err)
+		}
+		base = next
+		m, _ := current(t, p)
+		if got := m.Journal[len(m.Journal)-1].Inline; got != tc.inline {
+			t.Errorf("batch of %d bytes: inline = %v, want %v", b.Len(), got, tc.inline)
+		}
 	}
 }
 

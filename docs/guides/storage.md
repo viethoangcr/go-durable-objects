@@ -41,7 +41,7 @@ update and tombstone semantics before opening listeners.
 * `GROUP_COMMIT_WINDOW_MS` defaults to 10 (0–20). Only the conditional PUT of
   `leader.json` commits a batch. Reads validate the generation, owner, epoch,
   schema and head against this record (or validate via local lease when
-  `LEASE_BOUNDED_READS=1`). Small deltas (`<= 12 KiB` compressed) inline directly
+  `LEASE_BOUNDED_READS=1`). Small deltas (`<= 24 KiB` compressed) inline directly
   in the 64 KiB binary-framed `leader.json` trailer (`1` PUT total) and roll over
   into single-object `"GSEG"` `.seg` seals when the open journal fills. Larger
   ones, or all with `JOURNAL_INLINE=0`, cost one more create-only `.ltx` PUT. The first batch is a
@@ -50,6 +50,12 @@ update and tombstone semantics before opening listeners.
   explicit 429s get two bounded retries with backoff and jitter. Timeouts
   require [conditional reconciliation](https://developers.cloudflare.com/r2/api/s3/conditional-operations/).
   A lost response is successful only with positive evidence of that operation.
+* Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo` never
+  sets one, so R2 and Azure use the default of the bucket or account. Classes for
+  infrequent access charge about twice as much per write and bill at least 30 days, but
+  `leader.json` is replaced on every commit and most history is deleted after about 7
+  days. S3 Standard-IA also bills every object as at least 128 KB, and most `godo`
+  objects are smaller. Do not add lifecycle rules that move objects to such a class.
 * Keep **both metadata and history** out of lifecycle expiry. Never delete
   manifests or heartbeat records. Back up the prefix independently.
   Include `meta/schemas/`, which protects each namespace's migrations. Logical
