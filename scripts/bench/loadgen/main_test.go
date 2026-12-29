@@ -73,6 +73,9 @@ func TestLoadgenDistributionsAndVerification(t *testing.T) {
 			if !res.VerifyOK || res.VerifiedActors == 0 {
 				t.Fatalf("verification failed: %+v", res)
 			}
+			if res.WarmupElapsedS <= 0 || res.MeasureElapsedS < 1 || res.VerifyElapsedS > 5 {
+				t.Fatalf("implausible phase timings: %+v", res)
+			}
 			if res.ErrorRatePct != 0 {
 				t.Fatalf("expected 0%% error rate, got %.2f%%", res.ErrorRatePct)
 			}

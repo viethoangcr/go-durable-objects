@@ -636,12 +636,19 @@ class Harness:
         return json.loads(res.stdout.strip())
 
 
-def compute_steady_summary(samples, total_wall_s, duration_s, topo):
-    """Compute steady-state CPU/S3/RSS stats inside the estimated measurement window."""
+def compute_steady_summary(samples, total_wall_s, duration_s, topo, warmup_elapsed_s=None, measure_elapsed_s=None):
+    """Compute steady-state CPU/S3/RSS stats inside loadgen's measurement window.
+
+    Results from a loadgen without phase timings fall back to an estimated window.
+    """
     if len(samples) < 2:
         return {}
-    t_end = max(0.0, total_wall_s - 0.8)
-    t_start = max(0.0, t_end - duration_s)
+    if warmup_elapsed_s is not None and measure_elapsed_s is not None:
+        t_start = warmup_elapsed_s
+        t_end = t_start + measure_elapsed_s
+    else:
+        t_end = max(0.0, total_wall_s - 0.8)
+        t_start = max(0.0, t_end - duration_s)
     win_start = t_start + 1.0
     win_end = t_end - 1.0
     chosen = [s for s in samples if win_start <= s["t"] <= win_end]
@@ -710,6 +717,36 @@ def compute_steady_summary(samples, total_wall_s, duration_s, topo):
     }
 
 
+def steady_ops(steady, lg):
+    """Return store ops per successful request and cost from steady-state rates, or None."""
+    rps = lg.get("achieved_rps", 0)
+    if not steady or rps <= 0:
+        return None
+    puts, gets, lists = (steady[k] / rps for k in ("puts_per_s", "gets_per_s", "lists_per_s"))
+    return {
+        "puts_per_op": round(puts, 4),
+        "gets_per_op": round(gets, 4),
+        "lists_per_op": round(lists, 4),
+        "projected_cost": proj_costs(puts, gets, lists),
+    }
+
+
+def run_failures(lg, health, wl):
+    """List every correctness or health invariant that a finished run broke."""
+    failures = []
+    if lg.get("verify_ok") is not True:
+        failures.append(f"verification failed: {lg.get('verify_errors', [])}")
+    if wl["verify_sample"] > 0 and lg.get("verified_actors", 0) <= 0:
+        failures.append("no actors verified")
+    if lg.get("ok_200", 0) <= 0:
+        failures.append("no successful requests")
+    # pod_health reports -1 when it cannot read the pods.
+    for key in ("oom_kills", "restart_count_total"):
+        if health.get(key) != 0:
+            failures.append(f"{key}={health.get(key)}")
+    return failures
+
+
 def run_one(harness, topo, wl, want_pprof):
     prefix = f"{topo['name']}-{wl['name']}"
     bucket_suffix = prefix.lower().replace("_", "-")
@@ -771,11 +808,16 @@ def run_one(harness, topo, wl, want_pprof):
         samples.append({"t": total_wall_s, "per_pod": after_pods, "agg": after_agg})
         d = diff_agg(before_agg, after_agg)
         denom = float(lg["ok_200"]) if lg.get("ok_200", 0) > 0 else 1.0
-        puts_per_op = round(d["puts"] / denom, 4)
-        gets_per_op = round(d["gets"] / denom, 4)
-        lists_per_op = round(d["lists"] / denom, 4)
-        steady = compute_steady_summary(samples, total_wall_s, wl["duration_s"], topo)
+        steady = compute_steady_summary(
+            samples, total_wall_s, wl["duration_s"], topo,
+            lg.get("warmup_elapsed_s"), lg.get("measure_elapsed_s"),
+        )
+        ops = steady_ops(steady, lg)
         health = harness.pod_health()
+        failures = run_failures(lg, health, wl)
+        if ops is None:
+            failures.append("no steady-state store rates")
+            ops = {"puts_per_op": None, "gets_per_op": None, "lists_per_op": None, "projected_cost": None}
         try:
             final_mock = harness.ctrl_req("GET", "/admin/stats")
         except Exception as exc:
@@ -785,7 +827,8 @@ def run_one(harness, topo, wl, want_pprof):
 
         total_cpu = topo["replicas"] * topo["cpu_cores"]
         res = {
-            "status": "ok",
+            "status": "failed" if failures else "ok",
+            "failures": failures,
             "topology": topo["name"],
             "workload": wl["name"],
             "total_cpu": total_cpu,
@@ -793,11 +836,10 @@ def run_one(harness, topo, wl, want_pprof):
             "loadgen": lg,
             "rps_per_vcpu": round(lg["achieved_rps"] / total_cpu, 2) if total_cpu > 0 else 0.0,
             "total_wall_s": round(total_wall_s, 2),
-            "puts_per_op": puts_per_op,
-            "gets_per_op": gets_per_op,
-            "lists_per_op": lists_per_op,
-            "projected_cost": proj_costs(puts_per_op, gets_per_op, lists_per_op),
+            **ops,
+            # The whole run, including warmup and verification.
             "store_delta": d,
+            "whole_wall_projected_cost": proj_costs(d["puts"] / denom, d["gets"] / denom, d["lists"] / denom),
             "steady": steady,
             "health": health,
             "docker_stats": mid_holder.get("docker_stats", []),
@@ -807,15 +849,18 @@ def run_one(harness, topo, wl, want_pprof):
         }
         if prof_holder.get("pprof"):
             res["pprof"] = prof_holder["pprof"]
+        cost = f"${ops['projected_cost']['s3_usd_per_m']:.2f}" if ops["projected_cost"] else "n/a"
         print(
-            f"    OK  rps={lg['achieved_rps']:,.1f} ({res['rps_per_vcpu']:,.1f}/vCPU) "
+            f"    {'FAILED' if failures else 'OK'}  rps={lg['achieved_rps']:,.1f} ({res['rps_per_vcpu']:,.1f}/vCPU) "
             f"err={lg['error_rate_pct']:.2f}% 429={lg['status_429']} "
             f"r50={lg['read_p50_ms']:.2f}ms w50={lg['write_p50_ms']:.1f}ms p99={lg['p99_ms']:.1f}ms "
             f"cpu={steady.get('cpu_pct_of_cluster', 0):.1f}% rssPod={steady.get('peak_rss_pod_mib', 0):.0f}Mi "
             f"band={steady.get('peak_eviction_band', 0)} put/s={steady.get('puts_per_s', 0):.0f} "
             f"restarts={health['restart_count_total']} oom={health['oom_kills']} verify={lg['verify_ok']} "
-            f"$/M=${res['projected_cost']['s3_usd_per_m']:.2f}"
+            f"$/M={cost}"
         )
+        for failure in failures:
+            print(f"      - {failure}")
         return res
     finally:
         harness.stop_pfs(pfs)
@@ -900,11 +945,12 @@ def main(argv=None):
         }
 
     harness = Harness(env_cfg)
+    bad = []
     try:
         for topo in topos:
             results["runs"].setdefault(topo["name"], {})
             for wl in wls:
-                if args.resume and wl["name"] in results["runs"][topo["name"]]:
+                if args.resume and results["runs"][topo["name"]].get(wl["name"], {}).get("status") == "ok":
                     print(f"--- skipping completed {topo['name']}.{wl['name']}")
                     continue
                 want_pprof = (not args.no_pprof) and (topo["name"] in PPROF_TOPOLOGIES) and (wl["name"] in PPROF_WORKLOADS)
@@ -920,11 +966,19 @@ def main(argv=None):
                         "error": str(exc),
                         "health": health,
                     }
+                if entry["status"] != "ok":
+                    reason = entry.get("error") or "; ".join(entry["failures"])
+                    bad.append(f"{topo['name']}.{wl['name']} [{entry['status']}]: {reason}")
                 results["runs"][topo["name"]][wl["name"]] = entry
                 save_atomic(args.out, results)
     finally:
         harness.stop_ctrl_pf()
     print(f"\nSaved results to {args.out}")
+    if bad:
+        print(f"\n{len(bad)} run(s) did not pass:")
+        for line in bad:
+            print(f"  - {line}")
+        return 1
     return 0
 
 

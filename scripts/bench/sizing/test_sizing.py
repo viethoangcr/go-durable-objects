@@ -1,11 +1,95 @@
 """Unit tests for scripts/bench/sizing/matrix.py."""
 
+import contextlib
+import io
+import json
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from scripts.bench.sizing import matrix
 
 
+TOPO = {"name": "t", "replicas": 1, "cpu": "1", "cpu_cores": 1.0, "mem": "1Gi", "mem_gib": 1.0}
+WL = {"name": "w", "warmup_s": 2, "duration_s": 10, "verify_sample": 16, "actors": 1, "hot_actors": 1}
+LG = {
+    "achieved_rps": 100.0, "ok_200": 1000, "verify_ok": True, "verified_actors": 16,
+    "error_rate_pct": 0.0, "status_429": 0, "read_p50_ms": 1.0, "write_p50_ms": 1.0, "p99_ms": 1.0,
+}
+HEALTHY = {"oom_kills": 0, "restart_count_total": 0}
+
+
+def sample(t, puts):
+    """Build one scrape of a single pod that has issued `puts` PUTs."""
+    pod = matrix.parse_pod_metrics(f'godo_store_requests_total{{operation="put_match",purpose="publish"}} {puts}')
+    return {"t": t, "per_pod": {"p0": pod}, "agg": matrix.aggregate_pods({"p0": pod})}
+
+
 class SizingMatrixTest(unittest.TestCase):
+    def run_one(self, lg=None, health=None):
+        harness = mock.Mock()
+        harness.clean_deploy.return_value = ["p0"]
+        harness.start_pod_pfs.return_value = ([], {"p0": 1})
+        harness.scrape_pods.side_effect = [(sample(0, 0)["per_pod"], []), (sample(0, 5000)["per_pod"], [])]
+        harness.run_loadgen.return_value = {**LG, **(lg or {})}
+        harness.pod_health.return_value = health or HEALTHY
+        harness.ctrl_req.return_value = {}
+        harness.docker_stats_snapshot.return_value = []
+        steady = {"puts_per_s": 200.0, "gets_per_s": 50.0, "lists_per_s": 0.0}
+        with mock.patch.object(matrix, "compute_steady_summary", return_value=steady), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return matrix.run_one(harness, TOPO, WL, False)
+
+    def test_run_one_fails_on_broken_invariants(self):
+        self.assertEqual(self.run_one()["status"], "ok")
+        for lg, health in (
+            ({"verify_ok": False}, None),
+            ({"verified_actors": 0}, None),
+            ({"ok_200": 0, "achieved_rps": 0.0}, None),
+            (None, {**HEALTHY, "oom_kills": 1}),
+            (None, {**HEALTHY, "restart_count_total": 1}),
+            (None, {"oom_kills": -1, "restart_count_total": -1}),
+        ):
+            with self.subTest(lg=lg, health=health):
+                res = self.run_one(lg, health)
+                self.assertEqual(res["status"], "failed")
+                self.assertTrue(res["failures"])
+                self.assertIn("steady", res)
+
+    def test_cost_uses_steady_rates(self):
+        res = self.run_one()
+        self.assertEqual(res["puts_per_op"], 2.0)
+        self.assertEqual(res["projected_cost"], matrix.proj_costs(2.0, 0.5))
+        # 5000 PUTs over the whole run, for 1000 measured requests.
+        self.assertEqual(res["whole_wall_projected_cost"], matrix.proj_costs(5.0, 0.0))
+
+    def test_main_exit_code_and_resume(self):
+        topo, wl = matrix.TOPOLOGIES[0]["name"], matrix.WORKLOADS[0]["name"]
+        failed = {"status": "failed", "failures": ["oom_kills=1"]}
+        with tempfile.TemporaryDirectory() as td:
+            env, out = os.path.join(td, "env.json"), os.path.join(td, "out.json")
+            with open(env, "w", encoding="utf-8") as f:
+                json.dump({"cluster_name": "c"}, f)
+            argv = ["--cluster-env", env, "--out", out, "--topologies", topo, "--workloads", wl, "--resume"]
+            # Each run resumes the file the previous one left.
+            for result, want, calls in (
+                (failed, 1, 1), (RuntimeError("boom"), 1, 1), ({"status": "ok"}, 0, 1), (failed, 0, 0),
+            ):
+                with mock.patch.object(matrix, "Harness") as harness, \
+                        mock.patch.object(matrix, "run_one", side_effect=[result]) as run, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    harness.return_value.pod_health.return_value = HEALTHY
+                    self.assertEqual(matrix.main(argv), want)
+                self.assertEqual(run.call_count, calls)
+
+    def test_steady_window_ignores_slow_verification(self):
+        # 2s warmup, 10s at 100 PUT/s, then 8s of quiet verification.
+        samples = [sample(t, 100 * min(max(t - 2, 0), 10)) for t in range(21)]
+        steady = matrix.compute_steady_summary(samples, 20.0, 10.0, TOPO, 2.0, 10.0)
+        self.assertEqual((steady["window_start_s"], steady["window_end_s"]), (3, 11))
+        self.assertEqual(steady["puts_per_s"], 100.0)
+
     def test_topologies_and_workloads_unique(self):
         topo_names = [t["name"] for t in matrix.TOPOLOGIES]
         wl_names = [w["name"] for w in matrix.WORKLOADS]
