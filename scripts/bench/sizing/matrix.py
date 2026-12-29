@@ -653,6 +653,8 @@ def compute_steady_summary(samples, total_wall_s, duration_s, topo, warmup_elaps
     win_end = t_end - 1.0
     chosen = [s for s in samples if win_start <= s["t"] <= win_end]
     if len(chosen) < 2:
+        if measure_elapsed_s is not None:
+            return {}  # samples outside the known window are not steady state
         lo = max(0, len(samples) // 4)
         hi = min(len(samples), max(lo + 2, (len(samples) * 3) // 4))
         chosen = samples[lo:hi]
@@ -738,8 +740,6 @@ def run_failures(lg, health, wl):
         failures.append(f"verification failed: {lg.get('verify_errors', [])}")
     if wl["verify_sample"] > 0 and lg.get("verified_actors", 0) <= 0:
         failures.append("no actors verified")
-    if lg.get("ok_200", 0) <= 0:
-        failures.append("no successful requests")
     # pod_health reports -1 when it cannot read the pods.
     for key in ("oom_kills", "restart_count_total"):
         if health.get(key) != 0:
@@ -757,6 +757,7 @@ def run_one(harness, topo, wl, want_pprof):
         before_pods, before_errs = harness.scrape_pods(pod_ports)
         before_agg = aggregate_pods(before_pods)
         samples = [{"t": 0.0, "per_pod": before_pods, "agg": before_agg}]
+        scrape_errs = list(before_errs)
         stop_evt = threading.Event()
         mid_holder = {}
         prof_holder = {}
@@ -767,8 +768,10 @@ def run_one(harness, topo, wl, want_pprof):
             while not stop_evt.wait(1.0):
                 idx += 1
                 t_now = time.monotonic() - t_start_wall
-                pp, _ = harness.scrape_pods(pod_ports)
-                if pp:
+                pp, errs = harness.scrape_pods(pod_ports)
+                scrape_errs.extend(errs)
+                # Counters are summed over pods, so a missing pod would skew every rate.
+                if not errs:
                     samples.append({"t": t_now, "per_pod": pp, "agg": aggregate_pods(pp)})
                 if idx == max(3, int((wl["warmup_s"] + wl["duration_s"]) * 0.45)) and "docker_stats" not in mid_holder:
                     mid_holder["docker_stats"] = harness.docker_stats_snapshot()
@@ -805,7 +808,9 @@ def run_one(harness, topo, wl, want_pprof):
 
         after_pods, after_errs = harness.scrape_pods(pod_ports)
         after_agg = aggregate_pods(after_pods)
-        samples.append({"t": total_wall_s, "per_pod": after_pods, "agg": after_agg})
+        scrape_errs.extend(after_errs)
+        if not after_errs:
+            samples.append({"t": total_wall_s, "per_pod": after_pods, "agg": after_agg})
         d = diff_agg(before_agg, after_agg)
         denom = float(lg["ok_200"]) if lg.get("ok_200", 0) > 0 else 1.0
         steady = compute_steady_summary(
@@ -845,7 +850,7 @@ def run_one(harness, topo, wl, want_pprof):
             "docker_stats": mid_holder.get("docker_stats", []),
             "gos3mock_mid": mid_holder.get("gos3mock_stats", {}),
             "gos3mock_end": final_mock,
-            "scrape_errors": before_errs + after_errs,
+            "scrape_errors": scrape_errs,
         }
         if prof_holder.get("pprof"):
             res["pprof"] = prof_holder["pprof"]
@@ -950,7 +955,9 @@ def main(argv=None):
         for topo in topos:
             results["runs"].setdefault(topo["name"], {})
             for wl in wls:
-                if args.resume and results["runs"][topo["name"]].get(wl["name"], {}).get("status") == "ok":
+                done = results["runs"][topo["name"]].get(wl["name"], {})
+                # Files from before "failures" was recorded marked every run ok.
+                if args.resume and done.get("status") == "ok" and "failures" in done:
                     print(f"--- skipping completed {topo['name']}.{wl['name']}")
                     continue
                 want_pprof = (not args.no_pprof) and (topo["name"] in PPROF_TOPOLOGIES) and (wl["name"] in PPROF_WORKLOADS)

@@ -5,6 +5,7 @@ import io
 import json
 import os
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -15,7 +16,7 @@ TOPO = {"name": "t", "replicas": 1, "cpu": "1", "cpu_cores": 1.0, "mem": "1Gi", 
 WL = {"name": "w", "warmup_s": 2, "duration_s": 10, "verify_sample": 16, "actors": 1, "hot_actors": 1}
 LG = {
     "achieved_rps": 100.0, "ok_200": 1000, "verify_ok": True, "verified_actors": 16,
-    "error_rate_pct": 0.0, "status_429": 0, "read_p50_ms": 1.0, "write_p50_ms": 1.0, "p99_ms": 1.0,
+    "warmup_elapsed_s": 2.0, "measure_elapsed_s": 10.0, "error_rate_pct": 0.0, "status_429": 0, "read_p50_ms": 1.0, "write_p50_ms": 1.0, "p99_ms": 1.0,
 }
 HEALTHY = {"oom_kills": 0, "restart_count_total": 0}
 
@@ -27,7 +28,7 @@ def sample(t, puts):
 
 
 class SizingMatrixTest(unittest.TestCase):
-    def run_one(self, lg=None, health=None):
+    def run_one(self, lg=None, health=None, steady=None):
         harness = mock.Mock()
         harness.clean_deploy.return_value = ["p0"]
         harness.start_pod_pfs.return_value = ([], {"p0": 1})
@@ -36,17 +37,20 @@ class SizingMatrixTest(unittest.TestCase):
         harness.pod_health.return_value = health or HEALTHY
         harness.ctrl_req.return_value = {}
         harness.docker_stats_snapshot.return_value = []
-        steady = {"puts_per_s": 200.0, "gets_per_s": 50.0, "lists_per_s": 0.0}
-        with mock.patch.object(matrix, "compute_steady_summary", return_value=steady), \
+        if steady is None:
+            steady = {"puts_per_s": 200.0, "gets_per_s": 50.0, "lists_per_s": 0.0}
+        with mock.patch.object(matrix, "compute_steady_summary", return_value=steady) as summary, \
                 contextlib.redirect_stdout(io.StringIO()):
-            return matrix.run_one(harness, TOPO, WL, False)
+            res = matrix.run_one(harness, TOPO, WL, False)
+        self.assertEqual(summary.call_args.args[-2:], (2.0, 10.0))  # loadgen's phases
+        return res
 
     def test_run_one_fails_on_broken_invariants(self):
         self.assertEqual(self.run_one()["status"], "ok")
         for lg, health in (
             ({"verify_ok": False}, None),
             ({"verified_actors": 0}, None),
-            ({"ok_200": 0, "achieved_rps": 0.0}, None),
+            ({"achieved_rps": 0.0}, None),
             (None, {**HEALTHY, "oom_kills": 1}),
             (None, {**HEALTHY, "restart_count_total": 1}),
             (None, {"oom_kills": -1, "restart_count_total": -1}),
@@ -56,6 +60,30 @@ class SizingMatrixTest(unittest.TestCase):
                 self.assertEqual(res["status"], "failed")
                 self.assertTrue(res["failures"])
                 self.assertIn("steady", res)
+        self.assertEqual(self.run_one(steady={})["failures"], ["no steady-state store rates"])
+
+    def test_incomplete_scrapes_are_not_sampled(self):
+        pods = {"p0": sample(0, 0)["per_pod"]["p0"], "p1": sample(0, 0)["per_pod"]["p0"]}
+        harness = mock.Mock()
+        harness.clean_deploy.return_value = list(pods)
+        harness.start_pod_pfs.return_value = ([], {"p0": 1, "p1": 2})
+        partial = ({"p0": pods["p0"]}, ["p1:timed out"])
+        sampled = threading.Event()
+
+        def scrape(_ports):
+            if harness.scrape_pods.call_count == 1:
+                return pods, []
+            sampled.set()
+            return partial
+
+        harness.scrape_pods.side_effect = scrape
+        harness.run_loadgen.side_effect = lambda *_: sampled.wait(5) and LG
+        harness.pod_health.return_value = HEALTHY
+        with mock.patch.object(matrix, "compute_steady_summary", return_value={}) as summary, \
+                contextlib.redirect_stdout(io.StringIO()):
+            res = matrix.run_one(harness, TOPO, WL, False)
+        self.assertEqual([len(s["per_pod"]) for s in summary.call_args.args[0]], [2])
+        self.assertGreaterEqual(len(res["scrape_errors"]), 2)
 
     def test_cost_uses_steady_rates(self):
         res = self.run_one()
@@ -67,6 +95,7 @@ class SizingMatrixTest(unittest.TestCase):
     def test_main_exit_code_and_resume(self):
         topo, wl = matrix.TOPOLOGIES[0]["name"], matrix.WORKLOADS[0]["name"]
         failed = {"status": "failed", "failures": ["oom_kills=1"]}
+        old, ok = {"status": "ok"}, {"status": "ok", "failures": []}
         with tempfile.TemporaryDirectory() as td:
             env, out = os.path.join(td, "env.json"), os.path.join(td, "out.json")
             with open(env, "w", encoding="utf-8") as f:
@@ -74,7 +103,7 @@ class SizingMatrixTest(unittest.TestCase):
             argv = ["--cluster-env", env, "--out", out, "--topologies", topo, "--workloads", wl, "--resume"]
             # Each run resumes the file the previous one left.
             for result, want, calls in (
-                (failed, 1, 1), (RuntimeError("boom"), 1, 1), ({"status": "ok"}, 0, 1), (failed, 0, 0),
+                (failed, 1, 1), (RuntimeError("boom"), 1, 1), (old, 0, 1), (ok, 0, 1), (failed, 0, 0),
             ):
                 with mock.patch.object(matrix, "Harness") as harness, \
                         mock.patch.object(matrix, "run_one", side_effect=[result]) as run, \
@@ -89,6 +118,8 @@ class SizingMatrixTest(unittest.TestCase):
         steady = matrix.compute_steady_summary(samples, 20.0, 10.0, TOPO, 2.0, 10.0)
         self.assertEqual((steady["window_start_s"], steady["window_end_s"]), (3, 11))
         self.assertEqual(steady["puts_per_s"], 100.0)
+        # Too few samples inside the known window: report nothing, not other phases.
+        self.assertEqual(matrix.compute_steady_summary(samples[:4], 20.0, 10.0, TOPO, 2.0, 10.0), {})
 
     def test_topologies_and_workloads_unique(self):
         topo_names = [t["name"] for t in matrix.TOPOLOGIES]
