@@ -215,10 +215,12 @@ A turn that runs out of space answers 507 `actor storage is full`. It is rolled 
 the actor stays usable, so your own methods can still delete data. There are three limits:
 
 - 1 GiB for one actor.
-- About `ACTOR_GROWTH_RESERVE_MIB` (32 MiB) of growth in one turn. Split larger writes.
+- `ACTOR_GROWTH_RESERVE_MIB` (32 MiB) of growth in one turn. Up to 8 MiB of it, and at
+  most half, can be used by earlier turns. Split larger writes.
 - The pod's whole `DISK_HIGH_MIB`. The log then says `actor needs more than the whole disk
   budget`, and the actor cannot open until you raise it. An open actor needs up to three
-  times its size: allow `3120` for a full 1 GiB actor.
+  times its size plus 144 MiB: allow `3120` for a full 1 GiB actor. Each attempt restores
+  the actor first, and streams keep reconnecting, so act on this line.
 
 ## Failing migrations
 

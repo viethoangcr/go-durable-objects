@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
@@ -161,23 +160,13 @@ func (apply AlarmTurn) run(ctx context.Context, t *Turn) (err error) {
 			err = errAlarmAbort
 		}
 	}()
-	if apply != nil {
-		if err := apply(ctx, t); sqlite.IsFull(err) {
-			return errors.Join(errAlarmHandler, err) // Turn must see why SQLite rolled back
-		} else if err != nil {
-			return errAlarmHandler
-		}
+	if apply != nil && apply(ctx, t) != nil {
+		return errAlarmHandler
 	}
 	if ctx.Err() != nil {
 		return errAlarmHandler
 	}
 	return nil
-}
-
-// failedAlarm reports an attempt that rolled back cleanly, so that its retry can
-// be recorded.
-func failedAlarm(err error) bool {
-	return (errors.Is(err, errAlarmHandler) || errors.Is(err, errAlarmAbort)) && !errors.Is(err, sqlite.ErrBroken)
 }
 
 // Run only as a separate mutation, fenced by the original hint and epoch.

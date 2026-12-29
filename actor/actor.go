@@ -29,10 +29,10 @@ var (
 	// ErrMigration reports that the actor's pending migrations failed. The turn
 	// was rolled back and the key was not recorded.
 	ErrMigration = errors.New("schema migration failed")
-	// ErrStorageFull reports that the turn needed more space than the actor may
-	// use: 1 GiB in total, about 32 MiB more in one turn, or the pod's whole disk
-	// budget. The turn was rolled back and the key was not recorded. Retrying
-	// cannot help until the actor's data shrinks.
+	// ErrStorageFull reports that the actor needs more space than it may use:
+	// 1 GiB in total, its growth step in one turn, or the pod's whole disk
+	// budget. The turn was rolled back and the key was not recorded. Do not
+	// retry until the actor's data shrinks or the turn writes less.
 	ErrStorageFull = errors.New("actor storage is full")
 	// ErrUnavailable reports a failed or ambiguous operation.
 	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")

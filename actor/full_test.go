@@ -20,9 +20,16 @@ func TestStorageFull(t *testing.T) {
 			return nil, err
 		}}
 	}
+	errHidden := errors.New("insert failed")
 	methods := map[string]Method{
 		"small": exec("INSERT INTO t VALUES(1)"),
 		"large": exec("INSERT INTO t VALUES(zeroblob(6<<20))"),
+		"hidden": {Handle: func(ctx context.Context, turn *Turn, _ *Request) (*Response, error) {
+			if _, err := turn.SQL.ExecContext(ctx, "INSERT INTO t VALUES(zeroblob(6<<20))"); err != nil {
+				return nil, errHidden
+			}
+			return nil, nil
+		}},
 	}
 	defs := Registry{
 		"test":   {Migrations: []string{"CREATE TABLE t(x)"}, Methods: methods},
@@ -48,6 +55,9 @@ func TestStorageFull(t *testing.T) {
 	(Server{Manager: m}).HTTP().ServeHTTP(w, r)
 	if w.Code != http.StatusInsufficientStorage {
 		t.Fatalf("HTTP status %d", w.Code)
+	}
+	if err := call("test", "hidden", "5"); !errors.Is(err, errHidden) {
+		t.Fatalf("handler that hides the cause: %v", err)
 	}
 	if err := call("test", "small", "4"); err != nil || p.acquisitions.Load() != 1 {
 		t.Fatalf("after a full turn: %v, %d activations", err, p.acquisitions.Load())
@@ -79,8 +89,9 @@ func (p *restoring) Acquire(ctx context.Context, k Key, path string, maxSchema u
 	return p.Publisher.Acquire(ctx, k, path, maxSchema)
 }
 
-// A restore takes the space its database needs before downloading it. Too little
-// space now is an overload; more than the whole budget can never succeed.
+// A restore takes the space it needs before writing it, and waits its turn like
+// any overload. Its largest size says nothing about the final one, so only
+// opening the database can find that the actor never fits.
 func TestRestoreReservesDatabaseSize(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -88,19 +99,12 @@ func TestRestoreReservesDatabaseSize(t *testing.T) {
 		want error // for a second actor of the same size
 	}{
 		{"both fit", 200 << 20, nil},
-		{"one fits", 500 << 20, ErrOverloaded},
-		{"none fits", 900 << 20, ErrStorageFull},
+		{"one fits", 900 << 20, ErrOverloaded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &restoring{Publisher: NewVolatile(1 << 20), size: tc.size, reserved: make(chan struct{}), release: make(chan struct{})}
 			m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}, Admission: AdmissionOptions{MaxWait: 200 * time.Millisecond}})
 			first := invokeAsync(t.Context(), m, request("add", "key"))
-			if tc.want == ErrStorageFull {
-				if r := await(t, first); !errors.Is(r.err, ErrStorageFull) {
-					t.Fatal(r.err)
-				}
-				return
-			}
 			await(t, p.reserved)
 			second := request("add", "key")
 			second.ActorId = "two"
@@ -111,6 +115,10 @@ func TestRestoreReservesDatabaseSize(t *testing.T) {
 			}
 			if r := await(t, first); r.err != nil {
 				t.Error(r.err)
+			}
+			opening := &instance{m: m, key: Key{"test", "three"}}
+			if err := opening.reserveDisk(2 * 900 << 20); !errors.Is(err, ErrStorageFull) {
+				t.Errorf("opening a database that never fits: %v", err)
 			}
 		})
 	}

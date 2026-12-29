@@ -73,9 +73,6 @@ func (a *instance) run() {
 	defer cancel()
 	maxSchema := uint32(len(a.def.Migrations))
 	acquireStart := time.Now()
-	a.m.mu.Lock()
-	a.loggedSize = sizeLevel(a.m.lastKnownSize[a.key])
-	a.m.mu.Unlock()
 	session, head, err := a.acquire(diskbudget.With(ctx, a.reserveRestore), path, maxSchema)
 	if err != nil {
 		failure = loopError(err)
@@ -96,6 +93,7 @@ func (a *instance) run() {
 	}
 	a.m.mu.Lock()
 	a.evictEntry.RestoreMS = restoreMS
+	a.loggedSize = sizeLevel(a.m.lastKnownSize[a.key])
 	if restoredBytes > 0 {
 		a.setActualDiskLocked(a.withImage(restoredBytes))
 		a.m.recordKnownSizeLocked(a.key, restoredBytes)
@@ -201,9 +199,6 @@ func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadl
 			a.migrationFailed(version, err)
 			if ctx.Err() != nil {
 				return ErrUnavailable
-			}
-			if sqlite.IsFull(err) {
-				return errors.Join(ErrMigration, err) // DB.Turn must see why SQLite rolled back
 			}
 			return ErrMigration
 		}
@@ -324,17 +319,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	return r, out.Bytes(), next
 }
 
-// storageFull names an error that only says SQLite ran out of space. A broken
-// database, a failed migration and an alarm attempt keep their own handling.
+// storageFull names an error that only says SQLite ran out of space.
 func storageFull(err error) error {
-	switch {
-	case !sqlite.IsFull(err), errors.Is(err, sqlite.ErrBroken), errors.Is(err, errAlarmHandler):
-		return err
-	case errors.Is(err, ErrMigration):
-		return ErrMigration
-	default:
+	if sqlite.IsFull(err) && !errors.Is(err, sqlite.ErrBroken) {
 		return ErrStorageFull
 	}
+	return err
 }
 
 // replay returns the response recorded for the request's key, or nil and the

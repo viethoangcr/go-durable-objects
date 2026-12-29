@@ -339,7 +339,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		return ErrUnavailable
 	}
 	r, data, next := a.execute(l.db, c, l.head, l.pending.deadline)
-	if failedAlarm(r.err) {
+	if r.err == errAlarmHandler || r.err == errAlarmAbort {
 		// The isolated attempt rolled back cleanly. A fresh transaction
 		// consumes the retry under the same epoch and exact hint. An
 		// abort publishes only this bookkeeping before releasing.
@@ -347,7 +347,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		// Discard the failed attempt's event reservations before
 		// capturing the retry LTX on this same internal request.
 		a.releaseLocked(c, proto.Size(c.req))
-		if errors.Is(r.err, errAlarmAbort) {
+		if r.err == errAlarmAbort {
 			a.drain()
 			l.inbox = nil
 		}

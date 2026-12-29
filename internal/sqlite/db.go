@@ -34,13 +34,18 @@ func (d *DB) ReserveGrowth(ctx context.Context, reserve func(int64) error) error
 // ReserveGrowthStep reserves up to step bytes of growth headroom (clamped to
 // [2 MiB, 32 MiB]) on open and after each truncating checkpoint.
 func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int64) error) error {
-	step = growthStep(step)
+	if step <= 0 || step > 32<<20 {
+		step = 32 << 20
+	}
+	if step < 2<<20 {
+		step = 2 << 20
+	}
 	var pages int64
 	if err := d.conn.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pages); err != nil {
 		return err
 	}
 	limit := min(ltxlog.MaxPages, pages+step/ltxlog.PageSize)
-	if err := reserve(workingSet(limit, step)); err != nil {
+	if err := reserve(2*limit*ltxlog.PageSize + step); err != nil {
 		return err
 	}
 	if _, err := d.conn.ExecContext(ctx, "PRAGMA temp_store=MEMORY; PRAGMA cache_spill=OFF"); err != nil {
@@ -57,22 +62,6 @@ func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int
 	// least half a step of growth is still available for the next turn.
 	d.checkpointLimit = min(checkpointBytes, step/2)
 	return nil
-}
-
-func growthStep(step int64) int64 {
-	if step <= 0 || step > 32<<20 {
-		return 32 << 20
-	}
-	return max(step, 2<<20)
-}
-
-// workingSet covers the database, a WAL that rewrites every page, and overhead.
-func workingSet(pages, step int64) int64 { return 2*pages*ltxlog.PageSize + step }
-
-// OpenReservation is what ReserveGrowthStep reserves for a database of size bytes.
-func OpenReservation(size, step int64) int64 {
-	step = growthStep(step)
-	return workingSet(min(ltxlog.MaxPages, (size+step)/ltxlog.PageSize), step)
 }
 
 // IsFull reports whether err comes from a statement that ran out of space: the
@@ -281,9 +270,9 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	defer func() {
 		d.inTurn = false
 		rollbackErr := tx.Rollback()
-		if rollbackErr != nil && IsFull(err) && d.autoCommit() {
-			// SQLite already rolled back, and the commit hook refused
-			// whatever the handler tried next. Nothing changed.
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && d.autoCommit() {
+			// SQLite already rolled back, for example because the disk is
+			// full, and the commit hook refused every later write.
 			return
 		}
 		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {

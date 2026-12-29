@@ -194,7 +194,7 @@ change as failed. Check that yours:
 3. **Retries** only lost replies, timeouts and 408, 429, 502, 503 and 504, with random
    backoff inside one total budget. It does not follow redirects.
 4. **Reports unknown outcomes.** After a lost reply, a timeout, or any status other than
-   200, 400, 401, 403, 404, 409, 413, 429 and 500, the change may exist. A later refusal
+   200, 400, 401, 403, 404, 409, 413, 429, 500 and 507, the change may exist. A later refusal
    does not settle that.
 5. **Exposes `X-Actor-Provisional: true`**, unless every method it calls is durable.
 6. **Follows the [cursor rules](operation-contract.md#events-and-cursors)** if it reads

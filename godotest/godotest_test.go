@@ -156,6 +156,36 @@ func TestAlarmWaitsForFailingMigration(t *testing.T) {
 	})
 }
 
+// Without retries that end, the alarm would repeat its external work forever.
+func TestAlarmOutOfSpaceUsesItsRetries(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		reg, sent := notes(nil), 0
+		def := reg[key.Namespace]
+		def.Alarm = func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			sent++
+			return func(ctx context.Context, turn *actor.Turn) error {
+				_, err := turn.SQL.ExecContext(ctx, "INSERT INTO notes VALUES(zeroblob(6<<20))")
+				return err
+			}, nil
+		}
+		reg[key.Namespace] = def
+		var opts godotest.Options
+		opts.Actor.Cache.GrowthReserveBytes = 2 << 20
+		h := godotest.New(t, reg, opts)
+		h.MustInvoke(t.Context(), request("add_later", "1", ""))
+		for range 7 {
+			if err := h.DeliverAlarm(t.Context(), key); err != nil {
+				t.Fatalf("attempt %d: %v", sent, err)
+			}
+		}
+		if _, ok := h.NextAlarm(key); ok || sent != 7 {
+			t.Fatalf("alarm still scheduled after %d attempts", sent)
+		}
+		want(t, h, request("count", "", ""), "0")
+	})
+}
+
 // A clock jump must not start an eviction that races the next call.
 func TestIdleActorStaysResident(t *testing.T) {
 	t.Parallel()

@@ -675,8 +675,7 @@ func TestAdaptiveTwoStageRestoreReservation(t *testing.T) {
 		t.Fatalf("Stage-1 reserve = %d, want %d", stage1Disk, want)
 	}
 
-	// A known larger actor reserves all that opening it needs: the database and
-	// 2 MiB of growth, a WAL rewrite of both, and 2 MiB of overhead.
+	// Known larger actor reserves lastKnownSize instead of the 16 MiB floor.
 	kBig := Key{"counter", "known-big"}
 	m.mu.Lock()
 	m.recordKnownSizeLocked(kBig, 40<<20)
@@ -689,7 +688,7 @@ func TestAdaptiveTwoStageRestoreReservation(t *testing.T) {
 	m.disk -= probeBig.disk
 	m.open--
 	m.mu.Unlock()
-	if want := int64(2*42<<20 + 2<<20 + 1<<20); knownDisk != want {
+	if want := int64(40<<20 + 1<<20); knownDisk != want {
 		t.Fatalf("known-size reserve = %d, want %d", knownDisk, want)
 	}
 

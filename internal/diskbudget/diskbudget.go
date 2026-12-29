@@ -1,5 +1,5 @@
-// Package diskbudget lets a publisher ask the actor manager for disk space once
-// it knows the size of the database it restores. It travels in the context, so
+// Package diskbudget lets a restore ask the actor manager for disk space once it
+// knows how large the database gets. It travels in the context, so
 // the public actor.Publisher interface does not depend on it.
 package diskbudget
 
