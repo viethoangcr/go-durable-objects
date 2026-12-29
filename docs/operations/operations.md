@@ -106,7 +106,9 @@ Plan to shrink or split an actor before it reaches 100 MiB:
    new idempotency receipts prune automatically (keys written while the window
    was `0` are never pruned).
 2. Delete or archive old rows. Later writes
-   [shrink the file](../guides/storage.md#free-pages).
+   [shrink the file](../guides/storage.md#free-pages). Never delete from
+   `_do_events`: it [breaks resumable streams](../guides/streams.md#embedding-streams-in-handlers).
+   If events use most of the space, split the actor instead.
 3. Split the actor along a finer key—for example, by month or by user.
 
 A turn that runs out of space answers 507 `actor storage is full`. It is rolled back and

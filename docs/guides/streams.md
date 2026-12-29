@@ -130,6 +130,14 @@ tags or attachments for authorization—validate them in an
   sequence in `_do_events`, application SQL, and idempotency record commit in
   one transaction and broadcast in order **after** manifest publication. Replays
   and failed turns do not re-broadcast.
+- **Never delete from or modify `_do_events`.** Nothing stops a handler from
+  doing it, but streams break. If you remove old events, a client whose cursor is
+  before the oldest one left gets a retryable error on every reconnect. If you
+  remove all of them, sequences restart at `1`, so clients with older cursors are
+  rejected or silently miss events. The runtime does not prune events yet
+  ([#73](https://github.com/viethoangcr/go-durable-objects/issues/73)), so every
+  durable event counts toward the actor's 1 GiB limit. Keep payloads small, and
+  [split busy actors](../operations/operations.md#large-databases).
 - **Inspecting connections:** `Turn.Streams(tag)` and
   `Manager.GetStreams(key, tag)` return owner-local tags and attachments.
 
