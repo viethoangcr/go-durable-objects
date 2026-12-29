@@ -55,6 +55,9 @@ type summary struct {
 	TargetRPS         float64  `json:"target_rps"`
 	AchievedRPS       float64  `json:"achieved_rps"`
 	DurationS         float64  `json:"duration_s"`
+	WarmupElapsedS    float64  `json:"warmup_elapsed_s"`
+	MeasureElapsedS   float64  `json:"measure_elapsed_s"`
+	VerifyElapsedS    float64  `json:"verify_elapsed_s"`
 	Dist              string   `json:"dist"`
 	ZipfS             float64  `json:"zipf_s,omitzero"`
 	Actors            int      `json:"actors"`
@@ -210,6 +213,7 @@ func sendOp(ctx context.Context, client *http.Client, target, actor, method, ide
 
 //revive:disable-next-line:cognitive-complexity One-off benchmark driver that is not shipped; its score would loosen the limit for the runtime.
 func run(ctx context.Context, cfg config) summary {
+	runStart := time.Now()
 	client := newClient(cfg)
 	defer client.CloseIdleConnections()
 	pickActor := makePicker(cfg)
@@ -376,7 +380,8 @@ func run(ctx context.Context, cfg config) summary {
 doneEmit:
 	close(jobs)
 	wg.Wait()
-	elapsed := time.Since(start).Seconds()
+	verifyStart := time.Now()
+	elapsed := verifyStart.Sub(start).Seconds()
 
 	uniqueHit := 0
 	for _, hit := range hitActor {
@@ -394,6 +399,8 @@ doneEmit:
 		TargetRPS:         cfg.rps,
 		AchievedRPS:       round2(float64(okCount) / elapsed),
 		DurationS:         round2(elapsed),
+		WarmupElapsedS:    round2(start.Sub(runStart).Seconds()),
+		MeasureElapsedS:   round2(elapsed),
 		Dist:              cfg.dist,
 		Actors:            cfg.actors,
 		UniqueActorsHit:   uniqueHit,
@@ -456,6 +463,7 @@ doneEmit:
 		}
 	}
 	res.VerifiedActors = checked
+	res.VerifyElapsedS = round2(time.Since(verifyStart).Seconds())
 	return res
 }
 

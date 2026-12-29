@@ -23,13 +23,19 @@ func TestLoadgenDistributionsAndVerification(t *testing.T) {
 			return
 		}
 		actor, method := parts[0], parts[1]
+		key := r.Header.Get("Idempotency-Key")
+		mu.Lock()
+		_, replay := idem[actor+":"+key]
+		mu.Unlock()
+		if replay || strings.Contains(key, "-warm-") {
+			time.Sleep(20 * time.Millisecond) // make warmup and verification measurable
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		switch method {
 		case "get":
 			fmt.Fprintf(w, "%d", counts[actor])
 		case "increment":
-			key := r.Header.Get("Idempotency-Key")
 			if v, ok := idem[actor+":"+key]; ok {
 				fmt.Fprintf(w, "%d", v)
 				return
@@ -72,6 +78,9 @@ func TestLoadgenDistributionsAndVerification(t *testing.T) {
 			}
 			if !res.VerifyOK || res.VerifiedActors == 0 {
 				t.Fatalf("verification failed: %+v", res)
+			}
+			if res.WarmupElapsedS <= 0 || res.MeasureElapsedS < 1 || res.VerifyElapsedS <= 0 {
+				t.Fatalf("implausible phase timings: %+v", res)
 			}
 			if res.ErrorRatePct != 0 {
 				t.Fatalf("expected 0%% error rate, got %.2f%%", res.ErrorRatePct)
