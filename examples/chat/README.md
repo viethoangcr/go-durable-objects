@@ -1,6 +1,10 @@
 # Beacon · browser chat
 
-From the repository root with Go 1.27.5 and a C compiler:
+Beacon is a multi-tab browser chat demo backed by one `godo` actor per room,
+demonstrating resumable WebSocket event replay, idempotent retries across
+disconnects, and zero-message-loss pod failover.
+
+From the repository root with **Go 1.27+** and a C compiler:
 
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
@@ -89,6 +93,6 @@ active team channels, and quiet rooms) to evaluate direct vs. gateway-muxed
 deployments and run live multi-pod tests:
 
 ```sh
-go run ./examples/chat/cmd/chatsim -mode=matrix
+go run ./examples/chat/cmd/chatsim -mode=matrix   # prints direct vs. gateway-muxed capacity/bottleneck tables (also supports -mode=live)
 CGO_ENABLED=1 go test -race -v ./examples/chat/sim
 ```

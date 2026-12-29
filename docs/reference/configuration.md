@@ -5,20 +5,42 @@ Most runtime environment variables are parsed and validated centrally in `intern
 `eviction.go`, `storage.go`, `alarms.go`, and `diagnostics.go`). `POD_IP` and
 `COUNTER_SCHEMA` are handled by `examples/cmd/godo`; OTel variables are handled by
 that server and the OTel SDK. Boolean flags require strict `"0"` or `"1"`
-values; out-of-range integers fail fast on startup.
+values; out-of-range numbers fail fast on startup (`COMPACTION_RATIO` accepts
+floats; all other numeric vars require integers). For auto-sized variables
+marked **`unset (auto: ...)`**, leave the variable **unset**—passing `0` fails
+startup validation.
 
-Run `godo -help-config` to print the live catalog with every environment
-variable's default, valid range, operational meaning, and tuning guidance. In
-your own server, `godo.EnvHelp()` returns the part that `godo.ConfigFromEnv`
-reads (sourced from `internal/config/catalog.go`).
+### Minimal production config
 
-Client authorization, TLS on the client ports, `RequestTimeout`, and a custom
-logger, metrics registry or tracer have no environment variables. Set them in Go
-through `godo.Config`; see
-[transports and authorization](../guides/transports-and-auth.md).
+Most deployments only need `BUCKET_URL` and provider credentials—all other
+settings default to production-tuned values:
 
-> **Volatile `-local` mode:** Starting `examples/cmd/godo -local` uses an in-memory
-> publisher and rejects every durable-only environment variable listed below.
+```sh
+BUCKET_URL=s3://my-bucket/prod
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+```
+
+### Bundled server CLI flags (`examples/cmd/godo`)
+
+| Flag | Purpose |
+| --- | --- |
+| `-local` | Volatile in-memory mode on loopback (loses all state on exit). |
+| `-pod` | Bind all interfaces, own `/data/godo-cache`, and expose health/metrics (`:7000`, or `:7001` when `POD_IP` enables clustering). |
+| `-version` | Print binary version and exit. |
+| `-help-config` | Print the live env var catalog (`internal/config/catalog.go`) and exit. |
+
+In your own Go binary, `godo.EnvHelp()` returns the catalog read by
+`godo.ConfigFromEnv`. Client authorization, TLS on the client ports,
+`RequestTimeout`, and a custom logger, metrics registry or tracer have no
+environment variables—set them in Go through `godo.Config`
+([transports and authorization](../guides/transports-and-auth.md)).
+
+> **Volatile `-local` mode:** Starting `examples/cmd/godo -local` (or calling
+> `godo.LocalConfigFromEnv()`) rejects every durable-only environment variable
+> listed below and **ignores all other env vars**, returning the fixed
+> `godo.LocalConfig()` defaults (`GroupWindow: 2ms`, `128 MiB` in-memory budget).
 
 ## 1. Bucket & Provider Credentials
 
@@ -51,16 +73,16 @@ prefix (`godo` appends `v1/` automatically):
 | `MAX_ACTORS_PER_POD` | `4096` | `256..100000` | No | Resident actor cap per pod (`actor.Options` zero value remains `256` for embedders). |
 | `MAX_REQUESTS_PER_ACTOR` | `512` | `16..4096` | No | Per-actor mailbox queue depth (`actor.Options` zero value remains `128` for embedders). |
 | `MAX_STREAMS_PER_POD` | `1024` | `16..100000` | No | Concurrent WebSocket/gRPC streams per pod across both owner and proxy legs (`actor.Options` zero value remains `256` for embedders). |
-| `DISK_HIGH_MIB` | `0` (auto: `7168`) | `2080..1048576` | No | High-water mark in MiB for reserved/on-disk actor cache bytes (`0` uses `actor.Options` default `7 GiB`). |
-| `DISK_LOW_MIB` | `0` (auto: `5/7` of high) | `1..1048575` | No | Low-water target in MiB for disk-pressure eviction. Must be strictly `<` effective `DISK_HIGH_MIB`. |
-| `IDLE_EVICT_DELAY_S` | `0` (auto: `2×` idle close) | `10..86400` | No | Static-mode idle delay before releasing an actor's lease and deleting local files. Must be `>` `IDLE_DB_CLOSE_DELAY_S`. |
+| `DISK_HIGH_MIB` | `unset` (auto: `7168`) | `2080..1048576` | No | High-water mark in MiB for reserved/on-disk actor cache bytes (leave unset for `7 GiB` default; `0` fails). |
+| `DISK_LOW_MIB` | `unset` (auto: `5/7` of high) | `1..1048575` | No | Low-water target in MiB for disk-pressure eviction. Must be strictly `<` effective `DISK_HIGH_MIB`. |
+| `IDLE_EVICT_DELAY_S` | `unset` (auto: `2×` idle close) | `10..86400` | No | Static-mode idle delay before releasing an actor's lease and deleting local files. Must be `>` `IDLE_DB_CLOSE_DELAY_S`. |
 | `MAX_TOTAL_PENDING_MIB` | `128` | `8..4096` | No | Pod-wide queued pending request/response byte cap before shedding HTTP `429`. |
 | `MAX_WAIT_MS` | `5000` | `100..60000` | No | Maximum admission/turn wait time in milliseconds before failing with overload. |
 | `MAX_PENDING_AGE_S` | `30` | `1..300` | No | Maximum queued mutation age in seconds before rejecting overload. Must be `>` `GROUP_COMMIT_WINDOW_MS`. |
 | `ACTIVATION_TIMEOUT_S` | `21600` | `5..21600` | No | Timeout for cold activation/restore and pre-write maintenance (`actor.Options` zero value remains `900s` for embedders); does not cap resident actor lifetime. |
-| `MAX_DIRTY_ACTORS_PER_POD` | `0` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
+| `MAX_DIRTY_ACTORS_PER_POD` | `unset` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
 | `ACTOR_GROWTH_RESERVE_MIB` | `32` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. Smaller steps limit growth in a single turn. |
-| `ACTOR_RESTORE_RESERVE_MIB` | `0` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (`0` uses `1 GiB` in `static`, `16 MiB` in non-static). |
+| `ACTOR_RESTORE_RESERVE_MIB` | `unset` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (leave unset for `1 GiB` in `static`, `16 MiB` in non-static). |
 | `WRITE_BEHIND_WINDOWS` | `""` (off) | JSON map, e.g. `{"counter":"2s"}` | Yes | Per-namespace opt-in provisional reply window. |
 
 ## 4. Eviction Policy & Pressure (`config.Runtime.Eviction`)
@@ -74,8 +96,8 @@ All eviction env vars are durable-only (rejected in `-local`).
 | `EVICTION_FD_LOW_PCT` / `EVICTION_FD_HIGH_PCT` | `50` / `85` | `1..98` / `2..99` (`low < high`) | Open FD / `MaxOpenDBs` pressure normalization band. |
 | `EVICTION_DISK_LOW_PCT` / `EVICTION_DISK_HIGH_PCT` | `60` / `85` | `1..98` / `2..99` (`low < high`) | Disk pressure normalization band. |
 | `EVICTION_SAMPLE_K` | `8` | `1..128` | Sample size for sampled policies (`gdsf`, `hyperbolic`, `cost_*`). |
-| `EVICTION_MAX_CONCURRENT_RESTORES` | `0` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores. In `static` the actor layer is uncapped; in non-static `0` uses `max(16, MaxOpenDBs/4)`. The server publisher also caps restores at `32` by default, or at the explicit value capped at `256`. |
-| `EVICTION_ABUNDANT_EVICT_AGE_S` | `0` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor in non-static policies when not under pressure. |
+| `EVICTION_MAX_CONCURRENT_RESTORES` | `unset` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores. When unset, `static` leaves the actor layer uncapped and non-static uses `max(16, MaxOpenDBs/4)` (setting an explicit value caps both). The server publisher also caps restores at `32` by default, or at the explicit value capped at `256`. |
+| `EVICTION_ABUNDANT_EVICT_AGE_S` | `unset` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor in non-static policies when not under pressure. |
 
 ## 5. Storage Format & Compaction (`config.Runtime.Storage`)
 
@@ -85,9 +107,9 @@ written; every build that reads the format reads all of it.
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
 | `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 12 KiB` compressed) LTX deltas in the manifest trailer (`1` PUT per commit). |
-| `JOURNAL_IDLE_CONFIRM_MS` | `0` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
-| `COMPACTION_MIN_KIB` | `0` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `0` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
+| `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Delay in ms before confirming an idle journal segment boundary. |
+| `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
+| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
@@ -97,7 +119,7 @@ All alarm settings are durable-only.
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
 | `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
-| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../operations/operations.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
+| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../guides/alarms.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
 | `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 `RepairAlarms` scans. |
 
 ## 7. Diagnostics, Cluster & Examples
@@ -124,12 +146,14 @@ only with `-pod`, and honors `COUNTER_SCHEMA` only when `POD_IP` is also set.
 - **File descriptors (`MAX_OPEN_DBS_PER_POD`):** Each open SQLite writer uses
   `~5.4` FDs. Size container `ulimit -n` above
   `MAX_STREAMS_PER_POD + 6 × MAX_OPEN_DBS_PER_POD + 512`.
-- **Cache disk budget (`DISK_HIGH_MIB` / `DISK_LOW_MIB`):** When `CachesImage`
-  is enabled, each open writer reserves `2 × ACTOR_GROWTH_RESERVE_MIB` bytes
-  (so `1000` open writers reserve `4 GiB` at `2 MiB` growth reserve, or `64 GiB`
-  at `32 MiB`). Size `DISK_HIGH_MIB` below your `emptyDir` limit and keep a
-  `15–30%` gap to `DISK_LOW_MIB`. Minimum is `2080 MiB` (`sqlite.MaxWorkingSet`),
-  which opens actors up to about `645 MiB`; a full `1 GiB` actor needs `3120 MiB`.
+- **Cache disk budget (`DISK_HIGH_MIB` / `DISK_LOW_MIB`):** In durable mode
+  (where the publisher caches a folded compaction image, `CachesImage == true`),
+  each open writer reserves `4.5 × ACTOR_GROWTH_RESERVE_MIB` plus `3 ×` its
+  current SQLite size (so `1,000` open small writers reserve **`~8.8 GiB`** at a
+  `2 MiB` growth step, or **`~141 GiB`** at `32 MiB`). Size `DISK_HIGH_MIB`
+  below your `emptyDir` limit and keep a `15–30%` gap to `DISK_LOW_MIB`. Minimum
+  is `2080 MiB` (`sqlite.MaxWorkingSet`), which opens actors up to about
+  `645 MiB`; a full `1 GiB` actor needs `3120 MiB`.
 - **Admission backpressure (`MAX_TOTAL_PENDING_MIB`, `MAX_WAIT_MS`, `MAX_PENDING_AGE_S`):**
   Keep `MAX_TOTAL_PENDING_MIB` around `5–15%` of pod RAM. For interactive APIs
   behind retryable gateways, lower `MAX_WAIT_MS` to `500–2000`. Keep

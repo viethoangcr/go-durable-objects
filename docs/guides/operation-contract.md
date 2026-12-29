@@ -1,8 +1,11 @@
 # Operation contract for upstream callers
 
-Everything a stateless upstream, in any language, needs to call a private actor
-service without reading its Go code. The worked example is the
-[inventory service](../../examples/inventory/README.md):
+A typical `godo` deployment keeps the stateful actor service private and places
+a stateless **upstream** (an API gateway or BFF in any language) in front of it
+to handle user authentication, validation, and public routes. This guide shows
+how to define a language-agnostic contract so upstream callers never need to
+read Go code, using the [inventory service](../../examples/inventory/README.md)
+as a worked example:
 
 | File | Contents |
 | --- | --- |
@@ -72,7 +75,8 @@ committed `outcome` returns a normal `result` frame without closing the stream.
 
 ## Calling it
 
-Each example starts with a new item holding 10 units.
+Each example starts with a new item holding 10 units (seeded via `restock`,
+which emits `stock.changed` event `#1`).
 
 ### HTTP
 
@@ -155,10 +159,11 @@ identity, and handlers must not rely on `IdentityFromContext`.
 
 ### Deadlines
 
-- `X-Request-Timeout-Ms` is a positive integer; zero or malformed non-empty
-  values get 400, while an empty value is ignored. Send the time left in your
-  budget, and set a slightly longer client-side timeout. A `godo.App` closes
-  HTTP responses after 35 seconds by default.
+- `X-Request-Timeout-Ms` is a positive 32-bit unsigned integer
+  (`1..4294967295`); zero, overflow, or malformed non-empty values get 400,
+  while an empty value is ignored. Send the time left in your budget, and set a
+  slightly longer client-side timeout. A `godo.App` closes HTTP responses after
+  35 seconds by default.
 - A stream operation has no deadline of its own. Keep a local timer and, when it
   fires, retry the same operation as a unary call.
 - A deadline or cancellation stops the waiting, not necessarily the commit.
@@ -259,10 +264,12 @@ for the life of a connection, or hands it to the client that applies the events.
 
 - **Reconnect** with the same tag and `afterSeq` set to the cursor, using capped
   backoff with jitter. Retry unsettled operations with their original key and
-  bytes. Close 1012 and 1006 are normal disconnects, 1013 is overload or a rate
-  limit, and 1008 is a rejected request or refused access that needs a fix first,
-  unless it arrives after `subscribed`: then the credentials expired or a frame was
-  refused, so reconnect with fresh credentials. A handler failure also ends the stream
+  bytes. Close `1012` (restart or idle credential expiry) and `1006` are normal
+  disconnects, `1013` is overload or a rate limit, and `1008` before
+  `subscribed` is a rejected request or refused access that needs a fix first.
+  If `1008` arrives *after* `subscribed`, either credentials expired on a client
+  frame or a frame was refused/invalid—reconnect once with fresh credentials,
+  and stop if the same frame keeps getting `1008`. A handler failure also ends the stream
   with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
   the stream, retry it as a unary call to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and

@@ -1,18 +1,44 @@
-# Resumable streams
+# Resumable Streams
 
-Run `CGO_ENABLED=1 go run ./examples/cmd/godo -local` for a volatile room or use the
-[storage and Kubernetes instructions](storage.md#r2-mode) for persistent rooms.
-The command registers `chatroom` with one actor per room. `send_message`
-accepts 1–16,384 opaque bytes, requires a stable idempotency key and returns
-the ASCII decimal sequence. Try this from a second terminal:
+`godo` supports long-lived **WebSocket** and **bidirectional gRPC** streams
+attached to an actor. Unlike plain WebSockets where a disconnect or pod restart
+drops in-flight messages, a resumable stream assigns every durable event a
+contiguous sequence number (`seq`) so clients reconnect and replay everything
+they missed.
+
+## Choose how to send state
+
+`godo` moves raw bytes without interpreting them. Pick the primitive by what a
+client who was disconnected must receive:
+
+| A client that connects later needs | Primitive | Stored? |
+| --- | --- | --- |
+| Every change in exact order | `Turn.EmitBroadcast` | Yes — in SQLite (`_do_events`), replayed from cursor |
+| Only the latest state of each connected client | `attach` frame, read via `Turn.Streams` | In memory until that stream closes |
+| Nothing (fire-and-forget) | `Turn.EmitEphemeral` (handler) or `ephemeral.broadcast` (client) | No |
+
+An `attach` updates state silently; pair it with an ephemeral broadcast when
+other clients should react immediately.
+
+## Quick try (chatroom demo)
+
+Start a local server (or follow [object storage](storage.md#provider-setup) for
+persistent rooms):
+
+```sh
+CGO_ENABLED=1 go run ./examples/cmd/godo -local
+```
+
+Send one durable message over HTTP, then connect a WebSocket client to
+`ws://127.0.0.1:8080/v1/actors/chatroom/demo/ws`:
 
 ```sh
 curl -X POST -H 'Idempotency-Key: post-1' --data-binary 'hello' \
   http://127.0.0.1:8080/v1/actors/chatroom/demo/send_message
 ```
 
-Open `ws://127.0.0.1:8080/v1/actors/chatroom/demo/ws` with a WebSocket client.
-Send each line as a separate **text** frame, beginning with `subscribe`:
+Send each line as a separate WebSocket **text** frame (always start with
+`subscribe`):
 
 ```jsonl
 {"type":"subscribe","afterSeq":"0","tags":["online"],"attachment":"YWxpY2U="}
@@ -21,206 +47,157 @@ Send each line as a separate **text** frame, beginning with `subscribe`:
 {"type":"invoke","method":"send_message","idempotencyKey":"post-2","payload":"d29ybGQ="}
 ```
 
-The first subscription receives `subscribed`, then `message.created` #1
-with `aGVsbG8=`. Expect `pong`, a typing notification, event #2 and a
-`result` carrying `post-2` and `Mg==`. With a new socket, subscribe with
-`afterSeq:"1"` to replay only #2. Repeating either mutation with the same
-key and bytes returns the same result without another event.
+Expect `subscribed`, replayed `message.created` `#1` (`aGVsbG8=`), `pong`, the
+typing broadcast, event `#2`, and `result` (`post-2`, `Mg==`). Reconnecting with
+`afterSeq:"1"` replays only `#2`.
 
-## Contract
+## Wire contract
 
-For an application-level example with shared fixtures and cursor rules, see the
-[operation contract](operation-contract.md).
+Both transports share [`StreamMessage`](../../proto/actor/v1/actor.proto).
+WebSocket uses protobuf JSON (base64 bytes, decimal string 64-bit ints); the URL
+supplies `namespace` and `actor_id`. Bidirectional gRPC calls
+`actor.v1.ActorService/Stream` on `:9090`, setting `namespace` and `actor_id` on
+the **first frame only** (gRPC clients may half-close after subscribing). See
+[operation contract](operation-contract.md) for a full worked example.
 
-Both transports use [StreamMessage](../../proto/actor/v1/actor.proto). WebSocket
-uses protobuf JSON: bytes are base64, 64-bit integers are decimal strings,
-and zero values may be omitted. The URL supplies the namespace and ID;
-the server rejects conflicting values. For bidirectional gRPC, call
-`actor.v1.ActorService/Stream` on port 9090, putting `namespace` and `actor_id`
-on the **first frame only**. A gRPC client may half-close after subscribing.
+- **`subscribe`:** Send `after_seq` (default `0`). The server replies
+  `subscribed` with `head_seq` (the committed replay boundary). Requesting a
+  cursor above `head_seq` fails. **Never advance your cursor from `subscribed`
+  or a mutation `result`—only from applied events.**
+- **Durable events (`seq > 0`):** Each `(actor generation, tag)` has its own
+  contiguous timeline starting at `1`. `tag` selects one timeline (`""` default).
+- **`invoke`:** Carries `method`, `payload`, and `idempotency_key`; replies with
+  `result` echoing the key. Application errors close the stream. Use unary HTTP
+  or gRPC for request metadata or payloads larger than stream frame limits.
+- **`ephemeral.broadcast`:** Zero-sequence, unpersisted message. A non-empty
+  `tag` targets subscribers on that timeline or listing it in `tags`; empty
+  targets all streams on the actor (including the sender).
+- **`ping` / `attach`:** `ping` echoes payload in `pong`. `attach` replaces
+  connection-local `attachment` bytes and replies `attached`. Neither touches
+  the actor mailbox or storage; re-send `attachment` in `subscribe` on
+  reconnect. WebSocket control ping/pong is also supported.
 
-* `subscribe`: send `after_seq` (default zero). The first reply, `subscribed`,
-  reports `head_seq`, the committed replay boundary. A cursor above the head
-  is invalid. **Never advance the cursor from this reply or a mutation result.**
-* Durable events have `seq > 0` and an application-defined `type`. Each
-  `(actor generation, tag)` has a separate contiguous timeline, starting at
-  one. `tag` selects exactly one; chat uses the default empty tag.
-* `invoke`: supply `method`, `payload` and `idempotency_key` as for unary
-  calls. `result` echoes the key and carries the method's payload. Events
-  and results share the stream; use the key for correlation. On disconnect
-  retry an unsettled mutation with the same key, method and bytes. Application
-  errors terminate the stream. Use unary calls for metadata or larger results.
-* `ephemeral.broadcast`: zero sequence, no persistence or replay. A nonempty
-  `tag` targets subscribers with that timeline or an additional matching
-  entry in `tags`; an empty audience reaches all streams in this actor,
-  including the sender. Use this for presence and typing.
-* Handlers send the same kind of zero-sequence message with
-  [`Turn.EmitEphemeral`](#ephemeral-events-from-handlers).
-* `ping` echoes the payload in `pong`. `attach` replaces connection-local
-  `attachment` bytes and returns `attached` with the new bytes. These and
-  ephemeral messages use neither the actor mailbox nor storage. Restore
-  attachments at subscribe time after reconnect. WebSocket control ping/pong
-  is also supported.
+### Reconnecting safely
 
-### Reconnect
+The CGO-free [Go client](clients.md#follow-events) handles WebSocket reconnects
+and cursors automatically. When writing your own client:
 
-The [Go client](clients.md#follow-events) does this over WebSocket.
+- **Transient disconnects:** Reconnect with capped exponential backoff + jitter
+  on EOF, `Unavailable`, WebSocket `1012` (restart / idle credential expiry), or
+  `1006` (abrupt loss), and back off on overload (`ResourceExhausted` / `1013`).
+- **Rejected requests vs. expired credentials:** WebSocket `1008` before
+  `subscribed` means an invalid subscription, conflict, or refused access—fix
+  before retrying. An idle stream whose `Identity.ExpiresAt` elapses closes with
+  `Unavailable` / **`1012`**; a client frame sent after expiry closes with
+  `Unauthenticated` / **`1008`** (refresh credentials and reconnect; stop if
+  `1008` repeats for the same frame).
+- **Cursor rule:** Resume from the last **applied contiguous** `seq`. Ignore
+  duplicates; on a gap, reconnect without advancing. Reset your cursor after
+  deliberate `DeleteAll`/recreation (cursors are generation-scoped).
 
-Keep one stream per active room and gateway replica. On EOF, transport loss,
-`Unavailable`, WebSocket 1012 (restart) or 1006 (abrupt loss), reconnect to
-any ready pod with capped exponential backoff and jitter. Back off on overload
-(`ResourceExhausted` / 1013). Fix invalid subscriptions, key conflicts or
-refused access before retrying (WebSocket 1008). A stream whose identity
-expired ends with `Unavailable` / 1012: reconnect with fresh credentials. Resume from the last **applied contiguous**
-sequence. Discard duplicates; on a gap, reconnect without advancing. Reset
-the cursor on deliberate deletion/recreation; it is generation-specific.
-
-With the generated Go client, keep `cursor` outside the reconnect loop:
+For a CGO-free Go gRPC stream client, use the generated `proto/actor/v1` types
+directly (see [`client/example_test.go`](../../client/example_test.go); only
+import `actor.Frame` / `actor.Cursor` if your binary already imports `actor`
+with CGO):
 
 ```go
-stream, err := client.Stream(ctx)
+var cursor uint64 // keep outside reconnect loop
+stream, err := grpcClient.Stream(ctx)
 if err != nil { return err }
-err = stream.Send(&actor.Frame{
-    Namespace: "chatroom", ActorId: room, Type: "subscribe", AfterSeq: uint64(cursor),
+err = stream.Send(&actorv1.StreamMessage{
+	Namespace: "chatroom", ActorId: room, Type: "subscribe", AfterSeq: cursor,
 })
 if err != nil { return err }
 for {
-    f, err := stream.Recv()
-    if err != nil { return err }
-    if err := cursor.Apply(f, saveMessageAndSequence); err != nil { return err }
+	msg, err := stream.Recv()
+	if err != nil { return err }
+	if msg.Seq == 0 || msg.Seq <= cursor { continue } // control/ephemeral or dup
+	if msg.Seq != cursor+1 { return errors.New("stream gap: reconnect") }
+	if err := saveMessageAndSequence(msg); err != nil { return err }
+	cursor = msg.Seq
 }
 ```
 
-`actor.Cursor.Apply` skips duplicates and zero-sequence frames. Handle those
-control or ephemeral frames separately as needed. Persist the local change
-and sequence together in `saveMessageAndSequence`; close/cancel the old RPC
-before reconnecting. A socket is not an exactly-once delivery guarantee.
+## Embedding streams in handlers
 
-## Embedding and bounds
+Set `Definition.Streams = &actor.StreamConfig{}` to enable streams (set `Ping`
+and `Pong` together to customize ping frame types). Never trust client-supplied
+tags or attachments for authorization—validate them in an
+[`Authorize` hook](transports-and-auth.md#authorize-callers).
 
-Set `Definition.Streams = &actor.StreamConfig{}` to opt in. Set `Ping` and
-`Pong` together to customize auto-response types. `Turn.Streams(tag)`
-and `Manager.GetStreams(key, tag)` snapshot owner-local tags and attachments. Treat all supplied tags
-and bytes as untrusted routing data, never authorization; check them in an
-[`Authorize` hook](transports-and-auth.md#authorize-callers). See
-[`chatroom()`](../../examples/demo/demo.go) for `Turn.EmitBroadcast(ctx, tag, kind,
-payload)`. Check its error and return it from the mutation. The event, its
-sequence, application SQL and idempotency record share one transaction.
-The reserved `_do_events` table is created lazily and retained for the
-generation. A single per-actor publisher dispatches immutable events in
-batch and turn order **after** successful manifest publication. Neither
-caller cancellation nor an idempotent replay triggers another broadcast.
+- **Durable events (`Turn.EmitBroadcast`):** Call inside a write turn and return
+  its error (see [`chatroom()`](../../examples/demo/demo.go)). The event, its
+  sequence in `_do_events`, application SQL, and idempotency record commit in
+  one transaction and broadcast in order **after** manifest publication. Replays
+  and failed turns do not re-broadcast.
+- **Inspecting connections:** `Turn.Streams(tag)` and
+  `Manager.GetStreams(key, tag)` return owner-local tags and attachments.
 
 ### Ephemeral events from handlers
 
-`Turn.EmitEphemeral(tag, kind, payload)` sends an event with no sequence number to
-the streams connected at that moment. It writes nothing, so an event missed during
-a disconnect is gone. Events leave with the turn's reply: after publication, or
-after the local commit when a write-behind reply is provisional. Unlike
-`EmitBroadcast`, it does not make such a reply durable, so a crash can lose the
-write that clients were already told about. A failed turn or an idempotent replay
-sends nothing.
-
-### Choose how to send state
-
-The runtime moves bytes and does not interpret them. Pick a building block by what a
-client that was away must get, and put your own rules in handlers and clients:
-
-| A client that connects later needs | Use | Stored |
-| --- | --- | --- |
-| Every change | `Turn.EmitBroadcast` | In SQLite, replayed from the client's cursor |
-| Only the latest value of each connected client | `attach`, read with `Turn.Streams` | In memory, until that stream closes |
-| Nothing | `Turn.EmitEphemeral`, or `ephemeral.broadcast` from a client | No |
-
-An `attach` replaces the previous value and tells nobody, so combine it with an
-ephemeral message when others should react at once.
+`Turn.EmitEphemeral(tag, kind, payload)` sends a zero-sequence event to
+currently connected streams without writing to SQLite (allowed in both write and
+read-only turns). Events leave with the turn's reply—after publication, or after
+local commit for provisional write-behind turns (it does *not* make a
+provisional reply durable). Failed turns and replays send nothing.
 
 ### Example: presence and live cursors
 
-A collaborative document needs one durable actor. Edits use `EmitBroadcast`. Who is
-online and where their cursors are use the other two:
+For a collaborative document, use `EmitBroadcast` for edits and combine `attach`
++ `ephemeral.broadcast` for live presence:
 
-1. Each client puts its ID, name and cursor in the `attachment` of its `subscribe`
-   frame, and replaces it with `attach` about once a second while the cursor moves.
-2. Clients also send each move as `ephemeral.broadcast`, about 10 times per second.
-3. After subscribing, a client calls a read-only method that returns the latest value
-   of everyone online. It never receives earlier moves:
+1. Clients pass their ID/name/cursor in `subscribe.attachment` and refresh it
+   via `attach` (~1/s while moving).
+2. Clients emit cursor moves via `ephemeral.broadcast` (~10/s).
+3. After subscribing, clients call a read-only `who` method to snapshot everyone
+   online:
 
-   ```go
-   "who": {ReadOnly: true, Retryable: true, Handle: func(_ context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
-   	online := []json.RawMessage{}
-   	for _, s := range t.Streams("") {
-   		if json.Valid(s.Attachment) {
-   			online = append(online, s.Attachment)
-   		}
-   	}
-   	payload, err := json.Marshal(online)
-   	return &actor.Response{Payload: payload}, err
-   }},
-   ```
+```go
+"who": {ReadOnly: true, Retryable: true, Handle: func(_ context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+	online := []json.RawMessage{}
+	for _, s := range t.Streams("") {
+		if json.Valid(s.Attachment) {
+			online = append(online, s.Attachment)
+		}
+	}
+	payload, err := json.Marshal(online)
+	return &actor.Response{Payload: payload}, err
+}},
+```
 
-The application decides the rest:
+Keep updates numbered per client (live events and `who` replies can race), drop
+silent peers on timeout, never trust attachment bytes for auth, and watch fan-out
+(`O(N²)` messages when `N` users broadcast moves; subscribers >64 frames behind
+are disconnected).
 
-- **Order:** a reply and a live message can arrive in either order. Number the updates
-  of each client and ignore older ones.
-- **Leaving:** nothing announces that a client joined or left. Drop one that has been
-  silent for a while, or call `who` again. A lost connection can stay listed briefly,
-  so match clients by their ID.
-- **Trust:** clients choose their own attachments, so never use them for permissions.
-- **Rate:** every move goes to every stream, so the cost grows with the square of the
-  number of active users. A client that falls 64 messages behind is disconnected and
-  must resume.
+## Limits & deployment
 
-### Replay and limits
+| Limit | Default | Notes |
+| --- | --- | --- |
+| Concurrent streams per pod | `1024` (`ConfigFromEnv`), `256` (library) | `MAX_STREAMS_PER_POD`; counts proxy legs & handshakes |
+| Timeouts | `10s` first frame (+ auth), `30s` open, `10s` write | — |
+| Sizes | `32 KiB` proto (`64 KiB` WS JSON), `16 KiB` payload, `4 KiB` attachment, `16` tags × `128 B` | — |
+| Per-stream owner queue | `64` frames / `256 KiB` encoded | Full queue disconnects only the slow subscriber |
 
-Registration precedes the snapshot read. Replay uses gated, ordered pages
-of 16 rows up to that fixed boundary; the live queue absorbs concurrent
-commits and the reader skips overlap. Missing sequences disconnect the
-reader. A subscription pins the incarnation and ownership, not its SQLite
-handle. A quiet handle can close and reopens on the next turn. Lost ownership,
-failed publication or lease fencing interrupts affected streams.
+Streams pin the actor's ownership lease, not its SQLite handle (an idle handle
+can close to `WarmDormant` and reopen on the next turn). Replay reads gated
+pages of 16 rows up to `head_seq` while the live queue buffers new commits.
 
-`Options.Admission.MaxStreams` defaults to 256 (`godo.ConfigFromEnv` reads
-`MAX_STREAMS_PER_POD`, defaulting to 1024), including proxy legs and
-incomplete handshakes. Allow 10s for the first frame, including its
-`Authorize` hook calls, 30s for opening and
-10s per network write. The runtime accepts 32 KiB protobuf frames (64 KiB
-WebSocket JSON), 16 KiB payloads, 4 KiB attachments and up to 16 additional
-tags of 128 bytes each. Each owner queue is bounded by 64 frames and 256 KiB
-of encoded messages, plus one replay page and transport buffers. Full queues
-disconnect only the slow subscriber. Size the pod for all buffers and tune
-the admission cap before scaling.
+**Deployment:** Route HTTP/1.1 WebSocket upgrades (`:8080`) and HTTP/2 gRPC
+(`:9090`) through a trusted gateway with suitable idle timeouts, and enforce
+auth at the gateway or via `Config.Auth`. For gRPC fan-out, use the headless
+`godo-grpc` Service with client-side `round_robin` or an L7 proxy. To avoid
+extra cross-pod proxy stream legs, send `x-actor-key: <namespace>/<actor_id>`
+behind a consistent-hash proxy with `STICKY_LOCAL_PLACEMENT=1`
+([sticky routing](kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
 
-In multi-replica deployments, clients and multiplexing gateways can optionally
-send `x-actor-key: <namespace>/<actor_id>` behind a consistent-hash L7 proxy
-paired with `STICKY_LOCAL_PLACEMENT=1` to avoid extra proxy stream legs (see
-[Kubernetes deployment](kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+### Cluster proxy internals
 
-## Deployment
-
-Use the existing single or multi manifests. Route HTTP/1.1 upgrades on 8080
-and HTTP/2 gRPC on 9090 through a trusted gateway with suitable idle timeouts.
-The runtime checks WebSocket origins by default. The `godo` command has no
-client authentication: enforce application identity and room access at the
-gateway, or embed `godo` and set
-[`Config.Auth`](transports-and-auth.md#authorize-callers). For gRPC fan-out, use the headless
-`godo-grpc` Service with client-side round robin or an L7 load balancer
-to avoid pinning all rooms to a single ClusterIP connection.
-
-In multi mode, the proxy resolves the owner, replaces client routing metadata
-and opens mTLS `ForwardStream` on private port 7000. The recipient checks its
-boot ID, hop count and known epoch and never re-proxies. Only the subscription
-handshake retries internally. Each peer has one dedicated unary/control
-connection and four lazy stream connections, selected by hashing the actor's
-namespace and ID. The limit is 64 stream pools, including detached pools
-with active borrowers. Each detached connection closes after its last user.
-
-In multi mode, SIGTERM immediately cordons the pod against cold stream
-placements. Handshakes targeting a pinned owner epoch can still proceed during
-endpoint propagation. After that wait, the manager stops stream admission and
-staggers existing disconnects over five seconds before release. Losing a proxy
-leaves direct subscriptions and the owner epoch intact. Losing the owner requires a new
-conditional claim and verified restore. Measure recovery through the last
-missing event, not merely a successful handshake. `./scripts/test-kind.sh multi`
-exercises both failures, drain, stale peer metadata, a non-reading client
-and rejected manifest publication using real replicas and signed local Miniflare.
+In multi-replica mode, a non-owner pod resolves the owner and opens mTLS
+`ForwardStream` on `:7000` (the owner verifies boot ID, hop count, and epoch and
+never re-proxies; only the handshake retries). Each peer maintains 1 control
+connection and 4 hashed stream connections, up to 64 stream peer pools per pod.
+On `SIGTERM`, the pod immediately cordons against new cold stream placements,
+staggers existing disconnects over 5 seconds, then releases ownership.
+`./scripts/test-kind.sh multi` verifies proxy/owner kills, drain, and full
+replay end-to-end.

@@ -1,10 +1,17 @@
 # Kubernetes Deployment Sizing & Scaling Benchmark Suite
 
 Reproducible matrix benchmark measuring `godo` across 15 Kubernetes deployment
-topologies (small pods → standard pods → larger pods, 1 → 6 replicas, 4
-iso-resource tiers, and vertical-cap tuning A/B tests) under 6 workloads on
-realistic simulated AWS S3 same-region latency (`gos3mock`, 64-shard Go HTTPS/2
-mock).
+topologies (small → large pods, 1 → 6 replicas, 4 **iso-resource tiers**—same
+total cluster vCPU/RAM split across different pod shapes—and vertical-cap tuning
+A/B tests) under 6 workloads on simulated AWS S3 same-region latency
+(`gos3mock`, 64-shard Go HTTPS/2 mock).
+
+## Prerequisites
+
+Linux with Docker, the pinned `kind` version in `scripts/kind/version`,
+`kubectl 1.37`, OpenSSL, Go 1.27+ (with CGO), and Python 3. A full 6-worker
+matrix run uses 7 containers and recommends a 16-CPU / 16+ GiB RAM host (use
+`--workers <n>` to run with fewer worker nodes on smaller hosts).
 
 ## Layout
 
@@ -35,7 +42,8 @@ mock).
   --out /tmp/sizing-smoke.json
 
 # Full 15-topology x 6-workload matrix (~40 min on 16-CPU host)
-./scripts/bench/sizing/run.sh
+# Useful flags: --resume (continue an interrupted --out JSON), --no-pprof, --workers <n>
+./scripts/bench/sizing/run.sh --out /tmp/sizing.json
 
 # Compare vertical-cap changes on a targeted subset (edit TOPOLOGIES/env in matrix.py for DiskHigh)
 ./scripts/bench/sizing/run.sh \

@@ -25,7 +25,8 @@ between versions is defined in [compatibility](../reference/compatibility.md).
 6. Upgrade callers that use the [Go client](clients.md).
 
 Ship new migrations, storage formats, write-behind and namespaces in a **later**
-deployment. Until then you can [roll back](../reference/compatibility.md#rollback).
+deployment so you can [roll back](../reference/compatibility.md#rollback)
+cleanly without leaving state the old build cannot read.
 
 For replicas, also follow [rollout](../operations/operations.md#rollout) and
 [Kubernetes](kubernetes.md).
@@ -45,7 +46,7 @@ is no conversion.
 - You have v1 actors if you built `durable.Config` yourself without
   `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the
   format it was created with, so one bucket can hold both. To check an actor, look at
-  its `leader.json`: the current format starts with `{"format":2,`.
+  its [`leader.json`](storage.md#object-storage-key-layout): the current format starts with `{"format":2,`.
 - If you have v1 actors, give the new release a new, empty prefix (`BUCKET_URL`, or
   `Prefix` in the store config). Its actors start empty; there is no import.
 - Keep the old prefix, and export the actors you need from it with the `doctl` of
@@ -97,7 +98,7 @@ a namespace's migrations differ from the
 the server; before, it was every minute. A missing hint, which publishing does not
 normally leave, can delay its alarm by about an hour, or longer if the owner of shard 0
 changes or a pass fails. Set `RepairInterval: time.Minute` to keep the old interval. Empty legacy shards (with fewer than 16 active shards) are
-now rechecked [with backoff](../operations/operations.md#discovery-repair-and-cost),
+now rechecked [with backoff](alarms.md#discovery-repair-and-cost),
 up to every 15 minutes.
 
 **Library defaults now match the server's.** This changes behavior only if you build
@@ -150,7 +151,9 @@ comparable either: `==` between two `durable.StoreConfig` values that hold one, 
 one as a map key, panics at run time.
 
 **`cmd/godo` and `examples/*` left the published module.** The server moved to
-`examples/cmd/godo`. Use the image, which is unchanged, or build it from a checkout with
+`examples/cmd/godo`. Use the published image
+(`ghcr.io/viethoangcr/go-durable-objects:<version>`, see
+[rollout](../operations/operations.md#rollout)), or build it from a checkout with
 `go build ./examples/cmd/godo`. `go install .../cmd/godo@version` no longer works.
 
 **Storage throttling is handled alike on S3, R2 and Azure.** Reads, lists and deletes
@@ -167,7 +170,11 @@ that get a 503, or Azure's `500 OperationTimedOut`, are retried for up to about 
 **Do not set `GOEXPERIMENT=nojsonv2`.** The module uses `encoding/json/v2`.
 `WRITE_BEHIND_WINDOWS` now rejects duplicate namespaces; stored data is unchanged.
 Marshaling `durable.Config` with `encoding/json/v2` needs `FormatDurationAsNano(true)`
-from `encoding/json`, because v2 has no default for `time.Duration`.
+from `encoding/json`, because v2 has no default for `time.Duration`:
+
+```go
+b, err := jsonv2.Marshal(cfg, jsonv1.FormatDurationAsNano(true))
+```
 
 New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
 `Config.Auth`, client TLS, per-app logging, metrics and tracing,
@@ -190,4 +197,4 @@ New, and optional: the `client` and `godotest` packages, `Config.Cluster`,
 | Stream closes with 1008 after `subscribe` | The cursor is above the head, usually a recreated actor | Reset the cursor and reload state |
 
 For load, latency and storage problems, see
-[tuning](tuning.md#7-symptom--fix-quick-troubleshooting).
+[tuning](tuning.md#7-troubleshooting).

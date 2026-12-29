@@ -1,8 +1,18 @@
 # Starter application
 
-[`examples/starter/template`](../../examples/starter/template) is a complete service
-to copy into your own repository: one actor, a private server, a stateless public
-API, tests, images, Compose and Kubernetes manifests.
+[`examples/starter/template`](../../examples/starter/template) is a complete
+production-ready service to copy into your own repository. It splits cleanly
+into two binaries:
+
+- **`cmd/server`** — the private stateful `godo` service (owns SQLite actors and
+  object-storage credentials, runs unauthenticated on a private network).
+- **`cmd/upstream`** — the public stateless HTTP API (handles bearer-token auth,
+  input validation, safe retries, and calls `cmd/server`).
+
+It includes unit tests, Dockerfiles, Docker Compose, and Kubernetes manifests.
+
+**Prerequisites:** Go 1.27+, a C compiler (for SQLite/CGO), and `perl` (for the
+rename command below).
 
 ## Create it
 
@@ -35,14 +45,26 @@ Kubernetes, rollout, recovery and the export drill.
 
 ## Run it
 
+Start the private actor server in one terminal:
+
 ```sh
 CGO_ENABLED=1 go run ./cmd/server -local
 ```
 
-**All state is lost when it stops**, and it refuses to start when `BUCKET_URL` or
-another durable-only environment variable is set.
+Start the public upstream in a second terminal and send a keyed request:
 
-## Change the template
+```sh
+API_TOKENS='{"dev-token":"acme"}' go run ./cmd/upstream
+curl -H 'Authorization: Bearer dev-token' -H 'Idempotency-Key: k1' \
+  -d '{"amount":3}' http://127.0.0.1:8081/counters/visits/add
+# {"value":3,"changes":1}
+```
+
+In `-local` mode, **all state is lost on exit**, and startup fails if
+`BUCKET_URL` or any other durable-only variable from
+[configuration](../reference/configuration.md) is set.
+
+## Change the template (for `godo` contributors)
 
 It is part of the `examples` module, so `./scripts/verify.sh` compiles, lints and
 tests it in place. `go.mod.tmpl` has that suffix because a `go.mod`

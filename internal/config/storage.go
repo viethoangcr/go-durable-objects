@@ -19,17 +19,17 @@ var (
 		tuning:  "Keep 1 to save one PUT on each small mutation; 0 stores every delta as a separate object.",
 	}
 	storageJournalIdleConfirmMS = intSpec{
-		name: "JOURNAL_IDLE_CONFIRM_MS", def: 0, min: 100, max: 60000, durableOnly: true, defText: "0 (auto: 2000 ms)",
+		name: "JOURNAL_IDLE_CONFIRM_MS", def: 0, min: 100, max: 60000, durableOnly: true, defText: "unset (auto: 2000 ms)",
 		meaning: "Delay in milliseconds before confirming an idle journal boundary.",
 		tuning:  "Lower (500-1000ms) for faster seal/idle turnover; raise (5000ms+) for bursty actors to coalesce more deltas.",
 	}
 	storageCompactionMinKiB = intSpec{
-		name: "COMPACTION_MIN_KIB", def: 0, min: 16, max: 1048576, durableOnly: true, defText: "0 (auto: 1024)",
-		meaning: "Minimum tail bytes in KiB before background compaction triggers (0 uses publisher default).",
+		name: "COMPACTION_MIN_KIB", def: 0, min: 16, max: 1048576, durableOnly: true, defText: "unset (auto: 1024)",
+		meaning: "Minimum tail bytes in KiB before background compaction triggers (unset uses publisher default).",
 		tuning:  "Raise to reduce background compaction PUTs on tiny frequently-mutated actors; lower to tighten cold-restore size.",
 	}
 	storageCompactionMinObjects = intSpec{
-		name: "COMPACTION_MIN_OBJECTS", def: 0, min: 1, max: 10000, durableOnly: true, defText: "0 (auto: 32)",
+		name: "COMPACTION_MIN_OBJECTS", def: 0, min: 1, max: 10000, durableOnly: true, defText: "unset (auto: 32)",
 		meaning: "Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead.",
 		tuning:  "Lower (16) to shorten cold-restore GET chains on chatty tiny actors; raise (64-128) to lower compaction PUT cost.",
 	}

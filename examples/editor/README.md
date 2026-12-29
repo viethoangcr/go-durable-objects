@@ -1,12 +1,14 @@
 # Folio · collaborative Markdown
 
-One `document` actor owns one draft, its feedback and its revision history.
-The workflow follows [Scholia's agent tools](https://github.com/viethoangcr/scholia/blob/04467eeae314018a55fc15d207637b6b58d52e82/packages/mcp/src/server.ts#L149-L199):
-read the Markdown and open feedback, then submit text edits, replies and
-resolutions together. Here they commit in **one SQLite turn** with one
-durable event and one idempotency receipt.
+Folio is a collaborative browser Markdown editor with inline comment threads and
+an automated "Copy desk" agent, backed by one `godo` `document` actor per
+document (storing the draft, comments, and revision history in an isolated
+SQLite database). Following the read-then-apply pattern of
+[Scholia's agent tools](https://github.com/viethoangcr/scholia/blob/04467eeae314018a55fc15d207637b6b58d52e82/packages/mcp/src/server.ts#L149-L199),
+text edits, replies, and thread resolutions commit together in **one SQLite
+transaction (turn)** with one durable stream event and one idempotency receipt.
 
-From the repository root with Go 1.27.5 and a C compiler:
+From the repository root with **Go 1.27+** and a C compiler:
 
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
@@ -55,11 +57,15 @@ For a blank `expedition` document, try this from another terminal. Open
 api=http://127.0.0.1:8080/v1/actors/document/expedition
 curl -fsS "$api/apply" -H 'Idempotency-Key: draft-1' --data-binary \
   '{"base":0,"author":"An","edits":[{"start":0,"before":"","text":"🌊 Meet at dawn."}]}'
+# {"revision":1,"start":0}
 curl -fsS "$api/apply" -H 'Idempotency-Key: note-1' --data-binary \
   '{"base":1,"author":"Mai","comment":{"start":10,"quote":"dawn","body":"Can we meet later?"}}'
+# {"revision":2}
 curl -fsS -X POST "$api/read"
+# {"revision":2,"markdown":"🌊 Meet at dawn.","threads":[...],"author":"Mai"}
 curl -fsS "$api/apply" -H 'Idempotency-Key: agent-1' --data-binary \
   '{"base":2,"author":"Planner","edits":[{"start":10,"before":"dawn","text":"noon"}],"actions":[{"id":2,"reply":"Moved the meeting to noon.","resolve":true}]}'
+# {"revision":3,"start":10}
 curl -fsS -X POST "$api/read"
 ```
 

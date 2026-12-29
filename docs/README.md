@@ -1,115 +1,106 @@
 # Documentation Index
 
-This directory is the canonical documentation home for `godo`. Stale draft RFCs
-and superseded single-run reports have been removed so every document below
-reflects the current implementation or an active proposal.
+Choose the section that matches what you are doing. If you are new to `godo`,
+read **Start Here** first.
 
-## Start Here
+## Start Here (New to `godo`)
 
-- **[Vision](../VISION.md)** — Long-term principles, what we will not build, and the
-  questions every design and review must answer.
-- **[Architecture Overview](architecture.md)** — Core glossary, package
-  boundaries, request and publication data flow, lock ordering, and core state
-  machines.
-- **[Implicit State Machines](reference/state-machines.md)** — Runtime, storage,
-  and cluster lifecycles encoded in flags and records: calls, idempotency,
-  write-behind, streams, alarms, eviction queues, manifests, sessions, leases,
-  routing, and peer pools.
-- **[Configuration & Environment Variables](reference/configuration.md)** —
-  Canonical reference for every operator and runtime env var grouped by
-  `internal/config` subsystem.
-- **[Compatibility](reference/compatibility.md)** — Supported packages, platforms and
-  version promises, and how protocol, schema, peer and storage versions mix.
-- **[Go API reference](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects)** —
-  Package documentation on pkg.go.dev.
-- **[Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmarks](reference/evolution-v1-to-v3.md)** —
-  Self-contained technical reference covering Litestream/`superfly/ltx`,
-  `v1 → v2 → v3` design trade-offs, Cloudflare `workerd` (`12d79f4`)
-  comparison, the 5-layer test taxonomy, and all measured benchmarks (loopback,
-  AWS S3, Cloudflare R2, brownout/blackout chaos, and 2C/4G 1k RPS `pprof`).
-- **[3-Pod `s3_same_region` Optimization & Profiling Report](reference/performance-benchmarks.md)** —
-  Self-contained benchmark report covering `main` → Round 1 → Round 2 → Round 3
-  (`gos3mock` & Miniflare), `pprof` evolution, manifest v2 micro-benchmarks,
-  HPA drain simulations, and recommended 3 × `1 CPU / 2 GiB` parameter presets.
-- **[Deployment Sizing & Scaling Matrix (`main @ e51b944`)](../scripts/bench/sizing/results/2026-12-21-e51b944-report.md)** —
-  Reproducible 15-topology × 6-workload Kubernetes sizing benchmark (`1–6`
-  replicas, `250m/256Mi` → `4 CPU/8 GiB`), raw data, and runner scripts in
-  [`scripts/bench/sizing/`](../scripts/bench/sizing/README.md).
+- **[Architecture Overview](architecture.md)** — Plain-English mental model,
+  core glossary (`actor`, `turn`, `lease`, `manifest`, `generation`), data
+  flow, and package map.
+- **[Vision](../VISION.md)** — Core principles, non-goals, and design review
+  questions.
+- **[Starter Application](guides/starter.md)** — Copy a complete service
+  (actor server, public upstream, Docker, Compose, Kubernetes) into your own
+  repo.
+- **[Embedding Quick Start (Inventory)](../examples/inventory/README.md)** —
+  Step-by-step walkthrough of a minimal custom actor module, then placing a
+  [stateless Node upstream](../examples/inventory-upstream/README.md) in front
+  of it.
 
-## Guides
+## Building an Application
 
-- **[Starter Application](guides/starter.md)** — A complete
-  service to copy into your own repository with images, Compose and Kubernetes
-  manifests, rollout, recovery and an export drill.
-- **[Upgrading](guides/upgrading.md)** — Steps, migration guide and troubleshooting
-  for moving a service to a newer release.
-- **[Embedding quick start](../examples/inventory/README.md)** — Build, test and
-  run a custom actor service from your own Go module; version pinning and upgrades.
-- **[First deployment](../examples/inventory-upstream/README.md)** — The same
-  service kept private behind a stateless Node upstream: public routes, tenant
-  authorization, safe retries, durable Compose setup, and adding an operation.
-- **[Embedding `godo`](guides/embedding.md)** — Handler rules, SQLite turns,
-  `AfterCommit`, idempotency, and error semantics.
-- **[Schema design](guides/schema-design.md)** — Choosing columns or JSON, safe
-  migrations and long histories.
+- **[Embedding `godo`](guides/embedding.md)** — `godo.App` lifecycle, writing
+  actor handlers, SQLite turns, `AfterCommit`, idempotency, and write-behind.
+- **[Designing an Actor's Schema](guides/schema-design.md)** — Columns vs.
+  JSON, safe append-only migrations, and long migration histories.
 - **[Transports, Authorization & Observability](guides/transports-and-auth.md)** —
-  Caller-owned HTTP and gRPC servers, TLS and proxies, auth hooks, and per-app
-  logging, metrics and tracing.
-- **[Operation Contract](guides/operation-contract.md)** — Versioned contract and
-  shared fixtures for upstream callers in any language: HTTP, gRPC and WebSocket
-  calls, retries, cursors, and breaking-change rollout.
-- **[Clients](guides/clients.md)** — The Go client for safe retries and resumable
-  streams, and a checklist with TypeScript and Python examples for writing your own.
-- **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon S3,
-  and Azure Blob setup, leases, binary journal, PITR, compaction, write-behind,
-  and offline `doctl export`.
-- **[Running on Azure](guides/azure.md)** — Microsoft identity login for embedded
-  services, which Azure services fit, and storage account settings.
-- **[Resumable Streams](guides/streams.md)** — WebSocket & gRPC stream frames,
-  cursors, reconnects, and replay guarantees.
+  Mounting on your own HTTP/gRPC servers, TLS, auth hooks, logging, metrics,
+  and tracing.
+- **[Clients](guides/clients.md)** — CGO-free Go client for safe retries and
+  resumable streams, plus TypeScript and Python patterns.
+- **[Operation Contract](guides/operation-contract.md)** — Language-agnostic
+  HTTP, gRPC, and WebSocket wire contract, retry rules, and breaking-change
+  rollouts.
+- **[Resumable Streams](guides/streams.md)** — Durable event replay, ephemeral
+  broadcasts, connection attachments, cursors, and reconnect rules.
+- **[Alarms](guides/alarms.md)** — Per-actor durable timers, at-least-once
+  execution, retry/repair rules, and rollout order.
+- **[Testing Your Actors](guides/testing.md#test-your-own-actors)** — Unit and
+  recovery testing with `godotest` (no cloud account required).
+
+## Deploying & Operating
+
+- **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon
+  S3, and Azure Blob setup, leases, journaling, compaction, 7-day PITR, and
+  offline `doctl export`.
+- **[Running on Azure](guides/azure.md)** — Microsoft Entra ID token hooks,
+  Azure hosting options, and storage account settings.
 - **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica
-  manifests, Secrets, mTLS peer routing, and graceful drain.
-- **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Benchmark-backed
-  presets, eviction policy selection, durability/latency trade-offs, sizing, and
-  troubleshooting for production clusters.
-- **[Testing & Verification](guides/testing.md)** — `godotest` harness, fast inner loop (`-short`),
-  DST, S3Mock, Miniflare R2, `kind` suites, and cloud latency benchmarks.
+  manifests, Secrets, mTLS peer routing, sticky ingress, HPA, and graceful
+  drain.
+- **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Workload
+  presets, eviction policy selection, durability/latency trade-offs, and
+  troubleshooting.
+- **[Operations & Incident Runbook](operations/operations.md)** — Rollout
+  verification, Prometheus metrics/alerts, large databases, migration failures,
+  and incident response.
+- **[Upgrading](guides/upgrading.md)** — Version upgrade checklist, breaking
+  changes, and troubleshooting.
 
-## Operations
+## Reference
 
-- **[Alarms & Operations](operations/operations.md)** — Rollout gates, alarm
-  scheduling/repair, Prometheus telemetry, and incident response.
+- **[Configuration & Environment Variables](reference/configuration.md)** —
+  Every env var, default, valid range, and CLI flag.
+- **[Compatibility](reference/compatibility.md)** — Supported packages, Go
+  floor, platforms, storage backends, and mixed-version rollout rules.
+- **[Go API Reference](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects)** —
+  Generated package documentation on pkg.go.dev.
+- **[Implicit State Machines](reference/state-machines.md)** — Complete
+  cluster, runtime, and storage state transitions and invariants.
 
-## Engineering Playbooks
+## Design, Benchmarks & History
 
-- **[Rolling-Safe Storage Format Changes](playbooks/storage-format-changes.md)** —
-  How to evolve manifests, `.seg` seals, or SQLite metadata without breaking
-  zero-downtime rolling upgrades or rollbacks.
-- **[Pre-Merge Invariant Review Checklist](playbooks/review-checklist.md)** —
-  Concurrency, CAS fencing, retention GC, and write-behind checklist.
-- **[Release Checklist](playbooks/release-checklist.md)** — Checks before and
-  after running the release workflow.
-- **[Benchmarking & Baseline Comparison](playbooks/benchmarking.md)** — Running
-  local, S3/R2 latency, blackout, and 2C/4G stress suites against
+- **[Idle-Actor Eviction Policies (Selection Guide)](rfcs/eviction-policies-comparison.md)** —
+  Plain-English guide, 8-scenario simulation matrix, and decision guide across
+  all 8 eviction policies (`adaptive` default).
+- **[Pressure-Aware Adaptive Eviction (RFC)](rfcs/adaptive-eviction.md)** —
+  Two-tier resident lifecycle (`Hot → WarmDormant → Cold`) and pressure
+  controller design.
+- **[3-Pod Optimization & Profiling Report](reference/performance-benchmarks.md)** —
+  Cloud-latency profiling, manifest v2 micro-benchmarks, and HPA drain results.
+- **[Deployment Sizing & Scaling Matrix](../scripts/bench/sizing/results/2026-12-21-e51b944-report.md)** —
+  15-topology × 6-workload Kubernetes benchmark and runner scripts in
+  [`scripts/bench/sizing/`](../scripts/bench/sizing/README.md).
+- **[Evolution (`v1 → v2 → v3`) & `workerd` Comparison](reference/evolution-v1-to-v3.md)** —
+  Historical architecture evolution, Litestream/`superfly/ltx` deep dive, and
+  Cloudflare `workerd` comparison.
+
+## Contributing & Playbooks
+
+- **[Testing & Verification (Contributors)](guides/testing.md#verifying-godo)** —
+  Fast offline loop, DST, fuzzing, R2/S3/Azure integration, `kind` failure, and
+  soak suites.
+- **[Benchmarking & Baselines](playbooks/benchmarking.md)** — Running latency,
+  chaos, and stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).
-
-## Eviction Design & Policy Evaluation (Implemented)
-
-- **[Pressure-Aware Smart Idle-Actor Eviction](rfcs/adaptive-eviction.md)** —
-  Two-tier resident lifecycle (`Hot → WarmDormant → ColdReleasing`),
-  dimension-routed pressure controller, and Stage-1/Stage-2 restore reservation.
-- **[Idle-Actor Eviction Policies: Comparative Evaluation & Selection Guide](rfcs/eviction-policies-comparison.md)** —
-  ELI5 guide, pros/cons, 8-scenario production benchmark matrix, and decision
-  guide across `static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`,
-  `cost_s3fifo`, and `cost_wtinylfu` (`adaptive`).
-
-## Subsystem Agent Guides
-
-- **[Root `AGENTS.md`](../AGENTS.md)** — Repo commands, global invariants, and
-  change checklist.
-- **[`actor/AGENTS.md`](../actor/AGENTS.md)** — Turn serialization, lock
-  ordering, admission budgets, and write-behind rules.
-- **[`durable/AGENTS.md`](../durable/AGENTS.md)** — Manifest CAS, lease fencing,
-  hash-chained history, and PITR retention rules.
-- **[`internal/store/AGENTS.md`](../internal/store/AGENTS.md)** — Conditional
-  write contract, `PutIfSettled`, and adding new cloud storage adapters.
+- **[Rolling-Safe Storage Format Changes](playbooks/storage-format-changes.md)** —
+  Safely evolving manifests, `.seg` seals, or SQLite metadata.
+- **[Pre-Merge Invariant Review Checklist](playbooks/review-checklist.md)** —
+  Concurrency, CAS fencing, retention GC, and write-behind checks.
+- **[Release Checklist](playbooks/release-checklist.md)** — Pre- and
+  post-release workflow steps.
+- **Subsystem Agent Guides:** [`AGENTS.md`](../AGENTS.md) ·
+  [`actor/AGENTS.md`](../actor/AGENTS.md) ·
+  [`durable/AGENTS.md`](../durable/AGENTS.md) ·
+  [`internal/store/AGENTS.md`](../internal/store/AGENTS.md)

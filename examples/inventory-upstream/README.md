@@ -29,6 +29,8 @@ compiler and Node 24.2 or newer:
 CGO_ENABLED=1 go run ./examples/inventory -local
 ```
 
+In a second terminal:
+
 ```sh
 export DEV_IDENTITIES='{"dev-alice":{"user":"alice","tenants":{"acme":["widget"]}}}'
 node examples/inventory-upstream/server.ts
@@ -39,10 +41,13 @@ reserve and read through the upstream:
 
 ```sh
 curl -H 'Idempotency-Key: restock-1' -d '{"quantity":10}' http://127.0.0.1:8080/v1/actors/inventory/acme%3Awidget/restock
+# {"available":10}
 
 curl -H 'Authorization: Bearer dev-alice' -H 'X-Tenant: acme' -H 'Idempotency-Key: order-1' \
   -d '{"quantity":3}' http://127.0.0.1:8081/items/widget/reservations
+# {"outcome":"reserved","available":7,"reservation_id":1}
 curl -H 'Authorization: Bearer dev-alice' -H 'X-Tenant: acme' http://127.0.0.1:8081/items/widget
+# {"available":7}
 ```
 
 | Variable | Default | |
@@ -65,7 +70,8 @@ cd inventory-upstream && docker compose up --build --wait
 ```
 
 Compose refuses to start without `BUCKET_URL`. For R2, set the `R2_*` variables
-instead ([storage](../../docs/guides/storage.md)). The upstream starts once the
+instead ([storage](../../docs/guides/storage.md)); for Azure Blob, add the
+`AZURE_STORAGE_*` env vars to `compose.yaml`. The upstream starts once the
 backend reports `/ready`, which includes its storage probe. Only the upstream has a
 published port. To add stock, call the operator method from the private network:
 
