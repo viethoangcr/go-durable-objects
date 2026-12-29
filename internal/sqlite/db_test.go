@@ -242,19 +242,55 @@ func TestCaptureCheckpointAndIdleReopen(t *testing.T) {
 	}
 }
 
-func TestShrink(t *testing.T) {
+// The replayed batches must give the same smaller file, whatever the vacuum moved.
+func TestVacuum(t *testing.T) {
 	db := openDB(t, filepath.Join(t.TempDir(), "db"), ltx.Pos{})
-	first := write(t, db, "CREATE TABLE t(x); INSERT INTO t VALUES(zeroblob(200000))")
+	vacuum := func() []byte {
+		t.Helper()
+		if err := db.Checkpoint(t.Context(), db.Pos()); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		due, err := db.VacuumDue(t.Context())
+		if due {
+			_, err = db.Vacuum(t.Context(), &out)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	batches := [][]byte{
+		write(t, db, "CREATE TABLE t(id INTEGER PRIMARY KEY, x)"),
+		write(t, db, `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1600)
+			INSERT INTO t SELECT i, randomblob(4000) FROM n`),
+		write(t, db, "DELETE FROM t WHERE id%8=0"), // 200 rows
+	}
+	if vacuum() != nil {
+		t.Fatal("vacuumed less than 1 MiB of free pages")
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id%8=1 AND id<1200")) // 150 more
+	if vacuum() != nil {
+		t.Fatal("vacuumed less than a quarter of the file")
+	}
+	batches = append(batches, write(t, db, "DELETE FROM t WHERE id%8<4"))
+	// After a huge write, another transaction could exceed the capture limit.
+	limit := db.checkpointLimit
+	db.checkpointLimit = -1
+	if vacuum() != nil {
+		t.Fatal("vacuumed while the WAL needs a checkpoint")
+	}
+	db.checkpointLimit = limit
 	before := pageCount(t, db)
-	second := write(t, db, "DELETE FROM t; PRAGMA incremental_vacuum")
-	if after := pageCount(t, db); after >= before {
-		t.Fatalf("database did not shrink: %d -> %d", before, after)
+	batches = append(batches, vacuum())
+	if freed := before - pageCount(t, db); freed < vacuumPages {
+		t.Fatalf("one vacuum freed %d pages, want %d", freed, vacuumPages)
 	}
 	if err := db.Close(db.Pos()); err != nil {
 		t.Fatal(err)
 	}
 	checkDB(t, db.path, db.Pos())
-	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), first, second)
+	restore(t, filepath.Join(t.TempDir(), "db"), db.Pos(), batches...)
 }
 
 func pageCount(t *testing.T, db *DB) int {

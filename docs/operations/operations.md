@@ -208,7 +208,7 @@ actor before it reaches 100 MiB:
 
 1. Set [`IdempotencyWindow`](../guides/embedding.md#idempotency-and-errors). Without it,
    every key and response is kept. Keys stored before you set it are never pruned.
-2. Delete or archive old rows. SQLite reuses the space, but the file does not shrink.
+2. Delete or archive old rows. Later writes [shrink the file](../guides/storage.md#free-pages).
 3. Split the actor, for example by month or by user.
 
 ## Failing migrations

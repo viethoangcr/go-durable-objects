@@ -10,6 +10,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/protobuf/proto"
@@ -115,7 +116,9 @@ func (l *turnLoop) run() error {
 	for l.inbox != nil || l.pending != nil || l.flight != nil {
 		admit := l.admission()
 		if l.pending != nil && l.publishing == nil && (l.flush == nil || l.inbox == nil) {
-			l.startPublish(ctx)
+			if err := l.startPublish(ctx); err != nil {
+				return err
+			}
 		}
 		// Checked after startPublish, which may have put a group in flight.
 		if l.barrier && l.publishing != nil {
@@ -186,15 +189,55 @@ func (l *turnLoop) admission() <-chan *call {
 	return admit
 }
 
+// vacuumReserve covers one vacuum of a database that does not compress: up to
+// 1 MiB of moved pages, and the pages that point to them.
+const vacuumReserve = 3 << 20
+
+// vacuum adds one step of returning free pages to the group of writes that is
+// about to publish, so it needs no publication of its own. A transaction after
+// the writes keeps it out of their capture budgets.
+func (l *turnLoop) vacuum(ctx context.Context) error {
+	a := l.a
+	// While draining, the database may be broken after a write that was too large.
+	if l.inbox == nil || l.pending.dataBytes > store.MaxBatchBytes/2 {
+		return nil
+	}
+	if due, err := l.db.VacuumDue(ctx); err != nil {
+		return ErrUnavailable
+	} else if !due {
+		return nil
+	}
+	if !a.reserve(nil, vacuumReserve) {
+		return nil // busy; a later group tries again
+	}
+	var out bytes.Buffer
+	pos, err := l.db.Vacuum(ctx, &out)
+	if err != nil {
+		return ErrUnavailable
+	}
+	charged := min(out.Len(), vacuumReserve)
+	a.releaseRetained(vacuumReserve - charged)
+	l.pending.files = append(l.pending.files, out.Bytes())
+	l.pending.dataBytes += out.Len()
+	l.pending.retainedBytes += charged
+	l.head.Pos = pos
+	l.pending.next = l.head
+	a.noteSize(l.db.Size())
+	return nil
+}
+
 // startPublish hands the pending group to the one publication goroutine.
-func (l *turnLoop) startPublish(ctx context.Context) {
+func (l *turnLoop) startPublish(ctx context.Context) error {
 	a, session, caps := l.a, l.session, l.caps
+	if len(l.pending.files) > 0 {
+		a.m.tel.JournalGroupSize.Observe(float64(len(l.pending.files)))
+		if err := l.vacuum(ctx); err != nil {
+			return err
+		}
+	}
 	l.flight, l.pending = l.pending, nil
 	if l.inbox == nil && l.held == nil && a.releasing.Load() && len(l.flight.files) > 0 {
 		l.flight.release = true
-	}
-	if len(l.flight.files) > 0 {
-		a.m.tel.JournalGroupSize.Observe(float64(len(l.flight.files)))
 	}
 	l.publishing = make(chan error, 1)
 	go func(b *batch, done chan<- error) {
@@ -213,6 +256,7 @@ func (l *turnLoop) startPublish(ctx context.Context) {
 		}
 		done <- err
 	}(l.flight, l.publishing)
+	return nil
 }
 
 // closeDB closes the idle SQLite handle, or declines while work is unpublished.
