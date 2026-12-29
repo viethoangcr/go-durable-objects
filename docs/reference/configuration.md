@@ -55,14 +55,14 @@ prefix (`godo` appends `v1/` automatically):
 
 ## 2. Core Operator Settings (`internal/config/config.go`)
 
-| Env var | Default | Valid range | Purpose |
-| --- | --- | --- | --- |
-| `BUCKET_URL` | *(required in durable mode)* | `r2://`, `s3://`, `az://` | Exclusive cluster bucket and optional prefix. Rejected in `-local`. |
-| `LEASE_TTL_S` | `20` | `15..60` | Node lease TTL in seconds. Must match across all pods in a cluster. |
-| `GROUP_COMMIT_WINDOW_MS` | `10` | `0..20` | Wait window to batch concurrent turns into one manifest CAS PUT. |
-| `IDLE_DB_CLOSE_DELAY_S` | `15` | `5..300` | Static-mode idle delay before closing an open SQLite handle (eviction is `2×`). |
-| `MAX_OPEN_DBS_PER_POD` | `1000` | `500..10000` | Maximum simultaneously open SQLite DB handles per pod. |
-| `COMPACTION_RATIO` | `1` | `1..4` | Trigger background snapshot compaction when tail bytes reach `ratio × snapshot`. |
+| Env var | Default | Valid range | Durable-only | Purpose |
+| --- | --- | --- | :---: | --- |
+| `BUCKET_URL` | *(required in durable mode)* | `r2://`, `s3://`, `az://` | Yes | Exclusive cluster bucket and optional prefix. |
+| `LEASE_TTL_S` | `20` | `15..60` | Yes | Node lease TTL in seconds. Must match across all pods in a cluster. |
+| `GROUP_COMMIT_WINDOW_MS` | `10` | `0..20` | No | Wait window to batch concurrent turns into one manifest CAS PUT. |
+| `IDLE_DB_CLOSE_DELAY_S` | `15` | `5..300` | No | Static-mode idle delay before closing an open SQLite handle (eviction is `2×`). |
+| `MAX_OPEN_DBS_PER_POD` | `1000` | `500..10000` | No | Maximum simultaneously open SQLite DB handles per pod. |
+| `COMPACTION_RATIO` | `1` | `1..4` | Yes | Trigger background snapshot compaction when tail bytes reach `ratio × snapshot`. |
 
 ## 3. Actor Runtime (`config.Runtime.Actor`)
 

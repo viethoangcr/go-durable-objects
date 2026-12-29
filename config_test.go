@@ -205,3 +205,17 @@ func TestConfigWiring(t *testing.T) {
 		t.Fatalf("unexpected store config: compaction=%+v format=%+v", sc.Compaction, sc.Format)
 	}
 }
+
+func TestLocalConfigFromEnvRejectsLeaseAndCompaction(t *testing.T) {
+	for _, tc := range []struct{ key, val string }{
+		{"LEASE_TTL_S", "30"},
+		{"COMPACTION_RATIO", "2"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Setenv(tc.key, tc.val)
+			if _, err := LocalConfigFromEnv(); err == nil {
+				t.Fatalf("LocalConfigFromEnv accepted durable-only %s=%s", tc.key, tc.val)
+			}
+		})
+	}
+}
