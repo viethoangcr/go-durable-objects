@@ -76,10 +76,8 @@ CREATE INDEX orders_by_customer ON orders(customer);
   constant default.
 - **Expect any existing data.** These work on an empty table but can fail on an
   actor with rows: `ADD COLUMN` with `NOT NULL` and no default, with a computed default
-  such as `CURRENT_TIMESTAMP`, with `REFERENCES` and a non-null default, or with
-  `STORED`; and a `UNIQUE` index over duplicates.
-- **Add a `CHECK` separately.** `ADD COLUMN ... CHECK(...)` always fails with `not
-  authorized`. Add the column, then the [constraint](#change-a-constraint-or-type).
+  such as `CURRENT_TIMESTAMP`, with `REFERENCES` and a non-null default, with a
+  `CHECK` that the default breaks, or with `STORED`; and a `UNIQUE` index over duplicates.
 - **Test on filled actors.** Write with the old list, open the same `godotest.Store`
   with the new one, then read and write: some failures appear only on the write.
 - **Keep them small and cheap.** They run inside a caller's request, and reads repeat

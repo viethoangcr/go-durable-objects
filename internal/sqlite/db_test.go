@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/superfly/ltx"
@@ -344,4 +345,18 @@ func BenchmarkHotWrites(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "turns/s")
 	checkInt(b, db, "SELECT n FROM counter", b.N)
+}
+
+// SQLite checks existing rows with a nested PRAGMA quick_check, which the
+// authorizer sees like any other statement.
+func TestAddCheckedColumn(t *testing.T) {
+	db := openDB(t, filepath.Join(t.TempDir(), "actor.sqlite"), ltx.Pos{})
+	write(t, db, "CREATE TABLE t(id INTEGER PRIMARY KEY); INSERT INTO t VALUES(1)")
+	write(t, db, `ALTER TABLE t ADD COLUMN data TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(data));
+		ALTER TABLE t ADD COLUMN twice INTEGER NOT NULL GENERATED ALWAYS AS (id*2) VIRTUAL`)
+	checkInt(t, db, "SELECT count(*) FROM t WHERE data='{}' AND twice=2", 1)
+	_, err := db.Turn(t.Context(), io.Discard, exec(t.Context(), "ALTER TABLE t ADD COLUMN bad INTEGER DEFAULT 0 CHECK(bad>0)"))
+	if err == nil || !strings.Contains(err.Error(), "CHECK constraint failed") {
+		t.Fatalf("a default that breaks the CHECK: %v", err)
+	}
 }
