@@ -32,7 +32,7 @@ module that does not depend on the root.
 | Module | Contents |
 | --- | --- |
 | `/` | The public packages, `internal/*`, `cmd/doctl` and the script helpers |
-| `/examples` | Example actors, the server that bundles them (`examples/cmd/godo`) and the ACP bridge |
+| `/examples` | Example actors, the bundled server (`examples/cmd/godo`), upstreams, the ACP bridge, and the starter template |
 | `/integration` | testcontainers suites |
 | `/tools` | Linters, `govulncheck` and protobuf plugins |
 
@@ -74,6 +74,14 @@ changes, so run your own tests too.
 | Published image | – | – | `linux/amd64` only |
 
 Other platforms may work but are untested.
+
+### Supported storage backends
+
+| Backend | Scheme | Notes |
+| --- | --- | --- |
+| Cloudflare R2 | `r2://` | Signed S3-compatible API (`If-Match` / `If-None-Match`) |
+| Amazon S3 | `s3://` | Standard S3 conditional writes (also tested on S3Mock) |
+| Azure Blob Storage | `az://` | Standard GPv2 without hierarchical namespace; tested on Azurite ([Azure guide](../guides/azure.md)) |
 
 ### Minimum Go version
 
@@ -121,7 +129,8 @@ Within `v1`, for HTTP, WebSocket and gRPC:
 - New optional fields, headers and frame types can appear. Ignore what you do not
   know.
 - An idempotency key and its bytes stay valid across a server upgrade, and so does
-  a stream cursor. Both are scoped to one actor generation.
+  a stream cursor. Both are scoped to one actor generation (one lifetime of an
+  actor; `DeleteAll` ends it and the next claim starts a fresh generation).
 - A breaking change would get a new path and protobuf package, served next to `v1`
   for at least the deprecation window.
 

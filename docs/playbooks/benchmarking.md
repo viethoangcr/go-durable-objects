@@ -1,33 +1,46 @@
 # Playbook: Running Benchmarks & Comparing Against Baseline
 
-All benchmarks are driven declaratively by [`scripts/run-validation.sh`](../../scripts/run-validation.sh),
-[`scripts/bench/config.json`](../../scripts/bench/config.json), and compared
-against [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json).
+`godo`'s benchmarks measure object-storage API request cost (`PUT`/`GET`/`LIST`
+per million ops), tail latency, chaos resilience, and pod throughput/CPU/RAM.
+All suites run via [`scripts/run-validation.sh`](../../scripts/run-validation.sh),
+configured in [`scripts/bench/config.json`](../../scripts/bench/config.json) and
+compared against [`scripts/bench/baseline.json`](../../scripts/bench/baseline.json).
 
-## 1. Fast Edit-Test Loop (about 1 min, Offline)
+| Suite | Prerequisites |
+| --- | --- |
+| `--suite fast` | Go 1.27+, C compiler (CGO) — offline |
+| `--suite quick` | Above + Docker, Node 24 |
+| `--suite bench` / sizing | Above + Linux, pinned `kind` (`scripts/kind/version`), `kubectl 1.37`, Python 3, OpenSSL |
+
+## 1. Fast Edit-Test Loop (~1 min, Offline)
 
 ```sh
 ./scripts/run-validation.sh --suite fast
 ```
 
-Runs static lint, shell checks, `go test -short -race` in the root and
-`examples` modules (not `integration`; 5 DST seeds), Python bench unit
-tests, `netem.test.mjs`, and `kind` unit tests.
+Runs static lint, shell & CI-change checks (`test-ci-changes.sh`), `go test -short -race`
+in the root and `examples` modules (5 Deterministic Simulation Test seeds),
+Python bench tests, `netem.test.mjs`, and `kind` unit tests.
 
-## 2. Full Quick Suite (No `kind` Cluster)
+## 2. Pre-PR Integration Suite (No `kind` Cluster)
 
 ```sh
 ./scripts/run-validation.sh --suite quick
 ```
 
-Runs full lint + `govulncheck`, full `-race` tests (50 DST seeds) + 60% coverage
-gate, Node upstream tests, S3Mock integration, and signed Miniflare R2.
+Runs full lint + `govulncheck`, full `-race` tests (50 DST seeds) + 60%
+coverage gate, Node tests (inventory contract, `inventory-upstream`,
+`chat-upstream`, `netem`), `starter` module + Compose tests, S3Mock & Azurite
+integration + inventory Compose tests, and signed Miniflare R2 tests.
 
 ## 3. Loopback Cost Benchmark & Regression Gate
 
 ```sh
-./scripts/run-validation.sh --suite bench --fail-on-regression
+./scripts/run-validation.sh --suite bench --out-dir /tmp/godo-bench --fail-on-regression
 ```
+
+*(Without `--out-dir`, `results.json` is written to
+`${TMPDIR:-/tmp}/godo-validation-<timestamp>/results.json`.)*
 
 ## 4. Realistic Cloud Latency & Blackout Resilience
 

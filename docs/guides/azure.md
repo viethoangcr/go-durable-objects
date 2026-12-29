@@ -36,7 +36,7 @@ func useAzure(cfg *godo.Config) error {
 	cfg.Storage.Store = durable.AzureBlobConfig{
 		Account:   "myaccount",
 		Container: "actors",
-		Prefix:    "orders/v1/",
+		Prefix:    "orders/v1/", // direct struct config must include v1/ with a trailing slash (exclusive per cluster)
 		Token: func(ctx context.Context) (string, time.Time, error) {
 			t, err := cred.GetToken(ctx, policy.TokenRequestOptions{
 				Scopes: []string{"https://storage.azure.com/.default"},
@@ -73,7 +73,9 @@ In production, set `AZURE_TOKEN_CREDENTIALS=prod` to
 [skip developer logins](https://learn.microsoft.com/en-us/azure/developer/go/sdk/authentication/credential-chains).
 
 The `godo` server and `doctl` do not have this hook. They take a key or a fixed token
-from the [environment](storage.md#r2-mode).
+from the [environment](storage.md#provider-setup). Note that `AZURE_STORAGE_TOKEN`
+is never refreshed, so short-lived Entra ID tokens will expire and fence a
+long-running server.
 
 ### When a token cannot be refreshed
 
@@ -87,8 +89,8 @@ token's last 5 minutes, at most once every 30 seconds.
   early.
 - **After it expires,** requests fail before they are sent, and callers get
   "unavailable". `godo` tries the hook again on the next request, at most once a second.
-  If this lasts, the node loses its [lease](storage.md#r2-mode), as in any storage
-  outage, and `Run` or `Wait` returns `durable.ErrFenced`. Restart the process then.
+  If this lasts, the node loses its [lease](storage.md#ownership-commits--deletion), as in any storage
+  outage, and `godo.App` [`Run` or `Wait`](embedding.md#lifecycle--shutdown) returns `durable.ErrFenced`. Restart the process then.
 - **The hook must return when its context ends,** after 30 seconds. `godo` never calls
   it twice at once, so a hook that hangs also blocks later refreshes.
 - **A 401 from Azure is not retried** with a new token. The request fails.
@@ -105,7 +107,7 @@ replica, each replica also needs a direct connection to every other one.
 | AKS | Yes, but untested on AKS itself | Yes, but untested on AKS itself. It is the same setup as our [kind suites](testing.md) |
 | Container Apps | Should work, untested | **No.** [All traffic between apps goes through its proxy](https://learn.microsoft.com/en-us/azure/container-apps/connect-apps), and we found no documented way to reach one replica |
 | App Service | Should work, untested | Unproven. It has [private ports](https://learn.microsoft.com/en-us/azure/app-service/overview-vnet-integration) between instances, with virtual network integration, but `godo` was never tested on them |
-| Virtual machines | Should work, untested | Should work if they can reach each other's peer port, untested |
+| Virtual machines | Should work, untested | Should work if they can reach each other's peer mTLS port (`:7000` by default), untested |
 
 - **One replica:** leave `Config.Cluster` unset and limit the service to one instance.
   During a deployment, requests to the new instance fail as unavailable until the old one

@@ -1,12 +1,13 @@
 # Beacon upstream · Node service calling godo
 
-A TypeScript/Node 24 upstream service for the Beacon chat client. The browser
-still speaks the same WebSocket protocol at `/v1/actors/chatroom/{room}/ws`,
-but the service implements the endpoints itself and calls godo as its backend:
-stream frames (`subscribe`, `ping`, `attach`, `ephemeral.broadcast`) are
-proxied over one godo WebSocket per browser connection, while `invoke
-send_message` is decoded and sent to godo's HTTP API with the same
-`Idempotency-Key` and payload bytes.
+A stateless TypeScript/Node 24 upstream service in front of the
+[Beacon chat demo](../chat/README.md). Putting a stateless upstream in front of
+`godo` keeps the actor server private (holding no user-facing ports or public
+routes) while the edge service owns HTTP/WS translation, retries, and future
+auth/rate limits. The browser still speaks `/v1/actors/chatroom/{room}/ws`:
+stream frames (`subscribe`, `ping`, `attach`, `ephemeral.broadcast`) proxy over
+one `godo` WebSocket per browser connection, while `invoke send_message` calls
+`godo`'s HTTP API with the same `Idempotency-Key` and payload bytes.
 
 Transient failures (`429`, `502`, `503`, `504` and network errors) are retried
 with exponential backoff and the identical request so an ambiguous commit can
@@ -17,21 +18,21 @@ is stateless, and can run multiple replicas.
 
 ## Run locally
 
-With Go 1.27.5 and a C compiler:
+Requires **Go 1.27+**, a C compiler (CGO), and **Node 24+**:
 
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
 
-In another terminal:
+In a second terminal:
 
 ```sh
 node examples/chat-upstream/server.ts
 ```
 
 Open **[the harbor](http://127.0.0.1:8081/chat/?room=harbor)** in two browser
-windows. `GODO_URL` defaults to `http://127.0.0.1:8080`; `HOST` defaults to
-`127.0.0.1` and `PORT` to `8081`.
+windows. Env vars: `GODO_URL` (default `http://127.0.0.1:8080`), `HOST`
+(`127.0.0.1`), `PORT` (`8081`), and `CHAT_DIR` (`../chat/`).
 
 Run the service tests (fake godo, no Go server needed):
 
@@ -46,6 +47,7 @@ Build from the repository root and deploy alongside `deploy/multi.yaml` (or
 
 ```sh
 docker build -f examples/chat-upstream/Dockerfile -t godo-chat-upstream .
+# Push to your registry (or run `kind load docker-image godo-chat-upstream` for local kind)
 kubectl apply -f deploy/chat-upstream.yaml
 kubectl port-forward svc/chat-upstream 8081:80
 ```

@@ -1,25 +1,33 @@
 # Two ACP agents, one actor per session
 
-Run from the repository root with Go and a C compiler. No API key, model
-download or cloud account is needed. Start the volatile server:
+This example demonstrates durable, crash-safe multi-agent sessions using the
+[Agent Client Protocol (ACP v1)](https://agentclientprotocol.com/protocol/v1/).
+Each agent session lives in its own `godo` actor (storing transcript history and
+an outbox in SQLite), while a stdio bridge translates JSON-RPC frames between
+any ACP client and `godo`:
 
-```sh
-go run ./examples/cmd/godo -local
+```text
+ACP client (stdio JSON-RPC)  <-->  godo-acp bridge  <-->  godo server (1 actor/session)
 ```
 
-In another terminal:
+Requires **Go 1.27+** and a C compiler (no API key, model download, or cloud
+account needed). From the repository root, start the volatile server:
+
+```sh
+CGO_ENABLED=1 go run ./examples/cmd/godo -local
+```
+
+In a second terminal, run the demo:
 
 ```sh
 go run ./examples/agents/cmd/acp -demo
 ```
 
-The demo is an [ACP v1](https://agentclientprotocol.com/protocol/v1/)
-client. It launches the stdio bridge, negotiates `loadSession`, creates
-two sessions and prompts one with `/ask <other-session-id> Hello from the
-other session!`. Look for `Asking …`, the other ID in `Echo from …`, then
-the same request and answer under `Recipient replay`. Stop the local
-server to discard the sessions. Local delivery runs once after commit;
-the distributed test below exercises alarms and recovery.
+The demo launches the stdio bridge, creates two sessions, and sends
+`/ask <other-session-id> Hello from the other session!`. Expect output showing
+`Asking …`, `Echo from …` (with the peer's session ID), and the same exchange
+replayed under `Recipient replay`. Local mode delivers once after commit; the
+3-worker `kind` test below exercises durable alarms and crash recovery.
 
 ## Connect a client
 
@@ -41,30 +49,27 @@ stays active: send the cancellation after `Working…`.
 {"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ID","cwd":"/","mcpServers":[]}}
 ```
 
-Cancellation has no response of its own. Request 3 returns `cancelled`.
-Load emits `session/update` notifications for the user and agent chunks
-in order **before** its response. On a new connection initialize again
-and load with the original absolute `cwd`. Only one bridge controls a
-session at a time: loading takes over, fences late runner results and
-records a single interruption for an unfinished ordinary prompt. Submit
-a new prompt explicitly to continue. An already committed handoff can
-still complete. Cancelling cannot undo an effect already at its recipient.
-An overlapping prompt is rejected without cancelling the active one.
-Cancellation stops connection setup (including TLS) and retries after a
-definite rejection (`429`). Once the transport starts reading a prompt
-body, the bridge allows up to 80 seconds total to settle a lost response
-with the original key and bytes. A later rejection cannot erase an earlier
-uncertain outcome. Unknown sessions receive `-32002` with the requested
-`data.sessionId`.
+### Session lifecycle, retries & limits
 
-Ordinary prompts echo text and resource-link URIs without fetching them.
-The bridge advertises no optional prompt formats, tools or workspace
-services. Each session accepts one active prompt and up to 128 transcript
-chunks. The JSON-encoded prompt array is limited to 4 KiB. The `_meta`
-fields `godo.dev/seq` (one-based) and
-`godo.dev/messageId` identify transcript positions and correlate both
-sides of a handoff. `/ask` is an example command inside a text prompt;
-the inter-actor RPC is private to this example.
+- **Cancellation & replay:** `session/cancel` has no response of its own;
+  request 3 returns `cancelled`. `session/load` emits ordered `session/update`
+  notifications before its response (re-initialize with the original absolute
+  `cwd` on a new connection).
+- **Single-bridge fencing:** Only one bridge owns a session at a time. Loading
+  takes over, fences late runner results, and records one interruption for any
+  unfinished prompt (submit a new prompt to continue). Already-committed
+  handoffs still complete; cancelling cannot undo an already-delivered effect.
+  Overlapping prompts are rejected without cancelling the active one.
+- **Retry settling:** Cancellation stops connection setup and retries after a
+  definite `429`. Once a prompt body starts reading, the bridge allows up to
+  `80s` total to settle a lost reply with the original key and bytes. Unknown
+  sessions return JSON-RPC error `-32002` with `data.sessionId`.
+- **Limits & metadata:** Ordinary prompts echo text and resource-link URIs
+  without fetching them. Each session allows 1 active prompt, up to **128**
+  transcript chunks, and a **4 KiB** JSON prompt array. `_meta` carries
+  `godo.dev/seq` (1-based) and `godo.dev/messageId` to correlate handoffs.
+  `/ask` is an example text command; the inter-actor RPC is private to this
+  example.
 
 ### Stdio MCP servers
 
@@ -118,7 +123,7 @@ replacing every application pod, the test compares the complete ordered
 ACP histories, checks for a single recipient effect and tests interruption
 of an unrelated `/wait` without rerunning it.
 
-For a [durable deployment](../../docs/operations/operations.md), set
+For a [durable deployment](../../docs/guides/alarms.md), set
 `ALARMS_ENABLED=1` on every pod before using `-server`. The sender stores
 its outbox and alarm in the same turn as the prompt. The alarm callback
 reads the outbox and invokes the recipient outside the transaction.

@@ -7,17 +7,19 @@ proxy keeps it permanently, so the workflow publishes only after `check` and
 
 1. **check**: the version is valid for the API changes, the tag is unused,
    `ci.yml` and `kind.yml` are green on the commit, there are no known
-   vulnerabilities, and the consumer and starter tests pass against the commit
-   without replacements.
-2. **image**: the image is built, reports its version, and is signed.
+   vulnerabilities, and `./scripts/test-consumer.sh` and
+   `./scripts/test-starter.sh` pass against the commit without replacements.
+2. **image**: the container image is built, reports its version, and is
+   published to GitHub Container Registry (GHCR) with an SBOM, provenance
+   attestation, and cosign signature.
 3. **publish**: the tag is pushed with the release deploy key (the only actor
    allowed to create `v*` tags, via the `release` environment) and the GitHub
    release is created on that existing tag.
-4. **verify**: the consumer and starter tests pass against the tag, the image can be
-   pulled without credentials, and `./scripts/verify-release.sh` finds the same
-   version, commit and digest in the tag, both programs' `-version`, the provenance,
-   the signature and the release notes. It first waits up to 35 minutes, because the Go proxy and
-   checksum database can lag behind a new tag.
+4. **verify**: the consumer and starter tests pass against the tag, the image
+   can be pulled without credentials, and `./scripts/verify-release.sh` finds
+   the same version, commit, and digest in the tag, both `godo` and `doctl`
+   `-version` outputs, the provenance, the signature, and the release notes. It
+   first waits up to 35 minutes for the Go proxy and checksum database.
 
 ## Before
 
@@ -38,7 +40,9 @@ proxy keeps it permanently, so the workflow publishes only after `check` and
 - [ ] For v1.0.0, the
   [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
 
-`./scripts/check-release.sh <version>` checks the version and the pins.
+`./scripts/check-release.sh <version>` checks the version and the pins (needs
+network access for `gorelease`). Running the workflow below requires `gh` CLI
+and permissions to dispatch workflows and approve the `release` environment.
 
 ## Release
 

@@ -1,236 +1,168 @@
-# Go Durable Objects
+# Go Durable Objects (`godo`)
 
-`godo` is a Go runtime and server for durable objects (actors). Each actor owns
-an isolated SQLite database with ordered, idempotent mutations, resumable event
-streams and optional alarms. Persistent state and history are stored in object
-storage (Cloudflare R2, Amazon S3, or Azure Blob). The same runtime is exposed
-over HTTP, gRPC and WebSocket and ships with runnable browser and agent
-examples.
+`godo` is a Go library and server for building stateful services without operating
+a central database, cache, message broker, or consensus cluster.
 
-## Motivation
+Instead of storing every user's or room's data in one shared database, `godo`
+gives each entity—a chat room, document, shopping cart, or AI agent session—its
+own small **SQLite database** controlled by one single-writer worker (**an actor**)
+at a time. All durable state, ownership locks, and 7-day point-in-time history
+live in **object storage** (Cloudflare R2, Amazon S3, or Azure Blob)—the only
+external service required.
 
-Cloudflare Durable Objects inspired this project, but we wanted a simpler
-version: actors backed by SQLite whose durable state and coordination depend
-only on object storage, with no extra database or broker to operate. That
-keeps the system easy to scale horizontally. `godo` can run together with the
-bundled examples as a complete service, or be used as a dependency on
-infrastructure behind other services that own the API and business logic, as
-shown by the [Node upstream example](examples/chat-upstream/README.md).
+## Why durable actors?
 
-The [vision](VISION.md) describes the principles that guide what we add and what we
-leave to applications.
+Inspired by Cloudflare Durable Objects, `godo` keeps state and coordination
+simple:
+
+- **One writer, no lock contention:** Requests to the same actor run one at a
+  time inside normal SQLite transactions (**turns**). Local disk is just a
+  disposable cache.
+- **Safe retries:** Write requests carry an **idempotency key** so retrying a
+  timed-out call replays the original result instead of applying it twice.
+- **Real-time updates:** Clients subscribe to **resumable streams** (WebSocket
+  or gRPC) and catch up from their last event cursor after a disconnect or pod
+  restart.
+- **Scheduled work:** Each durable actor can schedule an **alarm** that fires
+  even if the actor is unloaded from memory.
+- **Easy to adopt:** Embed `godo` directly in your Go service, or run it as a
+  private backend behind an API gateway in any language.
+
+Read [VISION.md](VISION.md) for the project's guiding principles and
+[docs/architecture.md](docs/architecture.md) for how requests, leases, and
+object storage fit together.
 
 ## Quick start
 
-Requires Go 1.27 or newer and a C compiler. The minimum follows the
-[Go version policy](docs/reference/compatibility.md#minimum-go-version).
-A `protoc` toolchain is only needed when regenerating the protocol contract.
+Requires **Go 1.27+** and a C compiler (SQLite uses CGO). A `protoc` toolchain
+is only needed when editing `proto/`.
 
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
 
-`-local` uses a volatile in-memory publisher and binds loopback. Stopping the
-process loses all state. Leave it running and try one of the examples below.
+`-local` runs in-memory on `127.0.0.1` and loses all state when stopped. Leave
+it running and try any of the bundled examples:
 
-### Beacon · browser chat
-
-Open [Beacon](http://127.0.0.1:8080/chat/) in two browser windows to chat.
-Messages use resumable streams, so a disconnected client catches up and
-retries pending sends with the same idempotency key. See the
-[chat guide](examples/chat/README.md) for the disconnect/replay exercise and
-the three-worker Chromium test. The
-[Node upstream example](examples/chat-upstream/README.md) serves the same
-client from a stateless service that calls `godo` over HTTP and WebSocket.
-
-### Folio · collaborative Markdown
-
-Open [Folio](http://127.0.0.1:8080/editor/) to co-edit Markdown. Try a sample
-request, post it, then review the local agent's changes and apply them. See
-the [editor guide](examples/editor/README.md) for the agent API, conflict
-recovery and the three-worker owner-loss test.
-
-### ACP · agent sessions
-
-Run `go run ./examples/agents/cmd/acp -demo` against the local server to
-watch two agent sessions exchange a message and replay the recipient's
-transcript. See the
-[ACP guide](examples/agents/README.md) for stdio clients, cancellation,
-optional external runners and the three-worker sender crash test.
-
-### Counter · HTTP and idempotency
-
-Start the local server, then send a request and a read:
-
-```sh
-curl -X POST -H 'Idempotency-Key: first' http://127.0.0.1:8080/v1/actors/counter/demo/increment
-curl -X POST http://127.0.0.1:8080/v1/actors/counter/demo/get
-```
-
-Repeat the first request with the same key to replay the original result
-without applying the increment twice.
+- **Counter (HTTP + idempotency):** Send a write with an `Idempotency-Key`,
+  then read the value. Repeating the first command replays the saved result
+  without incrementing twice.
+  ```sh
+  curl -X POST -H 'Idempotency-Key: first' http://127.0.0.1:8080/v1/actors/counter/demo/increment
+  curl -X POST http://127.0.0.1:8080/v1/actors/counter/demo/get
+  ```
+- **Beacon (browser chat):** Open [http://127.0.0.1:8080/chat/](http://127.0.0.1:8080/chat/)
+  in two tabs to see resumable WebSocket streams and offline retry. See the
+  [chat guide](examples/chat/README.md) and the
+  [Node upstream example](examples/chat-upstream/README.md).
+- **Folio (collaborative Markdown):** Open [http://127.0.0.1:8080/editor/](http://127.0.0.1:8080/editor/)
+  to co-edit Markdown with an automated agent. See the
+  [editor guide](examples/editor/README.md).
+- **ACP (agent sessions):** Run `go run ./examples/agents/cmd/acp -demo` to
+  watch two agent sessions exchange a durable handoff. See the
+  [ACP guide](examples/agents/README.md).
 
 ## API overview
 
-* **HTTP**: `http://127.0.0.1:8080` accepts raw payload bytes at
-  `/v1/actors/{namespace}/{id}/{method}` and an optional
-  `X-Request-Timeout-Ms` header.
-* **gRPC**: plaintext [`ActorService.Invoke`](proto/actor/v1/actor.proto) and
-  bidirectional `ActorService.Stream` on `127.0.0.1:9090`. Public and peer
-  unary gRPC allow 8 MiB per serialized message, including the envelope and
-  metadata. A Go client receiving more than 4 MiB must set
-  `grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`. The actor's combined
-  budget for requests, results and captured changes still applies.
-* **WebSocket**: `GET /v1/actors/chatroom/{room}/ws` for subscriptions,
-  ephemeral broadcasts and streamed invocations. See
-  [resumable streams](docs/guides/streams.md) for the frame contract and reconnect
-  rules.
+Every actor is addressed by `(namespace, id)`—for example, namespace `counter`
+and actor ID `demo`:
 
-The [Go client](docs/guides/clients.md) handles retries, unknown outcomes and stream
-cursors, and needs no CGO. The same guide shows how to write one in other languages.
+- **HTTP (`127.0.0.1:8080`):** `POST /v1/actors/{namespace}/{id}/{method}` with
+  raw request bytes and optional `Idempotency-Key` / `X-Request-Timeout-Ms`
+  headers.
+- **gRPC (`127.0.0.1:9090`):** Plaintext [`ActorService.Invoke`](proto/actor/v1/actor.proto)
+  and bidirectional `ActorService.Stream` (8 MiB max unary message; Go clients
+  receiving >4 MiB must set `grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`).
+- **WebSocket (`127.0.0.1:8080`):** `GET /v1/actors/{namespace}/{id}/ws` for
+  durable event replay, ephemeral broadcasts, and streamed calls. See
+  [resumable streams](docs/guides/streams.md).
 
-The `godo` command accepts every caller on plaintext ports, so keep it behind
-trusted infrastructure. Services that embed `godo` can add TLS and
-[authorization hooks](docs/guides/transports-and-auth.md).
+Use the CGO-free [Go client](docs/guides/clients.md) (or the same guide's
+TypeScript/Python checklist) for safe retries and stream cursors.
 
-Mutations require a key that is unique within the actor. Reusing a key for a
-different request returns HTTP 409 / gRPC `AlreadyExists`; retry an unknown
-outcome with the identical request and key. Admission overload returns HTTP
-429 / gRPC `ResourceExhausted`. See
-[embedding](docs/guides/embedding.md#idempotency-and-errors) for the full semantics.
+> **Security:** The bundled server listens on plaintext, unauthenticated ports.
+> Keep it behind a trusted network or authenticating upstream, or embed `godo`
+> with TLS and [authorization hooks](docs/guides/transports-and-auth.md).
 
-## Persistence and deployment
+Mutations require a key unique within the actor. Reusing a key for different
+request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
+`429` / gRPC `ResourceExhausted`. See
+[idempotency and errors](docs/guides/embedding.md#idempotency-and-errors).
 
-### Cloudflare R2
+## Persistence, deployment & alarms
 
-Set `BUCKET_URL=r2://bucket-name/cluster`, `R2_ENDPOINT` and the
-`R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` credentials, then run
-`CGO_ENABLED=1 go run ./examples/cmd/godo` without flags. The runtime verifies the
-bucket before opening listeners and stores actors under an exclusive cluster
-prefix.
+- **Object storage (R2, S3, Azure Blob):** Set `BUCKET_URL` (e.g.
+  `r2://bucket-name/cluster`), `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, and
+  `R2_SECRET_ACCESS_KEY`, then run `CGO_ENABLED=1 go run ./examples/cmd/godo`.
+  See [storage and recovery](docs/guides/storage.md) for R2, S3, and Azure
+  setup, leases, compaction, and 7-day point-in-time recovery. Export any
+  actor's SQLite file offline without a running cluster:
+  ```sh
+  CGO_ENABLED=1 go build -o doctl ./cmd/doctl
+  ./doctl export counter demo -o latest.sqlite
+  ./doctl export counter demo --at-txid 2 -o first.sqlite
+  ```
+- **Kubernetes:** [`deploy/single.yaml`](deploy/single.yaml) runs one pod;
+  [`deploy/multi.yaml`](deploy/multi.yaml) runs three pods with mTLS peer
+  routing and automatic failover. See
+  [Kubernetes deployment](docs/guides/kubernetes.md),
+  [setup and tuning](docs/guides/tuning.md), and
+  [operations](docs/operations/operations.md).
+- **Alarms:** Set `ALARMS_ENABLED=1` to enable per-actor scheduled callbacks
+  (at-least-once delivery). See [alarms](docs/guides/alarms.md).
 
-See [storage and recovery](docs/guides/storage.md) for R2, S3 and Azure Blob
-setup, leases, group commit, binary journal, offline `doctl export`,
-point-in-time retention, compaction, admission bounds and the working-copy disk
-cache. Export a past or current actor state offline with:
+## Build your own service
 
-```sh
-go build -o doctl ./cmd/doctl
-./doctl export counter demo -o latest.sqlite
-./doctl export counter demo --at-txid 2 -o first.sqlite
-```
+1. **Start from a template:** Copy the [starter application](docs/guides/starter.md)
+   (complete with Docker, Compose, and Kubernetes manifests).
+2. **Learn the moving parts:** Walk through the
+   [inventory quick start](examples/inventory/README.md) and its
+   [stateless Node upstream](examples/inventory-upstream/README.md).
+3. **Go deeper:** Read [embedding `godo`](docs/guides/embedding.md),
+   [schema design](docs/guides/schema-design.md),
+   [transports & auth](docs/guides/transports-and-auth.md), and
+   [testing with `godotest`](docs/guides/testing.md#test-your-own-actors).
+   Browse the [Go API docs](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects),
+   [compatibility](docs/reference/compatibility.md), and
+   [upgrading](docs/guides/upgrading.md).
 
-### Kubernetes
-
-[`deploy/single.yaml`](deploy/single.yaml) runs a standalone `Recreate`
-deployment. [`deploy/multi.yaml`](deploy/multi.yaml) runs three replicas with
-peer routing, mTLS handoff and `POD_IP` discovery. Both expect a `godo-r2`
-Secret with the R2 settings; multi-replica also requires a `godo-peer` TLS
-Secret. See [Kubernetes deployment](docs/guides/kubernetes.md) for secrets, network
-policy, routing, leases and graceful shutdown.
-
-[Operations](docs/operations/operations.md) covers rollout gates, alarms, telemetry and
-incident response. For workload-specific presets, eviction policy selection and
-concurrency tuning, see [setup and tuning](docs/guides/tuning.md).
-[Testing and verification](docs/guides/testing.md) documents the
-R2, integration, kind failure, and cloud latency benchmark suites.
-
-### Alarms and operations
-
-With `ALARMS_ENABLED=1`, the counter example supports `set_alarm`,
-`get_alarm` and `delete_alarm` through HTTP or gRPC. Delivery is at least
-once, so external effects should use durable business IDs and recipient
-deduplication. See [operations](docs/operations/operations.md) for rollout order,
-retry bounds and repair behavior.
-
-## Embedding
-
-To start a service in your own repository, copy the
-[starter application](docs/guides/starter.md).
-
-To learn the parts, read the [inventory quick start](examples/inventory/README.md),
-which shows how to copy the inventory example into its own Go module with custom
-migrations, methods and tests, then put a
-[stateless Node upstream](examples/inventory-upstream/README.md) in front of it. See
-[embedding](docs/guides/embedding.md) for handler rules, transactions, `AfterCommit`
-effects and the explicit `actor.Publisher` contract. `durable.Open` connects
-object storage; `actor.NewVolatile` is the in-memory alternative. The
-[`godotest`](docs/guides/testing.md#test-your-own-actors) package tests your
-actors without a network or cloud account.
-[Transports, authorization and observability](docs/guides/transports-and-auth.md)
-shows how to mount it on your own HTTP and gRPC servers, authorize callers and
-use your own logger, metrics and tracer; a
-[runnable example](example_transports_test.go) covers both servers.
-API documentation is on
-[pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
-[Compatibility](docs/reference/compatibility.md) lists the packages you can rely
-on and what each version number promises. To change versions, follow
-[upgrading](docs/guides/upgrading.md), which also covers
-[troubleshooting](docs/guides/upgrading.md#troubleshooting).
-
-## Development
+## Development & repository layout
 
 ```sh
+./scripts/run-validation.sh --suite fast # ~1 min offline lint + -short -race loop
+CGO_ENABLED=1 ./scripts/verify.sh        # format, tidy, proto, lint, race coverage, build
 ./scripts/proto.sh                       # regenerate protobuf code after editing proto/
-./scripts/run-validation.sh --suite fast # ~1 min offline lint + -short -race inner loop
-./scripts/verify.sh                      # formatting, tidy, proto, vet, staticcheck, revive, race coverage, build
-./scripts/coverage.sh                    # race tests with the 60% statement coverage baseline
 ./scripts/verify.sh vuln                 # dependency vulnerability scan
 ```
 
-Additional suites are described in [testing](docs/guides/testing.md):
+Additional R2, S3/Azure, consumer, starter, and Kubernetes (`kind`) suites are
+documented in [testing and verification](docs/guides/testing.md).
 
-* `./scripts/test-r2.sh` exercises the signed adapter against a temporary
-  Miniflare bucket.
-* `./scripts/test-integration.sh` runs the testcontainers S3Mock and Azurite
-  suites, with small deltas inline and as separate objects.
-* `./scripts/test-consumer.sh` builds, tests and runs the inventory example as
-  an independent Go module.
-* `./scripts/test-inventory-compose.sh` runs the inventory service behind its Node
-  upstream with Docker Compose.
-* `./scripts/test-starter.sh module|compose|kind` copies the starter application out
-  of the repository and tests it there.
-* `./scripts/test-kind.sh single|multi|mixed|rolling` runs the Kubernetes
-  failure suites without cloud credentials.
-
-## Repository layout
-
-The root is the published library module. `examples` (which includes the server),
-`integration` and `tools` are separate modules that keep their dependencies out of it.
-`go.work` joins all but `tools`, so commands run from the root. `./...` still
-stops at module boundaries: name the others, such as `./examples/...`.
+The root module is the published library. `examples` (including the bundled
+server), `integration`, and `tools` are separate Go modules (`go.work` joins
+all except `tools`; `./...` stops at module boundaries).
 
 | Path | Contents |
 | --- | --- |
-| [`examples/cmd/godo`](examples/cmd/godo/main.go) | Server with the bundled examples and Kubernetes entrypoint |
-| [`cmd/doctl`](cmd/doctl/main.go) | Offline read-only object-storage export CLI |
-| [`examples/agents/cmd/acp`](examples/agents/cmd/acp/main.go) | ACP bridge example |
-| [`actor`](actor) | Actor runtime, registry, turns, streams and alarms |
-| [`durable`](durable) | Object-storage publisher (R2/S3/Azure), recovery, compaction and retention |
-| [`examples`](examples) | Runnable Beacon, Folio, ACP, upstream and embedding examples |
-| [`proto`](proto) | HTTP/gRPC protocol contract |
-| [`deploy`](deploy) | Kubernetes manifests |
-| [`docs`](docs) | Design, operations and subsystem guides |
+| [`actor`](actor) | Actor registry, turns, streams, alarms, HTTP/gRPC/WS server, auth hooks |
+| [`durable`](durable) | Object-storage publisher (R2/S3/Azure), leases, compaction, PITR, export |
+| [`client`](client) | CGO-free HTTP and WebSocket client |
+| [`godotest`](godotest) | In-memory test harness for user actors |
+| [`cmd/doctl`](cmd/doctl/main.go) | Offline read-only SQLite export CLI |
+| [`examples/cmd/godo`](examples/cmd/godo/main.go) | Bundled demo server & Kubernetes entrypoint |
+| [`examples`](examples) | Beacon chat, Folio editor, ACP agents, inventory, upstreams, starter |
+| [`proto`](proto) | HTTP/gRPC/WebSocket protocol contract |
+| [`deploy`](deploy) | Kubernetes manifests (`single`, `multi`, `hpa`, `sticky-ingress`) |
+| [`docs`](docs/README.md) | Full documentation index |
 
 ## Documentation
 
-See the [documentation index](docs/README.md) for the complete map:
+Start with the [documentation index](docs/README.md), or jump directly to:
 
-* [Architecture overview](docs/architecture.md)
-* [Implicit state machines](docs/reference/state-machines.md)
-* [Configuration & environment variables](docs/reference/configuration.md)
-* [Compatibility](docs/reference/compatibility.md) and [upgrading](docs/guides/upgrading.md)
-* [Setup, configuration & eviction tuning guide](docs/guides/tuning.md)
-* [3-pod `s3_same_region` optimization & profiling report](docs/reference/performance-benchmarks.md)
-* [Evolution (`v1 → v2 → v3`), `workerd` comparison & benchmarks](docs/reference/evolution-v1-to-v3.md)
-* [Object storage and recovery (R2, S3, Azure)](docs/guides/storage.md)
-* [Resumable streams](docs/guides/streams.md)
-* [Operation contract for upstream callers](docs/guides/operation-contract.md)
-* [Kubernetes deployment](docs/guides/kubernetes.md)
-* [Operations and alarms](docs/operations/operations.md)
-* [Embedding](docs/guides/embedding.md)
-* [Schema design](docs/guides/schema-design.md)
-* [Transports, authorization and observability](docs/guides/transports-and-auth.md)
-* [Testing and verification](docs/guides/testing.md)
-* [Idle-actor eviction policies & selection guide](docs/rfcs/eviction-policies-comparison.md)
-* [Engineering playbooks](docs/playbooks/review-checklist.md)
+- [Architecture overview](docs/architecture.md) — mental model, concepts, and data flow
+- [Starter application](docs/guides/starter.md) & [Embedding `godo`](docs/guides/embedding.md) — build a custom service
+- [Schema design](docs/guides/schema-design.md) — SQLite tables, JSON columns, and safe migrations
+- [Object storage & recovery](docs/guides/storage.md) — R2, S3, Azure, leases, and `doctl export`
+- [Configuration reference](docs/reference/configuration.md) & [Tuning](docs/guides/tuning.md) — every env var and production preset
+- [Kubernetes](docs/guides/kubernetes.md) & [Operations](docs/operations/operations.md) — deploy, monitor, and handle incidents
+- [Compatibility](docs/reference/compatibility.md) & [Upgrading](docs/guides/upgrading.md) — version guarantees and migration steps

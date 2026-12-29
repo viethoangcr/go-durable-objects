@@ -18,6 +18,9 @@ in any language: see the
 ## Quick start
 
 Requires Go 1.27 or newer and a C compiler, because SQLite is compiled in.
+*(If browsing this folder inside the `godo` repository, follow the
+[starter guide](https://github.com/viethoangcr/go-durable-objects/blob/main/docs/guides/starter.md)
+to copy it and rename `go.mod.tmpl` to `go.mod` first.)*
 
 ```sh
 go mod tidy                        # once: writes go.sum. Commit it
@@ -34,7 +37,9 @@ API_TOKENS='{"dev-token":"acme"}' go run ./cmd/upstream
 ```sh
 curl -H 'Authorization: Bearer dev-token' -H 'Idempotency-Key: op-1' \
   -d '{"amount":3}' http://127.0.0.1:8081/counters/visits/add
+# {"value":3,"changes":1}
 curl -H 'Authorization: Bearer dev-token' http://127.0.0.1:8081/counters/visits
+# {"value":3,"changes":1}
 ```
 
 Repeat the first request: it returns the same result and adds nothing.
@@ -61,7 +66,7 @@ Server:
 | `-local` | off | Development only. Refuses `BUCKET_URL` and other durable-only settings |
 | `-http`, `-health` | `127.0.0.1:8080`, `127.0.0.1:7001` | The image listens on all interfaces. `-health` serves `/ready` and `/metrics` |
 | `BUCKET_URL` | required | `r2://` or `s3://` then `bucket/prefix`, or `az://` then `container/prefix`. Give each deployment its own prefix |
-| `R2_*`, `AWS_*`, `AZURE_STORAGE_*` | | Credentials for that provider |
+| `R2_*`, `AWS_*`, `AZURE_STORAGE_*` | | Credentials for that provider (`compose.yaml` forwards `AZURE_STORAGE_ACCOUNT` and `AZURE_STORAGE_KEY`; add `AZURE_STORAGE_SERVICE_ENDPOINT` / `AZURE_STORAGE_TOKEN` there if needed) |
 | `CACHE_DIR` | temporary directory | Working copies. When set, the directory is **deleted at every start**, so use a directory of its own; the default uses the system temp directory with per-actor cleanup on exit |
 | `POD_IP` | unset | Turns on clustering; peers use port 7000 and certificates in `/peer` |
 

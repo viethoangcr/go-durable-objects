@@ -1,7 +1,10 @@
 # Playbook: Pre-Merge Invariant Review Checklist
 
 Use this checklist before opening or merging any non-trivial change to `actor/`,
-`durable/`, `internal/store/`, `internal/cluster/`, or `cmd/`.
+`durable/`, `internal/store/`, `internal/cluster/`, or `cmd/`. For deeper
+package invariants, see [`actor/AGENTS.md`](../../actor/AGENTS.md),
+[`durable/AGENTS.md`](../../durable/AGENTS.md), and
+[`internal/store/AGENTS.md`](../../internal/store/AGENTS.md).
 
 Start with the [vision](../../VISION.md#questions-for-a-design-or-review): a change that
 conflicts with it needs a vision change first, however correct the code is.
@@ -34,19 +37,21 @@ conflicts with it needs a vision change first, however correct the code is.
   rather than dropped, and are retained LTX bytes charged against `a.bytes` /
   `m.bytes` until publication finishes?
 - [ ] Do clean reads in write-behind namespaces avoid arming the write-behind
-  flush timer, and does `pending.deadline` exceed `wbWindow`?
+  flush timer, and does `pending.deadline` exceed `wbState.window`
+  (`actor/writebehind.go`)?
 - [ ] Are shared `Publisher` hooks (`gcOwner`, `alarmNamespaces`) accessed
   atomically with no `-race` warnings?
-- [ ] Does `Router.ownerShared` isolate caller cancellation and clean up on
-  panic?
+- [ ] Does `Router.ownerShared` (`internal/cluster/router.go`) isolate caller
+  cancellation and clean up on panic?
 
-- [ ] Does every new client action or frame type pass `AuthOptions` before
-  admission, with its own `Action`, while peer, alarm and `App.Invoke` traffic
-  stays outside client auth?
-- [ ] Do logs, metrics and spans go through the runtime's `telemetry.Telemetry`,
-  with fixed label sets and no credentials?
+## 4. Client Auth & Telemetry
+- [ ] Does every new client action or frame type pass `AuthOptions`
+  (`actor/auth.go`) before admission, with its own `Action`, while peer, alarm
+  and `App.Invoke` traffic stays outside client auth?
+- [ ] Do logs, metrics and spans go through the runtime's `telemetry.Telemetry`
+  (`internal/telemetry/telemetry.go`), with fixed label sets and no credentials?
 
-## 4. Storage Adapters & Configuration
+## 5. Storage Adapters & Configuration
 - [ ] Are HTTP `409` / `404` / `412` classified by **both** status and service
   error code (`ConditionalRequestConflict`, `NoSuchKey`, `BlobAlreadyExists`,
   `ConditionNotMet`)?
