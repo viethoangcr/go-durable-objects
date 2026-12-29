@@ -199,6 +199,9 @@ func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 
 func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
 
+// Size returns the database size in bytes at Pos, including free pages.
+func (d *DB) Size() int64 { return int64(d.tracker.Pages()) * ltxlog.PageSize }
+
 // NeedsCheckpoint tells the turn loop to drain speculation before another
 // transaction can push the WAL beyond the capture ceiling.
 func (d *DB) NeedsCheckpoint() bool { return d.tail.size() > d.checkpointLimit }

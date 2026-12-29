@@ -49,8 +49,8 @@ in `_do_requests` inside the same SQLite transaction.
   keys are retained for the entire actor generation. Each is stored with its
   response, so the database grows with every new keyed mutation, and at the
   [1 GiB limit](storage.md#current-bounds) writes that need more space fail.
-  Setting
-  `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
+  A [warning](../operations/operations.md#large-databases) starts at 10 MiB.
+  Setting `Definition.IdempotencyWindow > 0` enables monotonic time-based pruning: each
   new-key mutation advances a cutoff watermark (`now - window`) in
   `_do_request_watermark` and deletes up to 16 expired rows from `_do_requests`
   and `_do_request_meta`. Keys stored while the window was 0 are never pruned, so

@@ -205,7 +205,14 @@ func (m *Manager) sweep() {
 			}
 			m.mu.Lock()
 			var maxDirtyAge float64
+			var large int
+			var largest int64
 			for _, a := range m.actors {
+				size := a.dbBytes.Load()
+				largest = max(largest, size)
+				if size >= largeDatabase {
+					large++
+				}
 				if ds := a.dirtySince.Load(); ds > 0 {
 					if age := now.Sub(time.Unix(0, ds)).Seconds(); age > maxDirtyAge {
 						maxDirtyAge = age
@@ -230,6 +237,8 @@ func (m *Manager) sweep() {
 			}
 			m.mu.Unlock()
 			m.tel.WriteBehindAge.Set(maxDirtyAge)
+			m.tel.LargeDatabases.Set(float64(large))
+			m.tel.LargestDatabase.Set(float64(largest))
 		}
 	}
 }
