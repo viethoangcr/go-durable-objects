@@ -173,7 +173,9 @@ func (d *DB) authorize(op int, name, _, _ string) int {
 			return sqlite3.SQLITE_DENY
 		case sqlite3.SQLITE_PRAGMA:
 			switch strings.ToLower(name) {
-			case "user_version", "optimize", "incremental_vacuum", "table_info", "integrity_check", "foreign_key_check":
+			// ALTER TABLE ... ADD COLUMN runs quick_check for a CHECK or a
+			// generated NOT NULL column.
+			case "user_version", "optimize", "incremental_vacuum", "table_info", "integrity_check", "quick_check", "foreign_key_check":
 			default:
 				return sqlite3.SQLITE_DENY
 			}
