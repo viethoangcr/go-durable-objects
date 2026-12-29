@@ -39,8 +39,8 @@ SELECT coalesce(data->>'gift', 0) FROM orders WHERE id = ?;
 UPDATE orders SET data = json_set(data, '$.gift', json('true')) WHERE id = ?;
 ```
 
-If you read and write the whole state together, one JSON or protobuf value in a
-single row is enough.
+If you read and write the whole state together, one value in a single row is enough.
+Prefer protobuf, which keeps fields added by a newer build.
 
 ### Rules for JSON fields
 
@@ -72,20 +72,21 @@ CREATE INDEX orders_by_customer ON orders(customer);
   [some formatting may change](../reference/compatibility.md#sqlite-migrations), so keep
   SQL formatters away from it.
 - **Prefer additions:** a table, an index, or a column that is nullable or has a
-  default.
+  constant default.
 - **Expect any existing data.** These work on an empty table but can fail on an
-  actor with rows: `ADD COLUMN ... NOT NULL` without a default, `ADD COLUMN ...
-  STORED`, and a `UNIQUE` index over duplicates.
+  actor with rows: `ADD COLUMN` with `NOT NULL` and no default, with a computed default
+  such as `CURRENT_TIMESTAMP`, with `REFERENCES` and a non-null default, or with
+  `STORED`; and a `UNIQUE` index over duplicates.
 - **Test on filled actors.** Write with the old list, open the same `godotest.Store`
   with the new one, then read and write: some failures appear only on the write.
-- **Do not drop a table that others reference.** Foreign keys are always on, and a
-  migration cannot turn them off. `DROP TABLE` also deletes the rows of `ON DELETE
-  CASCADE` children, without an error. To rebuild such a table, copy it and its children
-  to new tables, then drop the old children first.
 - **Keep them small and cheap.** They run inside a caller's request, and reads repeat
-  them until the actor is written. One that changes more than 8 MiB or runs too long
-  [can never be saved](../operations/operations.md#failing-migrations). Backfill large
-  tables in later writes.
+  them until the actor is written. An actor runs all its missing migrations in one
+  transaction, so splitting a large change does not help. If together they change more
+  than 8 MiB or run too long, [they can never be saved](../operations/operations.md#failing-migrations).
+  An index counts too. For large tables, create a new table with its indexes and copy
+  the rows in later writes.
+- **Do not drop a table that others reference.** That can delete their rows: see
+  [Rebuild a table](#rebuild-a-table).
 - **Keep them deterministic.** Do not use the current time or random values.
 - **Change the schema only in migrations,** never in a handler. godo cannot see or
   compare those changes.
@@ -95,10 +96,35 @@ CREATE INDEX orders_by_customer ON orders(customer);
 
 To undo a migration, see [rollback](../reference/compatibility.md#rollback).
 
+### Rebuild a table
+
+SQLite cannot change most constraints in place, so the table must be copied. Foreign
+keys are always on, and a migration cannot turn them off. Dropping the old table
+therefore also deletes the rows of its `ON DELETE CASCADE` children, without an error.
+
+Copy the children too, and make each copy reference the **new** parent. If it references
+the old name, its rows are deleted as well. Here, `items` references `orders`:
+
+```sql
+CREATE TABLE new_orders(id TEXT PRIMARY KEY, status TEXT NOT NULL CHECK(status <> ''));
+INSERT INTO new_orders SELECT id, status FROM orders;
+CREATE TABLE new_items(
+  id       TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL REFERENCES new_orders(id) ON DELETE CASCADE
+);
+INSERT INTO new_items SELECT id, order_id FROM items;
+DROP TABLE items;
+DROP TABLE orders;
+ALTER TABLE new_orders RENAME TO orders; -- also updates the reference in new_items
+ALTER TABLE new_items RENAME TO items;
+```
+
+Then create their indexes and triggers again. Compare row counts in a test.
+
 ## Long histories
 
-An actor runs only the migrations it is missing, so mainly new actors pay for a
-long history, once.
+An actor runs only the migrations it is missing. A new actor needs them all, and
+repeats them on every read until its first write.
 
 godo does not squash migrations: an idle actor may still need the old ones. Leave
 deployed migrations where they are. Moving one to a file can add a final newline, which
