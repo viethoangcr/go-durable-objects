@@ -220,7 +220,7 @@ the actor stays usable, so your own methods can still delete data. There are thr
 - The pod's whole `DISK_HIGH_MIB`. The log then says `actor needs more than the whole disk
   budget`, and the actor cannot open until you raise it. An open actor needs up to three
   times its size plus 144 MiB: allow `3120` for a full 1 GiB actor. Each attempt restores
-  the actor first, and streams keep reconnecting, so act on this line.
+  the actor first, and streams and due alarms keep trying, so act on this line.
 
 ## Failing migrations
 

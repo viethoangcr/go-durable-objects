@@ -66,9 +66,11 @@ func (d *DB) ReserveGrowthStep(ctx context.Context, step int64, reserve func(int
 
 // IsFull reports whether err comes from a statement that ran out of space: the
 // page limit of ReserveGrowthStep, or the disk itself.
-func IsFull(err error) bool {
+func IsFull(err error) bool { return hasCode(err, sqlite3.ErrFull) }
+
+func hasCode(err error, code sqlite3.ErrNo) bool {
 	e, ok := errors.AsType[sqlite3.Error](err)
-	return ok && e.Code == sqlite3.ErrFull
+	return ok && e.Code == code
 }
 
 func (d *DB) autoCommit() (on bool) {
@@ -270,9 +272,10 @@ func (d *DB) Turn(ctx context.Context, dst io.Writer, fn func(Tx) error) (pos lt
 	defer func() {
 		d.inTurn = false
 		rollbackErr := tx.Rollback()
-		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && d.autoCommit() {
+		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) && !hasCode(err, sqlite3.ErrIoErr) && d.autoCommit() {
 			// SQLite already rolled back, for example because the disk is
-			// full, and the commit hook refused every later write.
+			// full, and the commit hook refused every later write. After an
+			// I/O error, only a fresh copy of the database helps.
 			return
 		}
 		if rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {

@@ -90,8 +90,7 @@ func (p *restoring) Acquire(ctx context.Context, k Key, path string, maxSchema u
 }
 
 // A restore takes the space it needs before writing it, and waits its turn like
-// any overload. Its largest size says nothing about the final one, so only
-// opening the database can find that the actor never fits.
+// any overload.
 func TestRestoreReservesDatabaseSize(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -116,10 +115,18 @@ func TestRestoreReservesDatabaseSize(t *testing.T) {
 			if r := await(t, first); r.err != nil {
 				t.Error(r.err)
 			}
-			opening := &instance{m: m, key: Key{"test", "three"}}
-			if err := opening.reserveDisk(2 * 900 << 20); !errors.Is(err, ErrStorageFull) {
-				t.Errorf("opening a database that never fits: %v", err)
-			}
 		})
+	}
+}
+
+// Waiting cannot help an actor that needs more than the whole disk budget to
+// open, so it must not look like an overload.
+func TestActorLargerThanDiskBudget(t *testing.T) {
+	m := manager(t, fixture(), NewVolatile(1<<20), Options{})
+	m.mu.Lock()
+	m.opts.Cache.DiskHigh = 40 << 20 // room to restore, but not to grow by 32 MiB
+	m.mu.Unlock()
+	if _, err := m.Invoke(t.Context(), request("add", "key")); !errors.Is(err, ErrStorageFull) {
+		t.Fatal(err)
 	}
 }

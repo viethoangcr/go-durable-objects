@@ -189,7 +189,7 @@ func (a *instance) run() {
 }
 
 // migrate runs until the turn's deadline even if the caller gives up, since
-// interrupting it would break the database for every caller.
+// every other caller would have to start it again.
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadline time.Time) error {
 	ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	defer stop()
