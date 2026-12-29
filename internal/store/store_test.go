@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +55,8 @@ func TestMemoryConditionalWrites(t *testing.T) {
 	}
 }
 
+var errProbe = errors.New("backend failed")
+
 // Corrupt one backend result even when the call itself succeeded.
 type badProbe struct {
 	store.Store
@@ -72,7 +76,10 @@ func (s *badProbe) PutIfAbsent(ctx context.Context, key string, body []byte) (st
 		s.initial = v
 	}
 	if s.bad() {
-		if s.fault == "empty" {
+		switch s.fault {
+		case "error":
+			return "", false, errProbe
+		case "empty":
 			return "", ok, err
 		}
 		ok = !ok
@@ -81,16 +88,30 @@ func (s *badProbe) PutIfAbsent(ctx context.Context, key string, body []byte) (st
 }
 
 func (s *badProbe) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
+	items, err := s.Store.List(ctx, prefix)
 	if s.bad() {
-		return []store.ObjectMeta{{Key: prefix + ".other"}}, nil
+		switch s.fault {
+		case "error":
+			return nil, errProbe
+		case "reversed":
+			slices.Reverse(items)
+		case "no first":
+			items = items[1:]
+		case "no last":
+			items = items[:len(items)-1]
+		default:
+			items = []store.ObjectMeta{{Key: prefix + ".other"}}
+		}
 	}
-	return s.Store.List(ctx, prefix)
+	return items, err
 }
 
 func (s *badProbe) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	v, ok, err := s.Store.PutIfMatch(ctx, key, body, version)
 	if s.bad() {
 		switch s.fault {
+		case "error":
+			return "", false, errProbe
 		case "aba":
 			v = s.initial
 		case "unchanged":
@@ -105,7 +126,10 @@ func (s *badProbe) PutIfMatch(ctx context.Context, key string, body []byte, vers
 func (s *badProbe) Get(ctx context.Context, key string) ([]byte, string, error) {
 	body, v, err := s.Store.Get(ctx, key)
 	if s.bad() {
-		if s.fault == "version" {
+		switch s.fault {
+		case "error":
+			return nil, "", errProbe
+		case "version":
 			return body, "wrong", err
 		}
 		return []byte("wrong"), v, err
@@ -141,16 +165,39 @@ func TestProbe(t *testing.T) {
 func TestProbeRejectsBrokenBackend(t *testing.T) {
 	ctx := t.Context()
 	node := store.ID{1}
-	for i := 1; i <= 10; i++ {
-		broken := &badProbe{Store: storetest.New(time.Now), fail: i}
-		if err := store.Probe(ctx, broken, node); err == nil || broken.step != i {
-			t.Errorf("failure at step %d: stopped at %d with %v", i, broken.step, err)
+	healthy := &badProbe{Store: storetest.New(time.Now)}
+	if err := store.Probe(ctx, healthy, node); err != nil {
+		t.Fatal(err)
+	}
+	// Break every call the probe makes, so a new step cannot go untested.
+	for i := 1; i <= healthy.step; i++ {
+		for _, fault := range []string{"", "error"} {
+			broken := &badProbe{Store: storetest.New(time.Now), fail: i, fault: fault}
+			err := store.Probe(ctx, broken, node)
+			if err == nil || broken.step != i || errors.Is(err, errProbe) != (fault == "error") {
+				t.Errorf("fault %q at step %d: stopped at %d with %v", fault, i, broken.step, err)
+			}
 		}
 	}
-	for fault, step := range map[string]int{"empty": 1, "unchanged": 5, "aba": 8, "version": 10} {
-		broken := &badProbe{Store: storetest.New(time.Now), fail: step, fault: fault}
-		if err := store.Probe(ctx, broken, node); err == nil || broken.step != step {
-			t.Errorf("%s version: stopped at %d with %v", fault, broken.step, err)
+	// Steps 11 to 13 create sibling keys b and a, then list them.
+	for _, tc := range []struct {
+		fault string
+		step  int
+		want  string
+	}{
+		{"empty", 1, "expected a new version"},
+		{"unchanged", 5, "expected a fresh version"},
+		{"aba", 8, "expected a fresh version"},
+		{"version", 10, "version mismatch"},
+		{"empty", 11, "probe order create"},
+		{"empty", 12, "probe order create"},
+		{"reversed", 13, "probe order violation"},
+		{"no first", 13, "probe order keys missing"},
+		{"no last", 13, "probe order keys missing"},
+	} {
+		broken := &badProbe{Store: storetest.New(time.Now), fail: tc.step, fault: tc.fault}
+		if err := store.Probe(ctx, broken, node); err == nil || broken.step != tc.step || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s at step %d: stopped at %d with %v", tc.fault, tc.step, broken.step, err)
 		}
 	}
 }

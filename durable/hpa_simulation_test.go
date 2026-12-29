@@ -553,6 +553,12 @@ func (m *hpaPhaseMetrics) summary() string {
 		m.total, m.ok, m.errUnavail, m.errOverloaded, m.errOther, p50, p95, p99)
 }
 
+func (m *hpaPhaseMetrics) counts() (ok, unavail int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ok, m.errUnavail
+}
+
 type hpaCluster struct {
 	t      *testing.T
 	cfg    hpaConfig
@@ -727,6 +733,19 @@ func (c *hpaCluster) incWithKey(ctx context.Context, actorID, idemKey string, me
 		metrics.record(lat, err)
 	}
 	return val, err
+}
+
+// incSettled replays a failed increment with the same key until its outcome is
+// known, so the caller can expect exactly one increment. Metrics record only
+// the first attempt.
+func (c *hpaCluster) incSettled(ctx context.Context, actorID, idemKey string, metrics *hpaPhaseMetrics) (replays int64, err error) {
+	_, err = c.incWithKey(ctx, actorID, idemKey, metrics)
+	for err != nil && replays < 6 {
+		replays++
+		time.Sleep(500 * time.Millisecond)
+		_, _, err = c.invokeRaw(ctx, c.pickReadyPod(), actorID, "inc", idemKey)
+	}
+	return replays, err
 }
 
 // verifyLedger checks every actor's committed counter matches the external ledger.
@@ -1325,18 +1344,8 @@ func TestHPASimulation(t *testing.T) {
 							id := actors[idx%len(actors)]
 							idx++
 							key := fmt.Sprintf("%s-s4b-%d", id, c.seq.Add(1))
-							_, err := c.incWithKey(ctx, id, key, &m)
-							if err != nil {
-								// Retry with the exact same idempotency key to preserve ledger integrity.
-								for range 6 {
-									retries.Add(1)
-									time.Sleep(500 * time.Millisecond)
-									_, _, err = c.invokeRaw(ctx, c.pickReadyPod(), id, "inc", key)
-									if err == nil {
-										break
-									}
-								}
-							}
+							n, err := c.incSettled(ctx, id, key, &m)
+							retries.Add(n)
 							if err == nil {
 								mu.Lock()
 								expected[id]++
@@ -1415,6 +1424,10 @@ func TestHPASimulation(t *testing.T) {
 					}
 					distBefore, _ := c.ownershipDist(ctx, actors)
 					t.Logf("[S5a %s warmup] %s", policy, warmMetrics.summary())
+					// Only definite rejections may be retried above with a new key.
+					if len(expected) != len(actors) || warmMetrics.errUnavail+warmMetrics.errOther != 0 {
+						t.Fatalf("warmup wrote %d/%d actors: %s", len(expected), len(actors), warmMetrics.summary())
+					}
 
 					stop := make(chan struct{})
 					var m hpaPhaseMetrics
@@ -1433,11 +1446,13 @@ func TestHPASimulation(t *testing.T) {
 								id := actors[idx%len(actors)]
 								idx++
 								key := fmt.Sprintf("%s-s5a-%d", id, c.seq.Add(1))
-								_, err := c.incWithKey(ctx, id, key, &m)
+								_, err := c.incSettled(ctx, id, key, &m)
 								if err == nil {
 									mu.Lock()
 									expected[id]++
 									mu.Unlock()
+								} else {
+									t.Errorf("mutation %s failed after replays: %v", key, err)
 								}
 								time.Sleep(250 * time.Millisecond)
 							}
@@ -1449,20 +1464,25 @@ func TestHPASimulation(t *testing.T) {
 					time.Sleep(1 * time.Second)
 
 					// Terminate 3 pods simultaneously.
+					okStart, _ := m.counts()
 					var drainWG sync.WaitGroup
 					for _, p := range []*hpaPod{p3, p4, p5} {
 						drainWG.Add(1)
 						go func(pod *hpaPod) {
 							defer drainWG.Done()
 							if err := c.gracefulDrainPod(pod, 15*time.Second, 5*time.Second); err != nil {
-								t.Logf("[S5a %s] drain %s error: %v", policy, pod.name, err)
+								t.Errorf("drain %s: %v", pod.name, err)
 							}
 						}(p)
 					}
 					drainWG.Wait()
-					time.Sleep(4 * time.Second)
+					okDrained, _ := m.counts()
+					time.Sleep(2 * time.Second) // let survivors settle
+					okSettled, unavailSettled := m.counts()
+					time.Sleep(2 * time.Second)
 					close(stop)
 					wg.Wait()
+					okEnd, unavailEnd := m.counts()
 
 					net := c.net.snapshot().sub(net0)
 					st := c.store.snapshot().sub(st0)
@@ -1475,6 +1495,22 @@ func TestHPASimulation(t *testing.T) {
 					if distAfter["pod-3"]+distAfter["pod-4"]+distAfter["pod-5"] != 0 {
 						t.Fatalf("drained pods still own actors: %s", formatDist(distAfter))
 					}
+					if okDrained == okStart || okEnd == okSettled {
+						t.Fatalf("no successful writes during or after drain: %s", m.summary())
+					}
+					// The router does not resend non-retryable calls, so a few first
+					// attempts may fail during handoff, but none once it settles. The
+					// static policy may still reject lazy restores as overloaded.
+					if errs := m.total - m.ok; errs*20 > m.total || m.errOther != 0 || unavailEnd != unavailSettled {
+						t.Fatalf("unexpected write errors (%d unavailable after drain settled): %s", unavailEnd-unavailSettled, m.summary())
+					}
+					if policy == "adaptive" && m.errOverloaded != 0 {
+						t.Fatalf("adaptive policy rejected writes: %s", m.summary())
+					}
+					if net.handoffOK == 0 || policy == "adaptive" && net.handoffOK != net.handoffs {
+						t.Fatalf("handoffs failed: %+v", net)
+					}
+					c.verifyExactCounts(ctx, expected)
 					time.Sleep(3 * time.Second)
 				})
 			})
@@ -1531,11 +1567,13 @@ func TestHPASimulation(t *testing.T) {
 							default:
 							}
 							key := fmt.Sprintf("%s-cool-%d", actorID, c.seq.Add(1))
-							_, err := c.incWithKey(ctx, actorID, key, &coolMetrics)
+							_, err := c.incSettled(ctx, actorID, key, &coolMetrics)
 							if err == nil {
 								mu.Lock()
 								expected[actorID]++
 								mu.Unlock()
+							} else {
+								t.Errorf("mutation %s failed after replays: %v", key, err)
 							}
 							time.Sleep(500 * time.Millisecond)
 						}
@@ -1552,11 +1590,13 @@ func TestHPASimulation(t *testing.T) {
 							default:
 							}
 							key := fmt.Sprintf("%s-hot-%d", actorID, c.seq.Add(1))
-							_, err := c.incWithKey(ctx, actorID, key, &hotMetrics)
+							_, err := c.incSettled(ctx, actorID, key, &hotMetrics)
 							if err == nil {
 								mu.Lock()
 								expected[actorID]++
 								mu.Unlock()
+							} else {
+								t.Errorf("mutation %s failed after replays: %v", key, err)
 							}
 							time.Sleep(500 * time.Millisecond)
 						}
@@ -1601,6 +1641,15 @@ func TestHPASimulation(t *testing.T) {
 				if gap := rel33 - rel32; gap >= time.Second {
 					t.Fatalf("slow handoffs delayed the 33rd release by %v", gap)
 				}
+				for _, m := range []*hpaPhaseMetrics{&hotMetrics, &coolMetrics} {
+					if m.ok == 0 || m.ok != m.total {
+						t.Fatalf("expected only successful writes during drain, got %s", m.summary())
+					}
+				}
+				if len(expected) != len(actors) {
+					t.Fatalf("warmup wrote %d/%d actors", len(expected), len(actors))
+				}
+				c.verifyExactCounts(ctx, expected)
 				time.Sleep(3 * time.Second)
 			})
 		})
