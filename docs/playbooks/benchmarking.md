@@ -80,5 +80,8 @@ replicas) across 6 workloads on the 64-shard `gos3mock` (`s3_same_region`). See
 [`scripts/bench/sizing/README.md`](../../scripts/bench/sizing/README.md) and the
 [`main @ e51b944` report](../../scripts/bench/sizing/results/2026-12-21-e51b944-report.md).
 
-See [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#5-benchmark-methodology--measured-results)
-for full reference numbers and the 5-layer test taxonomy.
+See the [Verification & Benchmark Matrix](../reference/verification-matrix.md)
+for the complete catalog of every benchmark mode, sizing topology, Go
+micro-benchmark, and test suite, and
+[reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#5-benchmark-methodology--measured-results)
+for historical reference numbers and the 5-layer test taxonomy.

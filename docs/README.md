@@ -68,6 +68,9 @@ read **Start Here** first.
   Generated package documentation on pkg.go.dev.
 - **[Implicit State Machines](reference/state-machines.md)** — Complete
   cluster, runtime, and storage state transitions and invariants.
+- **[Verification & Benchmark Matrix](reference/verification-matrix.md)** —
+  Complete index of every test, simulation, fuzzer, `kind` suite, soak, and
+  benchmark, what each proves under what conditions, and how to rerun them.
 
 ## Design, Benchmarks & History
 

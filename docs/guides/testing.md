@@ -6,7 +6,9 @@ This guide has two parts:
    developers testing custom actors locally with `godotest` (no cloud account).
 2. **[Verifying `godo`](#verifying-godo)** — for `godo` contributors running
    lint, coverage, fuzzing, integration, Kubernetes (`kind`), soak, and
-   benchmark suites.
+   benchmark suites. For the complete claim-by-claim catalog of every test and
+   benchmark, its conditions/env overrides, and rerun commands, see the
+   **[Verification & Benchmark Matrix](../reference/verification-matrix.md)**.
 
 ---
 
@@ -121,8 +123,8 @@ both the minimum and latest stable Go.
 | --- | --- | --- | --- | --- |
 | `lint`, `test`, `library`, `integration` | `ci.yml` | if changed paths match | yes | yes |
 | `package` (`test-consumer.sh`, `test-starter.sh module`) | `ci.yml` | no | no | yes |
-| `kind-smoke` (`single`) & `kind-failover` (`failover`) | `kind.yml` | if changed paths match (unless `full-ci`) | no | yes |
-| Full `kind` matrix (`single`, `multi`, `mixed`, `rolling`, `failover`, `chat`, `editor`, `agents`, `starter`) | `kind.yml` | only with `full-ci` label | no | yes |
+| `kind-smoke` (`single`) & `kind-failover` (`failover`) | `kind.yml` | if changed paths match (unless `full-ci`) | no | no *(in full matrix)* |
+| Full `kind` matrix (`single`, `multi`, `mixed`, `rolling`, `failover`, `chat`, `editor`, `agents`, `starter`, `soak`, `fleet`) | `kind.yml` | only with `full-ci` label | no | yes |
 
 [`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) maps changed paths to
 jobs (docs-only PRs skip jobs except `docs/guides/starter.md`, whose commands
