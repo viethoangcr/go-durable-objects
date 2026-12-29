@@ -171,6 +171,30 @@ when explicitly raised). Adjust only when observing specific pressure:
 - **`COMPACTION_RATIO`:** Default `1` keeps restore chains shortest (lowest cold
   restore latency); raise to `2`–`4` only if you want fewer background
   compaction PUTs and can tolerate slightly longer cold-restore GET chains.
+- **`COMPACTION_MIN_OBJECTS`:** A snapshot of more MiB than this waits for one stored
+  object per MiB instead, but for at most about 350 batches or 176 MiB of them. The
+  price is up to one more `GET` per MiB on a cold restore. Small batches are stored
+  inside the manifest and are not objects.
+
+### 4.6 Compressing Values
+
+Published data is already compressed (LZ4 per 4 KiB page, zstd for small batches); the
+local SQLite file is not. If a database is too large, first set
+[`IdempotencyWindow`](embedding.md#idempotency-and-errors), delete old rows or split the
+actor. Then consider compressing values in your handlers:
+
+| Value | Compress it? | Why |
+| --- | --- | --- |
+| Under 1 KiB | No | The file shrinks, but snapshots can **grow** |
+| 1 to 4 KiB of text or JSON | If the file is too large | The file shrinks; snapshots shrink less, or not at all |
+| Over 4 KiB of text or JSON | Yes | Both shrink |
+| Images, archives, encrypted data | No | They do not shrink |
+| Anything SQL filters, indexes or reads with `json_extract` | No | SQLite cannot see inside it |
+
+Measured once with 40,000 generated JSON documents of about 400 bytes: compressing each
+one with zstd cut the file from 19.6 to 11.1 MiB, but its snapshot grew from 8.5 to
+10.7 MiB. Compressed alone, 1 KiB of that JSON became 41% of its size and 16 KiB became
+23%. Measure your own data before you decide.
 
 ---
 
