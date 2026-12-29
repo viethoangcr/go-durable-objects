@@ -154,6 +154,8 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
 - `godo_idempotent_replays_total` counts retries answered from a stored result.
 - `godo_migration_failures_total` counts turns rolled back by a
   [failing migration](#failing-migrations). Alert on any increase.
+- `godo_large_databases` and `godo_largest_database_bytes` report [large
+  databases](#large-databases).
 - Storage and write-behind: `godo_store_requests_total`,
   `godo_store_request_seconds`, `godo_store_bytes_total`,
   `godo_clock_skew_seconds`, `godo_journal_group_size`,
@@ -188,6 +190,26 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
   compare an offline export with the manifest. Restore LIST/GET/PUT access
   for automatic repair. For exhausted work, reconcile effects, correct
   the failed dependency and schedule with a fresh key. Never replay raw hints.
+
+## Large databases
+
+Snapshots, cold restores and disk reservations all cost in proportion to the size of an
+actor's database, and at 1 GiB writes that need more space fail. The runtime logs `actor
+database is large` with the namespace, actor ID and size when a database reaches 10 MiB,
+and again at every doubling. Reloading an actor does not repeat the line.
+Nothing is refused.
+
+- `godo_large_databases` counts resident actors at 10 MiB or more.
+- `godo_largest_database_bytes` is the largest resident one. Warn at 100 MiB and
+  page at 800 MiB.
+
+Both are refreshed about once a second. Under 10 MiB is normal. Plan to shrink or split an
+actor before it reaches 100 MiB:
+
+1. Set [`IdempotencyWindow`](../guides/embedding.md#idempotency-and-errors). Without it,
+   every key and response is kept. Keys stored before you set it are never pruned.
+2. Delete or archive old rows. SQLite reuses the space, but the file does not shrink.
+3. Split the actor, for example by month or by user.
 
 ## Failing migrations
 

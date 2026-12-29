@@ -57,6 +57,10 @@ type Telemetry struct {
 	ActorReopens *prometheus.CounterVec
 	// ResidentActors reports the number of actors currently resident on this pod.
 	ResidentActors prometheus.Gauge
+	// LargeDatabases reports resident actors whose database is at least 10 MiB.
+	LargeDatabases prometheus.Gauge
+	// LargestDatabase reports the size in bytes of the largest resident database.
+	LargestDatabase prometheus.Gauge
 	// LocalTurns counts actor handler turns executed locally on this pod.
 	LocalTurns prometheus.Counter
 	// Alarms counts alarm recovery, forwarding and retry events.
@@ -103,6 +107,8 @@ func New(opts Options) (*Telemetry, error) {
 		register(reg, &t.ActorDemotions),
 		register(reg, &t.ActorReopens),
 		register(reg, &t.ResidentActors),
+		register(reg, &t.LargeDatabases),
+		register(reg, &t.LargestDatabase),
 		register(reg, &t.LocalTurns),
 		register(reg, &t.Alarms),
 		register(reg, &t.AlarmLag),
@@ -174,6 +180,12 @@ func newTelemetry() *Telemetry {
 		}, []string{"tier"}),
 		ResidentActors: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "godo_resident_actors", Help: "Currently resident actors managed by this pod.",
+		}),
+		LargeDatabases: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "godo_large_databases", Help: "Resident actors whose database is at least 10 MiB.",
+		}),
+		LargestDatabase: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "godo_largest_database_bytes", Help: "Size of the largest resident actor database.",
 		}),
 		LocalTurns: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "godo_local_turns_total", Help: "Total actor handler turns executed locally on this pod.",

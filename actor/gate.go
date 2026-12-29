@@ -327,6 +327,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 	if len(data) > 0 {
 		l.pending.files = append(l.pending.files, data)
 		l.pending.dataBytes += len(data)
+		a.noteSize(l.db.Size())
 	}
 	l.head, l.pending.next = next, next
 	l.respond(c, r, data)

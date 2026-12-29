@@ -82,8 +82,10 @@ type instance struct {
 	releasing   atomic.Bool
 	dirty       atomic.Bool
 	dirtySince  atomic.Int64
+	dbBytes     atomic.Int64 // database size at the last local commit
 
 	migrationLogged bool // turn loop only
+	loggedSize      int  // sizeLevel already logged; run and turn loop only
 }
 
 type call struct {

@@ -57,6 +57,9 @@ func Open(path string, head ltx.Pos) (*Tracker, error) {
 
 func (t *Tracker) Pos() ltx.Pos { return t.pos }
 
+// Pages returns the database size in pages at Pos.
+func (t *Tracker) Pages() uint32 { return uint32(len(t.pages)) }
+
 // Snapshot streams the folded LTX cache in page order, checking the image
 // against the published tracker rather than reading speculative SQLite state.
 func (t *Tracker) Snapshot(ctx context.Context, w io.Writer, image *os.File, at time.Time) error {

@@ -93,6 +93,7 @@ func (a *instance) run() {
 	}
 	a.m.mu.Lock()
 	a.evictEntry.RestoreMS = restoreMS
+	a.loggedSize = sizeLevel(a.m.lastKnownSize[a.key])
 	if restoredBytes > 0 {
 		a.setActualDiskLocked(a.withImage(restoredBytes))
 		a.m.recordKnownSizeLocked(a.key, restoredBytes)
@@ -101,6 +102,7 @@ func (a *instance) run() {
 		a.epoch = epoch
 	}
 	a.m.mu.Unlock()
+	a.noteSize(restoredBytes)
 	if caps.owned != nil {
 		a.generation = caps.owned.AlarmGeneration()
 	}
