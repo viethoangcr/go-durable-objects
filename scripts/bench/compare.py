@@ -17,11 +17,12 @@ DEFAULT_THRESHOLDS = {
 }
 
 # Values up to a floor are background noise, such as one lease renewal during
-# 20 buffered writes or each pod's first route lookup, so percentages count
-# from the floor instead of from ~0.
+# 20 buffered writes or a half-second batch run, or each pod's first route
+# lookup, so percentages count from the floor instead of from ~0.
 NOISE_FLOORS = {
     ("warm_single", "gets_per_op"): 0.15,
     ("warm_reads", "gets_per_op"): 0.1,
+    ("hot_batch", "projected_cost.r2_usd_per_m"): 0.7,
     ("write_behind", "puts_per_op"): 0.15,
     ("write_behind", "projected_cost.r2_usd_per_m"): 0.75,
     ("stress_load", "error_rate_pct"): 0.5,
@@ -117,7 +118,7 @@ def _check_proofs(modes):
                 wb["provisional_replies"] == wb["buffered_ops"],
             ))
         if "sigterm_drain_persisted" in wb:
-            ok = wb.get("sigterm_provisional_replies", 0) > 0 and wb["sigterm_drain_persisted"] == wb.get("drain_ops")
+            ok = wb.get("sigterm_unpublished_ops", 0) > 0 and wb["sigterm_drain_persisted"] == wb.get("drain_ops")
             proofs.append(("write_behind.sigterm_drain_persisted", ok))
         if "sigkill_recovered_value" in wb:
             unpublished = wb.get("sigkill_provisional_replies", 0)

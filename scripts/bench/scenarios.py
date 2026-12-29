@@ -260,32 +260,30 @@ def _verify_counter(env, pf, mode, actor, key_prefix, want):
 def _write_through_drain(env, pf, actor, key_prefix, timeout_s=120):
     """Write serially while SIGTERM drains the owner, until another pod owns the actor.
 
-    Return the number of writes and how many replies were provisional in the last
-    second before the move. Write-behind publishes about 2s after a write, so
-    those were still unpublished when the drain took over. A write that the
-    drain lost would make a later reply repeat an earlier value.
+    Return the number of writes and how many were missing from the manifest when
+    the old owner was last seen holding the actor. A write that the drain lost
+    would make a later reply repeat an earlier value.
     """
     env.invoke(actor, "increment", key=f"{key_prefix}-1")
     pod, _, _ = env.owner_container(pf, actor)
     owner = env.fixture_state(pf)["actors"][actor]["owner"]
     env.kubectl("delete", "pod", pod, "--wait=false")
     deadline = time.monotonic() + timeout_s
-    provisional_at = []
-    ops, moved_at = 1, None
+    ops, unpublished, moved_at = 1, 0, None
     while moved_at is None or time.monotonic() < moved_at + 1.0:
         assert time.monotonic() < deadline, f"{pod} did not hand over {actor} within {timeout_s}s"
         ops += 1
         sent_at = time.monotonic()
-        val, _, prov = env.invoke(actor, "increment", key=f"{key_prefix}-{ops}", retries=30)
+        val, _, _ = env.invoke(actor, "increment", key=f"{key_prefix}-{ops}", retries=30)
         assert val == ops, f"write {ops} returned {val} while {pod} drained"
         if moved_at is None:
-            if env.fixture_state(pf)["actors"][actor]["owner"] != owner:
+            manifest = env.fixture_state(pf)["actors"][actor]
+            if manifest["owner"] != owner:
                 moved_at = sent_at
-            elif prov:
-                provisional_at.append(sent_at)
+            else:
+                # Each increment is one transaction; TXIDs are hex.
+                unpublished = val - int(manifest["latest"]["head"]["Pos"]["TXID"], 16)
         time.sleep(0.1)
-    unpublished = sum(at > moved_at - 1.0 for at in provisional_at)
-    assert unpublished > 0, f"{pod} had nothing unpublished when it drained"
     return ops, unpublished
 
 
@@ -309,14 +307,20 @@ def run_write_behind(env, pf, mode, params):
         lats.append(ms)
     d_buf = diff_metrics(before, scrape_metrics(pf.pod_ports))
 
-    actor_drain = f"{mode['name']}-drain"
     replicas = len(env.list_pods())
-    drain_ops, drain_provisional = _write_through_drain(env, pf, actor_drain, f"{mode['name']}-d")
-    env.wait_pods_ready(min_ready=replicas)
-    pf.start()
+    # The buffer timer can publish everything just before the handoff, which leaves
+    # the drain nothing to prove, so try again with a fresh actor.
+    for attempt in range(1, 4):
+        actor_drain = f"{mode['name']}-drain-{attempt}"
+        drain_ops, drain_unpublished = _write_through_drain(env, pf, actor_drain, f"{mode['name']}-d{attempt}")
+        env.wait_pods_ready(min_ready=replicas)
+        pf.start()
+        if drain_unpublished > 0:
+            break
+    assert drain_unpublished > 0, f"nothing was unpublished at the handoff in {attempt} drains"
     val_after_drain, _, _ = env.invoke(actor_drain, "get", retries=20)
     assert val_after_drain == drain_ops, f"expected {drain_ops} after SIGTERM drain, got {val_after_drain}"
-    _verify_counter(env, pf, mode, actor_drain, f"{mode['name']}-d", drain_ops)
+    _verify_counter(env, pf, mode, actor_drain, f"{mode['name']}-d{attempt}", drain_ops)
 
     actor_kill = f"{mode['name']}-kill"
     env.invoke(actor_kill, "increment", key=f"{mode['name']}-k-1")
@@ -355,7 +359,7 @@ def run_write_behind(env, pf, mode, params):
         "projected_cost": proj_costs(puts_per_op, gets_per_op, lists_per_op, env.pricing),
         "buffer_store_delta": d_buf,
         "drain_ops": drain_ops,
-        "sigterm_provisional_replies": drain_provisional,
+        "sigterm_unpublished_ops": drain_unpublished,
         "sigterm_drain_persisted": val_after_drain,
         "kill_ops": kill_ops,
         "sigkill_provisional_replies": kill_provisional,

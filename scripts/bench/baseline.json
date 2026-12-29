@@ -4,7 +4,7 @@
   "source_commit": "c299ddb",
   "net_profile": "local",
   "timestamp": "2026-12-29T10:01:32.094429+00:00",
-  "notes": "Measured on an idle host with a 3-worker kind v0.33.0 cluster and the in-cluster Miniflare R2 fixture.",
+  "notes": "Measured on an idle host with a 3-worker kind v0.33.0 cluster and the in-cluster Miniflare R2 fixture. write_behind was recorded separately, at 2026-12-29T10:14:04.085454+00:00.",
   "modes": {
     "optimized": {
       "warm_single": {
@@ -226,9 +226,9 @@
       "write_behind": {
         "buffered_ops": 20,
         "provisional_replies": 20,
-        "p50_ms": 0.69,
-        "p95_ms": 8.07,
-        "p99_ms": 8.1,
+        "p50_ms": 0.74,
+        "p95_ms": 7.32,
+        "p99_ms": 9.02,
         "puts_per_op": 0.0,
         "gets_per_op": 0.1,
         "lists_per_op": 0.0,
@@ -248,41 +248,41 @@
             "get:route": 2.0
           }
         },
-        "drain_ops": 146,
-        "sigterm_provisional_replies": 9,
-        "sigterm_drain_persisted": 146,
+        "drain_ops": 147,
+        "sigterm_unpublished_ops": 10,
+        "sigterm_drain_persisted": 147,
         "kill_ops": 7,
         "sigkill_provisional_replies": 6,
         "sigkill_recovered_value": 1
       },
       "docker_stats": [
         {
-          "name": "godo-bench-88685bde31aa-worker2",
-          "cpu": "1.62%",
-          "mem": "173.4MiB / 58.63GiB",
-          "net": "7.62MB / 21.1MB",
+          "name": "godo-bench-b21699d35aee-control-plane",
+          "cpu": "11.81%",
+          "mem": "865.5MiB / 58.63GiB",
+          "net": "6.01MB / 14.6MB",
+          "pids": "355"
+        },
+        {
+          "name": "godo-bench-b21699d35aee-worker3",
+          "cpu": "1.91%",
+          "mem": "164MiB / 58.63GiB",
+          "net": "2.45MB / 1.96MB",
+          "pids": "143"
+        },
+        {
+          "name": "godo-bench-b21699d35aee-worker2",
+          "cpu": "1.94%",
+          "mem": "168MiB / 58.63GiB",
+          "net": "2.13MB / 1.72MB",
           "pids": "140"
         },
         {
-          "name": "godo-bench-88685bde31aa-control-plane",
-          "cpu": "9.13%",
-          "mem": "975.1MiB / 58.63GiB",
-          "net": "30.7MB / 30MB",
-          "pids": "368"
-        },
-        {
-          "name": "godo-bench-88685bde31aa-worker",
-          "cpu": "1.72%",
-          "mem": "162MiB / 58.63GiB",
-          "net": "3.92MB / 5.85MB",
-          "pids": "141"
-        },
-        {
-          "name": "godo-bench-88685bde31aa-worker3",
-          "cpu": "1.57%",
-          "mem": "160.9MiB / 58.63GiB",
-          "net": "3.28MB / 2.1MB",
-          "pids": "137"
+          "name": "godo-bench-b21699d35aee-worker",
+          "cpu": "2.31%",
+          "mem": "163.4MiB / 58.63GiB",
+          "net": "2.1MB / 1.43MB",
+          "pids": "146"
         }
       ]
     }

@@ -101,7 +101,7 @@ class BenchSuiteTest(unittest.TestCase):
                 "restore_delta": {"by_purpose": {"get:restore": 1, "put_match:claim": 1}},
             },
             ("write_behind", "write_behind"): {
-                "drain_ops": 11, "sigterm_provisional_replies": 5, "sigterm_drain_persisted": 11,
+                "drain_ops": 11, "sigterm_unpublished_ops": 5, "sigterm_drain_persisted": 11,
                 "kill_ops": 7, "sigkill_provisional_replies": 6, "sigkill_recovered_value": 1,
             },
             ("resilience", "brownout_chaos"): {
@@ -119,7 +119,7 @@ class BenchSuiteTest(unittest.TestCase):
                 {"restore_delta": {"by_purpose": {"get:route": 1}}}, {"export_time": {"value": 49, "integrity": "ok"}},
             ],
             ("write_behind", "write_behind"): [
-                {"sigterm_drain_persisted": 10}, {"sigterm_provisional_replies": 0}, {"sigkill_provisional_replies": 0}, {"sigkill_recovered_value": 0},
+                {"sigterm_drain_persisted": 10}, {"sigterm_unpublished_ops": 0}, {"sigkill_provisional_replies": 0}, {"sigkill_recovered_value": 0},
             ],
             ("resilience", "brownout_chaos"): [
                 {"exact_replays": 9}, {"chaos_stats": {"errors_503": 1, "dropped_after_apply": 0}},
