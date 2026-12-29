@@ -149,6 +149,9 @@ def run_cold_open_fresh(env, pf, mode, _params):
     assert v1 == 1, f"expected 1 on first write, got {v1}"
     d_write = diff_metrics(b2, scrape_metrics(pf.pod_ports))
     return {
+        # Lease renewals run in the background and may land in either window.
+        "cold_read_puts": d_read["puts"] - d_read["by_purpose"].get("put_match:lease", 0),
+        "first_write_puts": d_write["puts"] - d_write["by_purpose"].get("put_match:lease", 0),
         "cold_read_ms": round(r_ms, 2),
         "cold_read_delta": d_read,
         "first_write_ms": round(w_ms, 2),
@@ -162,7 +165,6 @@ def run_restore_and_pitr(env, pf, mode, params):
     total = int(params.get("restore_mutations", 100))
     pitr_txid = int(params.get("restore_pitr_txid", 50))
     clock_sleep_s = float(params.get("restore_clock_sleep_s", 1.5))
-    evict_timeout_s = float(params.get("evict_timeout_s", 180))
     do_export = bool(params.get("do_export", True))
     actor = f"{mode['name']}-restore"
     prefix = f"{mode['name']}-rst"
@@ -177,7 +179,7 @@ def run_restore_and_pitr(env, pf, mode, params):
             mid_time = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
             time.sleep(clock_sleep_s)
 
-    env.wait_released(pf, actor, evict_timeout_s)
+    env.wait_released(pf, actor)
     before = scrape_metrics(pf.pod_ports)
     v_after, restore_ms, _ = env.invoke(actor, "get")
     assert v_after == total, f"post-restore expected {total}, got {v_after}"
@@ -220,7 +222,7 @@ def run_idle_fleet(env, pf, mode, params):
     seconds = float(params.get("idle_window_s", 15))
     # Earlier scenarios leave warm actors, whose eviction is not idle overhead.
     if any(actor.startswith(f"{mode['name']}-") for actor in env.fixture_state(pf)["actors"]):
-        env.wait_released(pf, f"{mode['name']}-", float(params.get("evict_timeout_s", 180)))
+        env.wait_released(pf, f"{mode['name']}-")
     before = scrape_metrics(pf.pod_ports)
     time.sleep(seconds)
     after = scrape_metrics(pf.pod_ports)
@@ -245,16 +247,52 @@ def _verify_counter(env, pf, mode, actor, key_prefix, want):
     for i in range(1, want + 1):
         got, _, _ = env.invoke(actor, "increment", key=f"{key_prefix}-{i}", retries=10)
         assert got == i, f"replay {key_prefix}-{i}: got {got}"
+    # The export reads only published state, so let the last buffered write out.
+    deadline = time.monotonic() + 10
+    while scrape_metrics(pf.pod_ports)["wb_dirty_actors"] > 0:
+        assert time.monotonic() < deadline, f"{actor} was not published within 10s"
+        time.sleep(0.2)
     with tempfile.TemporaryDirectory() as td:
         exp = env.run_doctl_export(mode["bucket_suffix"], actor, pf, [], os.path.join(td, "export.sqlite"))
     assert exp["value"] == want and exp["integrity"] == "ok", f"{actor} export: {exp}, want {want}"
+
+
+def _write_through_drain(env, pf, actor, key_prefix, timeout_s=120):
+    """Write serially while SIGTERM drains the owner, until another pod owns the actor.
+
+    Return the number of writes and how many replies were provisional in the last
+    second before the move. Write-behind publishes about 2s after a write, so
+    those were still unpublished when the drain took over. A write that the
+    drain lost would make a later reply repeat an earlier value.
+    """
+    env.invoke(actor, "increment", key=f"{key_prefix}-1")
+    pod, _, _ = env.owner_container(pf, actor)
+    owner = env.fixture_state(pf)["actors"][actor]["owner"]
+    env.kubectl("delete", "pod", pod, "--wait=false")
+    deadline = time.monotonic() + timeout_s
+    provisional_at = []
+    ops, moved_at = 1, None
+    while moved_at is None or time.monotonic() < moved_at + 1.0:
+        assert time.monotonic() < deadline, f"{pod} did not hand over {actor} within {timeout_s}s"
+        ops += 1
+        sent_at = time.monotonic()
+        val, _, prov = env.invoke(actor, "increment", key=f"{key_prefix}-{ops}", retries=30)
+        assert val == ops, f"write {ops} returned {val} while {pod} drained"
+        if moved_at is None:
+            if env.fixture_state(pf)["actors"][actor]["owner"] != owner:
+                moved_at = sent_at
+            elif prov:
+                provisional_at.append(sent_at)
+        time.sleep(0.1)
+    unpublished = sum(at > moved_at - 1.0 for at in provisional_at)
+    assert unpublished > 0, f"{pod} had nothing unpublished when it drained"
+    return ops, unpublished
 
 
 @register("write_behind")
 def run_write_behind(env, pf, mode, params):
     """Verify provisional replies, buffered store savings, SIGTERM drain, and SIGKILL recovery."""
     buffered_ops = int(params.get("write_behind_ops", 20))
-    drain_ops = int(params.get("write_behind_drain_ops", 11))
     kill_ops = int(params.get("write_behind_kill_ops", 7))
     actor = f"{mode['name']}-main"
 
@@ -272,32 +310,26 @@ def run_write_behind(env, pf, mode, params):
     d_buf = diff_metrics(before, scrape_metrics(pf.pod_ports))
 
     actor_drain = f"{mode['name']}-drain"
-    v_d1, _, _ = env.invoke(actor_drain, "increment", key=f"{mode['name']}-d-1")
-    assert v_d1 == 1
-    for i in range(2, drain_ops + 1):
-        v, _, _ = env.invoke(actor_drain, "increment", key=f"{mode['name']}-d-{i}")
-        assert v == i
-    env.kubectl("rollout", "restart", "deployment/godo")
-    env.kubectl("rollout", "status", "deployment/godo", "--timeout=180s", timeout=200)
-    time.sleep(3)
+    replicas = len(env.list_pods())
+    drain_ops, drain_provisional = _write_through_drain(env, pf, actor_drain, f"{mode['name']}-d")
+    env.wait_pods_ready(min_ready=replicas)
     pf.start()
-    val_after_drain, _, _ = env.invoke(actor_drain, "get")
-    assert val_after_drain == drain_ops, (
-        f"expected {drain_ops} after graceful SIGTERM drain, got {val_after_drain}"
-    )
-
+    val_after_drain, _, _ = env.invoke(actor_drain, "get", retries=20)
+    assert val_after_drain == drain_ops, f"expected {drain_ops} after SIGTERM drain, got {val_after_drain}"
     _verify_counter(env, pf, mode, actor_drain, f"{mode['name']}-d", drain_ops)
 
     actor_kill = f"{mode['name']}-kill"
-    replicas = len(env.list_pods())
     env.invoke(actor_kill, "increment", key=f"{mode['name']}-k-1")
+    # Route every pod to the owner first: a slow lookup could outlast the buffer window.
+    for _ in range(8 * replicas):
+        env.invoke(actor_kill, "get")
     pod, node, cid = env.owner_container(pf, actor_kill)
     kill_provisional = 0
     for i in range(2, kill_ops + 1):
         _, _, prov = env.invoke(actor_kill, "increment", key=f"{mode['name']}-k-{i}")
         kill_provisional += prov
     dirty = scrape_metrics({pod: pf.pod_ports[pod]})["wb_dirty_actors"]
-    env.sigkill(node, cid)
+    env.sigkill(pod, node, cid)
     assert kill_provisional > 0 and dirty > 0, (
         f"{pod} had nothing unpublished to lose: provisional={kill_provisional} dirty={dirty}"
     )
@@ -323,6 +355,7 @@ def run_write_behind(env, pf, mode, params):
         "projected_cost": proj_costs(puts_per_op, gets_per_op, lists_per_op, env.pricing),
         "buffer_store_delta": d_buf,
         "drain_ops": drain_ops,
+        "sigterm_provisional_replies": drain_provisional,
         "sigterm_drain_persisted": val_after_drain,
         "kill_ops": kill_ops,
         "sigkill_provisional_replies": kill_provisional,

@@ -139,6 +139,7 @@ def main(argv=None):
         net_seed=args.net_seed,
         loadgen_bin=os.environ.get("LOADGEN_BIN", ""),
         lease_ttl_s=float(os.environ.get("LEASE_TTL_S", "15")),
+        idle_close_s=float(os.environ.get("IDLE_DB_CLOSE_DELAY_S", "5")),
     )
 
     results = {

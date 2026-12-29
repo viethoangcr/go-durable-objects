@@ -130,6 +130,7 @@ export R2_ACCESS_KEY_ID="$r2_key"
 export R2_SECRET_ACCESS_KEY="$r2_secret"
 export BENCH_OUT="$out_dir"
 export LEASE_TTL_S="$lease_ttl_s"
+export IDLE_DB_CLOSE_DELAY_S="$idle_close_s"
 SOURCE_COMMIT=$(git rev-parse --short HEAD)
 export SOURCE_COMMIT
 timeout 1200 python3 -B -u -m scripts.bench.runner "$address" "$name" --out-dir "$out_dir" "$@"

@@ -32,6 +32,7 @@ class ClusterEnv:
     net_seed: int = 42
     loadgen_bin: str = ""
     lease_ttl_s: float = 15.0
+    idle_close_s: float = 5.0
 
     def kubectl(self, *args, check=True, timeout=120):
         cmd = ["kubectl", "--context", self.kube_ctx, *args]
@@ -64,8 +65,9 @@ class ClusterEnv:
             for item in self._pod_items()
         }
 
-    def wait_released(self, pf, prefix, timeout_s):
+    def wait_released(self, pf, prefix):
         """Wait until idle eviction has released every actor whose ID starts with prefix."""
+        timeout_s = 2 * self.idle_close_s + 60  # static eviction takes twice the idle close
         deadline = time.monotonic() + timeout_s
         while True:
             owners = {
@@ -93,12 +95,22 @@ class ClusterEnv:
                 return item["metadata"]["name"], item["spec"]["nodeName"], cid
         raise RuntimeError(f"no pod has the address of {actor}'s owner: {pod_ip}")
 
-    def sigkill(self, node, cid):
-        """SIGKILL a container. A forced pod deletion still sends SIGTERM first."""
+    def sigkill(self, pod, node, cid):
+        """SIGKILL a pod's container and wait for kubelet to restart it.
+
+        A forced pod deletion still sends SIGTERM first.
+        """
+        before = self.restart_counts()[pod]
         subprocess.run(
             ["docker", "exec", node, "ctr", "-n", "k8s.io", "tasks", "kill", "--signal", "SIGKILL", cid],
             check=True, capture_output=True, text=True, timeout=30,
         )
+        # Until kubelet notices, the dead pod still looks Ready.
+        deadline = time.monotonic() + 60
+        while self.restart_counts().get(pod, 0) <= before:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{pod} did not restart within 60s of SIGKILL")
+            time.sleep(0.5)
 
     def set_mode_env(self, bucket_suffix, env_dict, settle_s=4):
         pairs = [f"BUCKET_URL=r2://proof-bucket/{self.prefix_base}-{bucket_suffix}"]

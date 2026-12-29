@@ -44,9 +44,9 @@ METRIC_SPECS = [
     ("warm_reads", "gets_per_op", "GETs/op", True, "max_gets_per_op_increase_pct"),
     ("warm_reads", "p50_ms", "p50 (ms)", True, "max_p50_ms_increase_pct"),
     ("warm_reads", "rps", "req/s", False, None),
-    ("cold_open_fresh", "cold_read_delta.puts", "cold_read_puts", True, "max_puts_per_op_increase_pct"),
+    ("cold_open_fresh", "cold_read_puts", "cold_read_puts", True, "max_puts_per_op_increase_pct"),
     ("cold_open_fresh", "cold_read_ms", "cold_read (ms)", True, "max_p50_ms_increase_pct"),
-    ("cold_open_fresh", "first_write_delta.puts", "first_write_puts", True, "max_puts_per_op_increase_pct"),
+    ("cold_open_fresh", "first_write_puts", "first_write_puts", True, "max_puts_per_op_increase_pct"),
     ("restore_and_pitr", "restore_ms", "restore (ms)", True, None),
     ("idle_fleet", "lists_per_s", "LISTs/s", True, "max_lists_per_s_increase_pct"),
     ("idle_fleet", "puts_per_s", "PUTs/s", True, None),
@@ -117,7 +117,8 @@ def _check_proofs(modes):
                 wb["provisional_replies"] == wb["buffered_ops"],
             ))
         if "sigterm_drain_persisted" in wb:
-            proofs.append(("write_behind.sigterm_drain_persisted", wb["sigterm_drain_persisted"] == wb.get("drain_ops")))
+            ok = wb.get("sigterm_provisional_replies", 0) > 0 and wb["sigterm_drain_persisted"] == wb.get("drain_ops")
+            proofs.append(("write_behind.sigterm_drain_persisted", ok))
         if "sigkill_recovered_value" in wb:
             unpublished = wb.get("sigkill_provisional_replies", 0)
             durable = wb.get("kill_ops", 0) - unpublished
@@ -171,6 +172,8 @@ def compare_results(baseline, current, thresholds=None):
     for mode_name, cur_mode in cur_modes.items():
         base_mode = base_modes.get(mode_name)
         if not isinstance(base_mode, dict):
+            if base_net == cur_net:
+                warnings.append(f"metrics not compared: the baseline has no {mode_name} mode")
             continue
         for scenario, path, label, lower_is_better, th_key in METRIC_SPECS:
             b_sc = base_mode.get(scenario)

@@ -101,7 +101,7 @@ class BenchSuiteTest(unittest.TestCase):
                 "restore_delta": {"by_purpose": {"get:restore": 1, "put_match:claim": 1}},
             },
             ("write_behind", "write_behind"): {
-                "drain_ops": 11, "sigterm_drain_persisted": 11,
+                "drain_ops": 11, "sigterm_provisional_replies": 5, "sigterm_drain_persisted": 11,
                 "kill_ops": 7, "sigkill_provisional_replies": 6, "sigkill_recovered_value": 1,
             },
             ("resilience", "brownout_chaos"): {
@@ -119,7 +119,7 @@ class BenchSuiteTest(unittest.TestCase):
                 {"restore_delta": {"by_purpose": {"get:route": 1}}}, {"export_time": {"value": 49, "integrity": "ok"}},
             ],
             ("write_behind", "write_behind"): [
-                {"sigterm_drain_persisted": 10}, {"sigkill_provisional_replies": 0}, {"sigkill_recovered_value": 0},
+                {"sigterm_drain_persisted": 10}, {"sigterm_provisional_replies": 0}, {"sigkill_provisional_replies": 0}, {"sigkill_recovered_value": 0},
             ],
             ("resilience", "brownout_chaos"): [
                 {"exact_replays": 9}, {"chaos_stats": {"errors_503": 1, "dropped_after_apply": 0}},
@@ -141,6 +141,10 @@ class BenchSuiteTest(unittest.TestCase):
         self.assertTrue(report["proofs"])
         self.assertIn("WARNING: metrics not compared", compare.format_text(report))
         self.assertIn("**Warning:** metrics not compared", compare.format_markdown(report))
+
+    def test_mode_without_baseline_warns(self):
+        report = compare.compare_results(self.baseline, {"modes": {"stress": {"stress_load": {"p99_ms": 1.0}}}})
+        self.assertEqual(report["warnings"], ["metrics not compared: the baseline has no stress mode"])
 
     def test_noise_floor(self):
         for base, cur, want in ((0.0, 0.1, "SAME"), (0.05, 0.15, "SAME"), (0.0, 0.17, "WARN"), (0.0, 1.0, "REGRESSION")):

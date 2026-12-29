@@ -43,7 +43,8 @@ integration + inventory Compose tests, and signed Miniflare R2 tests.
 `${TMPDIR:-/tmp}/godo-validation-<timestamp>/results.json`.)*
 
 The baseline covers `optimized`, `optimized_batched` and `write_behind` on the
-`local` network profile. A run with another `--net-profile` prints a warning and
+`local` network profile. Other modes print a warning, and their metrics are not
+gated unless you compare against your own `--baseline`. A run with another `--net-profile` prints a warning and
 checks only the correctness proofs, because latency changes every metric.
 
 ## 4. Realistic Cloud Latency & Blackout Resilience
