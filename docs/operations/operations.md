@@ -234,10 +234,13 @@ old pods keep serving.
 - **A deployed migration was edited, reordered or removed:** restore its original text.
   Append a new migration for the change you want.
 - **Two apps share a namespace by mistake:** give one of them its own prefix or namespace.
-- **The recorded history is wrong,** because the wrong app wrote first: stop every app on
-  the prefix, delete the object named in the error with your storage provider's tools,
-  and start the correct app first. Export the affected actors before that, since the
-  wrong app may have changed them.
+- **The recorded history is wrong:** the wrong app wrote first, or a migration was recorded
+  and then changed although no actor saved it. The history is written just before the
+  actor, so a crash or storage error between the two can leave it ahead. If the wrong app
+  wrote first, export the affected actors, since it may have changed them. Stop every app
+  on the prefix, delete the object named in the error with your storage provider's tools,
+  then start the correct app and make one write before starting any other: only a write
+  records the history.
 
 If two conflicting apps start before either has written, both start. The first to write
 owns the namespace. The other logs `schema conflict`, answers 503 for that namespace, and

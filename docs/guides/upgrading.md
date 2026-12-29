@@ -84,7 +84,7 @@ a namespace's migrations differ from the
   so old and new servers would refuse each other's actors during the rollout.
 - In a cluster, a server now fits about 400 migrations in total across its namespaces,
   down from about 800. Above that it fails to start with `heartbeat metadata exceeds 16
-  KiB limit`.
+  KiB limit`. Without a cluster, the limit is about 800 per namespace.
 
 **Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
 `godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like

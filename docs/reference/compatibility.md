@@ -147,7 +147,7 @@ schema are always durable. See
   `.gitattributes`. Only this may change: comments, line endings, trailing semicolons, how
   much space separates words, and space next to `(`, `)`, `,` and `;`. Anything else is a
   conflict, including keyword case and space around operators (`n=1` and `n = 1`). A
-  migration that contains `SELECT`, `VIRTUAL` or one of `$ @ : #` must stay exactly the
+  comment counts as a space. A migration that contains `SELECT`, `VIRTUAL` or one of `$ @ : #` must stay exactly the
   same, because SQLite can keep its text. So must one with a comment that contains
   `INT`, `CHAR`, `CLOB`, `TEXT`, `BLOB`, `REAL`, `FLOA` or `DOUB`, even inside a word:
   SQLite reads comments inside a column type.
