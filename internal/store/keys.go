@@ -137,7 +137,7 @@ func ParseHint(key string) (AlarmHint, bool) {
 	var generation, nonce ID
 	ms, err := strconv.ParseUint(p[3][2:], 16, 63)
 	if !ok || err != nil || generation.UnmarshalText([]byte(g)) != nil || nonce.UnmarshalText([]byte(n)) != nil ||
-		key != fmt.Sprintf("meta/alarms/%02x/%s/%s/%s-%s", shard, asc(ms), k.path, generation.String(), nonce.String()) {
+		generation == (ID{}) || key != fmt.Sprintf("meta/alarms/%02x/%s/%s/%s-%s", shard, asc(ms), k.path, generation.String(), nonce.String()) {
 		return AlarmHint{}, false
 	}
 	id, _ := base64.RawURLEncoding.DecodeString(p[5])

@@ -43,7 +43,7 @@ func FuzzParseHint(f *testing.F) {
 		f.Fatal(err)
 	}
 	g, n := ID{1}, ID{2}
-	for _, seed := range []string{k.Hint(16, g, n), k.Alarm(16), "", k.Hint(16, g, n) + "/x"} {
+	for _, seed := range []string{k.Hint(16, g, n), k.Hint(16, ID{}, n), k.Alarm(16), "", k.Hint(16, g, n) + "/x"} {
 		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, key string) {
