@@ -188,17 +188,16 @@ func (a *instance) run() {
 	failure = a.loop(path, active, session, caps, head)
 }
 
-// migrate reports a failing script, but not one that the caller interrupted
-// before the turn's deadline.
+// migrate runs until the turn's deadline even if the caller gives up, since
+// interrupting it would break the database for every caller.
 func (a *instance) migrate(ctx context.Context, tx sqlite.Tx, from uint32, deadline time.Time) error {
+	ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer stop()
 	for i, script := range a.def.Migrations[from:] {
 		version := int(from) + i + 1
 		if _, err := tx.ExecContext(ctx, script); err != nil {
-			interrupted := ctx.Err() != nil
-			if !interrupted || !time.Now().Before(deadline) {
-				a.migrationFailed(version, err)
-			}
-			if interrupted {
+			a.migrationFailed(version, err)
+			if ctx.Err() != nil {
 				return ErrUnavailable
 			}
 			return ErrMigration
@@ -273,10 +272,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	if c.method.ReadOnly {
 		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
-				// Interrupting a migration breaks the database for every caller,
-				// so only the turn's own deadline may stop it.
-				ctx, stop := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-				defer stop()
 				return a.migrate(ctx, tx, base.Schema, deadline)
 			}, invoke)
 		} else {
@@ -375,6 +370,9 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "PRAGMA optimize"); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err() // the caller gave up during the migration
+			}
 			return ErrUnavailable
 		}
 		next.Schema = uint32(len(a.def.Migrations))

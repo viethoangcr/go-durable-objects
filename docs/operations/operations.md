@@ -212,13 +212,17 @@ help these; change the migration if no actor has saved it yet:
 | Migration | Symptom |
 | --- | --- |
 | Changes more than the actor's pending limit (8 MiB by default) | Reads work, writes answer 429 on every retry |
+| Grows the database by more than about 32 MiB by default | Reads and writes answer 500; logged as `database or disk is full` |
 | Runs longer than `MAX_PENDING_AGE_S` (30 s by default) | Reads and writes answer 503 and restart the actor; logged and counted |
 | Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads work, writes answer 503 |
 | Fails in a statement with `OR ROLLBACK` | Reads and writes answer 503; logged and counted |
 
-In the first and third, the failure shows only at commit. It is not logged as a migration
-failure, and a due alarm repeats its handler's external work on every attempt. Keep
-migrations small and backfill in later writes.
+A write that reaches its owner through another replica has only 6 s. A slower migration
+finishes but is discarded, so such writes answer 503 and are not logged.
+
+For the pending limit and deferred foreign keys, the failure shows only at commit. It is
+not logged as a migration failure, and a due alarm repeats its handler's external work on
+every attempt. Keep migrations small and backfill in later writes.
 
 ## Local bounded chat soak
 
