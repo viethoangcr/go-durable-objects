@@ -196,10 +196,12 @@ Metrics and spans use bounded operation names, never actor IDs or payloads.
 Snapshots, cold restores and disk reservations all cost in proportion to the size of an
 actor's database, and at 1 GiB writes that need more space fail. The runtime logs `actor
 database is large` with the namespace, actor ID and size when a database reaches 10 MiB,
-and again at every doubling. A pod logs each size once per actor. Nothing is refused.
+and again at every doubling. Reloading an actor does not repeat the line.
+Nothing is refused.
 
 - `godo_large_databases` counts resident actors at 10 MiB or more.
-- `godo_largest_database_bytes` is the largest resident one. Alert at 800 MiB.
+- `godo_largest_database_bytes` is the largest resident one. Warn at 100 MiB and
+  page at 800 MiB.
 
 Both are refreshed about once a second. Under 10 MiB is normal. Plan to shrink or split an
 actor before it reaches 100 MiB:

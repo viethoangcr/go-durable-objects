@@ -22,6 +22,9 @@ func TestLargeDatabaseIsReported(t *testing.T) {
 				_, err := turn.SQL.ExecContext(ctx, "INSERT INTO t VALUES(zeroblob(3<<20))")
 				return nil, err
 			}},
+			"read": {ReadOnly: true, Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+				return nil, nil
+			}},
 		},
 	}}
 	var log bytes.Buffer
@@ -59,18 +62,26 @@ func TestLargeDatabaseIsReported(t *testing.T) {
 		return 0
 	}
 
-	grow(5)                            // 15 MiB
-	for !m.Evict(Key{"test", "one"}) { // false while the idle database closes
-		time.Sleep(time.Millisecond)
-	}
-	grow(1) // reloaded at 15 MiB, now 18
-	for deadline := time.Now().Add(5 * time.Second); gauge("godo_large_databases") != 1 || gauge("godo_largest_database_bytes") < 18<<20; {
-		if time.Now().After(deadline) {
-			t.Fatalf("gauges: %v large, largest %v", gauge("godo_large_databases"), gauge("godo_largest_database_bytes"))
+	wait := func(what string, done func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s: %v large, largest %v", what, gauge("godo_large_databases"), gauge("godo_largest_database_bytes"))
+			}
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
-	grow(2) // 24 MiB
+
+	grow(5) // 15 MiB
+	// Evict refuses while the idle database closes.
+	wait("eviction", func() bool { return m.Evict(Key{"test", "one"}) })
+	wait("empty gauges", func() bool { return gauge("godo_large_databases") == 0 })
+	if _, err := m.Invoke(t.Context(), request("read", "")); err != nil {
+		t.Fatal(err)
+	}
+	wait("restored size", func() bool {
+		return gauge("godo_large_databases") == 1 && gauge("godo_largest_database_bytes") >= 15<<20
+	})
+	grow(3) // 24 MiB
 	m.Close()
 
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")

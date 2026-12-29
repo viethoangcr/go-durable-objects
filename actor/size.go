@@ -14,8 +14,7 @@ const largeDatabase = 10 << 20
 // sizeLevel is 0 below largeDatabase, 1 from there, and one more per doubling.
 func sizeLevel(size int64) int { return bits.Len64(uint64(size / largeDatabase)) }
 
-// noteSize records the database size and logs each level once, the first time
-// this pod sees the actor reach it.
+// noteSize records the database size and logs when the actor reaches a new level.
 func (a *instance) noteSize(size int64) {
 	a.dbBytes.Store(size)
 	level := sizeLevel(size)

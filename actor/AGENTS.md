@@ -18,6 +18,7 @@ disk cache, resumable streams, and alarms.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 - `events.go` — `Turn.EmitBroadcast` / `EmitEphemeral` and the client-side `Cursor`.
 - `hub.go` — `StreamConfig`, stream tags and the per-actor subscriber hub.
+- `size.go` — Large-database warning levels and `noteSize`.
 - `volatile.go` — `NewVolatile`, the bounded in-memory publisher for local mode and tests.
 - `auth.go` — Client `AuthOptions` hooks, identities, per-frame stream authorization, and denial metrics.
 
