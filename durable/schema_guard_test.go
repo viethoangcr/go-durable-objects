@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,24 +145,34 @@ func TestSchemaGuardRace(t *testing.T) {
 	expect(t, again, "c", "2")
 }
 
-// Both apps passed the claim check before either recorded a history, so the
-// conditional write decides.
+// The other app records its history between this app's GET and conditional PUT.
 func TestSchemaGuardCommitRace(t *testing.T) {
-	mem := storetest.New(time.Now)
-	_, a := started(t, mem, createCounter)
-	_, b := started(t, mem, otherCreate)
-	req := &actor.Request{Namespace: testKey.Namespace, ActorId: "b", Method: "add", IdempotencyKey: "b"}
-	if err := b.Warm(t.Context(), actor.Key{Namespace: req.Namespace, ID: req.ActorId}); err != nil {
-		t.Fatal(err)
-	}
-	expect(t, a, "a", "1")
-	if _, err := b.Invoke(t.Context(), req); err == nil {
-		t.Fatal("committed a second history")
-	}
-	b.Close()
-	_, owner := started(t, mem, createCounter)
-	if res, err := owner.Invoke(t.Context(), req); err != nil || string(res.Payload) != "1" {
-		t.Fatalf("the refused write was stored: %v, %v", res, err)
+	for name, verdict := range map[string]storetest.Verdict{"lost": storetest.Apply, "lost, unknown": storetest.Unknown} {
+		t.Run(name, func(t *testing.T) {
+			rival, err := json.Marshal(schemaRecord{1, testKey.Namespace, RegistrySchemas(actor.Registry{
+				testKey.Namespace: {Migrations: []string{otherCreate}},
+			})[testKey.Namespace].Digests})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var st *storetest.FaultStore
+			st = schemaFaults(func(op string, n int) storetest.Verdict {
+				if op == "get" || n != 1 {
+					return storetest.Apply
+				}
+				if _, ok, err := st.Memory.PutIfAbsent(t.Context(), schemaKey, rival); !ok || err != nil {
+					t.Errorf("rival record: %v, %v", ok, err)
+				}
+				return verdict
+			})
+			_, loser := started(t, st, createCounter)
+			if _, err := invoke(t, loser, "a"); !errors.Is(err, actor.ErrUnavailable) {
+				t.Fatalf("committed a second history: %v", err)
+			}
+			loser.Close()
+			_, winner := started(t, st, otherCreate)
+			expect(t, winner, "b", "1")
+		})
 	}
 }
 
@@ -210,7 +222,9 @@ func TestSchemaGuardFaults(t *testing.T) {
 
 func TestSchemaGuardCost(t *testing.T) {
 	gets, puts := 0, 0
+	var latency time.Duration
 	st := schemaFaults(func(op string, _ int) storetest.Verdict {
+		time.Sleep(latency)
 		if op == "get" {
 			gets++
 		} else {
@@ -241,6 +255,23 @@ func TestSchemaGuardCost(t *testing.T) {
 	want("restart", 1, 0)
 	expect(t, m, "c", "3")
 	want("claim after a restart", 0, 0)
+	m.Close()
+
+	// Many actors need a new version at once: one records it for all.
+	_, m = started(t, st, createCounter, addColumn)
+	want("start with a new version", 1, 0)
+	latency = 100 * time.Millisecond // long enough for the others to queue
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Go(func() {
+			req := &actor.Request{Namespace: testKey.Namespace, ActorId: strconv.Itoa(i), Method: "add", IdempotencyKey: "k"}
+			if _, err := m.Invoke(t.Context(), req); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	want("concurrent first writes", 1, 1)
 }
 
 func TestCheckSchemasRejectsLongHistory(t *testing.T) {

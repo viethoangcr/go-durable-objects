@@ -137,7 +137,12 @@ func TestMigrationDigest(t *testing.T) {
 		"constraint removed":    {table, "CREATE TABLE t(id TEXT, note TEXT DEFAULT 'a  b')"},
 		"constraint in comment": {table, "CREATE TABLE t(id TEXT /* NOT NULL */, note TEXT DEFAULT 'a  b')"},
 		"keyword case":          {table, "create TABLE t(id TEXT NOT NULL, note TEXT DEFAULT 'a  b')"},
-		"SELECT names columns":  {"CREATE TABLE t AS SELECT 1+2", "CREATE TABLE t AS SELECT 1 + 2"},
+		"operator spacing":      {"UPDATE t SET n=1", "UPDATE t SET n = 1"},
+		// SQLite keeps this text, so spacing that is dropped elsewhere counts.
+		"SELECT":                {"CREATE TABLE t AS SELECT max(1,2)", "CREATE TABLE t AS SELECT max(1, 2)"},
+		"VIRTUAL":               {"CREATE VIRTUAL TABLE t USING fts5(a,b)", "CREATE VIRTUAL TABLE t USING fts5(a, b)"},
+		"parameter":             {"INSERT INTO t VALUES(:a,1)", "INSERT INTO t VALUES(:a, 1)"},
+		"bracket quote":         {"ALTER TABLE t ADD COLUMN [a  b]", "ALTER TABLE t ADD COLUMN [a b]"},
 		"comment marker quoted": {"INSERT INTO t VALUES('--a')", "INSERT INTO t VALUES('--b')"},
 		"joined words":          {"ALTER TABLE t ADD COLUMN a b", "ALTER TABLE t ADD COLUMN ab"},
 	} {

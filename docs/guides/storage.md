@@ -92,7 +92,8 @@ whose migrations differ from it [does not start](../reference/compatibility.md#s
 - It is written before the first commit that needs a new migration, after that migration
   has run, so one that never succeeded is not recorded.
 - It costs one GET per namespace with migrations at startup, and one GET and one PUT at
-  the first commit of a new version. Until then, opening an actor can add one GET.
+  the first commit of a new version, however many actors need it. Until then, each opened
+  actor that already has a schema adds one GET.
 - It holds at most 16 KiB, about 800 migrations. In a cluster, all namespaces of a
   server also share a 16 KiB heartbeat, about 400 migrations in total.
 
