@@ -71,12 +71,14 @@ export const read = <S>(baseUrl: string, actorId: string, budgetMs = 10_000) =>
  * so a rule that can refuse must first look for that change.
  *
  * `operationId` names the operation for good. Reuse it to retry, even from
- * another process, and never for a different operation.
+ * another process, and never for a different operation. It is sent as a header, so
+ * it must be visible ASCII. An actor ID must not be "." or "..".
  */
 export async function update<S>(
   baseUrl: string, actorId: string, operationId: string,
   change: (state: S | null) => Change<S> | undefined, budgetMs = 10_000,
 ): Promise<S | null> {
+  if (!/^[!-~]+$/.test(operationId)) throw new TypeError("operationId must be visible ASCII");
   const url = actorURL(baseUrl, actorId);
   const ends = performance.now() + budgetMs;
   let sent: number | undefined;

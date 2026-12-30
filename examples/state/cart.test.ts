@@ -20,8 +20,10 @@ let proxy: Server;
 let url: string;
 /** Every commit that reached the service. */
 let commits: { key: string; body: string; status: number }[] = [];
-/** Runs once instead of delivering the next successful commit's reply. */
-let loseReply: (() => Promise<void> | void) | undefined;
+/** Runs once, just before the next commit reaches the service. */
+let rival: (() => Promise<unknown>) | undefined;
+/** Drops the reply if it returns true. Reads have no key. */
+let lose: (key: string | undefined, status: number) => boolean;
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "state-"));
@@ -42,15 +44,15 @@ before(async () => {
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString();
     const key = req.headers["idempotency-key"] as string | undefined;
+    if (key && rival) {
+      const write = rival;
+      rival = undefined;
+      await write();
+    }
     const reply = await fetch(backend + req.url, { method: "POST", headers: key ? { "Idempotency-Key": key } : {}, body });
     const text = await reply.text();
     if (key) commits.push({ key, body, status: reply.status });
-    if (key && reply.status === 200 && loseReply) {
-      const lose = loseReply;
-      loseReply = undefined;
-      await lose();
-      return res.destroy();
-    }
+    if (lose(key, reply.status)) return res.destroy();
     res.writeHead(reply.status).end(text);
   }).listen(0, "127.0.0.1");
   await once(proxy, "listening");
@@ -66,7 +68,8 @@ after(() => {
 
 beforeEach(() => {
   commits = [];
-  loseReply = undefined;
+  rival = undefined;
+  lose = () => false;
 });
 
 test("concurrent writers lose no update", async () => {
@@ -79,25 +82,48 @@ test("concurrent writers lose no update", async () => {
 });
 
 test("a lost reply is replayed", async () => {
-  loseReply = () => {};
+  lose = (key) => key !== undefined && commits.length === 1;
   await addLine(url, "lost", "op-1", "apple", 1);
   assert.equal(commits.length, 2);
   assert.deepEqual(commits[0], commits[1]);
   assert.equal((await read(url, "lost")).revision, 1);
 });
 
-test("another process finishes an operation whose reply was lost", async () => {
+test("a full cart does not refuse a line it already holds", async () => {
   await addLine(url, "restart", "op-1", "apple", 10);
   // The cart is full, but the line is already there: not a refusal.
   assert.deepEqual(await addLine(url, "restart", "op-1", "apple", 10), { lines: { "op-1": { sku: "apple", quantity: 10 } } });
   assert.equal(commits.length, 1);
 });
 
-test("a rule that does not recognize its change still applies once", async () => {
-  const increment = () => update<number>(url, "number", "op-1", (n) => ({ state: (n ?? 0) + 1 }));
-  assert.equal(await increment(), 1);
-  assert.equal(await increment(), 1);
-  assert.deepEqual(commits.map(({ status }) => status), [200, 409]);
+test("one key covers an operation across a conflict and a restart", async () => {
+  const add = (base: string, operation: string, n: number) =>
+    update<number>(base, "number", operation, (sum) => ({ state: (sum ?? 0) + n }));
+  rival = () => add(backend, "rival", 100);
+  assert.equal(await add(url, "op-1", 1), 101);
+  assert.equal(await add(url, "op-1", 1), 101);
+  assert.deepEqual(commits.map(({ status }) => status), [400, 200, 409]);
+});
+
+test("a change that may be saved is reported as unknown", async () => {
+  const unknown = (err: unknown) => err instanceof GodoError && err.unknown;
+  lose = (key) => key !== undefined;
+  await assert.rejects(update(url, "unknown", "op-1", () => ({ state: 1 }), 300), unknown);
+
+  let saved = false;
+  lose = (key, status) => {
+    saved ||= status === 409;
+    return saved && key === undefined;
+  };
+  await assert.rejects(update(url, "unknown", "op-1", () => ({ state: 2 }), 300), unknown);
+  assert.ok(saved);
+});
+
+test("an operation ID that HTTP would change is refused", async () => {
+  for (const id of ["", "op-1 ", "op-€"]) {
+    await assert.rejects(update(url, "id", id, () => ({ state: 1 })), TypeError);
+  }
+  assert.deepEqual(commits, []);
 });
 
 test("a request the actor refuses is not retried forever", async () => {

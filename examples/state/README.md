@@ -51,7 +51,8 @@ state on exit. For durable state, drop the flag and set
 | 200 | Saved | Done |
 | 400 | Another writer was first, or the request is invalid. Nothing was saved | Read again. If the revision moved, apply the rule again and commit under the **same** key. If not, the request is invalid: stop |
 | 409 | An earlier attempt of this operation was saved | Done; read the state |
-| None, 408, 429, 502, 503, 504 | Unknown, or not now | Send the **same bytes** and key again |
+| None, 408, 429, 502, 503, 504 | Unknown, or not now | Send the **same bytes** and key again. When time runs out, report that the change [may exist](../../docs/guides/operation-contract.md#retries) |
+| Anything else | Refused | Stop |
 
 A stale commit is rolled back on purpose, unlike the
 [committed results](../../docs/guides/operation-contract.md#domain-rejections) of a
@@ -72,8 +73,9 @@ restarts.
   know, as in [rules for JSON fields](../../docs/guides/schema-design.md#rules-for-json-fields).
 - **Rules can run again** after their own change was saved. One that can refuse must look
   for that change first, as `cart.ts` does.
-- **Keys are kept** for the life of the actor. See
-  [pruning](../../docs/guides/embedding.md#idempotency-and-errors) before actors grow.
+- **Keys and events are kept** for the life of the actor. Only
+  [keys can be pruned](../../docs/guides/embedding.md#idempotency-and-errors), so leave out
+  `event` if nobody follows the actor.
 - **No authentication.** Keep the service private and check the caller and actor ID in
   your application, as in the [Node upstream](../inventory-upstream/README.md).
 
