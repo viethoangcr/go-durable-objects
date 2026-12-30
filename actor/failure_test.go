@@ -69,6 +69,10 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE one(id INTEGER PRIMARY KEY); INSERT INTO one VALUES(1); INSERT OR ROLLBACK INTO one VALUES(1)")
 			return err
 		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "UNIQUE constraint failed"}},
+		{"rejected after rollback", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE one(id INTEGER PRIMARY KEY); INSERT INTO one VALUES(1); INSERT OR ROLLBACK INTO one VALUES(1)")
+			return errors.Join(actor.ErrInvalid, err)
+		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "UNIQUE constraint failed"}},
 		{"too large", func(ctx context.Context, turn *actor.Turn) error {
 			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(randomblob(12<<20))")
 			return err
@@ -249,8 +253,8 @@ func TestCanceledAlarmIsNotLogged(t *testing.T) {
 	})
 }
 
-// A handler can overrun the turn's own deadline while its caller still waits.
-// When the caller gave up, it knows why.
+// Either the turn's deadline or the call's can end first. The call's is logged
+// too: the cluster router sets one, which looks like a caller that gave up.
 func TestOverrunIsLogged(t *testing.T) {
 	type handle = func(context.Context, *actor.Turn) error
 	returned := func(d time.Duration) handle {
@@ -267,8 +271,8 @@ func TestOverrunIsLogged(t *testing.T) {
 	}{
 		{"returned", returned(time.Minute), time.Hour, []string{`msg="handler failed"`, "context deadline exceeded", "method=run"}},
 		{"ignored", ignored(time.Minute), time.Hour, []string{`msg="turn failed"`, "context deadline exceeded", "method=run"}},
-		{"caller gave up", returned(2 * time.Second), time.Second, nil},
-		{"caller gave up, ignored", ignored(2 * time.Second), time.Second, nil},
+		{"call deadline, returned", returned(2 * time.Second), time.Second, []string{`msg="handler failed"`, "context deadline exceeded"}},
+		{"call deadline, ignored", ignored(2 * time.Second), time.Second, []string{`msg="turn failed"`, "context deadline exceeded"}},
 	} {
 		for _, readOnly := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/read=%t", tc.name, readOnly), func(t *testing.T) {
@@ -291,4 +295,48 @@ func TestOverrunIsLogged(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The alarm's deadline can pass while its turn waits behind another one.
+func TestAlarmExpiredBeforeItsTurnIsLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		var h *godotest.Harness
+		h = godotest.New(t, actor.Registry{"test": {
+			Alarm: func(ctx context.Context, _ actor.AlarmInfo) (actor.AlarmTurn, error) {
+				time.Sleep(15*time.Minute - time.Second)
+				go h.Invoke(context.WithoutCancel(ctx), &actor.Request{Namespace: "test", ActorId: "a", Method: "slow", IdempotencyKey: "two"})
+				time.Sleep(time.Millisecond)
+				return nil, nil
+			},
+			Methods: map[string]actor.Method{
+				"set": handler(func(ctx context.Context, turn *actor.Turn) error {
+					return turn.SetAlarm(ctx, time.Now().Add(time.Second))
+				}),
+				"slow": handler(func(context.Context, *actor.Turn) error { time.Sleep(3 * time.Second); return nil }),
+			},
+		}}, godotest.Options{Actor: actor.Options{
+			Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))},
+		}})
+		h.MustInvoke(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "set", IdempotencyKey: "one"})
+		if err := h.DeliverAlarm(t.Context(), actor.Key{Namespace: "test", ID: "a"}); err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+		checkLog(t, log.String(), []string{`msg="alarm turn failed"`, "context deadline exceeded"})
+	})
+}
+
+// A migration that fails before the handler starts has its own log line.
+func TestFailedMigrationIsLoggedOnce(t *testing.T) {
+	var log bytes.Buffer
+	def := actor.Definition{
+		Migrations: []string{"INSERT INTO missing VALUES(1)"},
+		Methods:    map[string]actor.Method{"run": handler(func(context.Context, *actor.Turn) error { return nil })},
+	}
+	h := godotest.New(t, actor.Registry{"test": def}, godotest.Options{Actor: actor.Options{
+		Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))},
+	}})
+	h.WantError(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "run", IdempotencyKey: "one"}, actor.ErrMigration)
+	checkLog(t, log.String(), []string{`msg="schema migration failed"`})
 }

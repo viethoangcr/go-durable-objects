@@ -275,7 +275,8 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 		commit.Handle = func(turnCtx context.Context, t *Turn, _ *Request) (*Response, error) {
 			ctx, stop := context.WithDeadline(turnCtx, deadline)
 			defer stop()
-			if ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				m.logAlarmError(ctx, "alarm turn failed", key, err)
 				return nil, errAlarmHandler
 			}
 			if e := t.DeleteAlarm(ctx); e != nil {

@@ -22,14 +22,14 @@ func logPanic(log *slog.Logger, msg string, v any, attrs ...any) {
 }
 
 // logTurnFailure records why a turn failed after its handler started, unless
-// the response explains it or the caller gave up. handlerErr is what the handler
-// returned, and err is what the turn made of it.
+// the response explains it. handlerErr is what the handler returned, and err is
+// what the turn made of it. A canceled call is logged too: the cluster router's
+// own deadlines look the same as a client that disconnected.
 func (a *instance) logTurnFailure(c *call, handlerErr, err error) {
 	switch {
-	case err == nil,
-		errors.Is(err, errCaptureBudget),                                                              // answered as ErrOverloaded
-		errors.Is(err, errStaleAlarm), errors.Is(err, errAlarmHandler), errors.Is(err, errAlarmAbort), // logged by the alarm
-		c.ctx.Err() != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
+	case err == nil, errors.Is(err, errCaptureBudget): // answered as ErrOverloaded
+		return
+	case errors.Is(err, errStaleAlarm), errors.Is(err, errAlarmHandler), errors.Is(err, errAlarmAbort): // logged by the alarm
 		return
 	}
 	if !errors.Is(err, sqlite.ErrBroken) { // answered as ErrUnavailable

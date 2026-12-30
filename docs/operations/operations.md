@@ -95,16 +95,17 @@ in application code. Every line has the namespace and actor ID:
 
 | Log message | Cause | Caller sees |
 | --- | --- | --- |
-| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid`, or overran `MAX_PENDING_AGE_S` | 500 or 503 |
-| `turn failed` | The handler returned no error, but its turn could not be saved: a deferred foreign key failed at commit, SQLite had rolled back, or `MAX_PENDING_AGE_S` ran out | 500 or 503 |
+| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid`, or overran `MAX_PENDING_AGE_S` or the call's deadline (6 s through another replica) | 500 or 503 |
+| `turn failed` | The handler returned no error, but its turn could not be saved: a deferred foreign key failed at commit, SQLite had rolled back, or time ran out | 500 or 503 |
 | `handler panicked` | A panic; the actor is evicted | 503, so clients retry |
 | `effect failed`, `effect panicked` | An `AfterCommit` callback; the write stands | Success |
 | `alarm handler failed` / `panicked`, `alarm turn failed` / `panicked` | The alarm retries | – |
 | `alarm dropped after its last retry` | The seventh attempt failed | – |
 
 A panic is logged with its type and stack, never its value. Returned errors are logged in
-full, so keep credentials and user data out of their text. `turn.Abort()` is not logged,
-and neither is a turn whose caller gave up.
+full, so keep credentials and user data out of their text. `turn.Abort()` is not logged.
+A client that disconnects during a turn can also cause `handler failed` or `turn failed`,
+with `context canceled`.
 
 ## Large databases
 
