@@ -60,8 +60,21 @@ func TestCredentialsReload(t *testing.T) {
 	// peers returns the serial that each side of a new connection saw.
 	peers := func() [2]int64 {
 		t.Helper()
-		a, b := net.Pipe()
+		// Not net.Pipe: without a buffer, a failed handshake blocks both sides.
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		a, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer a.Close()
+		b, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer b.Close()
 		type result struct {
 			info credentials.AuthInfo
