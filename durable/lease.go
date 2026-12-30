@@ -72,6 +72,23 @@ type observation struct {
 	since time.Time
 }
 
+// Lease timing. Every value follows from the TTL (LEASE_TTL_S). The examples are for a
+// cluster with the default of 20 s.
+//
+//	TTL/6 (3.3 s)          A node renews its heartbeat, and lists the heartbeats of its peers.
+//	min(4 s, TTL/5) (4 s)  The time limit of one renewal. Even if renewals hang, a node gets
+//	                       at least two tries before it must stop.
+//	TTL/4 (5 s)            A heartbeat of this age has missed a renewal, so peers start to
+//	                       watch it. TTL/6 would also match healthy nodes after a small
+//	                       delay; a larger value would only make a takeover later. A wrong
+//	                       guess costs a read: it never makes a takeover earlier.
+//	TTL - 5 s (15 s)       A node that could not renew stops, at least 5 s before a peer can
+//	                       take over. Without peers it has the full TTL.
+//	TTL (20 s)             A peer may take over once it saw the same heartbeat for this long.
+//
+// So peers that are running when a node dies can take over its actors after at most
+// TTL/4 + TTL/6 + TTL (28.3 s), plus the time of the requests.
+
 // Liveness controls admission only. A delayed heartbeat cannot undo a
 // takeover: both commits and takeovers CAS the actor manifest itself.
 type lease struct {
@@ -192,7 +209,7 @@ func (p *Publisher) announceCordon(ctx context.Context) error {
 func (l *lease) extend(start time.Time) {
 	until := start.Add(l.ttl)
 	if l.self.Address != "" {
-		until = until.Add(-5 * time.Second)
+		until = until.Add(-5 * time.Second) // stop before a peer can take over
 	}
 	l.until.Store(&until)
 }
@@ -413,6 +430,8 @@ func (p *Publisher) discover(ctx context.Context, previous map[NodeID]Peer) (map
 	notices := make(map[string]bool)
 	for _, item := range items {
 		if _, ok := store.ParseDrainNotice(item.Key); ok {
+			// Notices only matter while their node is listed, up to one TTL after it stopped.
+			// Ten is a wide margin.
 			if time.Since(item.LastModified).Abs() > 10*p.lease.ttl {
 				_ = p.data.DeleteImmutable(ctx, item.Key)
 				continue
@@ -429,7 +448,7 @@ func (p *Publisher) discover(ctx context.Context, previous map[NodeID]Peer) (map
 			item.Key != store.NodeKey(id) || id == p.lease.node {
 			continue
 		}
-		if age > p.lease.ttl/4 {
+		if age > p.lease.ttl/4 { // renewed every TTL/6, see "Lease timing"
 			overdue = append(overdue, id)
 		}
 		peer, ok := previous[NodeID(id)]
