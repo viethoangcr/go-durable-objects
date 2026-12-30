@@ -25,9 +25,9 @@ var (
 		tuning:  "Use 1 across the fleet for low alarm volume to minimize S3 LIST bills; keep 16 for high alarm fan-out.",
 	}
 	alarmRepairIntervalSec = intSpec{
-		name: "ALARM_REPAIR_INTERVAL_S", def: 3600, min: 1, durableOnly: true,
-		meaning: "Interval in seconds between shard-0 scans that repair missing alarm hints.",
-		tuning:  "Keep 3600s in production; lower only during controlled recovery/testing.",
+		name: "ALARM_REPAIR_INTERVAL_S", def: 86400, min: 1, durableOnly: true,
+		meaning: "Seconds between shard-0 passes that repair missing alarm hints. Each pass reads every actor in alarm namespaces.",
+		tuning:  "Keep the default in production; lower only during controlled recovery/testing.",
 	}
 )
 

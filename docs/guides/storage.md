@@ -159,12 +159,14 @@ and `_do_events`.
   to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
-- **Retention GC:** With delete permission on `data/do/`, GC runs 1 hour after
-  boot and daily thereafter, keeping the newest verified snapshot at or before
-  the 7-day cutoff plus every delta after it. Snapshots are downloaded and
+- **Retention GC:** With delete permission on `data/do/`, one node runs GC daily.
+  It starts within an hour of becoming the GC owner, even if the previous owner
+  has just finished a pass, but not in the first hour after boot, so processes that
+  live less than an hour never collect. GC keeps the newest verified snapshot at or
+  before the 7-day cutoff plus every delta after it. Snapshots are downloaded and
   verified only when there is an older object to delete. Five consecutive actor
-  delete failures abort the pass (fix the cause before the next daily run). GC
-  is best-effort: orphans, `.ack` files, and external backups have no physical
+  delete failures abort the pass (fix the cause before the next daily run). GC is
+  best-effort: orphans, `.ack` files, and external backups have no physical
   erasure SLA.
 
 ### Free pages
