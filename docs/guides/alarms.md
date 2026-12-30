@@ -109,11 +109,12 @@ storage so scanners can wake them on time:
   changes do not drop alarms. If alarms are unused, leave `ALARMS_ENABLED=0` for
   zero alarm `LIST` traffic.
 - **Periodic repair (`ALARM_REPAIR_INTERVAL_S`):** The shard-0 owner walks
-  `meta/do/` at startup and every `3600s` (default) to recreate any missing
+  `meta/do/` at startup and every 24 hours (default) to recreate any missing
   hints (for example, if a bucket lifecycle rule accidentally deleted one). Each
   repair pass costs `LIST` + one `GET` per manifest and per scheduled hint;
   budget this linear cost before enabling alarms at very high actor
-  cardinality.
+  cardinality. A failed pass is retried, and a new owner of shard 0 starts its
+  own pass, within an hour.
 - **Removing a namespace or its alarm handler:** Its alarms are kept, not
   delivered, and cannot delay others. While another namespace handles alarms, each
   repair pass deletes the outdated hints and logs a warning with the number of

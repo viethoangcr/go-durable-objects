@@ -589,6 +589,58 @@ func TestAlarmsOfRetiredNamespace(t *testing.T) {
 	})
 }
 
+type repairStore struct {
+	*storetest.Memory
+	fail   atomic.Bool
+	begin  time.Time
+	passes chan time.Duration
+}
+
+func (s *repairStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if strings.HasPrefix(prefix, "meta/do/") {
+		s.passes <- time.Since(s.begin)
+		if s.fail.Load() {
+			return errors.New("list failed")
+		}
+	}
+	return s.Memory.Walk(ctx, prefix, visit)
+}
+
+// repairRouter owns only shard 0, and only while owned is set.
+type repairRouter struct{ legacyRouter }
+
+func (r *repairRouter) OwnsAlarmShard(shard int) bool { return shard == 0 && r.owned.Load() }
+
+func TestAlarmRepairSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &repairStore{Memory: storetest.New(time.Now), begin: time.Now(), passes: make(chan time.Duration, 100)}
+		p := node(t, st, 15*time.Second)
+		router := &repairRouter{}
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
+		until := func(hour float64, want ...float64) {
+			t.Helper()
+			time.Sleep(time.Duration(hour*float64(time.Hour)) - time.Since(st.begin))
+			var got []float64
+			for len(st.passes) > 0 {
+				got = append(got, (<-st.passes).Hours())
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("until %vh: passes at %v, want %v", hour, got, want)
+			}
+		}
+		until(1.5)
+		router.owned.Store(true) // gained between two checks
+		until(25.5, 2)
+		st.fail.Store(true)
+		until(27.5, 26, 27)
+		st.fail.Store(false)
+		until(60, 28, 52)
+	})
+}
+
 func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }

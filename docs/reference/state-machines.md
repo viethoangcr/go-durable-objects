@@ -544,7 +544,7 @@ stateDiagram-v2
   at the first future timestamp and deletes an unreferenced hint only when its
   body no longer matches the manifest's `Transition`. It skips namespaces without
   an alarm handler, whose outdated hints the repair deletes. The repair runs on
-  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default `3600s`).
+  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default 24 h).
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
