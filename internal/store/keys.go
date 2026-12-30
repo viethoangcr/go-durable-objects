@@ -43,8 +43,8 @@ func (id *ID) UnmarshalText(text []byte) error {
 // NodeKey returns the key of a node heartbeat.
 func NodeKey(node ID) string { return "meta/nodes/" + node.String() + ".json" }
 
-// DeadNodeKey returns the key where a later release archives the heartbeat of a boot
-// that is long gone, outside the prefix that every node lists.
+// DeadNodeKey returns the key where GC archives the heartbeat of a boot that is long
+// gone, outside the prefix that every node lists.
 func DeadNodeKey(node ID) string { return "meta/dead/" + node.String() + ".json" }
 
 // ActorKey keeps arbitrary actor IDs in a single, reversible path segment.
@@ -114,6 +114,16 @@ type AlarmHint struct {
 	NamespaceHash, ID string
 	Generation        ID
 	Millis            uint64
+}
+
+// ParseNodeKey returns the boot whose heartbeat has this key.
+func ParseNodeKey(key string) (ID, bool) {
+	raw, ok := strings.CutPrefix(strings.TrimSuffix(key, ".json"), "meta/nodes/")
+	var id ID
+	if !ok || id.UnmarshalText([]byte(raw)) != nil || key != NodeKey(id) {
+		return ID{}, false
+	}
+	return id, true
 }
 
 // ProbePrefix holds the objects that Probe leaves behind at every boot.
@@ -196,11 +206,13 @@ func IsSnapshot(key string) bool {
 }
 
 // Deletable reports whether key may ever be deleted: immutable actor data, an
-// alarm hint, a drain notice or a startup probe. Leader manifests and node heartbeats may not.
+// alarm hint, a drain notice, a startup probe, or a node heartbeat once archived.
+// Leader manifests and archived heartbeats may not.
 func Deletable(key string) bool {
 	_, hint := ParseHint(key)
 	_, drain := ParseDrainNotice(key)
-	return hint || drain || IsProbe(key) || strings.HasPrefix(key, "data/do/")
+	_, node := ParseNodeKey(key)
+	return hint || drain || node || IsProbe(key) || strings.HasPrefix(key, "data/do/")
 }
 
 func actorShard(ns, actorID string) uint32 {

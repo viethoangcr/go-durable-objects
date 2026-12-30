@@ -40,8 +40,8 @@ func TestRegistrySchemasAndCompatibility(t *testing.T) {
 	if !s1["orders"].Equal(RegistrySchemas(regV1)["orders"]) {
 		t.Fatal("RegistrySchemas is not deterministic")
 	}
-	if s1["billing"].MaxSchema != 0 || len(s1["billing"].History) != 0 {
-		t.Fatalf("empty migrations = %+v, want {MaxSchema:0 History:nil}", s1["billing"])
+	if s1["billing"].MaxSchema != 0 || len(s1["billing"].Digests) != 0 {
+		t.Fatalf("empty migrations = %+v, want {MaxSchema:0 Digests:nil}", s1["billing"])
 	}
 	// Append-only upgrade compatibility.
 	if !s2["orders"].CompatibleWith(1, s1["orders"]) {
@@ -107,9 +107,9 @@ func TestRegistrySchemasAndCompatibility(t *testing.T) {
 	if !cloned.Equal(pV1) {
 		t.Fatal("cloned Peer should equal original")
 	}
-	cloned.Namespaces["orders"].History[0] = "mutated"
+	cloned.Namespaces["orders"].Digests[0] = "mutated"
 	if cloned.Equal(pV1) {
-		t.Fatal("mutating cloned History should not match original")
+		t.Fatal("mutating cloned Digests should not match original")
 	}
 }
 
@@ -154,36 +154,31 @@ func TestMigrationDigest(t *testing.T) {
 	}
 }
 
-// Servers from before Digests advertise and compare only History, which hashes
-// the exact text. Requests between them and newer servers must keep working.
-func TestDigestsKeepOlderPeersCompatible(t *testing.T) {
+func TestDigestCompatibility(t *testing.T) {
 	schema := func(sql string) NamespaceSchema {
 		return RegistrySchemas(actor.Registry{"orders": {Migrations: []string{sql}}})["orders"]
 	}
 	const sql = "CREATE TABLE orders(id TEXT PRIMARY KEY, note TEXT)"
 	now, reformatted, edited := schema(sql), schema(sql+";\n"), schema("CREATE TABLE orders(id TEXT PRIMARY KEY)")
-	old := NamespaceSchema{MaxSchema: 1, History: []string{"ebf317daa618a872"}}
-	if !now.CompatibleWith(1, old) || !old.CompatibleWith(1, now) {
-		t.Fatalf("incompatible with a peer without digests: %v", now.History)
-	}
 	if !now.CompatibleWith(1, reformatted) || !reformatted.CompatibleWith(1, now) {
-		t.Fatal("formatting separates current peers")
+		t.Fatal("formatting separates peers")
 	}
-	if now.CompatibleWith(1, edited) || old.CompatibleWith(1, edited) || edited.CompatibleWith(1, old) {
+	if now.CompatibleWith(1, edited) {
 		t.Fatal("edited migration accepted")
 	}
-	if bad := (NamespaceSchema{MaxSchema: 1, History: now.History, Digests: []string{"a", "b"}}); bad.CompatibleWith(1, now) {
+	// The previous release also sends History, which it requires only without Digests.
+	previous := now.Clone()
+	previous.History = []string{"ebf317daa618a872"}
+	if !now.CompatibleWith(1, previous) || !previous.CompatibleWith(1, now) {
+		t.Fatal("incompatible with the previous release")
+	}
+	// Without a common form there is nothing to compare, which must not count as a match.
+	old := NamespaceSchema{MaxSchema: 1, History: previous.History}
+	if now.CompatibleWith(1, old) || old.CompatibleWith(1, now) {
+		t.Fatal("unknown history accepted")
+	}
+	if bad := (NamespaceSchema{MaxSchema: 1, History: previous.History, Digests: []string{"a", "b"}}); bad.CompatibleWith(1, now) {
 		t.Fatal("malformed digests accepted")
-	}
-
-	// A later release advertises only digests. Without a common form there is
-	// nothing to compare, which must not count as a match.
-	digests := func(s NamespaceSchema) NamespaceSchema { s.History = nil; return s }
-	if !digests(now).CompatibleWith(1, now) || !now.CompatibleWith(1, digests(now)) {
-		t.Fatal("incompatible with a peer that sends only digests")
-	}
-	if digests(edited).CompatibleWith(1, now) || digests(now).CompatibleWith(1, old) || old.CompatibleWith(1, digests(now)) {
-		t.Fatal("different or unknown history accepted")
 	}
 }
 
@@ -255,10 +250,10 @@ func TestLeaseStartReservesHeartbeatSequenceGrowth(t *testing.T) {
 
 	peer.Binary = ""
 	peer.Namespaces = RegistrySchemas(actor.Registry{
-		"orders": {Migrations: make([]string, 500)}, "users": {Migrations: make([]string, 2)},
+		"orders": {Migrations: make([]string, 1000)}, "users": {Migrations: make([]string, 2)},
 	})
 	long := lease{store: storetest.New(time.Now), ttl: 15 * time.Second, self: peer}
-	if err := long.start(t.Context()); err == nil || !strings.Contains(err.Error(), `"orders" has the most migrations: 500`) {
+	if err := long.start(t.Context()); err == nil || !strings.Contains(err.Error(), `"orders" has the most migrations: 1000`) {
 		t.Fatalf("error does not name the longest history: %v", err)
 	}
 }

@@ -35,7 +35,18 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.2 to v0.1.0
 
-Stored data and the protocol do not change.
+Actor data and the client protocol do not change.
+
+**Stop every replica before you start v0.1.0, and do not go back.** A rolling upgrade does
+not work: release candidates reject the heartbeats of v0.1.0, which carry each migration
+digest only once.
+
+- Daily GC now moves the heartbeats of nodes that stopped more than 24 hours ago from
+  `meta/nodes/` to `meta/dead/`. Release candidates do not look there, so on them the
+  actors that such a node owned are unavailable.
+- If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
+  `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
+  growing.
 
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:

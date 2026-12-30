@@ -23,7 +23,7 @@ Amazon S3, Azure Blob Storage, instrumentation, and test fakes.
 2. **Match both HTTP status AND service error code:**
    - R2 / S3: `412` or `409 ConditionalRequestConflict` (and `404 NoSuchKey` on S3 `PutIfMatch`); never mask `404 NoSuchBucket` or `403 AccessDenied` as conflict or `ErrNotFound`.
    - Azure: `409 BlobAlreadyExists` (create) and `412 ConditionNotMet` (replace); normalize quoted ETags.
-3. **`DeleteImmutable` allowlist:** Adapters check `Deletable`, which permits **only** `data/do/`, valid `ParseHint(key)`, valid `ParseDrainNotice(key)` (`meta/nodes/<uuid>.draining` or `.cordoned`), and `IsProbe(key)`. Never allow deleting `leader.json` or live `meta/nodes/<uuid>.json` heartbeats.
+3. **`DeleteImmutable` allowlist:** Adapters check `Deletable`, which permits **only** `data/do/`, valid `ParseHint(key)`, valid `ParseDrainNotice(key)` (`meta/nodes/<uuid>.draining` or `.cordoned`), `IsProbe(key)`, and `ParseNodeKey(key)`, which only `archiveHeartbeats` uses. Never allow deleting `leader.json` or `meta/dead/<uuid>.json`.
 4. **Test embedding rule:** Never add `Open()` directly to `*storetest.Memory` (it would bypass `Get()` overrides in structs embedding `*Memory`); use `storetest.Streaming` or `storetest.FaultStore` when streaming `Open()` is needed. A struct that embeds `store.Store` or `*Memory` passes `Walk`, `DeleteImmutable` and `PutSnapshot` straight through: override them too if it injects faults, delays or counts.
 
 ## Recipe: Adding a New Cloud Storage Adapter

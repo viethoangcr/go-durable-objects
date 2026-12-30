@@ -20,7 +20,7 @@ handling, see [Operations](../operations/operations.md). Without Kubernetes, see
 
 > **Critical operator rules:**
 > - **Never** run `single.yaml` and `multi.yaml` against the same bucket prefix.
-> - **Never** delete old `meta/nodes/*.json` heartbeat records from object storage
+> - **Never** delete `meta/nodes/*.json` or `meta/dead/*.json` heartbeat records from object storage
 >   (an actor whose last owner's heartbeat is missing cannot be taken over).
 > - **Never** add `preStop: sleep 15` to `godo` pods (`godo` already waits 15 s
 >   after cordoning on `SIGTERM`; adding `preStop` double-waits and cuts into

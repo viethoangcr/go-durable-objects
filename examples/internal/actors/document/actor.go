@@ -16,9 +16,6 @@ import (
 // Namespace identifies these actors in URLs and in storage.
 const Namespace = "document"
 
-// migration001 keeps its deployed text, without a final newline: servers from
-// before migration digests compare it byte for byte.
-//
 //go:embed migrations/001_init.sql
 var migration001 string
 

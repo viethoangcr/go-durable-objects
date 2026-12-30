@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -324,6 +325,68 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 		return beat.Peer.Clone(), ErrOwned
 	}
 	return beat.Peer.Clone(), nil
+}
+
+// heartbeatArchiveAge is far longer than any lease, so its node is gone.
+const heartbeatArchiveAge = 24 * time.Hour
+
+// archiveHeartbeats moves the heartbeats of nodes that are gone out of the prefix that
+// every node lists. They are kept, because a takeover still needs them.
+func (p *Publisher) archiveHeartbeats(ctx context.Context) error {
+	items, err := p.data.List(ctx, "meta/nodes/")
+	if err != nil {
+		return err
+	}
+	// Never compare with this node's clock: if it ran fast, every healthy node would
+	// lose its heartbeat and stop. The newest object is recent, since this node renews
+	// its own heartbeat.
+	var now time.Time
+	for _, item := range items {
+		if item.LastModified.After(now) {
+			now = item.LastModified
+		}
+	}
+	var failure error
+	failures := 0
+	for _, item := range items {
+		id, ok := store.ParseNodeKey(item.Key)
+		if !ok || id == p.lease.node || now.Sub(item.LastModified) < heartbeatArchiveAge {
+			continue
+		}
+		if err := p.archiveHeartbeat(ctx, id); err != nil {
+			failure = fmt.Errorf("%s: %w", item.Key, err)
+			if failures++; failures == maxDeleteFailures {
+				break
+			}
+			continue
+		}
+		failures = 0
+	}
+	return failure
+}
+
+func (p *Publisher) archiveHeartbeat(ctx context.Context, id store.ID) error {
+	body, _, err := p.data.Get(ctx, store.NodeKey(id))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // archived by another node
+	}
+	if err != nil {
+		return err
+	}
+	_, created, err := store.PutIfSettled(ctx, p.data, store.DeadNodeKey(id), body, "")
+	if err != nil {
+		return err
+	}
+	if !created { // an earlier pass stopped before the delete
+		archived, _, err := p.data.Get(ctx, store.DeadNodeKey(id))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(archived, body) {
+			return errors.New("the archived copy differs")
+		}
+	}
+	return p.data.DeleteImmutable(ctx, store.NodeKey(id))
 }
 
 // Self returns this boot's published peer record.

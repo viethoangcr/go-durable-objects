@@ -141,7 +141,7 @@ func TestKeyRules(t *testing.T) {
 		{ProbePrefix + g.String(), false, false, 16 << 10},
 		{DeadNodeKey(op), false, false, 16 << 10},
 		{k.Leader(), false, false, 128 << 10},
-		{NodeKey(op), false, false, 16 << 10},
+		{NodeKey(op), true, false, 16 << 10},
 		{node + ".stopped", false, false, 16 << 10},
 		{SchemaKey(NamespaceHash("ns")), false, false, 16 << 10},
 		{"meta/alarms/00/unparsed", false, false, 16 << 10},

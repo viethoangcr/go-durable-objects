@@ -141,8 +141,8 @@ func TestAzureSharedKeyValidationAndDrainDelete(t *testing.T) {
 	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".draining"); err != nil {
 		t.Fatalf("expected .draining delete to succeed: %v", err)
 	}
-	if err := c.DeleteImmutable(t.Context(), "meta/nodes/"+id.String()+".json"); err == nil {
-		t.Fatal("expected live heartbeat .json delete to be rejected")
+	if err := c.DeleteImmutable(t.Context(), store.DeadNodeKey(id)); err == nil {
+		t.Fatal("expected archived heartbeat delete to be rejected")
 	}
 }
 

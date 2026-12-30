@@ -41,7 +41,7 @@ Stages:
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
   kind-single   Single-replica kind fault-injection suite
   kind-multi    3-worker kind distributed suite
-  kind-rolling  Rolling upgrade/rollback against pinned commit ad720a5
+  kind-rolling  Rolling upgrade/rollback against pinned commit d560705
   kind-starter  Starter application: recovery, clustering and rolling upgrade
   bench         Parameterized 3-worker kind benchmark + baseline comparison
 EOF
