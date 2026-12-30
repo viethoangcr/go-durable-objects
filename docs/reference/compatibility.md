@@ -183,7 +183,7 @@ schema are always durable. See
   read it, including `v0.1.0-rc.1`.
 - `v0.1.0-rc.1` could also write a format without that field, called v1. Later
   releases reject those actors and leave their objects unchanged. See
-  [upgrading](../guides/upgrading.md#v010-rc1-to-v010).
+  [upgrading](../guides/upgrading.md#v010-rc1-to-v010-rc2).
 - Enable a new format only when every server that may open the prefix, including
   a rollback target, can read it.
 - [`doctl export`](../guides/storage.md#offline-export-and-retention) reads state

@@ -354,7 +354,7 @@ messages = {i: os.urandom(16384 if i <= 5 else 32) for i in range(1, 12)}
 def export_room(pod, count, *target):
     path = f"/data/room-{count}.sqlite"
     result = k("exec", pod, "--", "doctl", "export", "chatroom", "room", *target, "-o", path)
-    assert f"TXID {count+1} schema 1" in result, result
+    assert f"TXID {count} schema 1" in result, result
     data = subprocess.check_output(["kubectl", "exec", pod, "--", "cat", path], timeout=30)
     local = pathlib.Path(ledger).with_name(f"room-{count}.sqlite")
     local.write_bytes(data)
@@ -641,7 +641,7 @@ def streams(nodes):
     after = manifest("room")
     assert after["owner"] != old and after["epoch"] == before["epoch"]+1
     assert after["snapshot"]["batch"] >= snap["batch"]
-    export_room(nodes[other]["name"], 2, "--at-txid", "3")
+    export_room(nodes[other]["name"], 2, "--at-txid", "2")
     export_room(nodes[other]["name"], 6)
     nonowner = next(n for n in nodes if n not in (after["owner"], other))
     with contextlib.ExitStack() as stack:

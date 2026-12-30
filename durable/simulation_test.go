@@ -385,3 +385,9 @@ func SimulationHead(ctx context.Context, p *Publisher, key actor.Key) (actor.Hea
 	m, _, err := p.read(ctx, k)
 	return m.Latest.Head, err
 }
+
+// WithDefaults exposes the effective configuration to external tests.
+func (c Config) WithDefaults() Config {
+	c.defaults()
+	return c
+}

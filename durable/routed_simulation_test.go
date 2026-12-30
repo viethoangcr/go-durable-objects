@@ -155,10 +155,6 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		m, err := actor.NewManager(reg, p, actor.Options{
 			Dir:   t.TempDir(),
 			Cache: actor.CacheOptions{IdleDBClose: time.Hour},
-			Durability: actor.DurabilityOptions{
-				OpenFresh:         true,
-				LeaseBoundedReads: true,
-			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -228,7 +224,7 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		}
 	}
 
-	// Exercise OpenFresh cold preview on a brand-new actor before concurrent
+	// Exercise the cold preview of a brand-new actor before concurrent
 	// writes transition it from EmptyOwned to batch 1 under faults.
 	fresh := durable.SimulationRoom{Key: actor.Key{Namespace: "sim", ID: "fresh"}}
 	caller := net.routers[pubs[0].Self().Address]
@@ -236,10 +232,10 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		Namespace: fresh.Key.Namespace, ActorId: fresh.Key.ID, Method: "get",
 	})
 	if err != nil || len(resp.GetPayload()) != 0 {
-		t.Fatalf("fresh OpenFresh cold read: payload=%q err=%v", resp.GetPayload(), err)
+		t.Fatalf("fresh cold read: payload=%q err=%v", resp.GetPayload(), err)
 	}
 	if head, err := durable.SimulationHead(ctx, pubs[0], fresh.Key); err != nil || !head.Pos.IsZero() {
-		t.Fatalf("fresh OpenFresh read committed a baseline batch: head=%+v err=%v", head, err)
+		t.Fatalf("fresh read committed a batch: head=%+v err=%v", head, err)
 	}
 
 	overlap(t, seed, attempts, &net, pubs, []durable.SimulationRoom{rooms[0], rooms[1], fresh}, inject)

@@ -188,15 +188,15 @@ returns up to 1 MiB of it, until less than that is free.
 
 ## Current bounds
 
-| Limit | Server (`ConfigFromEnv`) | Go library zero value | Notes |
-| --- | --- | --- | --- |
-| Resident actors / open DBs | `4096` / `1000` | `256` / `256` | `MAX_ACTORS_PER_POD`, `MAX_OPEN_DBS_PER_POD` |
-| Mailbox queue / concurrent streams | `512` / `1024` | `128` / `256` | `MAX_REQUESTS_PER_ACTOR`, `MAX_STREAMS_PER_POD` |
-| Pending budget (per-actor / pod) | `8 MiB` / `128 MiB` | `8 MiB` / `128 MiB` | Admission budgets (not RSS); `MAX_TOTAL_PENDING_MIB` |
-| Mailbox wait / pending batch age | `5s` / `30s` | `5s` / `30s` | `MAX_WAIT_MS`, `MAX_PENDING_AGE_S` |
-| Cold activation timeout | `6h` (`21600s`) | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore & maintenance |
-| Concurrent uploads / restores | `64` / `32` | `16` / `4` | `MAX_CONCURRENT_UPLOADS`, `EVICTION_MAX_CONCURRENT_RESTORES` |
-| Hard object & DB ceilings | `16 MiB` batch · `1,152 MiB` snapshot · `1 GiB` SQLite | Same | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
+| Limit | Default | Notes |
+| --- | --- | --- |
+| Resident actors / open DBs | `4096` / `1000` | `MAX_ACTORS_PER_POD`, `MAX_OPEN_DBS_PER_POD` |
+| Mailbox queue / concurrent streams | `512` / `1024` | `MAX_REQUESTS_PER_ACTOR`, `MAX_STREAMS_PER_POD` |
+| Pending budget (per-actor / pod) | `8 MiB` / `128 MiB` | Admission budgets (not RSS); `MAX_TOTAL_PENDING_MIB` |
+| Mailbox wait / pending batch age | `5s` / `30s` | `MAX_WAIT_MS`, `MAX_PENDING_AGE_S` |
+| Cold activation timeout | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore & maintenance |
+| Concurrent uploads / restores | `64` / `32` | `MAX_CONCURRENT_UPLOADS`, `EVICTION_MAX_CONCURRENT_RESTORES` |
+| Hard object & DB ceilings | `16 MiB` batch · `1,152 MiB` snapshot · `1 GiB` SQLite | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
 
 At **512 deltas or 240 MiB** of uncompacted tail, `godo` drains the in-flight
 group and runs required compaction before accepting the next write (note: during

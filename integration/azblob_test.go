@@ -233,10 +233,6 @@ func TestAzureDurableIntegration(t *testing.T) {
 			return actor.Options{
 				BucketPrefix: prefix,
 				Dir:          t.TempDir(),
-				Durability: actor.DurabilityOptions{
-					OpenFresh:         true,
-					LeaseBoundedReads: true,
-				},
 			}
 		}
 		reg := demo.Registry()

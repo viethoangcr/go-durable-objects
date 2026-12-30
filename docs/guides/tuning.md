@@ -33,13 +33,11 @@ flowchart TD
 
 These defaults apply automatically via `godo.ConfigFromEnv()` (and the server
 image). Go embedders constructing zero-value `actor.Options` / `durable.Config`
-by hand get the same storage format and `adaptive` eviction policy, but
-[smaller limits](embedding.md#defaults-library-and-server).
+by hand get [the same defaults](embedding.md#defaults-library-and-server).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `JOURNAL_INLINE` | `1` | Packs small deltas (`<= 24 KiB` compressed) inside `leader.json` (`1` PUT per commit instead of `2`). |
-| `OPEN_FRESH` | `1` | Skips creating `_do_requests` until an actor's first write (cold reads do 0 baseline PUTs). |
 | `LEASE_BOUNDED_READS` | `1` | Serves warm clean reads locally while the node lease is valid (`0` GETs, `~0.5 ms` p50 vs `~11+ ms` remote). |
 | `EVICTION_POLICY` | `adaptive` | Two-tier pressure-aware eviction (`cost_wtinylfu`): closes idle handles at `0` PUTs before cold-evicting actors. |
 | `GROUP_COMMIT_WINDOW_MS` | `10` | Coalesces concurrent writes within `10 ms` into one manifest CAS PUT (clean reads bypass it). |
@@ -197,7 +195,7 @@ Measured peaks are from 3 × `1 CPU / 2 GiB` pods on `gos3mock` (`s3_same_region
 | Heavy `429`s (`>50%`) above `MAX_ACTORS_PER_POD` | `EVICTION_POLICY=static` timer/reserve exhaustion | Use `EVICTION_POLICY=adaptive` (auto `16 MiB` restore reserve); lower `ACTOR_GROWTH_RESERVE_MIB` (e.g. `2–4`) only if your actors have small single-turn writes. |
 | Pods self-fence during write bursts | `MAX_CONCURRENT_UPLOADS` starving storage/heartbeats | Lower `MAX_CONCURRENT_UPLOADS` (e.g. `32–48` on emulators or throttled stores). |
 | `429`s under write-behind traffic | Dirty actors pinning open DB handles | Use `EVICTION_POLICY=adaptive` (auto early-flush) and set `MAX_DIRTY_ACTORS_PER_POD` (e.g. `1024–2048`). |
-| High S3 `GET` bill on reads | `LEASE_BOUNDED_READS=0` or cold-restore thrashing | Ensure `LEASE_BOUNDED_READS=1`, `OPEN_FRESH=1`, and `EVICTION_POLICY=adaptive`. |
+| High S3 `GET` bill on reads | `LEASE_BOUNDED_READS=0` or cold-restore thrashing | Ensure `LEASE_BOUNDED_READS=1` and `EVICTION_POLICY=adaptive`. |
 | High S3 `PUT` bill on small writes | `JOURNAL_INLINE=0` | Leave `JOURNAL_INLINE=1` (default). |
 | High S3 `LIST` bill while idle | Alarm shards polling unnecessarily | If alarms are unused, keep `ALARMS_ENABLED=0` (default). If low-volume, set `ALARM_SHARDS=1` across the fleet (`ALARM_REPAIR_INTERVAL_S=3600` is already the default). |
 | Cyclic batch actors hit `0%` cache | `EVICTION_POLICY=static` or `sieve` | Switch to `EVICTION_POLICY=adaptive` or `wtinylfu`. |

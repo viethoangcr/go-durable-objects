@@ -196,11 +196,11 @@ and the response in `_do_requests` inside the same SQLite transaction.
   > directly (`Definition.WriteBehindWindow` is only for direct
   > `actor.NewManager` callers).
 - **Read & eviction options (`actor.Options`):**
-  - `Durability.OpenFresh`: Defers `_do_requests` creation to the first write so
-    cold reads skip a baseline batch PUT (claim CAS still runs).
-  - `Durability.LeaseBoundedReads` (or `Method.LeaseBoundedRead`): Validates
-    clean reads against the local monotonic lease (`0` GETs), except
-    `RequireDurable` or alarm reads.
+  - `Durability.DisableLeaseBoundedReads`: By default, clean reads are validated
+    against the local monotonic lease (`0` GETs), except `RequireDurable` and
+    alarm reads. Set this to validate every read against object storage.
+  - `GroupWindow`: `0` means the default of `10ms`; a negative value disables
+    group commit.
   - `Eviction.Policy`: `"adaptive"` default (`"cost_wtinylfu"`), `"static"`, or
     `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`, `"sieve"`, `"gdsf"`,
     `"hyperbolic"`. See
@@ -233,19 +233,18 @@ again.
 
 ### Defaults: library and server
 
-A zero-value `godo.Config` uses the same binary journal format and `adaptive`
-eviction policy as `godo.ConfigFromEnv()`, but smaller sizing limits and
-different read/listener defaults:
+Zero-value `actor.Options` and `durable.Config` mean the same as the server's
+defaults, listed in [configuration](../reference/configuration.md). Only these
+differ:
 
 | Setting | Library zero value | `godo.LocalConfig()` | `godo.ConfigFromEnv()` |
 | --- | --- | --- | --- |
 | `Server.HTTPAddr` / `GRPCAddr` | `""` (disabled) | `127.0.0.1:8080` / `:9090` | `127.0.0.1:8080` / `:9090` |
-| `Cache.MaxActors` / `MaxOpenDBs` | `256` / `256` | `256` / `256` | `4096` / `1000` |
-| `Admission.MaxRequests` / `MaxStreams` | `128` / `256` | `128` / `256` | `512` / `1024` |
-| `Admission.ActivationTimeout` | `15m` | `15m` | `6h` |
-| `GroupWindow` | `0` | `2ms` | `10ms` |
-| `durable` uploads / restores | `16` / `4` | n/a (volatile) | `64` / `32` (or `min(EVICTION_MAX_CONCURRENT_RESTORES, 256)`) |
-| `Durability.OpenFresh`, `LeaseBoundedReads` | off | off | on |
+| `GroupWindow` | `10ms` | `2ms` | `10ms` |
+
+The limits suit a server. A small process that embeds `godo` may want a lower
+`Cache.MaxActors` and `Cache.MaxOpenDBs`: each open writer uses about 5.4 file
+descriptors.
 
 For production services, start from `godo.ConfigFromEnv()` and override fields
 in Go.

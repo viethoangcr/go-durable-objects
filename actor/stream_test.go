@@ -144,8 +144,8 @@ func TestEventPublicationGate(t *testing.T) {
 			defer unblock()
 			pub := &instrumented{Publisher: NewVolatile(4 << 20)}
 			var once atomic.Bool
-			pub.publish = func(ctx context.Context, base, next Head) error {
-				if base.Pos.IsZero() || once.Swap(true) {
+			pub.publish = func(ctx context.Context, _, _ Head) error {
+				if once.Swap(true) {
 					return nil
 				}
 				close(start)
@@ -407,7 +407,7 @@ func TestTurnStreams(t *testing.T) {
 
 	def.Streams = &StreamConfig{}
 	sess := &wbSession{}
-	m := manager(t, Registry{"test": def}, wbPub{sess}, Options{Durability: DurabilityOptions{OpenFresh: true, LeaseBoundedReads: true}})
+	m := manager(t, Registry{"test": def}, wbPub{sess}, Options{})
 	want := func(tag, names string) {
 		t.Helper()
 		if got, err := who(m, tag); err != nil || got != names {

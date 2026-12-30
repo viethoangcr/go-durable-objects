@@ -64,12 +64,12 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		!rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
 		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 ||
 		rt.Storage.MaxConcurrentUploads != 64 ||
-		!rt.Actor.OpenFresh || !rt.Actor.LeaseBoundedReads ||
+		!rt.Actor.LeaseBoundedReads ||
 		rt.Actor.MaxActorsPerPod != 4096 || rt.Actor.MaxRequestsPerActor != 512 ||
 		rt.Actor.MaxStreamsPerPod != 1024 ||
 		rt.Actor.DiskHighBytes != 0 || rt.Actor.DiskLowBytes != 0 || rt.Actor.IdleEvictDelay != 0 ||
 		rt.Actor.MaxTotalPendingBytes != 128<<20 || rt.Actor.MaxWait != 5*time.Second ||
-		rt.Actor.MaxPendingAge != 30*time.Second || rt.Actor.ActivationTimeout != 6*time.Hour ||
+		rt.Actor.MaxPendingAge != 30*time.Second || rt.Actor.ActivationTimeout != 15*time.Minute ||
 		rt.Actor.GrowthReserveBytes != 32<<20 || rt.Actor.RestoreReserveBytes != 0 ||
 		rt.Actor.WriteBehindWindows != "" ||
 		rt.Eviction.Policy != "adaptive" || rt.Eviction.Mem != (PctBand{Low: 55, High: 85}) ||
@@ -81,7 +81,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 
 	legacy := map[string]string{
 		"JOURNAL_INLINE":           "0",
-		"OPEN_FRESH":               "0",
 		"LEASE_BOUNDED_READS":      "0",
 		"EVICTION_POLICY":          "static",
 		"ALARM_SHARDS":             "16",
@@ -95,7 +94,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("legacy overrides: %v", err)
 	}
 	if rt.Storage.JournalInline ||
-		rt.Actor.OpenFresh || rt.Actor.LeaseBoundedReads ||
+		rt.Actor.LeaseBoundedReads ||
 		rt.Eviction.Policy != "static" ||
 		rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Minute ||
 		rt.Actor.MaxActorsPerPod != 256 || rt.Actor.MaxRequestsPerActor != 128 ||
@@ -108,7 +107,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"JOURNAL_IDLE_CONFIRM_MS":          "1500",
 		"COMPACTION_MIN_KIB":               "2048",
 		"COMPACTION_MIN_OBJECTS":           "64",
-		"OPEN_FRESH":                       "1",
 		"LEASE_BOUNDED_READS":              "1",
 		"ALARM_SHARDS":                     "4",
 		"ALARM_REPAIR_INTERVAL_S":          "120",
@@ -173,7 +171,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ k, v string }{
-		{"OPEN_FRESH", "true"},
 		{"LEASE_BOUNDED_READS", "yes"},
 		{"JOURNAL_INLINE", "2"},
 		{"JOURNAL_INLINE", "false"},

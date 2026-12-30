@@ -65,7 +65,7 @@ class RollingTest(unittest.TestCase):
             return dict(snapshot=dict(batch=snapshot), **segment)
         self.assertTrue(rolling.needs_segment(head(5, prev_seg=dict(max_batch=6))))
         for bad in (head(5), head(6, prev_seg=dict(max_batch=6)), head(7, prev_seg=dict(max_batch=6)),
-                    head(1, prev_seg=dict(max_batch=6))):  # batch 1 is the baseline, not a compacted snapshot
+                    head(1, prev_seg=dict(max_batch=6))):  # batch 1 is the first write, not a compacted snapshot
             self.assertFalse(rolling.needs_segment(bad), bad)
 
     def test_correct_counter_does_not_hide_wrong_receipts(self):

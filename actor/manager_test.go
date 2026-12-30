@@ -116,6 +116,9 @@ func TestWarmRejectsBeforeActivation(t *testing.T) {
 func manager(t testing.TB, defs Registry, pub Publisher, opts Options) *Manager {
 	t.Helper()
 	opts.Dir = t.TempDir()
+	if opts.GroupWindow == 0 {
+		opts.GroupWindow = -1 // publish at once
+	}
 	m, err := NewManager(defs, pub, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +167,7 @@ func (s *observed) Publish(ctx context.Context, base, next Head, data []byte) er
 	if err := s.Session.Publish(ctx, base, next, data); err != nil {
 		return err
 	}
-	if !base.Pos.IsZero() && s.p.loseReply.Swap(false) {
+	if s.p.loseReply.Swap(false) {
 		return context.DeadlineExceeded
 	}
 	return nil
@@ -243,10 +246,8 @@ func (*expiringPublisher) Done() <-chan struct{} { return nil }
 func TestLeaseExpiresDuringPublication(t *testing.T) {
 	store := NewVolatile(16 << 20)
 	p := &expiringPublisher{instrumented: &instrumented{Publisher: store}}
-	p.publish = func(_ context.Context, base, _ Head) error {
-		if !base.Pos.IsZero() {
-			p.expired.Store(true) // keeper blocked; no Done notification
-		}
+	p.publish = func(context.Context, Head, Head) error {
+		p.expired.Store(true) // keeper blocked; no Done notification
 		return nil
 	}
 	defs := fixture()
@@ -334,8 +335,8 @@ func TestOutputGate(t *testing.T) {
 			}
 			p := &instrumented{Publisher: NewVolatile(16 << 20)}
 			var blocked atomic.Bool
-			p.publish = func(ctx context.Context, base, _ Head) error {
-				if !base.Pos.IsZero() && blocked.CompareAndSwap(false, true) {
+			p.publish = func(ctx context.Context, _, _ Head) error {
+				if blocked.CompareAndSwap(false, true) {
 					close(started)
 					select {
 					case <-ctx.Done():
@@ -588,17 +589,10 @@ func TestMigrationFailureKeepsActor(t *testing.T) {
 func TestInputGateAndQueueLimits(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p := &instrumented{Publisher: NewVolatile(16 << 20)}
-	p.publish = func(ctx context.Context, base, _ Head) error {
-		if !base.Pos.IsZero() {
-			return nil
-		}
-		close(started)
-		select {
-		case <-release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	loading := sync.OnceFunc(func() { close(started) })
+	p.onAcquire = func(string) {
+		loading()
+		<-release
 	}
 	m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxActors: 1}, Admission: AdmissionOptions{MaxRequests: 1, MaxWait: 100 * time.Millisecond}})
 	ctx := t.Context()
@@ -667,10 +661,7 @@ func TestLostPublicationReplyRestoresIdempotency(t *testing.T) {
 
 func TestPendingAgeBreaksGate(t *testing.T) {
 	p := &instrumented{Publisher: NewVolatile(16 << 20)}
-	p.publish = func(ctx context.Context, base, _ Head) error {
-		if base.Pos.IsZero() {
-			return nil
-		}
+	p.publish = func(ctx context.Context, _, _ Head) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -685,13 +676,10 @@ func TestPendingAgeBreaksGate(t *testing.T) {
 func TestAbortBreaksEarlierWaiters(t *testing.T) {
 	p := &instrumented{Publisher: NewVolatile(16 << 20)}
 	started := make(chan struct{})
-	p.publish = func(ctx context.Context, base, _ Head) error {
-		if !base.Pos.IsZero() {
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		}
-		return nil
+	p.publish = func(ctx context.Context, _, _ Head) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
 	}
 	defs := fixture()
 	defs["test"].Methods["abort"] = Method{Handle: func(_ context.Context, turn *Turn, _ *Request) (*Response, error) {

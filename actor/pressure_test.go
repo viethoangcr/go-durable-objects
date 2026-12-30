@@ -18,8 +18,8 @@ func TestBudgetPressurePreservesEarlierWrites(t *testing.T) {
 			started, release, executed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			p := &instrumented{Publisher: NewVolatile(4 << 20)}
 			var writes atomic.Int32
-			p.publish = func(ctx context.Context, base, _ Head) error {
-				if !base.Pos.IsZero() && writes.Add(1) == 1 {
+			p.publish = func(ctx context.Context, _, _ Head) error {
+				if writes.Add(1) == 1 {
 					close(started)
 					select {
 					case <-ctx.Done():
@@ -75,7 +75,7 @@ func TestBudgetPressurePreservesEarlierWrites(t *testing.T) {
 	}
 }
 
-func TestActivationRespectsGlobalBudget(t *testing.T) {
+func TestFirstWriteRespectsGlobalBudget(t *testing.T) {
 	p := &instrumented{Publisher: NewVolatile(4 << 20)}
 	var published atomic.Bool
 	p.publish = func(context.Context, Head, Head) error {
@@ -83,12 +83,12 @@ func TestActivationRespectsGlobalBudget(t *testing.T) {
 		return nil
 	}
 	m := manager(t, fixture(), p, Options{Admission: AdmissionOptions{MaxTotalBytes: 128}})
-	if _, err := m.Invoke(t.Context(), request("get", "")); !errors.Is(err, ErrOverloaded) || published.Load() {
-		t.Fatalf("oversized initial publication: err=%v published=%t", err, published.Load())
+	if _, err := m.Invoke(t.Context(), request("add", "first")); !errors.Is(err, ErrOverloaded) || published.Load() {
+		t.Fatalf("oversized first write: err=%v published=%t", err, published.Load())
 	}
 	m.Close()
 	if m.bytes != 0 {
-		t.Fatalf("activation leaked %d bytes", m.bytes)
+		t.Fatalf("first write leaked %d bytes", m.bytes)
 	}
 }
 

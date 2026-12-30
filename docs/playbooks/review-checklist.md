@@ -12,7 +12,7 @@ conflicts with it needs a vision change first, however correct the code is.
 ## 1. Ownership, Fencing & Lifecycle
 - [ ] Does `PublishAndRelease` leave `session.Close` able to close `s.image`,
   clear `s.tracker`, and remove `s.key` from `p.active`?
-- [ ] Do read-only fast paths (`LeaseBoundedReads`) still enforce strong
+- [ ] Do read-only fast paths (lease-bounded reads) still enforce strong
   `Validate` for `RequireDurable: true` and `alarmHint != ""` calls, and call
   `ValidateLocal` (checking `!closed && !released && tracker != nil && lease.live()`)?
 - [ ] Does `claim()` takeover preserve any existing `.ack` timestamp rather than

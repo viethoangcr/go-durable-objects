@@ -74,6 +74,13 @@ func (s *localSession) Validate(ctx context.Context, expected Head) error {
 	return ctx.Err()
 }
 
+var _ LocalValidator = (*localSession)(nil)
+
+// ValidateLocal lets clean reads skip the group window.
+func (s *localSession) ValidateLocal(expected Head) error {
+	return s.Validate(context.Background(), expected)
+}
+
 func (s *localSession) Publish(ctx context.Context, base, next Head, data []byte) error {
 	s.pub.mu.Lock()
 	defer s.pub.mu.Unlock()

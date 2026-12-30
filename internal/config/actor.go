@@ -8,7 +8,6 @@ import (
 // ActorRuntime holds per-pod actor admission, read/write behavior, and disk
 // reservation tuning.
 type ActorRuntime struct {
-	OpenFresh            bool
 	LeaseBoundedReads    bool
 	MaxActorsPerPod      int
 	MaxDirtyActorsPerPod int
@@ -27,11 +26,6 @@ type ActorRuntime struct {
 }
 
 var (
-	actorOpenFresh = boolSpec{
-		name: "OPEN_FRESH", def: true, durableOnly: true,
-		meaning: "Defer creating _do_requests until an actor's first mutation so cold reads skip a baseline PUT.",
-		tuning:  "Leave at 1 in production; 0 writes a baseline when an actor is first opened, even by a read.",
-	}
 	actorLeaseBoundedReads = boolSpec{
 		name: "LEASE_BOUNDED_READS", def: true, durableOnly: true,
 		meaning: "Serve clean read-only groups locally while the monotonic lease is valid (0 GETs, bypasses GroupWindow).",
@@ -39,17 +33,17 @@ var (
 	}
 	actorMaxActors = intSpec{
 		name: "MAX_ACTORS_PER_POD", def: 4096, min: 256, max: 100000,
-		meaning: "Maximum resident actors per pod (actor.Options library zero value remains 256).",
+		meaning: "Maximum resident actors per pod.",
 		tuning:  "Raise to 8192-16384 when many idle/pinned actors (e.g. active chatrooms) stay resident; budget RAM for hub + metadata.",
 	}
 	actorMaxRequests = intSpec{
 		name: "MAX_REQUESTS_PER_ACTOR", def: 512, min: 16, max: 4096,
-		meaning: "Per-actor mailbox queue depth (actor.Options library zero value remains 128).",
+		meaning: "Per-actor mailbox queue depth.",
 		tuning:  "Use 128-256 to fail fast (HTTP 429) on hot-actor spikes; 512+ to absorb Zipf bursts at higher tail latency.",
 	}
 	actorMaxStreams = intSpec{
 		name: "MAX_STREAMS_PER_POD", def: 1024, min: 16, max: 100000,
-		meaning: "Maximum concurrent WebSocket/gRPC streams per pod across both owner and proxy legs (library zero value stays 256).",
+		meaning: "Maximum concurrent WebSocket/gRPC streams per pod across both owner and proxy legs.",
 		tuning:  "Budget ~32 KiB steady (+ up to 256 KiB queued frames) and 1 FD per stream. On 2 GiB pods keep <=8192; with gateway muxing and sticky routing 16384-32768 fits 4 GiB+ pods. Ensure container nofile covers streams + 6 x MAX_OPEN_DBS_PER_POD.",
 	}
 	actorDiskHighMiB = intSpec{
@@ -83,9 +77,9 @@ var (
 		tuning:  "Must be > GROUP_COMMIT_WINDOW_MS. Keep aligned with client/HTTP WriteTimeout (35s default) so stale writes shed before timeout.",
 	}
 	actorActivationTimeoutSec = intSpec{
-		name: "ACTIVATION_TIMEOUT_S", def: 21600, min: 5, max: 21600,
-		meaning: "Timeout for cold actor activation/restore and pre-write maintenance (library zero value stays 900s); does not cap resident actor lifetime.",
-		tuning:  "Keep high enough for large cold restores and maintenance; lower if you want stalled restores to fail fast.",
+		name: "ACTIVATION_TIMEOUT_S", def: 900, min: 5, max: 21600,
+		meaning: "Timeout for cold actor activation/restore and pre-write maintenance; does not cap resident actor lifetime.",
+		tuning:  "The default covers a full 1 GiB snapshot and its tail; raise it only for very slow storage.",
 	}
 	actorMaxDirty = intSpec{
 		name: "MAX_DIRTY_ACTORS_PER_POD", def: 0, min: 1, durableOnly: true, defText: "unset (unlimited)",
@@ -111,7 +105,7 @@ var (
 
 func actorSettingDocs() []SettingDoc {
 	return docsFor("Actor",
-		actorOpenFresh, actorLeaseBoundedReads, actorMaxActors, actorMaxRequests,
+		actorLeaseBoundedReads, actorMaxActors, actorMaxRequests,
 		actorMaxStreams, actorDiskHighMiB, actorDiskLowMiB, actorIdleEvictSec,
 		actorMaxTotalPendingMiB, actorMaxWaitMS, actorMaxPendingAgeSec, actorActivationTimeoutSec,
 		actorMaxDirty, actorGrowthReserveMiB, actorRestoreReserveMiB, actorWriteBehindWindows,
@@ -121,9 +115,6 @@ func actorSettingDocs() []SettingDoc {
 func loadActorRuntime(getenv func(string) string) (ActorRuntime, error) {
 	var a ActorRuntime
 	var err error
-	if a.OpenFresh, err = actorOpenFresh.parse(getenv); err != nil {
-		return ActorRuntime{}, err
-	}
 	if a.LeaseBoundedReads, err = actorLeaseBoundedReads.parse(getenv); err != nil {
 		return ActorRuntime{}, err
 	}

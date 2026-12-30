@@ -60,7 +60,7 @@ func TestReceiptFailureDoesNotUndoPublication(t *testing.T) {
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
 	p.idleConfirmDelay = time.Millisecond
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "one", "1")
 	expect(t, m, "two", "2")
 	st.wait(t, p)
@@ -104,7 +104,7 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 	st := delayedCommit{storetest.New(time.Now), make(chan struct{}), make(chan struct{}), new(sync.Once)}
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "first", "1")
 	// Both exports below ask for a time after the newest batch started, so
 	// they need its stored time. Reopening the actor stores it.
@@ -162,7 +162,7 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 func TestFastReaderRetentionBoundary(t *testing.T) {
 	p := node(t, storetest.New(time.Now), 20*time.Second)
 	p.ratio, p.clockError = 1, r2ClockError
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "one", "1")
 	first, _ := current(t, p)
 	expect(t, m, "two", "2")
@@ -191,7 +191,7 @@ func TestMissingTimeProofFailsClosed(t *testing.T) {
 	mem := storetest.New(time.Now)
 	p := node(t, mem, 20*time.Second)
 	p.ratio = 1
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "one", "1")
 	first, k := current(t, p)
 	expect(t, m, "two", "2")

@@ -121,25 +121,18 @@ func TestServerStorageConcurrency(t *testing.T) {
 	}
 }
 
-// The library's zero values must not drift from the server's defaults again.
-func TestServerFormatMatchesLibraryDefault(t *testing.T) {
+// These settings are on by default, so turning them off needs its own mapping.
+func TestServerDisablesDefaults(t *testing.T) {
 	t.Setenv("BUCKET_URL", "s3://bucket/app")
-	for _, name := range []string{"JOURNAL_INLINE", "JOURNAL_IDLE_CONFIRM_MS"} {
-		t.Setenv(name, "")
+	for _, name := range []string{"JOURNAL_INLINE", "LEASE_BOUNDED_READS", "GROUP_COMMIT_WINDOW_MS"} {
+		t.Setenv(name, "0")
 	}
 	cfg, err := ConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Storage.Format != (durable.FormatConfig{}) {
-		t.Fatalf("server default %+v is not the zero FormatConfig", cfg.Storage.Format)
-	}
-	t.Setenv("JOURNAL_INLINE", "0")
-	if cfg, err = ConfigFromEnv(); err != nil {
-		t.Fatal(err)
-	}
-	if want := (durable.FormatConfig{DisableInline: true}); cfg.Storage.Format != want {
-		t.Fatalf("JOURNAL_INLINE=0: got %+v", cfg.Storage.Format)
+	if !cfg.Storage.Format.DisableInline || !cfg.Actor.Durability.DisableLeaseBoundedReads || cfg.Actor.GroupWindow >= 0 {
+		t.Fatalf("still enabled: %+v %+v window %s", cfg.Storage.Format, cfg.Actor.Durability, cfg.Actor.GroupWindow)
 	}
 }
 

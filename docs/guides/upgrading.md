@@ -33,7 +33,48 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ## Migration guide
 
-### v0.1.0-rc.1 to v0.1.0
+### v0.1.0-rc.2 to v0.1.0
+
+Stored data and the protocol do not change.
+
+**The Go zero values now mean the server's defaults.** This only affects services that
+build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:
+
+| Zero value of | Before | Now |
+| --- | --- | --- |
+| `Cache.MaxActors` / `MaxOpenDBs` | `256` / same as `MaxActors` | `4096` / `1000`, or `MaxActors` if lower |
+| `Admission.MaxRequests` / `MaxStreams` | `128` / `256` | `512` / `1024` |
+| `GroupWindow` | no group commit | `10ms` |
+| `Limits.MaxUploads` / `MaxRestores` | `16` / `4` | `64` / `32` |
+| Lease-bounded reads | off | on |
+
+To keep the old values, set them:
+
+```go
+actor.Options{
+	GroupWindow: -1, // negative disables group commit
+	Cache:       actor.CacheOptions{MaxActors: 256},
+	Admission:   actor.AdmissionOptions{MaxRequests: 128, MaxStreams: 256},
+	Durability:  actor.DurabilityOptions{DisableLeaseBoundedReads: true},
+}
+durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}}
+```
+
+1000 open databases use up to 5,400 file descriptors, so check the limit of the process.
+
+| Removed | Use instead |
+| --- | --- |
+| `DurabilityOptions.LeaseBoundedReads: true` | nothing, it is the default |
+| `DurabilityOptions.LeaseBoundedReads: false` | `DisableLeaseBoundedReads: true` |
+| `Method.LeaseBoundedRead` | nothing; `Method.RequireDurable` makes one method revalidate |
+| `DurabilityOptions.OpenFresh`, `OPEN_FRESH` | nothing, it is always on; the variable is ignored |
+
+- `ACTIVATION_TIMEOUT_S` defaults to 15 minutes instead of 6 hours. Raise it if a cold
+  restore from very slow storage needs longer.
+- A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
+  clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
+
+### v0.1.0-rc.1 to v0.1.0-rc.2
 
 Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
 compatible in both directions, and so is stored data, except in the v1 format.

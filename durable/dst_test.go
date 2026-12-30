@@ -159,7 +159,7 @@ func dstRegistry() actor.Registry {
 				}
 				return &actor.Response{Payload: []byte(strconv.FormatInt(v, 10))}, nil
 			}},
-			"get": {ReadOnly: true, LeaseBoundedRead: true, Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+			"get": {ReadOnly: true, Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
 				var v int64
 				if err := tr.SQL.QueryRowContext(ctx, "SELECT n FROM counter").Scan(&v); err != nil {
 					return nil, err
@@ -187,10 +187,6 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 				p.clockError = 0
 				m, err := actor.NewManager(dstRegistry(), p, actor.Options{
 					Dir: t.TempDir(),
-					Durability: actor.DurabilityOptions{
-						OpenFresh:         true,
-						LeaseBoundedReads: true,
-					},
 				})
 				if err != nil {
 					p.Close()

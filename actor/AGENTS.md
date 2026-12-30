@@ -9,8 +9,8 @@ disk cache, resumable streams, and alarms.
 - `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`).
 - `publisher.go` — `Publisher`, `Session` and their optional capabilities, resolved once per manager or activation.
 - `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `DrainErr`, provisional byte accounting.
-- `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, `OpenFresh` preview.
-- `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, `LeaseBoundedReads` (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
+- `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, preview of absent actors.
+- `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, lease-bounded reads (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
@@ -33,7 +33,7 @@ disk cache, resumable streams, and alarms.
    - `errCaptureBudget` must flush queued `pending.files` before exiting (`len(pending.results) == 0 && len(pending.files) == 0`).
    - Clean reads in write-behind namespaces must not arm the write-behind flush timer.
 4. **Lease-bounded reads:** Never bypass `s.Validate` for `RequireDurable: true` or `alarmHint != ""` reads; always invoke `ValidateLocal` (0 RTTs) when the session supports it, and `s.Validate` when it does not.
-5. **Library defaults:** An empty `Eviction.Policy` means `adaptive`, like the server. Keep default `MaxActors = 256`, `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`16 MiB`, or `1 GiB` with the `static` policy) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
+5. **Library defaults:** An empty `Eviction.Policy` means `adaptive`, like the server. Every other zero value also means the server default (`TestServerMatchesZeroOptions`). Keep default `GrowthReserveBytes = 32 MiB`, and `RestoreReserveBytes = 0` (`16 MiB`, or `1 GiB` with the `static` policy) unchanged so `scripts/kind/single.py` and `actor/cache_test.go` bounds hold.
 
 ## Recipe: Adding a New `actor.Options` Field
 

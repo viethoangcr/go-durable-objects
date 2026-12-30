@@ -319,7 +319,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		l.flush = nil
 	}
 	allowLeaseBounded := c.method.ReadOnly && !c.method.RequireDurable && c.method.alarmHint == "" &&
-		(c.method.LeaseBoundedRead || a.m.opts.Durability.LeaseBoundedReads)
+		!a.m.opts.Durability.DisableLeaseBoundedReads
 	// Zero-wait synchronous fast path for clean lease-bounded reads:
 	// avoid GroupWindow timer wait and per-read goroutine/channel spawn.
 	// Validate may do I/O, so without ValidateLocal the read is grouped.

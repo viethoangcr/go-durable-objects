@@ -22,6 +22,26 @@ func manager(t *testing.T, p *Publisher, schema int) *actor.Manager {
 	return managerWithOptions(t, p, schema, actor.Options{})
 }
 
+const baselineKey = "baseline"
+
+// seeded returns a manager whose actor has committed batch 1 without counting,
+// so that the write that returns n is batch n+1.
+func seeded(t *testing.T, p *Publisher, schema int) *actor.Manager {
+	t.Helper()
+	m := manager(t, p, schema)
+	seed(t, m, testKey.ID)
+	return m
+}
+
+func seed(t *testing.T, m *actor.Manager, id string) {
+	t.Helper()
+	if _, err := m.Invoke(t.Context(), &actor.Request{
+		Namespace: testKey.Namespace, ActorId: id, Method: "touch", IdempotencyKey: baselineKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func counterRegistry(schema int) actor.Registry {
 	method := func(query string, read bool) actor.Method {
 		return actor.Method{ReadOnly: read, Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
@@ -34,8 +54,9 @@ func counterRegistry(schema int) actor.Registry {
 	return actor.Registry{testKey.Namespace: {
 		Migrations: migrations[:schema],
 		Methods: map[string]actor.Method{
-			"get": method("SELECT n FROM t", true),
-			"add": method("UPDATE t SET n=n+1 RETURNING n", false),
+			"get":   method("SELECT n FROM t", true),
+			"add":   method("UPDATE t SET n=n+1 RETURNING n", false),
+			"touch": method("UPDATE t SET n=n RETURNING n", false),
 		},
 	}}
 }
@@ -43,6 +64,9 @@ func counterRegistry(schema int) actor.Registry {
 func managerWithOptions(t *testing.T, p *Publisher, schema int, opts actor.Options) *actor.Manager {
 	t.Helper()
 	opts.Dir = t.TempDir()
+	if opts.GroupWindow == 0 {
+		opts.GroupWindow = -1
+	}
 	m, err := actor.NewManager(counterRegistry(schema), p, opts)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +265,7 @@ func TestCommittedThenSuperseded(t *testing.T) {
 			resume := sync.OnceFunc(func() { close(st.resume) })
 			defer resume()
 			p := node(t, st, 20*time.Second)
-			first := manager(t, p, 1)
+			first := seeded(t, p, 1)
 			result := make(chan error, 1)
 			go func() {
 				_, err := invoke(t, first, "original")
@@ -380,7 +404,7 @@ func TestManifestThrottleAfterUpload(t *testing.T) {
 		mem := storetest.New(time.Now)
 		fault := &rejected{Store: mem, mode: tc.mode}
 		p := node(t, fault, 20*time.Second)
-		m := manager(t, p, 1)
+		m := seeded(t, p, 1)
 		if _, err := invoke(t, m, "a"); !errors.Is(err, tc.want) {
 			t.Fatalf("%s: got %v, want %v", tc.mode, err, tc.want)
 		}

@@ -155,11 +155,9 @@ func TestRaceEvictionWithInvocation(t *testing.T) {
 func TestPressureDoesNotDropPendingCommit(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	p := &instrumented{Publisher: NewVolatile(1 << 20)}
-	p.publish = func(ctx context.Context, base, _ Head) error {
-		if !base.Pos.IsZero() {
-			close(started)
-			<-release
-		}
+	p.publish = func(context.Context, Head, Head) error {
+		close(started)
+		<-release
 		return nil
 	}
 	m := manager(t, fixture(), p, Options{Cache: CacheOptions{MaxActors: 1}})

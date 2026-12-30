@@ -458,10 +458,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 				MaxRequests: 512,
 				MaxStreams:  maxStreams,
 			},
-			Durability: actor.DurabilityOptions{
-				OpenFresh:         true,
-				LeaseBoundedReads: true,
-			},
 			Eviction: actor.EvictionConfig{
 				Policy: "adaptive",
 			},
