@@ -28,18 +28,18 @@ func failedByTurn(err error) bool {
 }
 
 // logTurnFailure records why a turn failed after its handler started, unless
-// the response explains it. Nobody reads the response to an alarm. handlerErr is what the handler returned, and err is
-// what the turn made of it. A canceled call is logged too: the cluster router's
-// own deadlines look the same as a client that disconnected.
+// the response explains it. Nobody reads the response to an alarm. handlerErr is
+// what the handler returned, and err is what the turn made of it. A canceled
+// call is logged too: the cluster router's own deadlines look the same as a
+// client that disconnected.
 func (a *instance) logTurnFailure(c *call, handlerErr, err error) {
-	alarm := c.method.alarmHint != ""
 	switch {
-	case err == nil, !alarm && errors.Is(err, errCaptureBudget): // answered as ErrOverloaded
+	case !failedByTurn(err), c.method.alarmHint == "" && errors.Is(err, errCaptureBudget): // answered as ErrOverloaded
 		return
 	case errors.Is(err, errStaleAlarm), errors.Is(err, errAlarmHandler), errors.Is(err, errAlarmAbort): // logged by the alarm
 		return
 	}
-	if !alarm && !errors.Is(err, sqlite.ErrBroken) { // answered as ErrUnavailable
+	if !errors.Is(err, sqlite.ErrBroken) { // answered as ErrUnavailable
 		switch _, status, _ := classify(err); status {
 		case http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusRequestTimeout:
 		default:

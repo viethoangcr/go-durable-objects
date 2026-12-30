@@ -292,15 +292,19 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	if err != nil && c.unsaved.Load() {
 		// Nothing was published. The failure may have evicted the actor, so
 		// accept a new epoch: the exact hint still fences the schedule. Without
-		// this record the external work repeats, so outwait a slow restore.
+		// this record the external work repeats, so outwait a slow restore, but
+		// not a record that fails by itself, such as on an oversized migration.
 		commit.Handle = retryAlarm
-		_, err = m.invoke(parent, key, req, commit, 0, nil)
-		for errors.Is(err, ErrOverloaded) && ctx.Err() == nil {
+		for pause := time.Second; ; pause *= 2 {
+			c = &call{ctx: parent, method: commit}
+			_, err = m.runCall(key, req, c, 0)
+			if !errors.Is(err, ErrOverloaded) || c.unsaved.Load() || ctx.Err() != nil {
+				break
+			}
 			select {
-			case <-time.After(time.Second):
+			case <-time.After(pause):
 			case <-ctx.Done():
 			}
-			_, err = m.invoke(parent, key, req, commit, 0, nil)
 		}
 	}
 	if errors.Is(err, errStaleAlarm) {

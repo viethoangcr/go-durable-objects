@@ -60,8 +60,8 @@ func TestUnsavedAlarmTurnUsesRetries(t *testing.T) {
 }
 
 // Another actor can use up the node's memory while an alarm turn commits. A turn
-// that only lacked memory keeps its retries. For one that failed by itself, the
-// retry record waits for memory, or its external work repeats forever.
+// that only lacked memory keeps its retries. For one that could not be saved
+// anyway, the retry record waits for memory.
 func TestAlarmTurnUnderMemoryPressure(t *testing.T) {
 	for name, tc := range map[string]struct {
 		script string
@@ -117,6 +117,33 @@ func TestAlarmTurnUnderMemoryPressure(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The retry record also runs pending migrations. If they can never be saved,
+// waiting only blocks the scanner's slot.
+func TestAlarmRetryDoesNotWaitForOversizedMigration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := godotest.NewStore()
+		def := actor.Definition{
+			Alarm: func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil },
+			Methods: map[string]actor.Method{"set": handler(func(ctx context.Context, turn *actor.Turn) error {
+				return turn.SetAlarm(ctx, time.Now().Add(time.Second))
+			})},
+		}
+		h := godotest.New(t, actor.Registry{"test": def}, godotest.Options{Publisher: store})
+		h.MustInvoke(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "set", IdempotencyKey: "one"})
+		h.Close()
+
+		def.Migrations = []string{"CREATE TABLE big AS SELECT randomblob(12<<20)"}
+		h = godotest.New(t, actor.Registry{"test": def}, godotest.Options{Publisher: store})
+		start := time.Now()
+		if err := h.DeliverAlarm(t.Context(), actor.Key{Namespace: "test", ID: "a"}); !errors.Is(err, actor.ErrOverloaded) {
+			t.Errorf("DeliverAlarm = %v, want ErrOverloaded", err)
+		}
+		if took := time.Since(start); took > 10*time.Second {
+			t.Errorf("DeliverAlarm took %v", took)
+		}
+	})
 }
 
 // The store may have saved a turn whose publication failed, so it must not use
