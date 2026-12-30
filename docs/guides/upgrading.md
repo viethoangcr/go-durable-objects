@@ -114,6 +114,14 @@ default. A server that sets `EVICTION_POLICY`, or `EvictionConfig.Policy`, to an
 now fails at startup. Replace `cost_wtinylfu`, which is the same policy, and `cost_s3fifo`,
 `s3fifo`, `wtinylfu`, `sieve`, `gdsf` and `hyperbolic` with `adaptive`.
 
+**Failures in application code are now logged** at error level; see
+[application failures](../operations/operations.md#application-failures). Keep credentials
+and user data out of the errors that handlers return.
+
+**Error texts start with their package**, such as `actor: storage is full` or
+`durable: ownership lost`. Compare errors with `errors.Is`, not by text. HTTP and gRPC
+messages do not change.
+
 ### v0.1.0-rc.1 to v0.1.0-rc.2
 
 Services that use `godo.ConfigFromEnv` need no source changes. The protocol is

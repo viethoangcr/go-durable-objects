@@ -51,6 +51,7 @@ func (f *FaultStore) faultErr() error {
 	return errInjected
 }
 
+// Get is Memory.Get with the verdict of Decide.
 func (f *FaultStore) Get(ctx context.Context, key string) ([]byte, string, error) {
 	switch f.verdict("get", key) {
 	case FailBefore:
@@ -66,6 +67,7 @@ func (f *FaultStore) Get(ctx context.Context, key string) ([]byte, string, error
 	}
 }
 
+// Open streams the result of Get.
 func (f *FaultStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	if f.verdict("open", key) == FailBefore {
 		return nil, "", f.faultErr()
@@ -77,6 +79,7 @@ func (f *FaultStore) Open(ctx context.Context, key string) (io.ReadCloser, strin
 	return io.NopCloser(bytes.NewReader(body)), v, nil
 }
 
+// PutIfAbsent is Memory.PutIfAbsent with the verdict of Decide.
 func (f *FaultStore) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	switch f.verdict("put_absent", key) {
 	case FailBefore:
@@ -92,6 +95,7 @@ func (f *FaultStore) PutIfAbsent(ctx context.Context, key string, body []byte) (
 	}
 }
 
+// PutIfMatch is Memory.PutIfMatch with the verdict of Decide.
 func (f *FaultStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	switch f.verdict("put_match", key) {
 	case FailBefore:
@@ -107,6 +111,7 @@ func (f *FaultStore) PutIfMatch(ctx context.Context, key string, body []byte, ve
 	}
 }
 
+// PutSnapshot is Memory.PutSnapshot with the verdict of Decide.
 func (f *FaultStore) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
 	switch f.verdict("put_snapshot", key) {
 	case FailBefore:

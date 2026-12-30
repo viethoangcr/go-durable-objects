@@ -177,8 +177,13 @@ func (a *instance) migrationFailed(version int, err error) {
 }
 
 func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time) (r result, data []byte, next Head) {
+	var turn Turn
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			if !turn.aborted {
+				logPanic(a.m.tel.Log(), "handler panicked", v,
+					"namespace", a.key.Namespace, "actor", a.key.ID, "method", c.req.GetMethod())
+			}
 			r = result{err: ErrUnavailable}
 		}
 	}()
@@ -186,7 +191,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	defer cancel()
 	next = base
 	out := capture{actor: a, call: c}
-	var turn Turn
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}
@@ -212,9 +216,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrUnavailable
 		}
 		if errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
-			return errHandlerAuth
+			err = fmt.Errorf("%w: %v", errHandlerAuth, err)
 		}
 		if err != nil {
+			if c.method.alarmHint == "" { // alarms log their own failures
+				a.logHandlerError(c, err)
+			}
 			return err
 		}
 		if response == nil {

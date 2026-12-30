@@ -24,6 +24,7 @@ type object struct {
 
 var _ store.Store = (*Memory)(nil)
 
+// Memory is an in-memory store.Store.
 type Memory struct {
 	mu      sync.Mutex
 	objects map[string]object
@@ -36,6 +37,7 @@ func New(now func() time.Time) *Memory {
 	return &Memory{objects: make(map[string]object), now: now}
 }
 
+// Get implements store.Store.
 func (m *Memory) Get(ctx context.Context, key string) ([]byte, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -62,10 +64,12 @@ func (s Streaming) Open(ctx context.Context, key string) (io.ReadCloser, string,
 	return io.NopCloser(bytes.NewReader(body)), version, nil
 }
 
+// PutIfAbsent implements store.Store.
 func (m *Memory) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	return m.put(ctx, key, body, "", true)
 }
 
+// PutSnapshot implements store.Store.
 func (m *Memory) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
 	if _, err := body.Seek(0, io.SeekStart); err != nil {
 		return false, err
@@ -78,6 +82,7 @@ func (m *Memory) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 	return ok, err
 }
 
+// DeleteImmutable implements store.Store.
 func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -88,6 +93,7 @@ func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
 	return nil
 }
 
+// Walk implements store.Store.
 func (m *Memory) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
 	items, err := m.List(ctx, prefix)
 	if err != nil {
@@ -104,6 +110,7 @@ func (m *Memory) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	return nil
 }
 
+// PutIfMatch implements store.Store.
 func (m *Memory) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
 	return m.put(ctx, key, body, version, false)
 }
@@ -124,6 +131,7 @@ func (m *Memory) put(ctx context.Context, key string, body []byte, version strin
 	return next, true, nil
 }
 
+// List implements store.Store.
 func (m *Memory) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

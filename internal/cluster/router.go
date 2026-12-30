@@ -60,6 +60,7 @@ type ownerFlight struct {
 	err    error
 }
 
+// Router sends calls, streams and alarms to the node that owns each actor.
 type Router struct {
 	pb.UnimplementedInternalActorServiceServer
 	// Borrow and Jitter are replaceable before first use for deterministic
@@ -90,6 +91,8 @@ type Router struct {
 	done                   chan struct{}
 }
 
+// New reads the peers once and starts a Router that keeps discovering them until
+// Close.
 func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Registry, creds credentials.TransportCredentials, ttl time.Duration, tel *telemetry.Telemetry) (*Router, error) {
 	peers, err := p.Discover(ctx, nil)
 	if err != nil {
@@ -108,6 +111,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	return r, nil
 }
 
+// Close stops discovery and closes the idle peer connections.
 func (r *Router) Close() {
 	r.cancel()
 	<-r.done
@@ -438,6 +442,7 @@ func (r *Router) rejectsLocalCold(epoch uint64) bool {
 	return epoch == 0 && (r.cordoned.Load() || r.draining.Load() || r.selfSaturated())
 }
 
+// Invoke runs a request on the owner of its actor, here or on a peer.
 func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 	key := actor.Key{Namespace: req.GetNamespace(), ID: req.GetActorId()}
 	method := r.registry[key.Namespace].Methods[req.GetMethod()]
@@ -685,6 +690,7 @@ func (r *Router) Cordon(ctx context.Context) {
 	}
 }
 
+// BeginDrain refuses new work on this node and tells peers that it drains.
 func (r *Router) BeginDrain(ctx context.Context) {
 	if r.draining.Swap(true) {
 		return
@@ -695,6 +701,8 @@ func (r *Router) BeginDrain(ctx context.Context) {
 	}
 }
 
+// Drain begins draining if needed, releases every local actor and offers each to a
+// peer.
 func (r *Router) Drain(ctx context.Context) error {
 	r.BeginDrain(ctx)
 	self := r.pub.Self()

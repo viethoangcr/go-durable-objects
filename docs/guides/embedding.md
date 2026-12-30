@@ -144,10 +144,11 @@ If a migration fails on an actor's data, reads and writes return
   work.
 - **Runtime-owned transactions & `_do_*` tables:** A returned error rolls back
   the turn; a panic or `turn.Abort()` rolls back and evicts the actor
-  incarnation.
+  incarnation. Callers see only a fixed message, so the runtime
+  [logs the cause](../operations/operations.md#application-failures).
 - **Side effects (`turn.AfterCommit`):** Runs best-effort I/O on the caller
   goroutine *after* the turn is published (failures go to
-  `Options.OnEffectError`; idempotent replays do not re-run callbacks). For
+  `Options.OnEffectError`, or to the log without it; idempotent replays do not re-run callbacks). For
   crash-safe delivery, persist an outbox row inside SQLite instead.
 
 ## Idempotency and errors

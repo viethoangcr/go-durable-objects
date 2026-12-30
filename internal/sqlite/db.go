@@ -20,8 +20,9 @@ import (
 
 const checkpointBytes = 8 << 20
 
-// A checkpointed database, a transaction dirtying every page once, and
-// headroom for the previous WAL prefix, frame headers, SHM and bootstrap.
+// MaxWorkingSet bounds the local files of one actor: a checkpointed database, a
+// transaction dirtying every page once, and headroom for the previous WAL
+// prefix, frame headers, SHM and bootstrap.
 const MaxWorkingSet = 2*ltxlog.MaxPages*ltxlog.PageSize + 32<<20
 
 // ReserveGrowth runs on open and after each truncating checkpoint. Disable
@@ -80,10 +81,13 @@ func (d *DB) autoCommit() (on bool) {
 }
 
 var (
-	ErrBroken  = errors.New("SQLite incarnation must be discarded")
+	// ErrBroken means the working copy cannot be trusted: discard and restore it.
+	ErrBroken = errors.New("SQLite incarnation must be discarded")
+	// ErrPending means a commit still waits for publication.
 	ErrPending = errors.New("durable position does not match captured WAL")
 )
 
+// DB is one open working copy. It is not safe for concurrent use.
 type DB struct {
 	path            string
 	pool            *sql.DB
@@ -214,22 +218,26 @@ func (tx Tx) noteFull(err error) {
 	}
 }
 
+// ExecContext runs a statement that returns no rows.
 func (tx Tx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	result, err := tx.tx.ExecContext(ctx, query, args...)
 	tx.noteFull(err)
 	return result, err
 }
 
+// QueryContext runs a query.
 func (tx Tx) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	rows, err := tx.tx.QueryContext(ctx, query, args...)
 	tx.noteFull(err)
 	return rows, err
 }
 
+// QueryRowContext runs a query expected to return at most one row.
 func (tx Tx) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	return tx.tx.QueryRowContext(ctx, query, args...)
 }
 
+// Pos returns the position of the last captured commit.
 func (d *DB) Pos() ltx.Pos { return d.tracker.Pos() }
 
 // Size returns the database size in bytes at Pos, including free pages.

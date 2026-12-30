@@ -11,7 +11,7 @@ import (
 // PutIfSettled creates if version is empty, otherwise replaces that version.
 // The body must identify a unique operation (e.g. a manifest nonce or lease
 // sequence). After an ambiguous PUT, a different current body cannot prove
-// our operation never committed: callers must check durable history (§15.2).
+// our operation never committed: callers must check durable history.
 func PutIfSettled(ctx context.Context, s Store, key string, body []byte, version string) (string, bool, error) {
 	if version != "" && !validVersion(version) {
 		return "", false, errors.New("invalid conditional write version")

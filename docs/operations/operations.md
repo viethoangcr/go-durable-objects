@@ -88,6 +88,22 @@ library reads no `OTEL_*` variables.
 > - Never delete an active pod's local cache directory while it is running.
 > - Never shorten PITR retention to unblock a writer, and never replay raw `meta/alarms/` hint keys.
 
+### Application failures
+
+Callers get a fixed message, so the log of the pod that ran the actor explains a failure
+in application code. Every line has the namespace and actor ID:
+
+| Log message | Cause | Caller sees |
+| --- | --- | --- |
+| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid` | 500, or 503 through another replica |
+| `handler panicked` | A panic; the actor is evicted | 503, so clients retry |
+| `effect failed`, `effect panicked` | An `AfterCommit` callback; the write stands | Success |
+| `alarm handler failed` / `panicked`, `alarm turn failed` / `panicked` | The alarm retries | – |
+| `alarm dropped after its last retry` | The seventh attempt failed | – |
+
+A panic is logged with its type and stack, never its value. Returned errors are logged in
+full, so keep credentials and user data out of their text. `turn.Abort()` is not logged.
+
 ## Large databases
 
 Snapshots, cold restores, and disk reservations all scale with an actor's SQLite

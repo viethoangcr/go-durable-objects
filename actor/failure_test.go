@@ -1,0 +1,190 @@
+package actor_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/godotest"
+)
+
+func handler(f func(context.Context, *actor.Turn) error) actor.Method {
+	return actor.Method{Handle: func(ctx context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		return nil, f(ctx, t)
+	}}
+}
+
+// Callers get a fixed message, so the log is the only place that explains a
+// failure in application code.
+func TestHandlerFailuresAreLogged(t *testing.T) {
+	cause := errors.New("the cause")
+	for _, tc := range []struct {
+		name   string
+		handle func(context.Context, *actor.Turn) error
+		status int
+		body   string
+		want   []string // empty means nothing is logged
+	}{
+		{"error", func(context.Context, *actor.Turn) error { return cause }, 500, "handler failed",
+			[]string{`msg="handler failed"`, `error="the cause"`, "namespace=test", "actor=a", "method=run"}},
+		{"auth error", func(context.Context, *actor.Turn) error { return fmt.Errorf("%w: the cause", actor.ErrForbidden) }, 500, "handler failed",
+			[]string{`msg="handler failed"`, "the cause"}},
+		{"panic", func(context.Context, *actor.Turn) error { panic("secret value") }, 503, "actor unavailable; outcome may be unknown",
+			[]string{`msg="handler panicked"`, "panic_type=string", "failure_test.go", "namespace=test", "actor=a", "method=run"}},
+		{"effect error", func(_ context.Context, turn *actor.Turn) error {
+			turn.AfterCommit(func(context.Context) error { return cause })
+			return nil
+		}, 200, "", []string{`msg="effect failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
+		{"effect panic", func(_ context.Context, turn *actor.Turn) error {
+			turn.AfterCommit(func(context.Context) error { panic("secret value") })
+			return nil
+		}, 200, "", []string{`msg="effect panicked"`, "panic_type=string", "failure_test.go"}},
+		{"abort", func(_ context.Context, turn *actor.Turn) error { turn.Abort(); return nil }, 503, "actor unavailable; outcome may be unknown", nil},
+		{"rejected request", func(context.Context, *actor.Turn) error { return fmt.Errorf("%w: bad field", actor.ErrInvalid) }, 400,
+			"invalid request or missing idempotency key", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			h := godotest.New(t, actor.Registry{"test": {Methods: map[string]actor.Method{"run": handler(tc.handle)}}}, godotest.Options{
+				Actor: actor.Options{Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))}},
+			})
+			req := httptest.NewRequest(http.MethodPost, "/v1/actors/test/a/run", nil)
+			req.Header.Set("Idempotency-Key", "one")
+			res := httptest.NewRecorder()
+			actor.Server{Manager: h.Manager}.HTTP().ServeHTTP(res, req)
+			h.Close()
+			if body := strings.TrimSpace(res.Body.String()); res.Code != tc.status || body != tc.body {
+				t.Errorf("response = %d %q, want %d %q", res.Code, body, tc.status, tc.body)
+			}
+			checkLog(t, log.String(), tc.want)
+		})
+	}
+}
+
+func checkLog(t *testing.T, log string, want []string) {
+	t.Helper()
+	lines := 1
+	if len(want) == 0 {
+		lines = 0
+	}
+	if n := strings.Count(log, "\n"); n != lines {
+		t.Errorf("%d log lines, want %d:\n%s", n, lines, log)
+	}
+	for _, s := range want {
+		if !strings.Contains(log, s) {
+			t.Errorf("log lacks %q:\n%s", s, log)
+		}
+	}
+	if strings.Contains(log, "secret value") {
+		t.Errorf("log holds the panic value:\n%s", log)
+	}
+}
+
+// OnEffectError replaces the log for returned errors. It cannot see a stack, so
+// panics are logged as well.
+func TestOnEffectErrorReplacesLog(t *testing.T) {
+	var log bytes.Buffer
+	var failures []error
+	cause := errors.New("the cause")
+	h := godotest.New(t, actor.Registry{"test": {Methods: map[string]actor.Method{
+		"run": handler(func(_ context.Context, turn *actor.Turn) error {
+			turn.AfterCommit(func(context.Context) error { return cause })
+			turn.AfterCommit(func(context.Context) error { panic("secret value") })
+			return nil
+		}),
+	}}}, godotest.Options{Actor: actor.Options{
+		OnEffectError: func(_ actor.Key, err error) { failures = append(failures, err) },
+		Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))},
+	}})
+	h.MustInvoke(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "run", IdempotencyKey: "one"})
+	if len(failures) != 2 || failures[0] != cause || !errors.Is(failures[1], actor.ErrUnavailable) {
+		t.Errorf("effect errors: %v", failures)
+	}
+	checkLog(t, log.String(), []string{`msg="effect panicked"`})
+}
+
+// A failing alarm only schedules a retry, and the last retry deletes it.
+func TestAlarmFailuresAreLogged(t *testing.T) {
+	cause := errors.New("the cause")
+	apply := func(f func(*actor.Turn) error) actor.AlarmHandler {
+		return func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			return func(_ context.Context, turn *actor.Turn) error { return f(turn) }, nil
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		alarm actor.AlarmHandler
+		want  []string
+	}{
+		{"handler error", func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, cause },
+			[]string{`msg="alarm handler failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
+		{"handler panic", func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { panic("secret value") },
+			[]string{`msg="alarm handler panicked"`, "panic_type=string", "failure_test.go"}},
+		{"turn error", apply(func(*actor.Turn) error { return cause }), []string{`msg="alarm turn failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
+		{"turn panic", apply(func(*actor.Turn) error { panic("secret value") }), []string{`msg="alarm turn panicked"`, "panic_type=string", "failure_test.go"}},
+		{"turn abort", apply(func(turn *actor.Turn) error { turn.Abort(); return nil }), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var log bytes.Buffer
+				h := godotest.New(t, actor.Registry{"test": {
+					Alarm: tc.alarm,
+					Methods: map[string]actor.Method{"set": handler(func(ctx context.Context, turn *actor.Turn) error {
+						return turn.SetAlarm(ctx, time.Now().Add(time.Second))
+					})},
+				}}, godotest.Options{Actor: actor.Options{
+					Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))},
+				}})
+				h.MustInvoke(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "set", IdempotencyKey: "one"})
+				key := actor.Key{Namespace: "test", ID: "a"}
+				if err := h.DeliverAlarm(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+				checkLog(t, log.String(), tc.want)
+				for range 6 {
+					log.Reset()
+					if err := h.DeliverAlarm(t.Context(), key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, ok := h.NextAlarm(key); ok || strings.Count(log.String(), `msg="alarm dropped after its last retry"`) != 1 {
+					t.Errorf("pending %v after the last retry:\n%s", ok, log.String())
+				}
+			})
+		})
+	}
+}
+
+// Clients of any language can read these messages, so they must not change with
+// the text of the Go errors.
+func TestResponseMessages(t *testing.T) {
+	for want, err := range map[string]error{
+		"401 unauthenticated":                            actor.ErrUnauthenticated,
+		"403 operation not permitted":                    actor.ErrForbidden,
+		"400 invalid request or missing idempotency key": actor.ErrInvalid,
+		"404 unknown namespace or method":                actor.ErrNotFound,
+		"409 idempotency key used for another request":   actor.ErrConflict,
+		"429 actor overloaded":                           actor.ErrOverloaded,
+		"500 schema migration failed":                    actor.ErrMigration,
+		"507 actor storage is full":                      actor.ErrStorageFull,
+		"503 actor unavailable; outcome may be unknown":  actor.ErrUnavailable,
+		"500 handler failed":                             errors.New("the cause"),
+	} {
+		h := godotest.New(t, actor.Registry{}, godotest.Options{})
+		srv := actor.Server{Manager: h.Manager, Route: func(context.Context, *actor.Request) (*actor.Response, error) { return nil, err }}
+		res := httptest.NewRecorder()
+		srv.HTTP().ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/v1/actors/test/a/run", nil))
+		if got := fmt.Sprintf("%d %s", res.Code, strings.TrimSpace(res.Body.String())); got != want {
+			t.Errorf("response = %q, want %q", got, want)
+		}
+	}
+}

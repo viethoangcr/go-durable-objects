@@ -16,9 +16,9 @@ import (
 
 var (
 	// ErrOwned reports that another live boot owns the actor.
-	ErrOwned = errors.New("actor has another owner")
+	ErrOwned = errors.New("durable: actor has another owner")
 	// ErrFenced reports that this boot lost ownership or lease validity.
-	ErrFenced = errors.New("ownership lost")
+	ErrFenced = errors.New("durable: ownership lost")
 )
 
 const maxHeartbeatBytes = 16 << 10

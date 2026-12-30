@@ -20,6 +20,7 @@ const (
 	MaxPages = (1 << 30) / PageSize
 )
 
+// Tracker follows a database position and the checksum of each page.
 type Tracker struct {
 	pos   ltx.Pos
 	pages []ltx.Checksum
@@ -55,6 +56,7 @@ func Open(path string, head ltx.Pos) (*Tracker, error) {
 	return t, nil
 }
 
+// Pos returns the current position.
 func (t *Tracker) Pos() ltx.Pos { return t.pos }
 
 // Pages returns the database size in pages at Pos.

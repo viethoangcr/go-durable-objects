@@ -8,7 +8,7 @@ import (
 	"slices"
 )
 
-// Probe checks raw backend semantics before a node can become ready (§3.1).
+// Probe checks raw backend semantics before a node can become ready.
 // Every attempt has a disposable key outside the membership namespace.
 func Probe(ctx context.Context, s Store, node ID) error {
 	key := "meta/probes/" + node.String() + "/" + NewID().String()

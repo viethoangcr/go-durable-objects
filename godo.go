@@ -27,13 +27,13 @@ import (
 var (
 	// ErrAlreadyStarted is returned when registering namespaces or calling Start
 	// after an App has already started.
-	ErrAlreadyStarted = errors.New("godo app already started")
+	ErrAlreadyStarted = errors.New("godo: app already started")
 	// ErrNotStarted is returned when invoking actors before Start succeeds.
-	ErrNotStarted = errors.New("godo app not started")
+	ErrNotStarted = errors.New("godo: app not started")
 	// ErrClosed is returned when starting or registering after shutdown begins.
-	ErrClosed = errors.New("godo app is shutting down or closed")
+	ErrClosed = errors.New("godo: app is shutting down or closed")
 	// ErrDuplicateNamespace is returned when registering a namespace more than once.
-	ErrDuplicateNamespace = errors.New("duplicate actor namespace")
+	ErrDuplicateNamespace = errors.New("godo: duplicate namespace")
 )
 
 // App hosts a custom actor.Registry with validated configuration, optional

@@ -14,7 +14,7 @@ import (
 
 // ErrSchemaConflict reports that a namespace's migrations differ from the
 // history recorded in its storage prefix.
-var ErrSchemaConflict = errors.New("migrations conflict with the recorded history")
+var ErrSchemaConflict = errors.New("durable: migrations conflict with the recorded history")
 
 const (
 	schemaRecordFormat   = 1

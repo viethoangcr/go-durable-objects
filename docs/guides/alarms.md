@@ -77,7 +77,8 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
   cannot undo already-sent external effects.
 - **Retries & exhaustion:** Handler failures retry up to **6 times** after
   `2, 4, 8, 16, 32, 64` seconds (7 total attempts), then clear the schedule and
-  emit `godo_alarm_events_total{event="exhausted"}`. Dispatch/storage failures
+  emit `godo_alarm_events_total{event="exhausted"}`. Each failure and the final
+  drop are [logged](../operations/operations.md#application-failures). Dispatch/storage failures
   leave unconfirmed work for rediscovery rather than burning retries.
 - **Rollback & deletion:** After a confirmed `AlarmTurn` rollback (deadline,
   `Turn.Abort()`, or panic), the runtime records retry state in a fresh
