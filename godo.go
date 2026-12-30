@@ -196,7 +196,7 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		if len(reg) == 0 {
 			return none, errors.New("cluster mode requires at least one registered namespace")
 		}
-		creds, credErr := cluster.Credentials(a.cfg.Cluster.PeerTLSDir)
+		creds, credErr := cluster.Credentials(a.cfg.Cluster.PeerTLSDir, tel.Log())
 		if credErr != nil {
 			return none, fmt.Errorf("peer credentials: %w", credErr)
 		}

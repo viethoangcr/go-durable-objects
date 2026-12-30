@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,7 +22,7 @@ func main() {
 		pump(os.Args[1], os.Args[2])
 		return
 	}
-	creds, err := cluster.Credentials(filepath.Dir(os.Args[0]))
+	creds, err := cluster.Credentials(filepath.Dir(os.Args[0]), slog.Default())
 	if err != nil {
 		log.Fatal(err)
 	}
