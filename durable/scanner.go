@@ -70,19 +70,19 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if router != nil {
 		dispatch = router.DispatchAlarm
 	}
-	// run works at once and then every interval. A failed run, or a shard gained
-	// when one is overdue, waits only for the next check.
+	// run works at once and then every interval, however long the work takes. A failed
+	// run, or a shard gained when one is overdue, waits only for the next check.
 	run := func(shard int, check, interval time.Duration, name string, work func(context.Context) error) {
 		ticker := time.NewTicker(check)
 		defer ticker.Stop()
-		var wait time.Duration
+		var next time.Time
 		for {
-			if wait -= check; wait <= 0 && p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
+			if now := time.Now(); !now.Before(next) && p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
 				call, done := p.tel.Start(ctx, name)
 				err := work(call)
 				done(err)
 				if err == nil {
-					wait = interval
+					next = now.Add(interval - check/2) // the nearest check
 				}
 			}
 			select {
@@ -99,8 +99,7 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	}
 	var group sync.WaitGroup
 	// Split the interval evenly into checks at most maxRepairCheck apart.
-	checks := (repairInterval + maxRepairCheck - 1) / maxRepairCheck
-	repairCheck := (repairInterval + checks - 1) / checks // rounded up, or it takes one more
+	repairCheck := repairInterval / ((repairInterval + maxRepairCheck - 1) / maxRepairCheck)
 	group.Go(func() { run(0, repairCheck, repairInterval, "alarm.repair", p.repairAlarms) })
 	for shard := range shards {
 		group.Go(func() {
