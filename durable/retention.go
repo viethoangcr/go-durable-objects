@@ -103,13 +103,16 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	tx := uint64(floor.Head.Pos.TXID)
 	covered := d.Generation == m.Generation &&
 		(d.TXID < tx || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == tx)
-	// Only a prior epoch can be proven unable to install its staged
-	// suffix. Never infer orphanhood from the age of a pending upload.
+	// Only an ended epoch can be proven unable to install its staged suffix:
+	// a prior one, or the current one once released, since the release used up
+	// its guard and the next claim takes a new epoch. Never infer orphanhood
+	// from the age of a pending upload.
+	ended := d.Epoch < m.Epoch || d.Epoch == m.Epoch && m.Owner == (store.ID{})
 	frontier := m.Latest
 	if d.Snapshot {
 		frontier = m.Snapshot
 	}
-	orphan := d.Epoch < m.Epoch && d.Generation == m.Generation &&
+	orphan := ended && d.Generation == m.Generation &&
 		d.TXID > uint64(frontier.Head.Pos.TXID)
 	return retired || covered || orphan
 }
