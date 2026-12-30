@@ -155,7 +155,7 @@ schema are always durable. See
   and appended migrations start normally.
 - At startup, each namespace's migrations run on a temporary empty database. If one
   fails, `Start` returns `actor.ErrMigration` before it opens storage. This cannot find
-  failures that depend on an actor's data.
+  failures that depend on an actor's data or the 8 MiB pending limit.
 - Exclude deployed migrations from SQL formatters, and pin their line endings in
   `.gitattributes`. Only this may change: comments, line endings, trailing semicolons, how
   much space separates words, and space next to `(`, `)`, `,` and `;`. Anything else is a

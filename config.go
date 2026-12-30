@@ -123,7 +123,8 @@ type ServerOptions struct {
 	ShutdownTimeout time.Duration
 	// StreamDrainWindow staggers active stream disconnects during shutdown (default 5s).
 	StreamDrainWindow time.Duration
-	// StartupTimeout bounds the durable object-storage probe and boot (default 45s).
+	// StartupTimeout bounds the migration dry run, and then the durable
+	// object-storage probe and boot (default 45s each).
 	StartupTimeout time.Duration
 	// CleanOwnedCacheDir removes Actor.Dir before starting when true. It defaults
 	// to false so caller-owned directories are never cleared implicitly.

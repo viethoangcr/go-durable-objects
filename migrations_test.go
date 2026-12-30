@@ -16,6 +16,7 @@ func TestAppRefusesBrokenMigrations(t *testing.T) {
 		{"commit", `CREATE TABLE parent(id INTEGER PRIMARY KEY);
 			CREATE TABLE late(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
 			INSERT INTO late VALUES(1)`, "FOREIGN KEY constraint failed"},
+		{"page limit", "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(zeroblob(40<<20))", "migration 2: database or disk is full"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := LocalConfig()

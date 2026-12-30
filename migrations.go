@@ -56,11 +56,12 @@ func dryRun(ctx context.Context, migrations []string, opts actor.Options) error 
 		}
 		return nil
 	})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return err // too slow or canceled, not broken
+	default:
 		return fmt.Errorf("%w: %w", actor.ErrMigration, err)
 	}
-	return nil
 }
