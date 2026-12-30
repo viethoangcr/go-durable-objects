@@ -41,6 +41,9 @@ back to one.
 - Daily GC moves the heartbeats of nodes that stopped more than 24 hours ago from
   `meta/nodes/` to `meta/dead/`. Older builds do not look there, so on them the actors
   that such a node owned stay unavailable. No data is lost: v0.1.0 or newer opens them.
+- If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
+  `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and
+  `meta/nodes/` keeps growing.
 - Heartbeats no longer repeat each migration digest in an old form, which doubles the
   number of migrations that fit. Release candidates reject such heartbeats.
 

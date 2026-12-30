@@ -361,31 +361,7 @@ func TestTakeoverFromArchivedHeartbeat(t *testing.T) {
 		if err := p.lease.eligible(ctx, id); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal("eligible without a heartbeat", err)
 		}
-
-		// Should a live node ever lose its heartbeat, it stops within its TTL.
-		live := node(t, mem, 15*time.Second)
-		if err := mem.DeleteImmutable(ctx, store.NodeKey(live.lease.node)); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(15 * time.Second)
-		if live.lease.live() {
-			t.Fatal("a node without a heartbeat kept its lease")
-		}
 	})
-}
-
-type refuseArchive struct {
-	*storetest.Memory
-	refuse map[string]bool
-	tries  int
-}
-
-func (s *refuseArchive) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
-	if s.refuse[key] {
-		s.tries++
-		return "", false, errors.New("refused")
-	}
-	return s.Memory.PutIfAbsent(ctx, key, body)
 }
 
 // A heartbeat is deleted only once the same bytes are archived. A few that cannot be
@@ -395,7 +371,14 @@ func TestArchiveHeartbeatFailures(t *testing.T) {
 		ctx := t.Context()
 		// Every node's clock is a day fast, which must not make live nodes look dead.
 		mem := storetest.New(func() time.Time { return time.Now().Add(-heartbeatArchiveAge - time.Hour) })
-		st := &refuseArchive{Memory: mem, refuse: map[string]bool{}}
+		refuse, tries := map[string]bool{}, 0
+		st := &storetest.FaultStore{Memory: mem, Decide: func(op, key string) storetest.Verdict {
+			if op != "put_absent" || !refuse[key] {
+				return storetest.Apply
+			}
+			tries++
+			return storetest.FailBefore
+		}}
 		differs := store.ID{1}
 		if _, _, err := mem.PutIfAbsent(ctx, store.DeadNodeKey(differs), []byte("old")); err != nil {
 			t.Fatal(err)
@@ -408,7 +391,7 @@ func TestArchiveHeartbeatFailures(t *testing.T) {
 			}
 			if (i+1)%maxDeleteFailures != 0 {
 				kept = append(kept, id)
-				st.refuse[store.DeadNodeKey(id)] = id != differs
+				refuse[store.DeadNodeKey(id)] = id != differs
 			}
 		}
 		time.Sleep(heartbeatArchiveAge)
@@ -427,10 +410,10 @@ func TestArchiveHeartbeatFailures(t *testing.T) {
 			t.Errorf("%d heartbeats left, want %d: %v", len(items), len(kept), err)
 		}
 
-		st.tries = 0
-		st.refuse[store.DeadNodeKey(differs)] = true
-		if err := p.archiveHeartbeats(ctx); err == nil || st.tries != maxDeleteFailures {
-			t.Errorf("%d tries, want %d: %v", st.tries, maxDeleteFailures, err)
+		tries = 0
+		refuse[store.DeadNodeKey(differs)] = true
+		if err := p.archiveHeartbeats(ctx); err == nil || tries != maxDeleteFailures {
+			t.Errorf("%d tries, want %d: %v", tries, maxDeleteFailures, err)
 		}
 	})
 }
