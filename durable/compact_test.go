@@ -1016,7 +1016,7 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(p.Close)
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "first", "1")
 	before, k := current(t, p)
 	expect(t, m, "second", "2")
