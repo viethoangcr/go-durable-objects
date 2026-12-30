@@ -47,7 +47,7 @@ def release(nodes, image, version):
 
 def history_of(head):
     # The fields that decide which objects a restore reads. Changing the owner
-    # keeps them; only a write can move the snapshot of so short a tail.
+    # keeps them: with one segment, no snapshot is staged for a release to install.
     return {field: head[field] for field in ("format", "generation", "snapshot", "latest", "prev_seg")}
 
 
