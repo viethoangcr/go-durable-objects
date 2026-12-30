@@ -414,7 +414,6 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 			ID:         m.actorEvictID(key),
 			Payload:    a,
 			Open:       true,
-			AdmitTime:  now,
 			LastAccess: now,
 		}
 		a.admitted = true
@@ -457,10 +456,6 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	a.hits++
 	a.last = now
 	a.evictEntry.LastAccess = now
-	a.evictEntry.Hits = a.hits
-	if a.evictEntry.HitHint < eviction.MaxHitHint {
-		a.evictEntry.HitHint++
-	}
 	if !coldAdmit {
 		m.evictPolicy.OnHit(&a.evictEntry, wasWarmReopen, now)
 	}

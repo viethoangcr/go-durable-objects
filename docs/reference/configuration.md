@@ -90,13 +90,13 @@ All eviction env vars are durable-only (rejected in `-local`).
 
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
-| `EVICTION_POLICY` | `adaptive` | `static`, `adaptive` (`cost_wtinylfu`), `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu` | Selects Tier-1/Tier-2 victim selection and dimension-routed pressure controller. |
+| `EVICTION_POLICY` | `adaptive` | `static`, `adaptive` | Selects Tier-1/Tier-2 victim selection and dimension-routed pressure controller. |
 | `EVICTION_MEM_LOW_PCT` / `EVICTION_MEM_HIGH_PCT` | `55` / `85` | `1..98` / `2..99` (`low < high`) | Container memory pressure normalization band. |
 | `EVICTION_FD_LOW_PCT` / `EVICTION_FD_HIGH_PCT` | `50` / `85` | `1..98` / `2..99` (`low < high`) | Open FD / `MaxOpenDBs` pressure normalization band. |
 | `EVICTION_DISK_LOW_PCT` / `EVICTION_DISK_HIGH_PCT` | `60` / `85` | `1..98` / `2..99` (`low < high`) | Disk pressure normalization band. |
-| `EVICTION_SAMPLE_K` | `8` | `1..128` | Sample size for sampled policies (`gdsf`, `hyperbolic`, `cost_*`). |
-| `EVICTION_MAX_CONCURRENT_RESTORES` | `unset` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores. When unset, `static` leaves the actor layer uncapped and non-static uses `max(16, MaxOpenDBs/4)` (setting an explicit value caps both). The server publisher also caps restores at `32` by default, or at the explicit value capped at `256`. |
-| `EVICTION_ABUNDANT_EVICT_AGE_S` | `unset` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor in non-static policies when not under pressure. |
+| `EVICTION_SAMPLE_K` | `8` | `1..128` | Candidates that `adaptive` compares per eviction under disk pressure. Values below `16` count as `16`. |
+| `EVICTION_MAX_CONCURRENT_RESTORES` | `unset` (auto) | `1..1024` | Caps concurrent Stage-1 cold restores. When unset, `static` leaves the actor layer uncapped and `adaptive` uses `max(16, MaxOpenDBs/4)` (setting an explicit value caps both). The server publisher also caps restores at `32` by default, or at the explicit value capped at `256`. |
+| `EVICTION_ABUNDANT_EVICT_AGE_S` | `unset` (auto: `3600`) | `30..86400` | Overrides the `60m` default idle eviction age floor of `adaptive` when not under pressure. |
 
 ## 5. Storage Format & Compaction (`config.Runtime.Storage`)
 

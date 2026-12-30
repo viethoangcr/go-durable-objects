@@ -216,15 +216,13 @@ returns). Shutdown allows 30 s for pending activations to drain.
 Active turns, queued calls, open streams, dirty write-behind buffers, and
 in-flight alarms pin actors against eviction. Eviction never deletes bucket data.
 
-- **Adaptive policies (`EVICTION_POLICY=adaptive` default; also `cost_wtinylfu`,
-  `cost_s3fifo`, `s3fifo`, `wtinylfu`, `sieve`, `gdsf`, `hyperbolic`):** Routes
+- **Adaptive mode (`EVICTION_POLICY=adaptive`, the default):** Routes
   FD, `MaxOpenDBs`, and growth-reserve pressure to Tier-1 demotion (`0` PUTs)
   and write-behind early-flush, reserving Tier-2 eviction for container RAM or
   actual disk pressure. Cold restores use a Stage-1 reservation (`16 MiB` auto
   or `lastKnownSize`, bounded by `EVICTION_MAX_CONCURRENT_RESTORES`), raised
   once the manifest's snapshot shows the database is larger, followed by
-  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`). See
-  [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
+  Stage-2 growth reservation (`ACTOR_GROWTH_RESERVE_MIB`, default `32 MiB`).
 - **Static mode (`EVICTION_POLICY=static`):** Fixed timers
   (`IDLE_DB_CLOSE_DELAY_S` default `15s`, `IDLE_EVICT_DELAY_S` default `2×`
   close) and `1 GiB` cold-restore reservations (doubled for the folded image).

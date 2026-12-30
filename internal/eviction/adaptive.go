@@ -22,17 +22,21 @@ const (
 	wTinyCostRNGSeedB     = 555
 )
 
-// wTinyLFUPolicy implements SIEVE on Tier 1 + W-TinyLFU (Einziger et al. /
+// adaptivePolicy implements SIEVE on Tier 1 + W-TinyLFU (Einziger et al. /
 // Caffeine) on Tier 2: 4-bit Count-Min Sketch + Window LRU (10%) + SLRU
-// (Probation 20% / Protected 80%).
+// (Probation 20% / Protected 80%). While actual disk bytes are the binding
+// resource, Tier 2 samples for the lowest cost-per-MiB density instead.
 //
 // ELI5: New actors enter a tiny foyer (Window LRU) that feeds a main lounge
 // split into probation and protected VIP areas. A small pocket tally sheet
 // (Count-Min Sketch) remembers rough visit counts even after actors leave and
 // halves old counts periodically. When full, the bouncer compares the oldest
 // foyer guest with the oldest probation guest and evicts the one with the lower
-// tally; probation guests with hits graduate to protected.
-type wTinyLFUPolicy struct {
+// tally; probation guests with hits graduate to protected. When real on-disk
+// bytes get tight, the bouncer samples a few actors and evicts the one with the
+// lowest (tally * restore cost) per actual MiB, so huge low-value DBs never
+// crowd out many hot small or expensive-to-restore actors.
+type adaptivePolicy struct {
 	sieveTier1
 	cms       *countMinSketch
 	window    *list.List
@@ -41,15 +45,19 @@ type wTinyLFUPolicy struct {
 	nodes     map[uint64]*list.Element
 	winCap    int
 	protCap   int
+
+	ring    entryRing
+	sampleK int
+	rng     *rand.Rand
 }
 
-func newWTinyLFU(maxActors int) *wTinyLFUPolicy {
+func newAdaptive(maxActors, sampleK int) Policy {
 	if maxActors <= 0 {
 		maxActors = wTinyDefaultMaxActors
 	}
 	winCap := max(wTinyMinWindowCap, maxActors*wTinyWindowPct/100)
 	protCap := max(wTinyMinProtectedCap, (maxActors-winCap)*wTinyProtectedPct/100)
-	return &wTinyLFUPolicy{
+	return &adaptivePolicy{
 		sieveTier1: newSieveTier1(),
 		cms:        newCountMinSketch(maxActors),
 		window:     list.New(),
@@ -58,12 +66,14 @@ func newWTinyLFU(maxActors int) *wTinyLFUPolicy {
 		nodes:      make(map[uint64]*list.Element),
 		winCap:     winCap,
 		protCap:    protCap,
+		sampleK:    max(minCostSampleK, sampleK),
+		rng:        rand.New(rand.NewPCG(wTinyCostRNGSeedA, wTinyCostRNGSeedB)),
 	}
 }
 
-func (p *wTinyLFUPolicy) Name() string { return PolicyWTinyLFU }
+func (p *adaptivePolicy) Name() string { return PolicyAdaptive }
 
-func (p *wTinyLFUPolicy) listFor(kind uint8) *list.List {
+func (p *adaptivePolicy) listFor(kind uint8) *list.List {
 	switch kind {
 	case queueWindow:
 		return p.window
@@ -74,7 +84,8 @@ func (p *wTinyLFUPolicy) listFor(kind uint8) *list.List {
 	}
 }
 
-func (p *wTinyLFUPolicy) OnAdmit(e *Entry, _ time.Time) {
+func (p *adaptivePolicy) OnAdmit(e *Entry, _ time.Time) {
+	p.ring.add(e)
 	p.admitT1(e)
 	p.cms.inc(e.ID)
 	e.queueKind = queueWindow
@@ -88,7 +99,7 @@ func (p *wTinyLFUPolicy) OnAdmit(e *Entry, _ time.Time) {
 	}
 }
 
-func (p *wTinyLFUPolicy) OnHit(e *Entry, wasWarmReopen bool, _ time.Time) {
+func (p *adaptivePolicy) OnHit(e *Entry, wasWarmReopen bool, _ time.Time) {
 	p.hitT1(e, wasWarmReopen)
 	p.cms.inc(e.ID)
 	el, ok := p.nodes[e.ID]
@@ -114,17 +125,18 @@ func (p *wTinyLFUPolicy) OnHit(e *Entry, wasWarmReopen bool, _ time.Time) {
 	}
 }
 
-func (p *wTinyLFUPolicy) OnDemoteT1(e *Entry, _ time.Time) { p.demoteT1(e) }
+func (p *adaptivePolicy) OnDemoteT1(e *Entry, _ time.Time) { p.demoteT1(e) }
 
-func (p *wTinyLFUPolicy) OnEvictT2(e *Entry, _ time.Time) {
+func (p *adaptivePolicy) OnEvictT2(e *Entry, _ time.Time) {
 	p.demoteT1(e)
 	if el, ok := p.nodes[e.ID]; ok {
 		p.listFor(e.queueKind).Remove(el)
 		delete(p.nodes, e.ID)
 	}
+	p.ring.remove(e)
 }
 
-func (p *wTinyLFUPolicy) PickVictimT1(now time.Time, minIdle time.Duration, eligible func(*Entry) bool) *Entry {
+func (p *adaptivePolicy) PickVictimT1(now time.Time, minIdle time.Duration, eligible func(*Entry) bool) *Entry {
 	return p.pickT1(now, minIdle, eligible)
 }
 
@@ -138,7 +150,16 @@ func oldestEligibleIn(ll *list.List, now time.Time, minIdle time.Duration, eligi
 	return nil
 }
 
-func (p *wTinyLFUPolicy) PickVictimT2(now time.Time, minIdle time.Duration, _ bool, eligible func(*Entry) bool) *Entry {
+func (p *adaptivePolicy) PickVictimT2(now time.Time, minIdle time.Duration, diskPressure bool, eligible func(*Entry) bool) *Entry {
+	if diskPressure {
+		if v := p.ring.sampleMin(
+			p.rng, p.sampleK,
+			func(e *Entry) bool { return canEvictT2(e, now, minIdle, eligible) },
+			p.costDensity,
+		); v != nil {
+			return v
+		}
+	}
 	candW := oldestEligibleIn(p.window, now, minIdle, eligible)
 	candP := oldestEligibleIn(p.probation, now, minIdle, eligible)
 	if candW != nil && candP != nil {
@@ -156,56 +177,12 @@ func (p *wTinyLFUPolicy) PickVictimT2(now time.Time, minIdle time.Duration, _ bo
 	return oldestEligibleIn(p.protected, now, minIdle, eligible)
 }
 
-// costWTinyLFUPolicy extends wTinyLFUPolicy with CMS-weighted cost-per-MiB
-// density selection whenever actual disk bytes are the binding resource.
-//
-// ELI5: Behave like W-TinyLFU while disk space is comfortable. When real
-// on-disk bytes get tight, sample a few actors and evict the one with the
-// lowest (sketch popularity * restore cost) per actual MiB, so huge low-value
-// DBs never crowd out many hot small or expensive-to-restore actors.
-type costWTinyLFUPolicy struct {
-	*wTinyLFUPolicy
-	ring    entryRing
-	sampleK int
-	rng     *rand.Rand
-}
-
-func newCostWTinyLFU(maxActors, sampleK int) Policy {
-	return &costWTinyLFUPolicy{
-		wTinyLFUPolicy: newWTinyLFU(maxActors),
-		sampleK:        max(minCostSampleK, sampleK),
-		rng:            rand.New(rand.NewPCG(wTinyCostRNGSeedA, wTinyCostRNGSeedB)),
+// costDensity is the value of keeping e per MiB on disk. Open actors count double.
+func (p *adaptivePolicy) costDensity(e *Entry) float64 {
+	freq := wTinyBaseFrequency + float64(p.cms.est(e.ID))
+	dens := (freq * restoreCostScore(e)) / actualDiskMB(e)
+	if e.Open {
+		dens *= wTinyOpenWeight
 	}
-}
-
-func (p *costWTinyLFUPolicy) Name() string { return PolicyCostWTinyLFU }
-
-func (p *costWTinyLFUPolicy) OnAdmit(e *Entry, now time.Time) {
-	p.wTinyLFUPolicy.OnAdmit(e, now)
-	p.ring.add(e)
-}
-
-func (p *costWTinyLFUPolicy) OnEvictT2(e *Entry, now time.Time) {
-	p.wTinyLFUPolicy.OnEvictT2(e, now)
-	p.ring.remove(e)
-}
-
-func (p *costWTinyLFUPolicy) PickVictimT2(now time.Time, minIdle time.Duration, diskPressure bool, eligible func(*Entry) bool) *Entry {
-	if diskPressure {
-		if v := p.ring.sampleMin(
-			p.rng, p.sampleK,
-			func(e *Entry) bool { return canEvictT2(e, now, minIdle, eligible) },
-			func(e *Entry) float64 {
-				freq := wTinyBaseFrequency + float64(p.cms.est(e.ID))
-				dens := (freq * restoreCostScore(e)) / actualDiskMB(e)
-				if e.Open {
-					dens *= wTinyOpenWeight
-				}
-				return dens
-			},
-		); v != nil {
-			return v
-		}
-	}
-	return p.wTinyLFUPolicy.PickVictimT2(now, minIdle, diskPressure, eligible)
+	return dens
 }

@@ -51,8 +51,8 @@ This section defines every term and mechanism referenced in this report so the d
 - **Two-phase `Drain`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
 - **Eviction policies (`EVICTION_POLICY`):**
   - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore, doubled to `2 GiB` when the folded image is cached).
-  - `sieve`: Scan-resistant FIFO-based eviction using a single visited bit and moving hand pointer.
-  - `adaptive` (`cost_wtinylfu`): Dimension-routed pressure controller (`mem`, `fd`, `disk` watermarks) paired with W-TinyLFU frequency admission and restore-cost weighting.
+  - `sieve` (measured in `E4_evict_sieve`, since removed): Scan-resistant FIFO-based eviction using a single visited bit and moving hand pointer.
+  - `adaptive`: Dimension-routed pressure controller (`mem`, `fd`, `disk` watermarks) paired with W-TinyLFU frequency admission and restore-cost weighting.
 - **Traffic distributions (`loadgen`, `scripts/bench/loadgen/main.go`):**
   - `zipf` (`s=1.15`): Skewed SaaS distribution where the single hottest actor (`actor-0000`) receives **`~12–14%`** of all cluster traffic.
   - `tiered`: `80%` of requests hit the hot `5%` of actors, `15%` hit the warm `20%`, and `5%` hit the cold `75%` (designed to stress eviction).

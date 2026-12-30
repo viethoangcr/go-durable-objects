@@ -12,6 +12,9 @@ versions, follow [upgrading](../guides/upgrading.md). API documentation is on
 | `cmd/*`, `examples/*`, `integration`, `tools` | Programs, samples and development modules. Copy them, do not import them |
 | `internal/*`, `scripts/*` | Private |
 
+The module path `github.com/viethoangcr/go-durable-objects` and the package name `godo`
+are final.
+
 ### Clients and the starter
 
 - **Go client** (`client`): public API. It speaks the HTTP and WebSocket

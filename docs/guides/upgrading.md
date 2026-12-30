@@ -109,6 +109,11 @@ calls them for you.
   pub.RunAlarms(ctx, manager, registry)
   ```
 
+**Only the `adaptive` and `static` eviction policies remain.** `adaptive` is still the
+default. A server that sets `EVICTION_POLICY`, or `EvictionConfig.Policy`, to another name
+now fails at startup. Replace `cost_wtinylfu`, which is the same policy, and `cost_s3fifo`,
+`s3fifo`, `wtinylfu`, `sieve`, `gdsf` and `hyperbolic` with `adaptive`.
+
 ### v0.1.0-rc.1 to v0.1.0-rc.2
 
 Services that use `godo.ConfigFromEnv` need no source changes. The protocol is

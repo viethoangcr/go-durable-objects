@@ -122,7 +122,7 @@ All 15 runtime, storage, and cluster state machines are documented in
 | `godotest/` | Public test harness: real turns over in-memory store, stream/alarm helpers, fault hooks, in-memory S3 bucket. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |
 | `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), cold placement, singleflight owner lookup, mTLS forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
 | `internal/config/` | Runtime env var parsing, strict `0`/`1` booleans, `-local` rejection, R2/S3/Azure credential loading (`POD_IP`, `COUNTER_SCHEMA`, and `OTEL_*` are parsed by `examples/cmd/godo`). | `config.go`, `runtime.go`, `catalog.go` |
-| `internal/eviction/` | Dimension-routed pressure controller (EWMA + hysteresis) and 8 pluggable Tier-1/Tier-2 eviction policies (`adaptive` default). | `pressure.go`, `policy.go`, `wtinylfu.go`, `s3fifo.go`, `sieve.go`, `gdsf.go`, `static.go` |
+| `internal/eviction/` | Dimension-routed pressure controller (EWMA + hysteresis) and the two Tier-1/Tier-2 eviction policies, `adaptive` (default) and `static`. | `pressure.go`, `policy.go`, `adaptive.go`, `sieve.go`, `static.go` |
 | `internal/sqlite/` | CGO SQLite wrapper (`WAL`, `wal_autocheckpoint=0`, `MaxOpenConns=1`) and pure-Go `-shm`/`-wal` frame capture. | `db.go`, `wal.go` |
 | `internal/ltxlog/` | Rolling XOR page checksums, LZ4 LTX v3 encoding (`superfly/ltx`), bounds-checked restore. | `tracker.go`, `restore.go` |
 | `internal/store/` | Strict conditional `Store` interface, `PutIfSettled`, throttle backoff, Prometheus instrumentation, R2/S3/Azure adapters, `storetest` fakes. | `store.go`, `settle.go`, `keys.go`, `instrument.go`, `factory/`, `storetest/` |

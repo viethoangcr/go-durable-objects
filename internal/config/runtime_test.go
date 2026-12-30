@@ -124,7 +124,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"MAX_CONCURRENT_UPLOADS":           "48",
 		"ACTOR_GROWTH_RESERVE_MIB":         "4",
 		"ACTOR_RESTORE_RESERVE_MIB":        "16",
-		"EVICTION_POLICY":                  "cost_s3fifo",
+		"EVICTION_POLICY":                  "static",
 		"EVICTION_MEM_LOW_PCT":             "50",
 		"EVICTION_MEM_HIGH_PCT":            "80",
 		"EVICTION_FD_LOW_PCT":              "45",
@@ -151,23 +151,22 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		rt.Actor.MaxWait != 2*time.Second || rt.Actor.MaxPendingAge != 20*time.Second ||
 		rt.Actor.ActivationTimeout != time.Hour ||
 		rt.Actor.GrowthReserveBytes != 4<<20 || rt.Actor.RestoreReserveBytes != 16<<20 ||
-		rt.Eviction.Policy != "cost_s3fifo" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
+		rt.Eviction.Policy != "static" || rt.Eviction.Mem != (PctBand{Low: 50, High: 80}) ||
 		rt.Eviction.FD != (PctBand{Low: 45, High: 75}) || rt.Eviction.Disk != (PctBand{Low: 55, High: 82}) ||
 		rt.Eviction.SampleK != 12 || rt.Eviction.MaxConcurrentRestores != 24 ||
 		rt.Eviction.AbundantEvictAge != 5*time.Minute || !rt.Cluster.StickyLocalPlacement {
 		t.Fatalf("unexpected overrides: %+v", rt)
 	}
 
-	for _, pol := range []string{"static", "adaptive", "sieve", "s3fifo", "wtinylfu", "hyperbolic", "gdsf", "cost_s3fifo", "cost_wtinylfu"} {
-		got, err := loadRuntime(func(k string) string {
-			if k == "EVICTION_POLICY" {
-				return pol
-			}
-			return ""
-		})
-		if err != nil || got.Eviction.Policy != pol {
-			t.Errorf("policy %q failed: got=%q err=%v", pol, got.Eviction.Policy, err)
+	// An older deployment that names a removed policy must fail at startup.
+	_, err = loadRuntime(func(k string) string {
+		if k == "EVICTION_POLICY" {
+			return "cost_wtinylfu"
 		}
+		return ""
+	})
+	if err == nil || err.Error() != `EVICTION_POLICY is "cost_wtinylfu"; must be one of static, adaptive` {
+		t.Errorf("removed policy: %v", err)
 	}
 
 	for _, tc := range []struct{ k, v string }{
@@ -207,7 +206,6 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"MAX_CONCURRENT_UPLOADS", "1000"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},
 		{"ACTOR_RESTORE_RESERVE_MIB", "2"},
-		{"EVICTION_POLICY", "lru"},
 		{"EVICTION_MEM_LOW_PCT", "90"},
 		{"EVICTION_MEM_HIGH_PCT", "50"},
 		{"EVICTION_FD_LOW_PCT", "0"},

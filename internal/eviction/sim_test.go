@@ -348,7 +348,6 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 					ID:              ev.ActorID,
 					Open:            true,
 					Pinned:          prof.Pinned,
-					AdmitTime:       now,
 					LastAccess:      now,
 					ActualDiskBytes: actual,
 					RestoreMS:       prof.ColdRestoreMS,
@@ -398,10 +397,6 @@ func runProductionSim(t *testing.T, sc simScenario, policyName string) simResult
 			}
 		} else {
 			latMS += 0.6
-		}
-		a.entry.Hits++
-		if a.entry.HitHint < 3 {
-			a.entry.HitHint++
 		}
 		a.entry.LastAccess = now
 		latencies = append(latencies, latMS)
@@ -474,23 +469,6 @@ func TestControllerDimensionRoutingAndHysteresis(t *testing.T) {
 	}
 }
 
-func TestPolicyRegistryAndAllPoliciesInvariants(t *testing.T) {
-	for _, name := range append([]string{PolicyStatic, PolicyAdaptive}, PolicyNames()...) {
-		if !ValidPolicy(name) {
-			t.Errorf("ValidPolicy(%q) = false", name)
-		}
-		if _, err := NewPolicy(name, Capacity{MaxActors: 128}, Config{}); err != nil {
-			t.Errorf("NewPolicy(%q) err = %v", name, err)
-		}
-	}
-	if ValidPolicy("bogus") {
-		t.Fatal("ValidPolicy(bogus) should be false")
-	}
-	if _, err := NewPolicy("bogus", Capacity{MaxActors: 128}, Config{}); err == nil {
-		t.Fatal("NewPolicy(bogus) should error")
-	}
-}
-
 func downsampleScenario(sc simScenario, stride int) simScenario {
 	if stride <= 1 || len(sc.Events) <= 4500 {
 		return sc
@@ -518,7 +496,7 @@ func TestEvictionSimulationMatrix(t *testing.T) {
 			scenarios[i] = downsampleScenario(scenarios[i], stride)
 		}
 	}
-	policies := append([]string{PolicyStatic}, PolicyNames()...)
+	policies := []string{PolicyStatic, PolicyAdaptive}
 
 	type job struct{ si, pi int }
 	results := make([][]simResult, len(scenarios))
@@ -558,7 +536,7 @@ func TestEvictionSimulationMatrix(t *testing.T) {
 				t.Fatalf("%s/%s exceeded capacity: open=%d/%d actors=%d/%d",
 					sc.ID, p, r.PeakOpenDBs, sc.Pod.MaxOpenDBs, r.PeakActors, sc.Pod.MaxActors)
 			}
-			// Every non-static policy must achieve 0% 429s across all 8 scenarios (including S8 via early-flush!).
+			// The adaptive policy must achieve 0% 429s across all 8 scenarios (including S8 via early-flush!).
 			if p != PolicyStatic && r.Shed429 > 0 {
 				t.Errorf("%s/%s had %d unexpected 429 sheds", sc.ID, p, r.Shed429)
 			}
@@ -593,17 +571,15 @@ func TestEvictionSimulationMatrix(t *testing.T) {
 		}
 	}
 
-	// Regression assertions: cost_wtinylfu and cost_s3fifo must substantially outperform static.
+	// Regression assertion: adaptive must substantially outperform static.
 	if !testing.Short() {
-		var staticR2, cwtR2, cs3R2 float64
+		var staticR2, adaptiveR2 float64
 		for i := range scenarios {
 			staticR2 += agg[PolicyStatic][i].R2CostPerM
-			cwtR2 += agg[PolicyCostWTinyLFU][i].R2CostPerM
-			cs3R2 += agg[PolicyCostS3FIFO][i].R2CostPerM
+			adaptiveR2 += agg[PolicyAdaptive][i].R2CostPerM
 		}
-		if cwtR2 >= staticR2*0.72 || cs3R2 >= staticR2*0.74 {
-			t.Fatalf("expected substantial R2 cost savings vs static: static=%.2f cost_wtinylfu=%.2f cost_s3fifo=%.2f",
-				staticR2/8, cwtR2/8, cs3R2/8)
+		if adaptiveR2 >= staticR2*0.72 {
+			t.Fatalf("expected substantial R2 cost savings vs static: static=%.2f adaptive=%.2f", staticR2/8, adaptiveR2/8)
 		}
 	}
 }
