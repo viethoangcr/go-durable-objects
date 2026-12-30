@@ -1,0 +1,2 @@
+CREATE TABLE state(revision INTEGER NOT NULL, body TEXT NOT NULL);
+INSERT INTO state VALUES(0, 'null');

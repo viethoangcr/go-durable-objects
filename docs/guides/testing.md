@@ -155,6 +155,7 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   - `node --test examples/inventory/contract/contract.test.mjs`
   - `node --test examples/inventory-upstream/server.test.ts`
   - `node --test examples/chat-upstream/server.test.ts`
+  - `node --test examples/state/cart.test.ts`
   - `node --test scripts/r2/netem.test.mjs`
 - `./scripts/test-inventory-compose.sh` (Docker): builds and tests inventory +
   Node upstream outside the repo via Compose on S3Mock.
