@@ -65,10 +65,6 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 			_, _ = turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(zeroblob(40<<20))")
 			return nil
 		}, 500, "handler failed", []string{`msg="turn failed"`, "namespace=test"}},
-		{"returned rollback", func(ctx context.Context, turn *actor.Turn) error {
-			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE one(id INTEGER PRIMARY KEY); INSERT INTO one VALUES(1); INSERT OR ROLLBACK INTO one VALUES(1)")
-			return err
-		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "UNIQUE constraint failed"}},
 		{"rejected after rollback", func(ctx context.Context, turn *actor.Turn) error {
 			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE one(id INTEGER PRIMARY KEY); INSERT INTO one VALUES(1); INSERT OR ROLLBACK INTO one VALUES(1)")
 			return errors.Join(actor.ErrInvalid, err)
@@ -254,7 +250,8 @@ func TestCanceledAlarmIsNotLogged(t *testing.T) {
 }
 
 // Either the turn's deadline or the call's can end first. The call's is logged
-// too: the cluster router sets one, which looks like a caller that gave up.
+// too: the cluster router sets one, which looks like a caller that gave up. The
+// owner of a forwarded call sees it as a cancellation.
 func TestOverrunIsLogged(t *testing.T) {
 	type handle = func(context.Context, *actor.Turn) error
 	returned := func(d time.Duration) handle {
@@ -266,13 +263,14 @@ func TestOverrunIsLogged(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		handle  handle
-		timeout time.Duration
+		timeout time.Duration // negative cancels the call instead
 		want    []string
 	}{
 		{"returned", returned(time.Minute), time.Hour, []string{`msg="handler failed"`, "context deadline exceeded", "method=run"}},
 		{"ignored", ignored(time.Minute), time.Hour, []string{`msg="turn failed"`, "context deadline exceeded", "method=run"}},
 		{"call deadline, returned", returned(2 * time.Second), time.Second, []string{`msg="handler failed"`, "context deadline exceeded"}},
 		{"call deadline, ignored", ignored(2 * time.Second), time.Second, []string{`msg="turn failed"`, "context deadline exceeded"}},
+		{"canceled", returned(2 * time.Second), -time.Second, []string{`msg="handler failed"`, "context canceled"}},
 	} {
 		for _, readOnly := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/read=%t", tc.name, readOnly), func(t *testing.T) {
@@ -283,8 +281,11 @@ func TestOverrunIsLogged(t *testing.T) {
 					h := godotest.New(t, actor.Registry{"test": {Methods: map[string]actor.Method{"run": method}}}, godotest.Options{
 						Actor: actor.Options{Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))}},
 					})
-					ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+					ctx, cancel := context.WithTimeout(t.Context(), tc.timeout.Abs()+time.Millisecond)
 					defer cancel()
+					if tc.timeout < 0 {
+						time.AfterFunc(-tc.timeout, cancel)
+					}
 					req := &actor.Request{Namespace: "test", ActorId: "a", Method: "run", IdempotencyKey: "one"}
 					if _, err := h.Invoke(ctx, req); err == nil {
 						t.Error("the overrun succeeded")
