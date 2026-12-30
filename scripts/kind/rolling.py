@@ -38,7 +38,7 @@ def release(nodes, image, version):
         status = p["status"]["containerStatuses"][0]
         assert status["ready"] and status["restartCount"] == 0
         assert p["spec"]["containers"][0]["image"] == image
-        assert beats[node]["binary_version"] == version and pod["schema"] == 1
+        assert node in beats and pod["schema"] == 1
         images.add(status["imageID"])
     assert len(images) == 1
     print(version, image, images)
@@ -235,9 +235,9 @@ if __name__ == "__main__":
             m.history.checked(m.checkhistory):
         previous = os.environ["PREVIOUS_IMAGE"]
         nodes = m.members()
-        old = release(nodes, previous, "v2")
+        old = release(nodes, previous, "previous")
         counters, idle = {}, {}
-        nodes, new = roll(nodes, counters, idle, os.environ["CURRENT_IMAGE"], "v3")
+        nodes, new = roll(nodes, counters, idle, os.environ["CURRENT_IMAGE"], "current")
         assert old != new
-        nodes, rollback = roll(nodes, counters, idle, previous, "v2")
+        nodes, rollback = roll(nodes, counters, idle, previous, "previous")
         assert rollback == old

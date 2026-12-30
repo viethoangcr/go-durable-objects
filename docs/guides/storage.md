@@ -43,8 +43,8 @@ older than 24 hours.
 | **Azure Blob** | `az://<container>[/<prefix>]` | `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` or `AZURE_STORAGE_TOKEN` | `AZURE_STORAGE_SERVICE_ENDPOINT` (see [Running on Azure](azure.md) for Entra ID token hooks) |
 
 Grant object `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` (for
-immutable data, alarm hints, cluster notices and startup probes). Keep **both metadata and history** out of
-bucket lifecycle expiry rules, and back up the prefix independently (including
+immutable data, alarm hints, cluster notices, startup probes and the heartbeats of
+dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry rules, and back up the prefix independently (including
 `meta/schemas/`).
 
 Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
@@ -161,7 +161,7 @@ and `_do_events`.
   to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
-- **Retention GC:** With delete permission on `data/do/`, one node runs GC daily.
+- **Retention GC:** With delete permission on `data/do/`, `meta/nodes/` and `meta/probes/`, one node runs GC daily.
   It starts within an hour of becoming the GC owner, even if the previous owner
   has just finished a pass, but not in the first hour after boot, so processes that
   live less than an hour never collect. GC keeps the newest verified snapshot at or

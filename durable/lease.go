@@ -331,28 +331,38 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 const heartbeatArchiveAge = 24 * time.Hour
 
 // archiveHeartbeats moves the heartbeats of nodes that are gone out of the prefix that
-// every node lists. They are kept, because a takeover still needs them. Should a live
-// node lose its heartbeat, for example after a clock error, its next renewal fails and
-// it fences itself, while a takeover waits a full TTL on the archived copy.
-func (p *Publisher) archiveHeartbeats(ctx context.Context, now time.Time) error {
+// every node lists. They are kept, because a takeover still needs them.
+func (p *Publisher) archiveHeartbeats(ctx context.Context) error {
+	items, err := p.data.List(ctx, "meta/nodes/")
+	if err != nil {
+		return err
+	}
+	// Never compare with this node's clock: if it ran fast, every healthy node would
+	// lose its heartbeat and stop. The newest object is recent, since this node renews
+	// its own heartbeat.
+	var now time.Time
+	for _, item := range items {
+		if item.LastModified.After(now) {
+			now = item.LastModified
+		}
+	}
 	var failure error
 	failures := 0
-	err := p.data.Walk(ctx, "meta/nodes/", func(item store.ObjectMeta) error {
+	for _, item := range items {
 		id, ok := store.ParseNodeKey(item.Key)
 		if !ok || id == p.lease.node || now.Sub(item.LastModified) < heartbeatArchiveAge {
-			return nil
+			continue
 		}
 		if err := p.archiveHeartbeat(ctx, id); err != nil {
 			failure = fmt.Errorf("%s: %w", item.Key, err)
 			if failures++; failures == maxDeleteFailures {
-				return store.ErrStopWalk
+				break
 			}
-			return nil
+			continue
 		}
 		failures = 0
-		return nil
-	})
-	return errors.Join(failure, err)
+	}
+	return failure
 }
 
 func (p *Publisher) archiveHeartbeat(ctx context.Context, id store.ID) error {
