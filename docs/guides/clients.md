@@ -227,7 +227,7 @@ already validated. They are samples to copy, not supported packages.
 
 ```ts
 const RETRIED = new Set([0, 408, 429, 502, 503, 504]); // 0: no reply
-const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500]);
+const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500, 507]);
 
 export class GodoError extends Error {
   readonly status: number;
@@ -285,7 +285,7 @@ import time
 from urllib.parse import quote
 
 RETRIED = {0, 408, 429, 502, 503, 504}  # 0: no reply
-NOT_APPLIED = {400, 401, 403, 404, 409, 413, 429, 500}
+NOT_APPLIED = {400, 401, 403, 404, 409, 413, 429, 500, 507}
 
 
 class GodoError(Exception):
