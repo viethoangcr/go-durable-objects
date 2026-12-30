@@ -48,6 +48,26 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 			turn.AfterCommit(func(context.Context) error { panic("secret value") })
 			return nil
 		}, 200, "", []string{`msg="effect panicked"`, "panic_type=string", "failure_test.go"}},
+		// Both evict the actor, and the response does not say why.
+		{"unavailable", func(context.Context, *actor.Turn) error { return errors.Join(cause, actor.ErrUnavailable) }, 503,
+			"actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "the cause"}},
+		{"moved", func(context.Context, *actor.Turn) error { return errors.Join(cause, actor.ErrMoved) }, 503,
+			"actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "the cause"}},
+		{"commit", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, `CREATE TABLE parent(id INTEGER PRIMARY KEY);
+				CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+				INSERT INTO child VALUES(1)`)
+			return err
+		}, 503, "actor unavailable; outcome may be unknown",
+			[]string{`msg="turn failed"`, "FOREIGN KEY constraint failed", "namespace=test", "actor=a", "method=run"}},
+		{"user_version", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, "PRAGMA user_version=9")
+			return err
+		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="turn failed"`, "user_version"}},
+		{"storage full", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(zeroblob(40<<20))")
+			return err
+		}, 507, "actor storage is full", nil},
 		{"abort", func(_ context.Context, turn *actor.Turn) error { turn.Abort(); return nil }, 503, "actor unavailable; outcome may be unknown", nil},
 		{"rejected request", func(context.Context, *actor.Turn) error { return fmt.Errorf("%w: bad field", actor.ErrInvalid) }, 400,
 			"invalid request or missing idempotency key", nil},
@@ -129,6 +149,10 @@ func TestAlarmFailuresAreLogged(t *testing.T) {
 			[]string{`msg="alarm handler failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
 		{"handler panic", func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { panic("secret value") },
 			[]string{`msg="alarm handler panicked"`, "panic_type=string", "failure_test.go"}},
+		{"handler overrun", func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			time.Sleep(16 * time.Minute)
+			return nil, nil
+		}, []string{`msg="alarm handler failed"`, `error="context deadline exceeded"`}},
 		{"turn error", apply(func(*actor.Turn) error { return cause }), []string{`msg="alarm turn failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
 		{"turn panic", apply(func(*actor.Turn) error { panic("secret value") }), []string{`msg="alarm turn panicked"`, "panic_type=string", "failure_test.go"}},
 		{"turn abort", apply(func(turn *actor.Turn) error { turn.Abort(); return nil }), nil},
@@ -187,4 +211,29 @@ func TestResponseMessages(t *testing.T) {
 			t.Errorf("response = %q, want %q", got, want)
 		}
 	}
+}
+
+// Shutdown and lost ownership cancel an alarm. The handler did not fail.
+func TestCanceledAlarmIsNotLogged(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log bytes.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		h := godotest.New(t, actor.Registry{"test": {
+			Alarm: func(ctx context.Context, _ actor.AlarmInfo) (actor.AlarmTurn, error) {
+				cancel()
+				<-ctx.Done()
+				return nil, ctx.Err()
+			},
+			Methods: map[string]actor.Method{"set": handler(func(ctx context.Context, turn *actor.Turn) error {
+				return turn.SetAlarm(ctx, time.Now().Add(time.Second))
+			})},
+		}}, godotest.Options{Actor: actor.Options{
+			Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))},
+		}})
+		h.MustInvoke(t.Context(), &actor.Request{Namespace: "test", ActorId: "a", Method: "set", IdempotencyKey: "one"})
+		if err := h.DeliverAlarm(ctx, actor.Key{Namespace: "test", ID: "a"}); !errors.Is(err, context.Canceled) {
+			t.Errorf("DeliverAlarm = %v", err)
+		}
+		checkLog(t, log.String(), nil)
+	})
 }

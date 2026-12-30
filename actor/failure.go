@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+
+	"github.com/viethoangcr/go-durable-objects/internal/sqlite"
 )
 
 // errPanicked stands for a panic that is already in the log.
@@ -19,12 +21,26 @@ func logPanic(log *slog.Logger, msg string, v any, attrs ...any) {
 	log.Error(msg, append(attrs, "panic_type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))...)
 }
 
-// logHandlerError records an error that every transport hides from its caller.
-// The others have their own status and are not failures of the handler.
+// logHandlerError records an error whose cause the caller cannot learn. Other
+// errors have a response that explains them, such as ErrInvalid.
 func (a *instance) logHandlerError(c *call, err error) {
-	if _, status, _ := classify(storageFull(err)); status == http.StatusInternalServerError {
-		a.m.tel.Log().Error("handler failed", "namespace", a.key.Namespace, "actor", a.key.ID, "method", c.req.GetMethod(), "error", err)
+	switch _, status, _ := classify(storageFull(err)); status {
+	case http.StatusInternalServerError, http.StatusServiceUnavailable,
+		http.StatusUnauthorized, http.StatusForbidden: // errHandlerAuth hides the last two
+		a.logTurn("handler failed", c, err)
 	}
+}
+
+// logBrokenTurn records why a turn cost the actor its working copy, such as a
+// deferred constraint that fails at commit, after the handler succeeded.
+func (a *instance) logBrokenTurn(c *call, err error) {
+	if errors.Is(err, sqlite.ErrBroken) && !errors.Is(err, errCaptureBudget) {
+		a.logTurn("turn failed", c, err)
+	}
+}
+
+func (a *instance) logTurn(msg string, c *call, err error) {
+	a.m.tel.Log().Error(msg, "namespace", a.key.Namespace, "actor", a.key.ID, "method", c.req.GetMethod(), "error", err)
 }
 
 // logAlarmError records why an alarm attempt failed. Its caller only learns that

@@ -95,7 +95,8 @@ in application code. Every line has the namespace and actor ID:
 
 | Log message | Cause | Caller sees |
 | --- | --- | --- |
-| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid` | 500, or 503 through another replica |
+| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid` | 500, or 503 through another replica or for `actor.ErrUnavailable` |
+| `turn failed` | SQLite refused the turn, such as a deferred foreign key at commit, or the handler changed `user_version`; the actor is evicted | 503, so clients retry |
 | `handler panicked` | A panic; the actor is evicted | 503, so clients retry |
 | `effect failed`, `effect panicked` | An `AfterCommit` callback; the write stands | Success |
 | `alarm handler failed` / `panicked`, `alarm turn failed` / `panicked` | The alarm retries | – |
@@ -174,7 +175,7 @@ itself if no actor has saved it yet:
 | Changes exceed the actor's pending limit (`8 MiB` default) | Reads succeed; writes return `429` on every retry (fails at commit; not logged as migration failure) |
 | Grows DB by more than `~32 MiB` default growth step | Reads and writes return `500` (`database or disk is full`) |
 | Runs longer than `MAX_PENDING_AGE_S` (`30s` default) | Reads and writes return `503` and restart the actor; logged and counted |
-| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads succeed; writes return `503` (fails at commit; not logged as migration failure) |
+| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads succeed; writes return `503` (fails at commit; logged as `turn failed`, not as migration failure) |
 | Fails in a statement with `OR ROLLBACK` | Reads and writes return `503`; logged and counted |
 
 Forwarded writes through a peer have a 6 s hop limit; a slower migration is

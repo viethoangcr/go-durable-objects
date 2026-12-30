@@ -206,6 +206,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		c.ran = true
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
+		if err != nil && !turn.aborted && c.method.alarmHint == "" { // alarms log their own failures
+			a.logHandlerError(c, err)
+		}
 		if errors.Is(err, ErrMoved) {
 			return ErrUnavailable // admission errors must never originate in user code
 		}
@@ -216,12 +219,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return ErrUnavailable
 		}
 		if errors.Is(err, ErrUnauthenticated) || errors.Is(err, ErrForbidden) {
-			err = fmt.Errorf("%w: %v", errHandlerAuth, err)
+			return errHandlerAuth
 		}
 		if err != nil {
-			if c.method.alarmHint == "" { // alarms log their own failures
-				a.logHandlerError(c, err)
-			}
 			return err
 		}
 		if response == nil {
@@ -242,6 +242,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		} else {
 			_, r.err = db.Read(ctx, invoke)
 		}
+		a.logBrokenTurn(c, r.err)
 		r.err = storageFull(r.err)
 		return r, nil, base
 	}
@@ -277,6 +278,7 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return a.remember(ctx, tx, key, fingerprint, r.response)
 	})
 	if err != nil {
+		a.logBrokenTurn(c, err)
 		return result{err: storageFull(err)}, nil, base
 	}
 	next.Pos = pos
@@ -355,8 +357,11 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 		return err
 	}
 	var actual uint32
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil {
 		return ErrUnavailable
+	}
+	if actual != next.Schema {
+		return fmt.Errorf("%w: the handler changed user_version from %d to %d", sqlite.ErrBroken, next.Schema, actual)
 	}
 	return nil
 }
