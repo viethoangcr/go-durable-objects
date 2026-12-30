@@ -94,7 +94,7 @@ func New(cfg Config) (*App, error) {
 	}, nil
 }
 
-// Start validates write-behind settings, opens storage, initializes the actor
+// Start validates write-behind settings, dry-runs migrations, opens storage, initializes the actor
 // manager, starts optional alarm workers and listeners, and begins watching for
 // lease loss. Any startup failure cleans up partially created resources.
 // Use Wait to observe failures after startup and Shutdown to release resources.
@@ -180,6 +180,11 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		if err := os.RemoveAll(a.cfg.Actor.Dir); err != nil {
 			return none, fmt.Errorf("clean cache dir: %w", err)
 		}
+	}
+	dryRunCtx, cancel := context.WithTimeout(ctx, a.cfg.Server.StartupTimeout)
+	defer cancel()
+	if err := checkMigrations(dryRunCtx, reg, a.cfg.Actor); err != nil {
+		return none, fmt.Errorf("migration dry run: %w", err)
 	}
 	tel, err := telemetry.New(telemetry.Options(a.cfg.Diagnostics.observability()))
 	if err != nil {

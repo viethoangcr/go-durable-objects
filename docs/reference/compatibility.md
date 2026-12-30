@@ -153,6 +153,9 @@ schema are always durable. See
   each namespace's [migration history](../guides/storage.md#migration-history), and an
   app that differs from it fails to start with `durable.ErrSchemaConflict`. Older builds
   and appended migrations start normally.
+- At startup, each namespace's migrations run on a temporary empty database. If one
+  fails, `Start` returns `actor.ErrMigration` before it opens storage. This cannot find
+  failures that depend on an actor's data.
 - Exclude deployed migrations from SQL formatters, and pin their line endings in
   `.gitattributes`. Only this may change: comments, line endings, trailing semicolons, how
   much space separates words, and space next to `(`, `)`, `,` and `;`. Anything else is a

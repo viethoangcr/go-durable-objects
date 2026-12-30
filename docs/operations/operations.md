@@ -124,6 +124,10 @@ the actor stays usable, so your own methods can still delete data. There are thr
 
 ## Failing migrations
 
+A migration that fails on an empty database stops startup with `migration dry run`,
+naming the namespace and usually the migration number, so old pods keep serving. Fix
+its SQL if no actor has saved it; [never edit a deployed one](#conflicting-migrations).
+
 A migration can succeed on most actors yet fail on one whose existing data
 breaks a new constraint. That actor's reads and writes return **HTTP 500**
 (`schema migration failed`) and change nothing. The first failure per activation
