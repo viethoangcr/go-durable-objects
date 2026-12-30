@@ -303,7 +303,7 @@ func TestTakeoverAndDelayedUpload(t *testing.T) {
 }
 
 // Discovery starts the wait for a dead owner, so that its actors do not also wait for
-// their first call. Peers that renew cost no reads.
+// their first call. Peers that renew cost no reads, and a failed read does not fail the scan.
 func TestDiscoveryObservesDeadPeer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -324,10 +324,15 @@ func TestDiscoveryObservesDeadPeer(t *testing.T) {
 		dead.lease.cancel()
 		<-dead.lease.done
 
-		reads := 0
+		reads, deadReads := 0, 0
 		p := node(t, &storetest.FaultStore{Memory: mem, Decide: func(op, key string) storetest.Verdict {
 			if op == "get" && key == store.NodeKey(live.lease.node) {
 				reads++
+			}
+			if op == "get" && key == store.NodeKey(dead.lease.node) {
+				if deadReads++; deadReads == 3 {
+					return storetest.FailBefore
+				}
 			}
 			return storetest.Apply
 		}}, ttl)

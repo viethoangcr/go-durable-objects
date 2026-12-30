@@ -261,7 +261,7 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 | `S3` (`2 → 5`, bursty idle) | `static`: `40` restore GETs, `p99=416ms`; `adaptive`: **`0` restore GETs, `p99=41ms` (10× faster)**. |
 | `S4` (`5 → 3`, staggered) | `880/880` ok, `0` errors, `p99=41ms` (`4a` light pod first). |
 | `S5b` (`Drain` HoL blocking) | Actor `#33` release gap **`1,300ms → 25ms` (52×)**, handoffs OK **`8/48 → 16/48`**, 5s timeouts **`12 → 4`**, hot `p99` **`4.80s → 1.30s`**, cool `p99` **`4.88s → 1.63s`**. |
-| `S6` (`SIGKILL` 1 of 4 pods) | With the corrected crash simulation, first recovery took `30.83–30.86s` across three runs with a `15s` TTL. Non-retryable calls can forward until discovery drops the dead peer, then contenders need a full TTL of unchanged heartbeats. Every affected actor advanced epoch; survivors had zero errors. The earlier `15.3s` result included graceful releases. |
+| `S6` (`SIGKILL` 1 of 4 pods) | With the corrected crash simulation, first recovery took `17.55–18.56s` across three runs with a `15s` TTL, down from `30.83–30.86s`. Contenders need a full TTL of unchanged heartbeats, and now start that wait when the peer misses a renewal, not after discovery drops it. Every affected actor advanced epoch; survivors had zero errors. The earlier `15.3s` result included graceful releases. |
 
 ---
 

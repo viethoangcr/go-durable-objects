@@ -69,11 +69,11 @@ CGO_ENABLED=1 go run ./examples/cmd/godo
   claimed immediately; after a crash, a contender must observe an unchanged
   heartbeat across a full local monotonic TTL before taking over. Clustered pods
   start that wait when a peer misses a renewal, so they can take its actors over
-  within about 1.5 TTL of the crash. A pod that starts later waits a full TTL
-  from its first call for such an actor, and rejects calls for it until then.
-  Missing heartbeats fail closed; lease expiry fences the process. Failed releases
-  retry with 5 s attempts (up to 10 s backoff); at 256 pending release retries,
-  lease renewal stops so peers can recover ownership.
+  within about 1.5 TTL of the crash. A pod that starts more than one TTL after the
+  crash waits a full TTL from its first call for such an actor, and rejects calls
+  for it until then. Missing heartbeats fail closed; lease expiry fences the
+  process. Failed releases retry with 5 s attempts (up to 10 s backoff); at 256
+  pending release retries, lease renewal stops so peers can recover ownership.
 - **Group commit & journaling (`GROUP_COMMIT_WINDOW_MS`, default `10`, range `0..20`):**
   Only the conditional `PUT` of `leader.json` commits a batch. Clean reads
   validate locally while the lease is valid (`LEASE_BOUNDED_READS=1`), or

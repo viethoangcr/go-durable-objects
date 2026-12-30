@@ -397,7 +397,8 @@ func (p *Publisher) Ready() bool {
 	return p.lease.validFor(time.Second)
 }
 
-// discover uses LIST timestamps only to filter placement hints. Cache only
+// discover uses LIST timestamps only to filter placement hints and to decide when to
+// start observing a peer, never to judge that its lease expired. Cache only
 // immutable boot attributes and monotonic drain notices between scans.
 // Lists meta/nodes/ (renewed every TTL/6) for compatibility with both new and
 // legacy pods, and sweeps expired advisory .draining notices.
