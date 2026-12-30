@@ -52,7 +52,8 @@ state on exit. For durable state, drop the flag and set
 | 400 | Another writer was first, or the request is invalid. Nothing was saved | Read again. If the revision moved, apply the rule again and commit under the **same** key. If not, the request is invalid: stop |
 | 409 | An earlier attempt of this operation was saved | Done; read the state |
 | None, 408, 429, 502, 503, 504 | Unknown, or not now | Send the **same bytes** and key again. When time runs out, report that the change [may exist](../../docs/guides/operation-contract.md#retries) |
-| Anything else | Refused | Stop |
+| 401, 403, 404, 413, 500, 507 | This attempt was refused | Stop. If an earlier attempt was unknown, report that the change may exist |
+| Anything else | Unknown | Stop, and report that the change may exist |
 
 A stale commit is rolled back on purpose, unlike the
 [committed results](../../docs/guides/operation-contract.md#domain-rejections) of a
