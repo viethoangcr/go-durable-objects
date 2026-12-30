@@ -114,6 +114,11 @@ storage so scanners can wake them on time:
   repair pass costs `LIST` + one `GET` per manifest and per scheduled hint;
   budget this linear cost before enabling alarms at very high actor
   cardinality.
+- **Removing a namespace or its alarm handler:** Its alarms are kept, not
+  delivered, and cannot delay others. While another namespace handles alarms, each
+  repair pass deletes the outdated hints and logs a warning with the number of
+  alarms still due. They run if a release with the handler returns. To drop them,
+  cancel them or delete the actors first.
 
 For alerting and incident steps on alarms, see
 [Operations](../operations/operations.md#observe-and-recover). For all alarm
