@@ -57,7 +57,7 @@ def needs_segment(head):
 
 
 def leave_tail(nodes, actor):
-    # Actors under load compact too often to need a segment. Write to this one
+    # Whether an actor under load needs a segment depends on timing. Write to this one
     # until its restore does, then leave it idle. Return its acknowledged writes
     # and its history, all written by the outgoing version.
     for value in range(1, 501):
