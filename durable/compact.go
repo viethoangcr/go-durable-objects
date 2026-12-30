@@ -218,7 +218,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
 // With install, the pointer moves in its own CAS. Without, the verified snapshot
-// waits for the next write, which saves one PUT.
+// waits for the next write or release, which saves one PUT.
 func (s *session) compact(ctx context.Context, install bool) (err error) {
 	ctx, done := s.p.tel.Start(ctx, "compact")
 	defer func() { done(err) }()

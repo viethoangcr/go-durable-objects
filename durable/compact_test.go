@@ -388,6 +388,58 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 	})
 }
 
+// A release installs the held snapshot. A snapshot that finishes uploading after
+// the release can no longer be installed, so GC deletes it.
+func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
+	for _, mode := range []string{"held", "late", "late, released by a write"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mem := storetest.New(time.Now)
+				pause := &pauseSnapshot{mem, make(chan string, 1), make(chan struct{})}
+				p := node(t, pause, 20*time.Second)
+				p.minCompactObjects, p.enableInline = 3, false
+				p.runMaintenance(1)
+				m := managerWithOptions(t, p, 1, actor.Options{GroupWindow: 20 * time.Millisecond})
+				seed(t, m, testKey.ID)
+				expect(t, m, "one", "1")
+				expect(t, m, "two", "2")
+				key := <-pause.held
+				resume := func() { close(pause.resume); synctest.Wait() }
+				want := "2"
+				switch mode {
+				case "held":
+					resume()
+					m.Close()
+					if after, k := current(t, p); after.Snapshot.key(k, after.Generation) != key {
+						t.Fatal("release did not install the held snapshot", after)
+					}
+				case "late":
+					m.Close()
+					resume()
+				case "late, released by a write":
+					written := make(chan error, 1)
+					go func() { _, err := invoke(t, m, "three"); written <- err }()
+					synctest.Wait() // the write waits for its group
+					m.Close()
+					if err := <-written; err != nil {
+						t.Fatal(err)
+					}
+					want = "3"
+					resume()
+				}
+				if err := p.collect(t.Context(), time.Now().Add(retention+24*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				_, _, err := mem.Get(t.Context(), key)
+				if kept := mode == "held"; kept != (err == nil) {
+					t.Fatal("after collection:", err)
+				}
+				expect(t, manager(t, node(t, mem, 20*time.Second), 1), "", want)
+			})
+		})
+	}
+}
+
 // A large actor starts its snapshot with room to spare. At the batch limit, a
 // write would wait for the whole upload.
 func TestLargeActorSnapshotsBeforeBatchLimit(t *testing.T) {
