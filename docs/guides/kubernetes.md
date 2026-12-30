@@ -61,7 +61,11 @@ kubectl create secret generic godo-peer \
 rm -rf "$dir" # back up ca.key securely if you plan to rotate leaf certs
 ```
 
-Rotate peer certificates by rolling pods with overlapping CA bundles.
+Pods read these files again for every new peer connection, so renewing `tls.crt` and
+`tls.key` in the Secret needs no restart. Renew them before they expire: Kubernetes can
+take a minute or more to update the files. If the files are invalid, a pod keeps the last
+good ones and logs `peer certificate not reloaded`. To replace the CA, first add the new
+one to `ca.crt`, then renew the certificates, then remove the old one.
 
 ## Single replica on Kubernetes
 
