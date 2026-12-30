@@ -491,7 +491,7 @@ type session struct {
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
-	prepared                *reference // staged snapshot that the next write installs
+	prepared                *reference // staged snapshot that the next write or release installs
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int

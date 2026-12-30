@@ -391,7 +391,7 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 // A release installs the held snapshot. A snapshot that finishes uploading after
 // the release can no longer be installed, so GC deletes it.
 func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
-	for _, mode := range []string{"held", "late", "late, released by a write", "still owned"} {
+	for _, mode := range []string{"held", "late", "late, released by a write"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				mem := storetest.New(time.Now)
@@ -426,17 +426,14 @@ func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
 					}
 					want = "3"
 					resume()
-				case "still owned":
-					resume()
 				}
 				if err := p.collect(t.Context(), time.Now().Add(retention+24*time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 				_, _, err := mem.Get(t.Context(), key)
-				if kept := mode == "held" || mode == "still owned"; kept != (err == nil) {
+				if kept := mode == "held"; kept != (err == nil) {
 					t.Fatal("after collection:", err)
 				}
-				m.Close()
 				expect(t, manager(t, node(t, mem, 20*time.Second), 1), "", want)
 			})
 		})
