@@ -35,7 +35,7 @@ Stages:
   lint-fast     Offline static checks (verify lint, shell syntax, bench/netem/kind unit tests)
   unit          Race tests, 60% coverage gate, and build (./scripts/verify.sh test)
   unit-short    Fast race tests with -short (5 DST seeds) for tight edit-test loops
-  node          Node chat-upstream, inventory contract and inventory upstream tests
+  node          Node chat-upstream, inventory contract, inventory upstream and state tests
   starter       Copy, build, test and restart the starter application
   integration   S3Mock and Azurite testcontainers suites, and the Compose tests
   r2            Signed local Miniflare R2 suite (./scripts/test-r2.sh)
@@ -174,6 +174,7 @@ run_stage() {
       node --test examples/chat-upstream/server.test.ts
       node --test examples/inventory/contract/contract.test.mjs
       node --test examples/inventory-upstream/server.test.ts
+      node --test examples/state/cart.test.ts
       node --test scripts/r2/netem.test.mjs
       ;;
     integration)
