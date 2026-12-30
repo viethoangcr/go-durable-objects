@@ -475,6 +475,13 @@ func (a *instance) reserve(c *call, n int) bool {
 	return true
 }
 
+// tooLarge reports whether c could not reserve n more bytes even on an idle node.
+func (a *instance) tooLarge(c *call, n int) bool {
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	return a.calls[c]+n > min(a.m.opts.Admission.MaxBytes, a.m.opts.Admission.MaxTotalBytes)
+}
+
 // releaseLocked drops discarded work while retaining any live request.
 func (a *instance) releaseLocked(c *call, keep int) {
 	n := a.calls[c] - keep

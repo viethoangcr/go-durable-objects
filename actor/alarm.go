@@ -291,9 +291,17 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	_, err = m.runCall(key, req, c, owner.epoch)
 	if err != nil && c.unsaved.Load() {
 		// Nothing was published. The failure may have evicted the actor, so
-		// accept a new epoch: the exact hint still fences the schedule.
+		// accept a new epoch: the exact hint still fences the schedule. Without
+		// this record the external work repeats, so outwait a slow restore.
 		commit.Handle = retryAlarm
 		_, err = m.invoke(parent, key, req, commit, 0, nil)
+		for errors.Is(err, ErrOverloaded) && ctx.Err() == nil {
+			select {
+			case <-time.After(time.Second):
+			case <-ctx.Done():
+			}
+			_, err = m.invoke(parent, key, req, commit, 0, nil)
+		}
 	}
 	if errors.Is(err, errStaleAlarm) {
 		return nil

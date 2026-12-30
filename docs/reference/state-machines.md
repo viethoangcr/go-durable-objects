@@ -524,6 +524,10 @@ stateDiagram-v2
   32, 64s` for retry counts `0..5`, and count `6` clears the alarm (7 failed
   attempts total). `Turn.Abort()` or panic in `AlarmTurn` also evicts the
   incarnation.
+- When a turn fails by itself before publication, such as at commit, the
+  incarnation is evicted and `retryAlarm` runs in a fresh activation, fenced by
+  the same hint. It waits out overload until the alarm's 15m deadline. Memory
+  pressure from other actors uses up no retry.
 - A lost publication reply does not issue a second `retryAlarm`, though if the
   CAS landed it may already have consumed a retry or cleared the alarm.
 

@@ -21,6 +21,9 @@ import (
 // requires discarding the local copy, never publishing a partial LTX.
 var errCaptureBudget = errors.New("LTX exceeds the pending byte budget")
 
+// errTurnTooLarge is an errCaptureBudget that no other pending work caused.
+var errTurnTooLarge = fmt.Errorf("%w: the turn is too large", errCaptureBudget)
+
 // errHandlerAuth masks auth sentinels returned by handlers as an ordinary
 // rolled-back failure. ErrUnavailable would evict the actor instead.
 var errHandlerAuth = errors.New("handler returned an auth error")
@@ -33,6 +36,9 @@ type capture struct {
 
 func (w *capture) Write(p []byte) (int, error) {
 	if !w.actor.reserve(w.call, len(p)) {
+		if w.actor.tooLarge(w.call, len(p)) {
+			return 0, errTurnTooLarge
+		}
 		return 0, errCaptureBudget
 	}
 	return w.Buffer.Write(p)

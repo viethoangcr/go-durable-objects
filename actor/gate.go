@@ -356,7 +356,7 @@ func (l *turnLoop) handleCall(ctx context.Context, c *call) error {
 		l.pending.deadline = time.Now().Add(a.m.opts.Admission.MaxPendingAge)
 		c.method.Handle = retryAlarm
 		r, data, next = a.execute(l.db, c, l.head, l.pending.deadline)
-	} else if r.err != nil && c.ran {
+	} else if c.ran && failedByTurn(r.err) {
 		// This working copy may be broken, so triggerAlarm records an alarm's retry.
 		c.unsaved.Store(true)
 	}
