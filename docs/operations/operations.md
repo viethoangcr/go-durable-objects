@@ -96,7 +96,7 @@ in application code. Every line has the namespace and actor ID:
 | Log message | Cause | Caller sees |
 | --- | --- | --- |
 | `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid`, or overran `MAX_PENDING_AGE_S` or the call's deadline (6 s through another replica) | 500, 503 or 504 |
-| `turn failed` | The handler returned no error, but its turn could not be saved: a deferred foreign key failed at commit, SQLite had rolled back, or time ran out | 500, 503 or 504 |
+| `turn failed` | The handler returned no error, but its turn could not be saved: a deferred foreign key failed at commit, SQLite had rolled back, or time ran out. An alarm retries, and also logs a turn that writes too much | 500, 503 or 504 |
 | `handler panicked` | A panic; the actor is evicted | 503, so clients retry |
 | `effect failed`, `effect panicked` | An `AfterCommit` callback; the write stands | Success |
 | `alarm handler failed` / `panicked`, `alarm turn failed` / `panicked` | The alarm retries | – |

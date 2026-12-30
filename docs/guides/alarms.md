@@ -78,13 +78,17 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
 - **Retries & exhaustion:** Handler failures retry up to **6 times** after
   `2, 4, 8, 16, 32, 64` seconds (7 total attempts), then clear the schedule and
   emit `godo_alarm_events_total{event="exhausted"}`. Each failure and the final
-  drop are [logged](../operations/operations.md#application-failures). Dispatch/storage failures
-  leave unconfirmed work for rediscovery rather than burning retries.
+  drop are [logged](../operations/operations.md#application-failures). Dispatch
+  and publication failures, and memory pressure from other actors, leave
+  unconfirmed work for rediscovery rather than burning retries.
 - **Rollback & deletion:** After a confirmed `AlarmTurn` rollback (deadline,
   `Turn.Abort()`, or panic), the runtime records retry state in a fresh
   transaction under the same epoch and hint; an abort/panic also evicts the
-  incarnation. `Publisher.DeleteAll` fences the whole generation, including its
-  pending alarm.
+  incarnation. A turn that cannot be saved, such as one that breaks a deferred
+  foreign key at commit, writes too much or finds the disk full, also uses up a
+  retry: the runtime discards the working copy and records the retry in a fresh
+  activation, under the same hint. `Publisher.DeleteAll` fences the whole
+  generation, including its pending alarm.
 
 ## Discovery, repair and cost
 

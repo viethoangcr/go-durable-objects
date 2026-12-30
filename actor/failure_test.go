@@ -166,6 +166,12 @@ func TestAlarmFailuresAreLogged(t *testing.T) {
 		{"turn overrun", apply(func(*actor.Turn) error { time.Sleep(time.Minute); return nil }),
 			[]string{`msg="alarm turn failed"`, `error="context deadline exceeded"`}},
 		{"turn panic", apply(func(*actor.Turn) error { panic("secret value") }), []string{`msg="alarm turn panicked"`, "panic_type=string", "failure_test.go"}},
+		{"turn too large", func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			return func(ctx context.Context, turn *actor.Turn) error {
+				_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE big AS SELECT randomblob(12<<20)")
+				return err
+			}, nil
+		}, []string{`msg="turn failed"`, "the turn is too large", "namespace=test", "actor=a"}},
 		{"turn abort", apply(func(turn *actor.Turn) error { turn.Abort(); return nil }), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

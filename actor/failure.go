@@ -21,13 +21,20 @@ func logPanic(log *slog.Logger, msg string, v any, attrs ...any) {
 	log.Error(msg, append(attrs, "panic_type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))...)
 }
 
+// failedByTurn reports whether err is a failure of the turn, not a shortage of
+// memory that other work caused.
+func failedByTurn(err error) bool {
+	return err != nil && (!errors.Is(err, errCaptureBudget) || errors.Is(err, errTurnTooLarge))
+}
+
 // logTurnFailure records why a turn failed after its handler started, unless
-// the response explains it. handlerErr is what the handler returned, and err is
-// what the turn made of it. A canceled call is logged too: the cluster router's
-// own deadlines look the same as a client that disconnected.
+// the response explains it. Nobody reads the response to an alarm. handlerErr is
+// what the handler returned, and err is what the turn made of it. A canceled
+// call is logged too: the cluster router's own deadlines look the same as a
+// client that disconnected.
 func (a *instance) logTurnFailure(c *call, handlerErr, err error) {
 	switch {
-	case err == nil, errors.Is(err, errCaptureBudget): // answered as ErrOverloaded
+	case !failedByTurn(err), c.method.alarmHint == "" && errors.Is(err, errCaptureBudget): // answered as ErrOverloaded
 		return
 	case errors.Is(err, errStaleAlarm), errors.Is(err, errAlarmHandler), errors.Is(err, errAlarmAbort): // logged by the alarm
 		return

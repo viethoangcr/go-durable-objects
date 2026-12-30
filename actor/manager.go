@@ -98,7 +98,8 @@ type call struct {
 	result  chan result
 	stream  *subscription
 	warm    bool
-	ran     bool // the handler started; read only after a result arrives
+	ran     bool        // the handler started; read only after a result arrives
+	unsaved atomic.Bool // the turn ran, but failed before publication
 }
 
 type result struct {
@@ -472,6 +473,13 @@ func (a *instance) reserve(c *call, n int) bool {
 	a.m.bytes += n
 	a.m.tel.Pending.Add(float64(n))
 	return true
+}
+
+// tooLarge reports whether c could not reserve n more bytes even on an idle node.
+func (a *instance) tooLarge(c *call, n int) bool {
+	a.m.mu.Lock()
+	defer a.m.mu.Unlock()
+	return a.calls[c]+n > min(a.m.opts.Admission.MaxBytes, a.m.opts.Admission.MaxTotalBytes)
 }
 
 // releaseLocked drops discarded work while retaining any live request.
