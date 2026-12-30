@@ -6,7 +6,11 @@ const NOT_APPLIED = new Set([400, 401, 403, 404, 409, 413, 429, 500, 507]);
 
 export class GodoError extends Error {
   readonly status: number;
-  readonly unknown: boolean; // the change may exist: retry later under the same operation ID
+  /**
+   * This call may have saved the change: retry later under the same operation ID.
+   * An operation once unknown stays so until update returns, whatever a retry throws.
+   */
+  readonly unknown: boolean;
   constructor(status: number, unknown: boolean) {
     super(`godo: status ${status}${unknown ? ", outcome unknown" : ""}`);
     this.status = status;

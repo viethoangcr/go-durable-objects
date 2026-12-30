@@ -22,8 +22,8 @@ let url: string;
 let commits: { key: string; body: string; status: number }[] = [];
 /** Runs once, just before the next commit reaches the service. */
 let rival: (() => Promise<unknown>) | undefined;
-/** Drops the reply if it returns true. Reads have no key. */
-let lose: (key: string | undefined, status: number) => boolean;
+/** Drops the reply if it returns true, or replaces its status. Reads have no key. */
+let lose: (key: string | undefined, status: number) => boolean | number;
 
 before(async () => {
   dir = mkdtempSync(path.join(tmpdir(), "state-"));
@@ -52,8 +52,9 @@ before(async () => {
     const reply = await fetch(backend + req.url, { method: "POST", headers: key ? { "Idempotency-Key": key } : {}, body });
     const text = await reply.text();
     if (key) commits.push({ key, body, status: reply.status });
-    if (lose(key, reply.status)) return res.destroy();
-    res.writeHead(reply.status).end(text);
+    const lost = lose(key, reply.status);
+    if (lost === true) return res.destroy();
+    res.writeHead(lost || reply.status).end(text);
   }).listen(0, "127.0.0.1");
   await once(proxy, "listening");
   url = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
@@ -83,10 +84,11 @@ test("concurrent writers lose no update", async () => {
 
 test("a lost reply is replayed", async () => {
   lose = (key) => key !== undefined && commits.length === 1;
-  await addLine(url, "lost", "op-1", "apple", 1);
+  const cart = "acme/lost cart";
+  await addLine(url, cart, "op-1", "apple", 1);
   assert.equal(commits.length, 2);
   assert.deepEqual(commits[0], commits[1]);
-  assert.equal((await read(url, "lost")).revision, 1);
+  assert.equal((await read(backend, cart)).revision, 1);
 });
 
 test("a full cart does not refuse a line it already holds", async () => {
@@ -109,6 +111,11 @@ test("a change that may be saved is reported as unknown", async () => {
   const unknown = (err: unknown) => err instanceof GodoError && err.unknown;
   lose = (key) => key !== undefined;
   await assert.rejects(update(url, "unknown", "op-1", () => ({ state: 1 }), 300), unknown);
+
+  // A later refusal does not settle an earlier lost reply.
+  lose = (key) => key !== undefined && (commits.length === 1 || 500);
+  commits = [];
+  await assert.rejects(update(url, "refused", "op-1", () => ({ state: 1 })), unknown);
 
   let saved = false;
   lose = (key, status) => {

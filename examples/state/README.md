@@ -65,8 +65,9 @@ restarts.
 - **Few writers per actor.** Each change takes two calls, and writers that collide start
   again. For a busy counter or a list that only grows, add a Go method that changes the
   data inside the actor, as in [inventory](../inventory/README.md).
-- **Small states.** Each change sends and saves the whole document. A request must
-  fit in 8 MiB and an event in 16 KiB.
+- **Small states.** Each change sends and saves the whole document. Keep it well under
+  4 MiB: the request and the database changes it makes share 8 MiB, and a larger one gets
+  429 on every attempt. An event must fit in 16 KiB.
 - **No queries.** Your code filters after reading. Data that needs an index needs its own
   tables, and so its own actor.
 - **Your code owns old data.** Give missing fields a default and keep fields you do not
