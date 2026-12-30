@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -974,6 +976,39 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 			t.Fatal(id, r, err)
 		}
 	}
+}
+
+type collectTimes struct {
+	*storetest.Memory
+	begin time.Time
+	hours []int
+}
+
+func (s *collectTimes) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if prefix == "data/do/" {
+		s.hours = append(s.hours, int(time.Since(s.begin).Hours()))
+		time.Sleep(5 * time.Hour) // a large bucket
+	}
+	return s.Memory.Walk(ctx, prefix, visit)
+}
+
+// A node that gains GC after its first check does not wait a day for a pass, and a
+// long pass does not delay the next one.
+func TestCollectSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &collectTimes{Memory: storetest.New(time.Now), begin: time.Now()}
+		p := node(t, st, 20*time.Second)
+		var owner atomic.Bool
+		p.setGCOwner(owner.Load)
+		p.runMaintenance(1)
+		time.Sleep(90 * time.Minute)
+		owner.Store(true)
+		time.Sleep(50 * time.Hour)
+		p.Close()
+		if want := []int{2, 26, 50}; !slices.Equal(st.hours, want) {
+			t.Fatalf("passes after %v hours, want %v", st.hours, want)
+		}
+	})
 }
 
 func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {

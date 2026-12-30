@@ -135,10 +135,13 @@ func (p *Publisher) runMaintenance(ratio float64) {
 			case <-ctx.Done():
 				return
 			case now := <-tick.C:
-				tick.Reset(24 * time.Hour)
+				// Check the ownership hourly, so that a node that gains it, for example
+				// after a restart of the owner, does not wait a day for its first pass.
+				tick.Reset(time.Hour)
 				if fnPtr := p.gcOwner.Load(); fnPtr != nil && !(*fnPtr)() {
 					continue
 				}
+				tick.Reset(24 * time.Hour)
 				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
 					p.tel.Log().Warn("retention failed", "error", err)
 				}
