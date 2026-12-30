@@ -121,7 +121,9 @@ request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
    (complete with Docker, Compose, and Kubernetes manifests).
 2. **Learn the moving parts:** Walk through the
    [inventory quick start](examples/inventory/README.md) and its
-   [stateless Node upstream](examples/inventory-upstream/README.md).
+   [stateless Node upstream](examples/inventory-upstream/README.md). To write your
+   business logic in another language, see the
+   [generic state actor](examples/state/README.md).
 3. **Go deeper:** Read [embedding `godo`](docs/guides/embedding.md),
    [schema design](docs/guides/schema-design.md),
    [transports & auth](docs/guides/transports-and-auth.md), and
