@@ -124,7 +124,10 @@ Plan to shrink or split an actor before it reaches 100 MiB:
 
 1. Set [`IdempotencyWindow`](../guides/embedding.md#idempotency-and-errors) so
    new idempotency receipts prune automatically (keys written while the window
-   was `0` are never pruned).
+   was `0` are never pruned). A receipt takes about 86 bytes with a UUID key and an
+   empty response, and at least one 4 KiB page more once the response is about 1 KiB.
+   Without a window, 1 GiB lasts about 12 million writes with empty responses, or
+   230,000 with responses of 1 to 4 KiB.
 2. Delete or archive old rows. Later writes
    [shrink the file](../guides/storage.md#free-pages). Never delete from
    `_do_events`: it [breaks resumable streams](../guides/streams.md#embedding-streams-in-handlers).

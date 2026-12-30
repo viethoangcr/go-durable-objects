@@ -263,7 +263,10 @@ in Go.
 - **Built-in help & safety:** `godo.EnvHelp()` returns the env var catalog for
   your own CLI flags. Formatting a `Config` redacts all storage credentials.
   Caller-owned `Actor.Dir` is never cleared unless
-  `ServerOptions.CleanOwnedCacheDir` is `true`.
+  `ServerOptions.CleanOwnedCacheDir` is `true`. Set both in services, with a
+  directory that only this process uses: after a crash, the old `actor-*`
+  directories stay, outside the disk budget. With an empty `Actor.Dir` they are in
+  the system temp directory, which `godo` never cleans.
 - **Custom servers, auth & Azure:** Mount on your own HTTP/gRPC servers with
   auth hooks and observability via
   [transports and authorization](transports-and-auth.md). For Entra ID auth on

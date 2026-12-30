@@ -127,7 +127,8 @@ type ServerOptions struct {
 	// object-storage probe and boot (default 45s each).
 	StartupTimeout time.Duration
 	// CleanOwnedCacheDir removes Actor.Dir before starting when true. It defaults
-	// to false so caller-owned directories are never cleared implicitly.
+	// to false so caller-owned directories are never cleared implicitly. It has
+	// no effect when Actor.Dir is empty.
 	CleanOwnedCacheDir bool
 	// OnLeaseLoss is an optional non-blocking callback invoked when a durable
 	// lease expires or a process pause exceeds the safe watchdog bound.
