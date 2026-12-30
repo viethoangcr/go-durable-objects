@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -100,7 +101,14 @@ func (l *lease) start(ctx context.Context) error {
 	if raw, err := json.Marshal(heartbeat{Peer: l.self, Sequence: math.MaxUint64, Transition: store.NewID()}); err != nil {
 		return err
 	} else if len(raw) > maxHeartbeatBytes {
-		return errors.New("heartbeat metadata exceeds 16 KiB limit")
+		longest := ""
+		for name, ns := range l.self.Namespaces {
+			if longest == "" || ns.MaxSchema > l.self.Namespaces[longest].MaxSchema {
+				longest = name
+			}
+		}
+		return fmt.Errorf("heartbeat metadata is %d bytes, above the 16 KiB limit; of %d namespaces, %q has the most migrations: %d",
+			len(raw), len(l.self.Namespaces), longest, l.self.Namespaces[longest].MaxSchema)
 	}
 	l.update = make(chan leaseUpdate)
 	l.seen = make(map[store.ID]observation)
@@ -274,6 +282,9 @@ func (l *lease) eligible(ctx context.Context, owner store.ID) error {
 
 func readBeat(ctx context.Context, st store.Store, owner store.ID) (heartbeat, error) {
 	body, _, err := st.Get(ctx, store.NodeKey(owner))
+	if errors.Is(err, store.ErrNotFound) {
+		body, _, err = st.Get(ctx, store.DeadNodeKey(owner))
+	}
 	if err != nil {
 		return heartbeat{}, err
 	}
