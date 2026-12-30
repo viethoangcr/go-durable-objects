@@ -18,7 +18,6 @@ func (p *Publisher) retireHint(key string) {
 	select {
 	case p.retiredHints <- key:
 	default: // The due scan also collects abandoned and superseded hints.
-		p.tel.Alarms.WithLabelValues("cleanup_dropped").Inc()
 	}
 }
 

@@ -569,7 +569,6 @@ func TestAlarmsOfRetiredNamespace(t *testing.T) {
 		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
 		f.call("set", "one")
 		outdated := f.hint()
-		time.Sleep(time.Second)
 		f.call("set", "two")
 		due := f.hint()
 		f.p.alarmNamespaces.Store(&map[string]bool{store.NamespaceHash("other"): true})
