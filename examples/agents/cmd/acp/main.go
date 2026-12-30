@@ -22,7 +22,7 @@ import (
 	"time"
 
 	"github.com/coder/acp-go-sdk"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 func main() {
@@ -97,7 +97,7 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	// Resolve ambiguous starts with the same key, even on cancellation. A
 	// runner is invoked only here, never on load or by a retrying alarm.
 	commit := b.life
-	if err := b.call(ctx, p.SessionId, "start", agents.Command{ID: id, Prompt: p.Prompt}, nil); err != nil {
+	if err := b.call(ctx, p.SessionId, "start", agent.Command{ID: id, Prompt: p.Prompt}, nil); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil
 		}
@@ -111,25 +111,25 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		return result, err
 	}
 	sent := len(s.History)
-	if s.Status == agents.Waiting {
+	if s.Status == agent.Waiting {
 		s, err = b.read(ctx, p.SessionId, true)
 		if err != nil && ctx.Err() == nil {
 			return result, err
 		}
 	}
-	if s.Status == agents.Running || ctx.Err() != nil {
-		finish := agents.Command{ID: id, Status: agents.Done}
+	if s.Status == agent.Running || ctx.Err() != nil {
+		finish := agent.Command{ID: id, Status: agent.Done}
 		if ctx.Err() == nil {
 			finish.Text, err = b.run(ctx, s.Cwd, p.Prompt, session.(*servers))
 			if err != nil {
-				finish.Status, finish.Text = agents.Interrupted, "[Runner interrupted. Submit a new prompt to continue.]"
+				finish.Status, finish.Text = agent.Interrupted, "[Runner interrupted. Submit a new prompt to continue.]"
 			}
 		}
 		if ctx.Err() != nil {
 			if b.life.Err() != nil {
 				return result, b.life.Err()
 			}
-			finish.Status, finish.Text = agents.Cancelled, "[Cancelled.]"
+			finish.Status, finish.Text = agent.Cancelled, "[Cancelled.]"
 		}
 		if err := b.call(commit, p.SessionId, "finish", finish, nil); err != nil && !errors.Is(err, errConflict) {
 			return result, err
@@ -146,9 +146,9 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 		return result, err
 	}
 	switch s.Status {
-	case agents.Done:
+	case agent.Done:
 		result.StopReason = acp.StopReasonEndTurn
-	case agents.Cancelled:
+	case agent.Cancelled:
 		result.StopReason = acp.StopReasonCancelled
 	default:
 		return result, errors.New("prompt interrupted; load the session before continuing")
@@ -156,7 +156,7 @@ func (b *bridge) Prompt(ctx context.Context, p acp.PromptRequest) (acp.PromptRes
 	return result, nil
 }
 
-func (b *bridge) updates(ctx context.Context, s agents.Session, prompt string, after int) error {
+func (b *bridge) updates(ctx context.Context, s agent.Session, prompt string, after int) error {
 	for i, entry := range s.History {
 		if i < after || prompt != "" && (entry.ID != prompt || entry.Update.UserMessageChunk != nil) {
 			continue
@@ -184,18 +184,18 @@ func unknownSession(id acp.SessionId) error {
 	return acp.NewRequestError(-32002, "Resource not found", map[string]any{"sessionId": id})
 }
 
-func (b *bridge) read(ctx context.Context, id acp.SessionId, wait bool) (agents.Session, error) {
+func (b *bridge) read(ctx context.Context, id acp.SessionId, wait bool) (agent.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	for {
-		var s agents.Session
-		if err := b.call(ctx, id, "read", agents.Command{}, &s); err != nil {
+		var s agent.Session
+		if err := b.call(ctx, id, "read", agent.Command{}, &s); err != nil {
 			return s, err
 		}
 		if s.Token != b.token {
 			return s, errConflict
 		}
-		if !wait || s.Status != agents.Waiting {
+		if !wait || s.Status != agent.Waiting {
 			return s, nil
 		}
 		select {
@@ -258,8 +258,8 @@ func post(req *http.Request, prompt context.Context) (int, []byte, bool) {
 }
 
 // Freeze the HTTP key and bytes across ambiguous responses and owner changes.
-func (b *bridge) call(parent context.Context, id acp.SessionId, method string, cmd agents.Command, out *agents.Session) error {
-	if !agents.ValidID(string(id)) {
+func (b *bridge) call(parent context.Context, id acp.SessionId, method string, cmd agent.Command, out *agent.Session) error {
+	if !agent.ValidID(string(id)) {
 		return unknownSession(id)
 	}
 	cmd.Token = b.token
@@ -275,7 +275,7 @@ func (b *bridge) call(parent context.Context, id acp.SessionId, method string, c
 	}
 	ctx, cancel := context.WithTimeout(lifetime, 80*time.Second)
 	defer cancel()
-	url := b.server + "/v1/actors/" + agents.Namespace + "/" + string(id) + "/" + method
+	url := b.server + "/v1/actors/" + agent.Namespace + "/" + string(id) + "/" + method
 	key := method + ":" + rand.Text()
 	ambiguous := false
 	for {

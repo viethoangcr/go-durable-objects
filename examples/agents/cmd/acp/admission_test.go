@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/coder/acp-go-sdk"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 func TestWarmStartLostBeforeOverload(t *testing.T) {
@@ -75,7 +75,7 @@ func TestWarmStartLostBeforeOverload(t *testing.T) {
 		t.Fatal(reply, err)
 	}
 	state, err := b.read(life, s.SessionId, false)
-	if err != nil || starts.Load() != 3 || state.Status != agents.Cancelled || len(state.History) != 3 {
+	if err != nil || starts.Load() != 3 || state.Status != agent.Cancelled || len(state.History) != 3 {
 		t.Fatalf("starts=%d status=%s history=%d: %v", starts.Load(), state.Status, len(state.History), err)
 	}
 	first := <-attempts

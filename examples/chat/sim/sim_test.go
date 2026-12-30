@@ -36,6 +36,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/examples/chat/sim"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/chatroom"
 )
 
 func TestGeneratorPresetsAndRealism(t *testing.T) {
@@ -415,7 +416,7 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 	t.Helper()
 	s3 := newMemS3(getDelay, putDelay)
 	peerTLS := makePeerTLSDir(t)
-	registry := actor.Registry{"chatroom": sim.ChatroomDefinition()}
+	registry := actor.Registry{chatroom.Namespace: chatroom.Definition()}
 	ctx, cancel := context.WithCancel(t.Context())
 
 	var closers []func()

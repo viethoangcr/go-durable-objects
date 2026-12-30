@@ -29,7 +29,7 @@ curl -X POST -H 'Idempotency-Key: alarm-del-1' \
   http://127.0.0.1:8080/v1/actors/counter/demo/delete_alarm
 ```
 
-In the counter demo ([`examples/demo/alarm.go`](../../examples/demo/alarm.go)),
+In the counter demo ([`alarm.go`](../../examples/internal/actors/counter/alarm.go)),
 the alarm increments the counter once if its value is at least `minimum`
 (default `0`); otherwise it fails and retries.
 

@@ -28,7 +28,7 @@ the process loses all rooms; start fresh tabs after restarting it.
 
 Each tab connects directly to the real [WebSocket API](../../docs/guides/streams.md)
 at `/v1/actors/chatroom/{room}/ws`. All tabs in a room share one
-[actor](../demo/demo.go). The browser encodes `{client, name, text}`
+[actor](../internal/actors/chatroom/actor.go). The browser encodes `{client, name, text}`
 as UTF-8 JSON. `send_message` stores the body, event and idempotency result
 in the same transaction. Only committed `message.created` events enter the log.
 

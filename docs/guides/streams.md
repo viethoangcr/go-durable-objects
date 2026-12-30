@@ -126,7 +126,7 @@ tags or attachments for authorization—validate them in an
 [`Authorize` hook](transports-and-auth.md#authorize-callers).
 
 - **Durable events (`Turn.EmitBroadcast`):** Call inside a write turn and return
-  its error (see [`chatroom()`](../../examples/demo/demo.go)). The event, its
+  its error (see [`chatroom`](../../examples/internal/actors/chatroom/actor.go)). The event, its
   sequence in `_do_events`, application SQL, and idempotency record commit in
   one transaction and broadcast in order **after** manifest publication. Replays
   and failed turns do not re-broadcast.

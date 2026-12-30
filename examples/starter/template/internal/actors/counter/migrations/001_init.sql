@@ -1,0 +1,2 @@
+CREATE TABLE counter(value INTEGER NOT NULL);
+INSERT INTO counter VALUES(0);

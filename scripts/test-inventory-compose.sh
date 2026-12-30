@@ -29,6 +29,7 @@ fail() { echo "inventory-compose: $*" >&2; exit 1; }
 cp -R examples/inventory examples/inventory-upstream "$tmp/"
 (
   cd "$tmp/inventory"
+  grep -rl "$module/examples/inventory" --include=*.go . | xargs sed -i "s#$module/examples/inventory#example.com/inventory#"
   export GOWORK=off
   go mod init example.com/inventory
   go mod edit -require="$module@v0.0.0" -replace="$module=$root"

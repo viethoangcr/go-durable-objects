@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	"github.com/viethoangcr/go-durable-objects"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
 	"github.com/viethoangcr/go-durable-objects/examples/demo"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 func newStandaloneApp(cfg godo.Config) (*godo.App, error) {
@@ -32,7 +32,7 @@ func newDemoApp(cfg godo.Config, counterSchema string) (*godo.App, error) {
 		demo.EnableAlarms(reg)
 	}
 	if cfg.Volatile || cfg.Alarms.Enabled {
-		reg[agents.Namespace] = agents.Definition(app.Invoke, !cfg.Volatile)
+		reg[agent.Namespace] = agent.Definition(app.Invoke, !cfg.Volatile)
 	}
 	if err := app.RegisterAll(reg); err != nil {
 		return nil, err

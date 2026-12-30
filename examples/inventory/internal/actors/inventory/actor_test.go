@@ -1,4 +1,4 @@
-package main
+package inventory
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func expect(t *testing.T, h *godotest.Harness, id, method, key, payload string, 
 
 func TestRestock(t *testing.T) {
 	t.Parallel()
-	h := godotest.New(t, actor.Registry{"inventory": inventory()}, godotest.Options{})
+	h := godotest.New(t, actor.Registry{"inventory": Definition()}, godotest.Options{})
 	res := h.MustInvoke(t.Context(), request("widget", "restock", "restock-1", `{"quantity":10}`))
 	if got := string(res.GetPayload()); got != `{"available":10}` {
 		t.Fatalf("restock = %s", got)
@@ -56,7 +56,7 @@ func TestRejectedRequests(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := open(t, inventory(), godotest.Options{}) // fails this subtest, not its parent
+			h := open(t, Definition(), godotest.Options{}) // fails this subtest, not its parent
 			expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
 			h.WantError(t.Context(), request("widget", test.method, test.key, test.payload), test.want)
 			expect(t, h, "widget", "get", "", "", stock{Available: 10})
@@ -66,7 +66,7 @@ func TestRejectedRequests(t *testing.T) {
 
 func TestReplayAndConflict(t *testing.T) {
 	t.Parallel()
-	h := open(t, inventory(), godotest.Options{})
+	h := open(t, Definition(), godotest.Options{})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
 	first := stock{Outcome: outcomeReserved, Available: 7, ReservationID: 1}
 	expect(t, h, "widget", "reserve", "order-1", `{"quantity":3}`, first)
@@ -77,7 +77,7 @@ func TestReplayAndConflict(t *testing.T) {
 
 func TestOutOfStockIsReplayed(t *testing.T) {
 	t.Parallel()
-	h := open(t, inventory(), godotest.Options{})
+	h := open(t, Definition(), godotest.Options{})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":2}`, stock{Available: 2})
 	rejected := stock{Outcome: outcomeOutOfStock, Available: 2}
 	expect(t, h, "widget", "reserve", "order-1", `{"quantity":5}`, rejected)
@@ -90,7 +90,7 @@ func TestRollbackLeavesKeyUnused(t *testing.T) {
 	t.Parallel()
 	errFailed := errors.New("failed after writing")
 	fail := true
-	def := inventory()
+	def := Definition()
 	def.Methods["reserve"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		res, err := reserve(ctx, turn, req)
 		if fail {
@@ -109,7 +109,7 @@ func TestRollbackLeavesKeyUnused(t *testing.T) {
 
 func TestActorsAreIsolated(t *testing.T) {
 	t.Parallel()
-	h := open(t, inventory(), godotest.Options{})
+	h := open(t, Definition(), godotest.Options{})
 	expect(t, h, "widget", "restock", "same-key", `{"quantity":10}`, stock{Available: 10})
 	expect(t, h, "gadget", "restock", "same-key", `{"quantity":4}`, stock{Available: 4})
 	expect(t, h, "widget", "get", "", "", stock{Available: 10})
@@ -118,13 +118,13 @@ func TestActorsAreIsolated(t *testing.T) {
 func TestMigrationKeepsState(t *testing.T) {
 	t.Parallel()
 	store := godotest.NewStore()
-	previous := inventory()
+	previous := Definition()
 	previous.Migrations = migrations[:1]
 	h := open(t, previous, godotest.Options{Publisher: store})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
 	h.Close()
 
-	h = open(t, inventory(), godotest.Options{Publisher: store})
+	h = open(t, Definition(), godotest.Options{Publisher: store})
 	expect(t, h, "widget", "reserve", "order-1", `{"quantity":4}`, stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
 }
@@ -134,12 +134,12 @@ func TestMigrationKeepsState(t *testing.T) {
 func TestAddOperation(t *testing.T) {
 	t.Parallel()
 	store := godotest.NewStore()
-	h := open(t, inventory(), godotest.Options{Publisher: store})
+	h := open(t, Definition(), godotest.Options{Publisher: store})
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":10}`, stock{Available: 10})
 	expect(t, h, "widget", "reserve", "order-1", `{"quantity":4}`, stock{Outcome: outcomeReserved, Available: 6, ReservationID: 1})
 	h.Close()
 
-	def := inventory()
+	def := Definition()
 	def.Migrations = append(slices.Clone(migrations), `ALTER TABLE reservations ADD COLUMN released INTEGER NOT NULL DEFAULT 0`)
 	def.Methods["release"] = actor.Method{RequireDurable: true, Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		var in struct {
@@ -174,7 +174,7 @@ func TestAddOperation(t *testing.T) {
 
 func TestStockEvents(t *testing.T) {
 	t.Parallel()
-	h := open(t, inventory(), godotest.Options{})
+	h := open(t, Definition(), godotest.Options{})
 	stream := h.Subscribe(t.Context(), actor.Key{Namespace: "inventory", ID: "widget"}, stockTag, 0)
 	expect(t, h, "widget", "restock", "restock-1", `{"quantity":2}`, stock{Available: 2})
 	stream.WantEvent(1, stockChanged, `{"available":2}`)

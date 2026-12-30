@@ -1,4 +1,4 @@
-package editor
+package document
 
 import (
 	"bytes"

@@ -5,7 +5,7 @@ Durable actors behind a stateless public API, built on
 
 | Path | What you change |
 | --- | --- |
-| [`internal/counter`](internal/counter/counter.go) | Actor definition: migrations and methods |
+| [`internal/actors/counter`](internal/actors/counter/actor.go) | Actor definition: methods, tests and SQL [migrations](internal/actors/counter/migrations) |
 | [`cmd/server`](cmd/server/main.go) | Private server: registers the actors. Holds storage credentials |
 | [`cmd/upstream`](cmd/upstream/main.go) | Public API: routes, authentication, validation. Keeps no state |
 | [`Dockerfile`](Dockerfile), [`compose.yaml`](compose.yaml) | Both images, and a one-machine deployment |
@@ -94,15 +94,17 @@ request.
 
 ## Make it yours
 
-1. **Rename the actor.** Change `Namespace` in `internal/counter` and the
+1. **Rename the actor.** Change `Namespace` in `internal/actors/counter` and the
    `namespace` constant in `cmd/upstream`, before you store any data.
 2. **Add an operation.** Write a handler, add it to `Methods`, and test it. Then
    add a route in `cmd/upstream` that calls it. Deploy the server first: an older
    one answers a new method with 404.
-3. **Change the schema.** Append to `migrations`; never edit or reorder an entry
-   that has been deployed. Each actor migrates on its next write, and older builds
+3. **Change the schema.** Add a file to `migrations/`, embed it and append it to the
+   `migrations` list in `actor.go`. Never edit or reorder one that has been deployed. Each actor migrates on its next write, and older builds
    cannot open it after that.
 4. **Set `RequireDurable: true`** on methods that confirm something to a user.
+5. **Add an actor.** Give it its own package in `internal/actors`, and register it in
+   `cmd/server`.
 
 A handler runs in one transaction and must not call the network. The
 [embedding guide](https://github.com/viethoangcr/go-durable-objects/blob/main/docs/guides/embedding.md)

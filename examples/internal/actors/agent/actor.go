@@ -1,10 +1,11 @@
-// Package agents runs one ACP session per actor. Only committed transcript
+// Package agent runs one ACP session per actor. Only committed transcript
 // entries cross the stdio bridge; the actor never starts a process.
-package agents
+package agent
 
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json/v2"
 	"errors"
 	"regexp"
@@ -26,6 +27,12 @@ const (
 	MaxText     = 4096
 	maxUpdates  = 128
 )
+
+// migration001 keeps its deployed text, without a final newline: servers from
+// before migration digests compare it byte for byte.
+//
+//go:embed migrations/001_init.sql
+var migration001 string
 
 var validID = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,64}$`)
 
@@ -69,7 +76,7 @@ type Invoke func(context.Context, *actor.Request) (*actor.Response, error)
 // Definition returns the ACP session actor definition.
 func Definition(invoke Invoke, durable bool) actor.Definition {
 	d := actor.Definition{
-		Migrations: []string{`CREATE TABLE session(id INTEGER PRIMARY KEY CHECK(id=1), body BLOB NOT NULL)`},
+		Migrations: []string{migration001},
 		Methods: map[string]actor.Method{
 			"read":    {ReadOnly: true, Retryable: true, Handle: read},
 			"receive": {Retryable: true, Handle: receive},
