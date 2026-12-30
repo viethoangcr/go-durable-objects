@@ -7,7 +7,7 @@ one shared database:
 | --- | --- | --- |
 | When a migration runs | Once, at deployment | Per actor, in its next committed write |
 | Versions in use | One | Many; an idle actor can stay old for years |
-| When it fails | The deployment fails | The app still starts; each actor it breaks fails on its next request |
+| When it fails | The deployment fails | SQL that fails on an empty database stops the app from starting. If it fails only on some data, the app starts and those actors fail on their next request |
 | Undoing it | Down script | Append a migration that reverses it |
 | Old migrations | Can be squashed | Must stay, since idle actors still need them |
 
@@ -77,7 +77,9 @@ Keep each migration in its own SQL file, in the
   SQL formatters away from it.
 - **Prefer additions:** a table, an index, or a column that is nullable or has a
   constant default.
-- **Expect any existing data.** These work on an empty table but can fail on an
+- **Expect any existing data.** The [startup dry run](../reference/compatibility.md#sqlite-migrations)
+  uses an empty database, so [test with old rows](testing.md#test-your-own-actors),
+  including duplicates and `NULL`s. These work on an empty table but can fail on an
   actor with rows: `ADD COLUMN` with `NOT NULL` and no default, with a computed default
   such as `CURRENT_TIMESTAMP`, with `REFERENCES` and a non-null default, with a
   `CHECK` that the default breaks, or with `STORED`; and a `UNIQUE` index over duplicates.

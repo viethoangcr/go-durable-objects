@@ -17,6 +17,8 @@ read **Start Here** first.
   Step-by-step walkthrough of a minimal custom actor module, then placing a
   [stateless Node upstream](../examples/inventory-upstream/README.md) in front
   of it.
+- **[Generic State Actor](../examples/state/README.md)** — A small Go service that
+  lets an application in TypeScript or any language keep its own business logic.
 
 ## Building an Application
 

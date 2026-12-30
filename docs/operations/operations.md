@@ -124,6 +124,17 @@ the actor stays usable, so your own methods can still delete data. There are thr
 
 ## Failing migrations
 
+A migration that fails on an empty database stops startup with `migration dry run`,
+naming the namespace and usually the migration number, so old pods keep serving.
+
+- **No actor has saved it:** fix its SQL.
+- **It is already deployed** (it works only on actors with data): appending a migration
+  does not help, since this one still runs first. Stay on the old build, or correct the
+  SQL so that it also works on an empty database and leaves the same schema. Then stop
+  every app on the prefix, delete the namespace's `meta/schemas/` object as for a
+  [wrong history](#conflicting-migrations), start the corrected app, and perform one
+  write before starting others. Actors that already saved the migration do not rerun it.
+
 A migration can succeed on most actors yet fail on one whose existing data
 breaks a new constraint. That actor's reads and writes return **HTTP 500**
 (`schema migration failed`) and change nothing. The first failure per activation
