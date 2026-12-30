@@ -174,8 +174,9 @@ stateDiagram-v2
   A definite cold rejection (`epoch == 0`) caused by cordon, drain, or
   saturation skips ordinary backoff. For remote rejections, trailers update
   peer eligibility. Other retryable cold failures exclude the failed candidate for
-  that request; unary routing also refreshes the remote heartbeat. A live
-  manifest owner still takes precedence.
+  that request; unary routing also refreshes the remote heartbeat. A unary
+  cold call that never got a connection counts as `ErrMoved`, so any method moves
+  on to another peer. A live manifest owner still takes precedence.
 
 ### 1.4 Peer membership, route cache & connection pool
 
