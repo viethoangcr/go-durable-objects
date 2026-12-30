@@ -112,11 +112,6 @@ test("a change that may be saved is reported as unknown", async () => {
   lose = (key) => key !== undefined;
   await assert.rejects(update(url, "unknown", "op-1", () => ({ state: 1 }), 300), unknown);
 
-  // A later refusal does not settle an earlier lost reply.
-  lose = (key) => key !== undefined && (commits.length === 1 || 500);
-  commits = [];
-  await assert.rejects(update(url, "refused", "op-1", () => ({ state: 1 })), unknown);
-
   let saved = false;
   lose = (key, status) => {
     saved ||= status === 409;
@@ -124,6 +119,29 @@ test("a change that may be saved is reported as unknown", async () => {
   };
   await assert.rejects(update(url, "unknown", "op-1", () => ({ state: 2 }), 300), unknown);
   assert.ok(saved);
+});
+
+test("a later refusal does not settle an earlier reply", async () => {
+  for (const status of [0, 408, 429, 502, 503, 504]) {
+    commits = [];
+    lose = (key) => key !== undefined && (commits.length > 1 ? 500 : status || true);
+    // Only 429 says that the change was not saved.
+    await assert.rejects(update(url, `status-${status}`, "op-1", () => ({ state: 1 })), (err) =>
+      err instanceof GodoError && err.status === 500 && err.unknown === (status !== 429), `status ${status}`);
+    assert.equal(commits.length, 2);
+  }
+});
+
+test("losing to other writers until time runs out can be retried", async (t) => {
+  t.mock.method(Math, "random", () => 0.99); // the last wait, not a request, ends the budget
+  let n = 0;
+  const write = async () => {
+    await update<number>(backend, "contended", `rival-${n++}`, () => ({ state: n }));
+    rival = write;
+  };
+  rival = write;
+  await assert.rejects(update(url, "contended", "op-1", () => ({ state: 0 }), 1_000), (err) =>
+    err instanceof GodoError && err.status === 429 && !err.unknown);
 });
 
 test("an operation ID that HTTP would change is refused", async () => {

@@ -77,6 +77,9 @@ export const read = <S>(baseUrl: string, actorId: string, budgetMs = 10_000) =>
  * `operationId` names the operation for good. Reuse it to retry, even from
  * another process, and never for a different operation. It is sent as a header, so
  * it must be visible ASCII. An actor ID must not be "." or "..".
+ *
+ * Throws GodoError with status 429 if other writers kept saving first until the
+ * budget ran out (retry later), and 400 if the actor refused the request (do not).
  */
 export async function update<S>(
   baseUrl: string, actorId: string, operationId: string,
@@ -101,7 +104,7 @@ export async function update<S>(
     // Another writer was first. Nothing was saved, so the key is still unused.
     sent = revision;
     const wait = Math.random() * Math.min(1_000, 10 * 2 ** attempt);
-    if (performance.now() + wait >= ends) throw new GodoError(400, false);
+    if (performance.now() + wait >= ends) throw new GodoError(429, false);
     await sleep(wait);
   }
 }
