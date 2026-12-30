@@ -175,6 +175,16 @@ func TestDigestsKeepOlderPeersCompatible(t *testing.T) {
 	if bad := (NamespaceSchema{MaxSchema: 1, History: now.History, Digests: []string{"a", "b"}}); bad.CompatibleWith(1, now) {
 		t.Fatal("malformed digests accepted")
 	}
+
+	// A later release advertises only digests. Without a common form there is
+	// nothing to compare, which must not count as a match.
+	digests := func(s NamespaceSchema) NamespaceSchema { s.History = nil; return s }
+	if !digests(now).CompatibleWith(1, now) || !now.CompatibleWith(1, digests(now)) {
+		t.Fatal("incompatible with a peer that sends only digests")
+	}
+	if digests(edited).CompatibleWith(1, now) || digests(now).CompatibleWith(1, old) || old.CompatibleWith(1, digests(now)) {
+		t.Fatal("different or unknown history accepted")
+	}
 }
 
 func TestLeaseHeartbeatSchemaValidationAndSizeLimit(t *testing.T) {
@@ -241,5 +251,14 @@ func TestLeaseStartReservesHeartbeatSequenceGrowth(t *testing.T) {
 		grows.cancel()
 		<-grows.done
 		t.Fatal("expected heartbeat without room for sequence growth to fail lease.start")
+	}
+
+	peer.Binary = ""
+	peer.Namespaces = RegistrySchemas(actor.Registry{
+		"orders": {Migrations: make([]string, 500)}, "users": {Migrations: make([]string, 2)},
+	})
+	long := lease{store: storetest.New(time.Now), ttl: 15 * time.Second, self: peer}
+	if err := long.start(t.Context()); err == nil || !strings.Contains(err.Error(), `"orders" has the most migrations: 500`) {
+		t.Fatalf("error does not name the longest history: %v", err)
 	}
 }

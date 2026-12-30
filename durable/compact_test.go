@@ -978,6 +978,30 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 	}
 }
 
+func TestSweepProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		node(t, mem, 20*time.Second)
+		time.Sleep(probeAge)
+		p := node(t, mem, 20*time.Second)
+		if err := p.sweepProbes(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		left, err := mem.List(t.Context(), store.ProbePrefix)
+		if err != nil || len(left) != 3 {
+			t.Fatal("want only the three probes of the new node", left, err)
+		}
+		for _, item := range left {
+			if !strings.HasPrefix(item.Key, store.ProbePrefix+p.lease.node.String()) {
+				t.Fatal("wrong probe left", item.Key)
+			}
+			if !store.Deletable(item.Key) {
+				t.Fatal("real stores refuse to delete", item.Key)
+			}
+		}
+	})
+}
+
 type collectTimes struct {
 	*storetest.Memory
 	begin time.Time
@@ -1007,6 +1031,9 @@ func TestCollectSchedule(t *testing.T) {
 		p.Close()
 		if want := []int{2, 26, 50}; !slices.Equal(st.hours, want) {
 			t.Fatalf("passes after %v hours, want %v", st.hours, want)
+		}
+		if left, err := st.List(t.Context(), store.ProbePrefix); err != nil || len(left) != 0 {
+			t.Fatal("a pass left startup probes", left, err)
 		}
 	})
 }

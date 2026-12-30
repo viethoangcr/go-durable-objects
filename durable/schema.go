@@ -33,8 +33,11 @@ func (s NamespaceSchema) Clone() NamespaceSchema {
 	return s
 }
 
+// valid also accepts Digests without History, which a later release writes.
 func (s NamespaceSchema) valid() bool {
-	return len(s.History) == int(s.MaxSchema) && (len(s.Digests) == 0 || len(s.Digests) == len(s.History))
+	n := int(s.MaxSchema)
+	complete := len(s.History) == n || len(s.Digests) == n
+	return complete && (len(s.History) == 0 || len(s.History) == n) && (len(s.Digests) == 0 || len(s.Digests) == n)
 }
 
 // CompatibleWith reports whether s can serve requiredSchema without diverging
@@ -47,8 +50,8 @@ func (s NamespaceSchema) CompatibleWith(requiredSchema uint32, expected Namespac
 	if len(a) == 0 || len(b) == 0 {
 		a, b = s.History, expected.History
 	}
-	n := min(len(a), len(b))
-	return slices.Equal(a[:n], b[:n])
+	n := int(min(s.MaxSchema, expected.MaxSchema))
+	return len(a) >= n && len(b) >= n && slices.Equal(a[:n], b[:n])
 }
 
 // RegistrySchemas derives per-namespace migration versions and cumulative
