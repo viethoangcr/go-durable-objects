@@ -532,12 +532,13 @@ func TestPanickingAuthHookDeniesStream(t *testing.T) {
 
 func TestExpiredIdentityEndsStream(t *testing.T) {
 	var turns atomic.Int64
-	expires := time.Now().Add(300 * time.Millisecond)
+	var expires time.Time
 	app := startApp(t, godo.Config{Auth: actor.AuthOptions{
 		Authenticate: func(context.Context, actor.Credentials) (actor.Identity, error) {
 			return actor.Identity{Service: "checkout", ExpiresAt: expires}, nil
 		},
 	}}, ordersDef(&turns))
+	expires = time.Now().Add(300 * time.Millisecond) // a slow start must not use it up
 	web, conn := serveCaller(t, app)
 	s, err := actorv1.NewActorServiceClient(conn).Stream(t.Context())
 	if err != nil {

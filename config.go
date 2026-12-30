@@ -77,7 +77,7 @@ type AlarmOptions struct {
 	// Shards selects the number of active alarm shards (1..16; 0 uses default 16).
 	Shards int
 	// RepairInterval controls how often shard 0 scans for missing alarm hints.
-	// Zero uses the storage setting, which defaults to one hour.
+	// Zero uses the storage setting, which defaults to 24 hours.
 	RepairInterval time.Duration
 }
 

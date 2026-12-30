@@ -48,7 +48,7 @@ func TestOpenAppliesTuning(t *testing.T) {
 		cfg  Config
 		want tuning
 	}{
-		{"zero", Config{}, tuning{true, 2 * time.Second, 1, 1 << 20, 32, 16, time.Hour, 64, 32}},
+		{"zero", Config{}, tuning{true, 2 * time.Second, 1, 1 << 20, 32, 16, 24 * time.Hour, 64, 32}},
 		{"every field", Config{
 			Format:     FormatConfig{DisableInline: true, IdleConfirmDelay: time.Second},
 			Compaction: CompactionConfig{Ratio: 2, MinBytes: 3, MinObjects: 4},
