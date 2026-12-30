@@ -80,6 +80,12 @@ open. Before, it answered 500 or 503. Callers must not retry it. See
 [the limits](../operations/operations.md#large-databases). During a rollout, a replica
 without this change still reports it as 503.
 
+**Broken migrations stop the app.** `Start` now runs every namespace's migrations on a
+temporary empty database, and fails with `actor.ErrMigration` if one fails. Before, the
+app started and its actors failed. Run your migrations on a new actor in a test before
+upgrading: a deployed migration that fails on an empty database also stops the app, and
+[correcting it](../operations/operations.md#failing-migrations) needs downtime.
+
 **Conflicting migrations stop the app.** `Start` fails with `durable.ErrSchemaConflict` if
 a namespace's migrations differ from the
 [history in the bucket](storage.md#migration-history).

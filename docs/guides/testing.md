@@ -39,7 +39,7 @@ func TestRestock(t *testing.T) {
 | --- | --- |
 | Errors, rollbacks, key conflicts | `WantError` |
 | Idempotent replay | Call `MustInvoke` twice with the same request |
-| Schema migrations | Pass one `NewStore` to two harnesses (closing the first) |
+| Schema migrations on existing data | Pass one `NewStore` to two harnesses (closing the first) |
 | Alarms | `NextAlarm` + `DeliverAlarm` (inside `testing/synctest` to skip wall-clock waits) |
 | Stream events | `Subscribe`, then `WantEvent` |
 | Lost storage response | `LoseNextResponse`, then retry the same request |
