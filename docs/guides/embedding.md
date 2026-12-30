@@ -67,6 +67,57 @@ return app.Run(ctx)
   ambiguous peer error (`actor.ErrUnavailable`) across replicas (safe for
   read-only methods and keyed mutations).
 
+## Lay out an actor package
+
+The quick start keeps everything in one place. In an application, give each actor
+its own package, with its schema in SQL files:
+
+```text
+internal/actors/
+  cart/
+    migrations/
+      001_init.sql
+      002_coupons.sql
+    actor.go       # Namespace, Definition and handlers
+    actor_test.go  # godotest
+```
+
+```go
+package cart
+
+const Namespace = "cart"
+
+var (
+	//go:embed migrations/001_init.sql
+	migration001 string
+	//go:embed migrations/002_coupons.sql
+	migration002 string
+)
+
+// migrations is append-only.
+var migrations = []string{migration001, migration002}
+
+func Definition() actor.Definition {
+	return actor.Definition{
+		Migrations: migrations,
+		Methods:    map[string]actor.Method{"add": {Handle: add}},
+	}
+}
+```
+
+- **Import `_ "embed"`** in the file with the `//go:embed` lines.
+- **List each file.** A missing one fails the build, and the order never depends on
+  file names. A file you forget to list never runs, so
+  [test each migration](schema-design.md#write-safe-migrations).
+- **Pin line endings** with `*.sql text eol=lf` in `.gitattributes`.
+- **Split `actor.go` when it grows,** by feature, in the same package. Tests call
+  `Definition()`, so they do not change.
+- **Existing apps:** you can keep deployed migrations inline and add new ones as
+  files. To move one, see [long histories](schema-design.md#long-histories).
+
+The [starter](../../examples/starter/template/internal/actors/counter/actor.go) and
+[inventory](../../examples/inventory/internal/actors/inventory/actor.go) use this layout.
+
 ## Turns, migrations, and side effects
 
 Empty actor generations start at schema version `0`. Pending migrations are

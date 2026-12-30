@@ -23,17 +23,24 @@
  // authorize returns the actor and, for a mutation, the idempotency key. Sample
  // only: verify a session or signed token from your identity provider instead.
  func (u *upstream) authorize(w http.ResponseWriter, r *http.Request) (actorID, key string, ok bool) {
---- a/internal/counter/counter.go
-+++ b/internal/counter/counter.go
-@@ -23,6 +23,7 @@
- 	`CREATE TABLE counter(value INTEGER NOT NULL);
- 	 INSERT INTO counter VALUES(0)`,
- 	`ALTER TABLE counter ADD COLUMN changes INTEGER NOT NULL DEFAULT 0`,
-+	`ALTER TABLE counter ADD COLUMN resets INTEGER NOT NULL DEFAULT 0`,
- }
+--- a/internal/actors/counter/actor.go
++++ b/internal/actors/counter/actor.go
+@@ -23,11 +23,13 @@
+ 	migration001 string
+ 	//go:embed migrations/002_changes.sql
+ 	migration002 string
++	//go:embed migrations/003_resets.sql
++	migration003 string
+ )
+ 
+ // migrations run in order, once per actor. Append new ones; never edit, reorder
+ // or remove one that has been deployed.
+-var migrations = []string{migration001, migration002}
++var migrations = []string{migration001, migration002, migration003}
  
  type state struct {
-@@ -35,8 +36,9 @@
+ 	Value   int64 `json:"value"`
+@@ -39,8 +41,9 @@
  	return actor.Definition{
  		Migrations: migrations,
  		Methods: map[string]actor.Method{
@@ -45,7 +52,7 @@
  		},
  	}
  }
-@@ -56,6 +58,10 @@
+@@ -60,6 +63,10 @@
  	return query(ctx, turn, "UPDATE counter SET value=value+?, changes=changes+1 RETURNING value, changes", in.Amount)
  }
  
@@ -56,8 +63,8 @@
  func get(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
  	return query(ctx, turn, "SELECT value, changes FROM counter")
  }
---- a/internal/counter/counter_test.go
-+++ b/internal/counter/counter_test.go
+--- a/internal/actors/counter/actor_test.go
++++ b/internal/actors/counter/actor_test.go
 @@ -30,6 +30,14 @@
  	expect(t, h, request("get", "", ""), `{"value":3,"changes":1}`)
  }
@@ -73,3 +80,7 @@
  // Data written by the previous release must survive each new migration.
  func TestMigrationKeepsState(t *testing.T) {
  	t.Parallel()
+--- /dev/null
++++ b/internal/actors/counter/migrations/003_resets.sql
+@@ -0,0 +1 @@
++ALTER TABLE counter ADD COLUMN resets INTEGER NOT NULL DEFAULT 0;

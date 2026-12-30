@@ -16,7 +16,7 @@ import (
 
 	godo "github.com/viethoangcr/go-durable-objects"
 
-	"github.com/viethoangcr/go-durable-objects/examples/starter/template/internal/counter"
+	"github.com/viethoangcr/go-durable-objects/examples/starter/template/internal/actors/counter"
 )
 
 // version is set by the Dockerfile. During a rolling upgrade, actors move to the

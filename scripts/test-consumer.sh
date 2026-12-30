@@ -18,8 +18,9 @@ trap cleanup EXIT
 
 fail() { echo "consumer: $*" >&2; exit 1; }
 
-cp -R examples/inventory/*.go examples/inventory/contract "$tmp/"
+cp -R examples/inventory/{main.go,contract,internal} "$tmp/"
 cd "$tmp"
+grep -rl "$module/examples/inventory" --include=*.go . | xargs sed -i "s#$module/examples/inventory#example.com/inventory#"
 export GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=1
 
 go mod init example.com/inventory

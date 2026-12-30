@@ -10,7 +10,7 @@ import (
 
 	godo "github.com/viethoangcr/go-durable-objects"
 
-	"github.com/viethoangcr/go-durable-objects/examples/starter/template/internal/counter"
+	"github.com/viethoangcr/go-durable-objects/examples/starter/template/internal/actors/counter"
 )
 
 func TestUpstream(t *testing.T) {

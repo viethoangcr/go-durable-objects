@@ -3,18 +3,22 @@
 A minimal durable-actor service built on `godo` (one isolated SQLite database
 per item SKU, addressed by `/v1/actors/<namespace>/<actor-id>/<method>`). It
 uses only the public `godo`, `actor` and `godotest` packages: no fork,
-`internal/` imports, `protoc` or demo assets.
+godo `internal/` imports, `protoc` or demo assets.
 
 | File | What you change |
 | --- | --- |
-| [`inventory.go`](inventory.go) | Migrations and methods |
+| [`actor.go`](internal/actors/inventory/actor.go) | Methods and the list of migrations |
+| [`migrations/`](internal/actors/inventory/migrations) | One SQL file per schema change |
 | [`main.go`](main.go) | Flags and namespace registration |
 | [`Dockerfile`](Dockerfile) | Image built from this module alone |
-| [`inventory_test.go`](inventory_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
+| [`actor_test.go`](internal/actors/inventory/actor_test.go) | [`godotest`](../../docs/guides/testing.md#test-your-own-actors) tests: errors, replay, rollback, isolation, events and migration |
 | [`contract/`](contract) | [Operation contract](../../docs/guides/operation-contract.md) and fixtures for upstream callers |
-| [`contract_test.go`](contract_test.go) | Runs the fixtures over HTTP and gRPC |
-| [`client_test.go`](client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |
+| [`contract_test.go`](internal/actors/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
+| [`client_test.go`](internal/actors/inventory/client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |
 | [`testbucket/`](testbucket) | In-memory S3 server for tests that restart the service |
+
+The Go files other than `main.go` form one
+[actor package](../../docs/guides/embedding.md#lay-out-an-actor-package).
 
 ## Start a module
 
@@ -23,7 +27,9 @@ compiled in, so a build without CGO fails.
 
 ```sh
 mkdir inventory && cd inventory
-# Copy the .go files, Dockerfile, contract/ and testbucket/ from this directory, then:
+# Copy main.go, Dockerfile, contract/, internal/ and testbucket/ from this directory, then:
+grep -rl examples/inventory --include='*.go' . | xargs perl -pi \
+  -e 's#github.com/viethoangcr/go-durable-objects/examples/inventory#example.com/inventory#g'
 go mod init example.com/inventory
 go get github.com/viethoangcr/go-durable-objects@<version>
 go mod tidy

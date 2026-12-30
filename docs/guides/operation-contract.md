@@ -11,7 +11,7 @@ as a worked example:
 | --- | --- |
 | [`contract.json`](../../examples/inventory/contract/contract.json) | Operations, event, schemas, limits and compatibility rules |
 | [`fixtures.json`](../../examples/inventory/contract/fixtures.json) | Exact requests, responses and stream frames |
-| [`contract_test.go`](../../examples/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
+| [`contract_test.go`](../../examples/inventory/internal/actors/inventory/contract_test.go) | Runs the fixtures over HTTP and gRPC |
 | [`contract.test.mjs`](../../examples/inventory/contract/contract.test.mjs) | Runs the same fixtures from Node over HTTP and WebSocket |
 
 The [inventory upstream](../../examples/inventory-upstream/README.md) is a complete
@@ -323,7 +323,7 @@ still work. Finish pending `reserve_v2` operations with their original requests.
 ## Run the checks
 
 ```sh
-CGO_ENABLED=1 go test -race ./examples/inventory
+CGO_ENABLED=1 go test -race ./examples/inventory/...
 node --test examples/inventory/contract/contract.test.mjs
 ```
 

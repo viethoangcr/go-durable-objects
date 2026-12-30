@@ -22,15 +22,15 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/viethoangcr/go-durable-objects/actor"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 func server(t *testing.T) string {
 	var m *actor.Manager
-	d := agents.Definition(func(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+	d := agent.Definition(func(ctx context.Context, req *actor.Request) (*actor.Response, error) {
 		return m.Invoke(ctx, req)
 	}, false)
-	m, err := actor.NewManager(actor.Registry{agents.Namespace: d}, actor.NewVolatile(32<<20), actor.Options{Dir: t.TempDir()})
+	m, err := actor.NewManager(actor.Registry{agent.Namespace: d}, actor.NewVolatile(32<<20), actor.Options{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +167,7 @@ func TestCancelledStart(t *testing.T) {
 			}))
 			defer s.Close()
 			b := &bridge{server: s.URL, token: rand.Text(), life: t.Context()}
-			err := b.call(ctx, acp.SessionId(rand.Text()), "start", agents.Command{ID: rand.Text()}, nil)
+			err := b.call(ctx, acp.SessionId(rand.Text()), "start", agent.Command{ID: rand.Text()}, nil)
 			if status == http.StatusTooManyRequests {
 				if !errors.Is(err, context.Canceled) || len(attempts) != 1 {
 					t.Fatalf("rejected start: %v, %d attempts", err, len(attempts))
@@ -208,7 +208,7 @@ func TestCancelAfterRefusedDial(t *testing.T) {
 	b := &bridge{life: life, server: "http://" + addr, token: rand.Text()}
 	result := make(chan error, 1)
 	go func() {
-		cmd := agents.Command{ID: rand.Text(), Prompt: []acp.ContentBlock{acp.TextBlock("/ask " + rand.Text() + " hello")}}
+		cmd := agent.Command{ID: rand.Text(), Prompt: []acp.ContentBlock{acp.TextBlock("/ask " + rand.Text() + " hello")}}
 		result <- b.call(ctx, acp.SessionId(rand.Text()), "start", cmd, nil)
 	}()
 	select {

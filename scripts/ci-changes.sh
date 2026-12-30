@@ -29,8 +29,8 @@ while IFS= read -r path; do
     # The server is built from the examples module.
     examples/cmd/* | examples/go.mod | examples/go.sum) need "${jobs[@]}" ;;
     examples/inventory/* | examples/inventory-upstream/*) need lint test integration ;;
-    # The integration tests import demo, which imports editor.
-    examples/demo/* | examples/editor/*) need lint test integration kind-smoke kind-failover ;;
+    # The integration tests import demo, which imports the actors.
+    examples/demo/* | examples/internal/*) need lint test integration kind-smoke kind-failover ;;
     examples/*) need lint test kind-smoke kind-failover ;;
     client/*) need lint test library integration ;;
     integration/*) need lint test integration ;;

@@ -3,6 +3,7 @@ package counter
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json/v2"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -17,13 +18,16 @@ const (
 	maxAmount     = 1_000_000
 )
 
+var (
+	//go:embed migrations/001_init.sql
+	migration001 string
+	//go:embed migrations/002_changes.sql
+	migration002 string
+)
+
 // migrations run in order, once per actor. Append new ones; never edit, reorder
 // or remove one that has been deployed.
-var migrations = []string{
-	`CREATE TABLE counter(value INTEGER NOT NULL);
-	 INSERT INTO counter VALUES(0)`,
-	`ALTER TABLE counter ADD COLUMN changes INTEGER NOT NULL DEFAULT 0`,
-}
+var migrations = []string{migration001, migration002}
 
 type state struct {
 	Value   int64 `json:"value"`

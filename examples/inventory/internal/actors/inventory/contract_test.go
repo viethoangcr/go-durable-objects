@@ -1,4 +1,4 @@
-package main
+package inventory
 
 import (
 	"context"
@@ -119,12 +119,12 @@ func post(t *testing.T, url, key, payload string) (int, http.Header, string) {
 }
 
 func TestContractMatchesDefinition(t *testing.T) {
-	contract := loadJSON[contractFile](t, "contract/contract.json")
-	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
+	contract := loadJSON[contractFile](t, "../../../contract/contract.json")
+	fixtures := loadJSON[fixtureFile](t, "../../../contract/fixtures.json")
 	if contract.Namespace != "inventory" || contract.Version != fixtures.Version {
 		t.Fatalf("namespace %q, versions %q and %q", contract.Namespace, contract.Version, fixtures.Version)
 	}
-	def := inventory()
+	def := Definition()
 	for name, op := range contract.Operations {
 		method, ok := def.Methods[op.Method]
 		if !ok || name != contract.Namespace+"."+op.Method || method.ReadOnly != (op.Access == "read") || method.RequireDurable != op.DurableReply {
@@ -151,12 +151,12 @@ func TestContractMatchesDefinition(t *testing.T) {
 }
 
 func TestContractFixtures(t *testing.T) {
-	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
+	fixtures := loadJSON[fixtureFile](t, "../../../contract/fixtures.json")
 	if len(fixtures.Requests) == 0 || len(fixtures.Streams) == 0 || len(fixtures.PathSegments) < 2 ||
 		len(fixtures.Streams[0].Send) < 2 || len(fixtures.Streams[0].Receive) < 2 {
 		t.Fatalf("fixtures did not decode: %d requests, %d streams, %d segments", len(fixtures.Requests), len(fixtures.Streams), len(fixtures.PathSegments))
 	}
-	web, client := serve(t, open(t, inventory(), godotest.Options{}).Manager)
+	web, client := serve(t, open(t, Definition(), godotest.Options{}).Manager)
 
 	// Both transports run each request in turn on their own actor.
 	for _, f := range fixtures.Requests {
@@ -235,8 +235,8 @@ func parseFrame(t *testing.T, raw []byte) *actor.Frame {
 }
 
 func TestActorIDEncoding(t *testing.T) {
-	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
-	h := open(t, inventory(), godotest.Options{})
+	fixtures := loadJSON[fixtureFile](t, "../../../contract/fixtures.json")
+	h := open(t, Definition(), godotest.Options{})
 	web, _ := serve(t, h.Manager)
 	for _, f := range fixtures.PathSegments {
 		if code, _, body := post(t, web+"/v1/actors/inventory/"+f.Segment+"/restock", "restock-1", `{"quantity":4}`); code != http.StatusOK {
@@ -249,7 +249,7 @@ func TestActorIDEncoding(t *testing.T) {
 // Payloads are opaque to the runtime, and only some transports can mark a
 // write-behind reply as provisional.
 func TestOpaqueAndProvisionalReplies(t *testing.T) {
-	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
+	fixtures := loadJSON[fixtureFile](t, "../../../contract/fixtures.json")
 	echo := func(_ context.Context, _ *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		return &actor.Response{Payload: req.GetPayload(), Metadata: map[string]string{"custom": "yes"}}, nil
 	}

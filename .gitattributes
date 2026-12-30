@@ -1,0 +1,2 @@
+# Deployed migrations must never change, not even their line endings.
+*.sql text eol=lf

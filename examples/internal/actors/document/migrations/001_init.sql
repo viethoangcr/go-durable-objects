@@ -1,0 +1,3 @@
+
+			CREATE TABLE document(id INTEGER PRIMARY KEY CHECK(id=1), snapshot BLOB NOT NULL);
+			CREATE TABLE changes(revision INTEGER PRIMARY KEY, spans BLOB NOT NULL);
