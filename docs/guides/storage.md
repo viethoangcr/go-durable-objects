@@ -169,6 +169,12 @@ and `_do_events`.
   delete failures abort the pass (fix the cause before the next daily run). GC is
   best-effort: orphans, `.ack` files, and external backups have no physical
   erasure SLA.
+- **Objects of quiet actors:** GC deletes the `.ack`, log and segment objects of a
+  write only once a later snapshot is 7 days old. A write followed by an idle
+  period adds one small `.ack`, so an actor with one small write every 10 minutes
+  keeps up to about 1,300. An actor that stops writing makes no new snapshot, and
+  keeps those of its last writes, up to a few hundred. Its log and segment objects
+  are part of its current state: never delete them by hand.
 
 ### Free pages
 
@@ -183,7 +189,8 @@ returns up to 1 MiB of it, until less than that is free.
   of milliseconds when hundreds of MiB are free. Until the group is published, its change
   log (about 1 MiB) counts against the actor's memory budget.
 * An actor that is short of memory, or just had a very large write, skips it until a later
-  group.
+  group. If every write is larger than the WAL checkpoint limit (half of
+  `ACTOR_GROWTH_RESERVE_MIB`, at most 8 MiB), the file does not shrink until a smaller one.
 * Reads never shrink a file, and an idle actor keeps its free pages until its next write.
 * A handler can return more at once with `PRAGMA incremental_vacuum(N)`. Run it with
   `QueryContext` and read every row: SQLite frees one page per row, so `ExecContext` frees
