@@ -4,10 +4,11 @@
 pod keeps a disposable SQLite cache on an `emptyDir` while durable state and
 ownership live in object storage.
 
-These manifests deploy the bundled server image
-(`ghcr.io/viethoangcr/go-durable-objects:<version>`). To deploy your own custom
-actors, start from the [starter application](starter.md). For rollouts, metrics,
-and incident handling, see [Operations](../operations/operations.md).
+These manifests deploy the bundled demo image
+(`ghcr.io/viethoangcr/go-durable-objects:<version>`), which has only sample actors.
+Use it to try and test `godo`. For your own app, build an image with your actors
+from the [starter application](starter.md). For rollouts, metrics, and incident
+handling, see [Operations](../operations/operations.md).
 
 ## Ports & Services at a glance
 
