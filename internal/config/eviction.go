@@ -92,7 +92,7 @@ func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
 	if e.Policy == "" {
 		e.Policy = eviction.PolicyAdaptive
 	} else if !eviction.ValidPolicy(e.Policy) {
-		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu")
+		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of %s", eviction.PolicyList())
 	}
 	var err error
 	if e.Mem, err = parsePctBand(getenv, evictMemLow, evictMemHigh); err != nil {

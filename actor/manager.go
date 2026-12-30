@@ -120,7 +120,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 	}
 	evictCfg := opts.Eviction.toInternal()
 	if pub == nil {
-		return nil, errInvalidOptions
+		return nil, errNilPublisher
 	}
 	if err := opts.Validate(); err != nil {
 		return nil, err

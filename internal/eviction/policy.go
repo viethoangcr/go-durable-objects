@@ -23,6 +23,7 @@ package eviction
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -81,14 +82,6 @@ func (c *Config) Defaults() {
 	if c.SampleK == 0 {
 		c.SampleK = d.SampleK
 	}
-}
-
-// Valid reports whether c's percentage bands and sampling parameters are valid.
-func (c Config) Valid() bool {
-	return c.SampleK >= 1 &&
-		c.MemLowPct >= 1 && c.MemHighPct <= 99 && c.MemLowPct < c.MemHighPct &&
-		c.FDLowPct >= 1 && c.FDHighPct <= 99 && c.FDLowPct < c.FDHighPct &&
-		c.DiskLowPct >= 1 && c.DiskHighPct <= 99 && c.DiskLowPct < c.DiskHighPct
 }
 
 // Entry holds the per-actor eviction metadata maintained under Manager.mu.
@@ -204,6 +197,9 @@ func ValidPolicy(name string) bool {
 	return slices.Contains(validPolicies, name)
 }
 
+// PolicyList returns the recognized names for an error message.
+func PolicyList() string { return strings.Join(validPolicies, ", ") }
+
 // PolicyNames returns all supported non-static policy names in canonical order.
 func PolicyNames() []string {
 	return []string{
@@ -238,6 +234,6 @@ func NewPolicy(name string, cap Capacity, cfg Config) (Policy, error) {
 	case PolicyCostWTinyLFU, PolicyAdaptive:
 		return newCostWTinyLFU(cap.MaxActors, cfg.SampleK), nil
 	default:
-		return nil, fmt.Errorf("unknown eviction policy %q (want static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu)", name)
+		return nil, fmt.Errorf("unknown eviction policy %q; must be one of %s", name, PolicyList())
 	}
 }
