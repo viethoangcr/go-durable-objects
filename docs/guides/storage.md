@@ -156,7 +156,7 @@ and `_do_events`.
   more), `max(COMPACTION_MIN_KIB, ratio × snapshot size)` (default `1 MiB`),
   `352` batches, or `176 MiB`. Background compaction streams a folded LTX image,
   reads back and verifies the new snapshot + `.idx`, and stages it (`s.prepared`)
-  to be installed by the **next write's** manifest CAS (saving 1 PUT). A
+  to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
 - **Retention GC:** With delete permission on `data/do/`, GC runs 1 hour after

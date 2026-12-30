@@ -633,6 +633,9 @@ func (s *session) release(ctx context.Context) error {
 	// A fresh ownerless PUT consumes even an absent or already released guard.
 	m := cloneManifest(s.m)
 	m.Owner = store.ID{}
+	if s.prepared != nil {
+		m.Snapshot = *s.prepared
+	}
 	if len(m.Journal) > 0 && s.confirmed != 0 {
 		last := &m.Journal[len(m.Journal)-1]
 		if last.Observed == 0 && s.confirmed >= last.Ref.Started {

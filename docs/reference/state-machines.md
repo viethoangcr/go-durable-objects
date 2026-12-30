@@ -710,8 +710,9 @@ stateDiagram-v2
 
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
-  verified snapshot for the next publish to install. At the hard 512-delta /
-  240 MiB barrier, compaction installs it with its own CAS.
+  verified snapshot for the next publish, or the release, to install. At the
+  hard 512-delta / 240 MiB barrier, compaction installs it with its own CAS.
+  `Close` does not wait for a snapshot that is still uploading; GC deletes it.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.
