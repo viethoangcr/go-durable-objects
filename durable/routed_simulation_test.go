@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -88,7 +89,18 @@ func (n *network) borrow(peer durable.Peer) (pb.InternalActorServiceClient, func
 	return link{dest: n.routers[peer.Address], net: n}, func() {}, nil
 }
 
-func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, _ ...grpc.CallOption) (*actor.Response, error) {
+// connected fills in what grpc.Peer reports once a call has a connection. Without
+// it, the router takes a lost reply for a call that was never sent.
+func connected(opts []grpc.CallOption) {
+	for _, opt := range opts {
+		if p, ok := opt.(grpc.PeerCallOption); ok {
+			p.PeerAddr.Addr = &net.TCPAddr{}
+		}
+	}
+}
+
+func (l link) ForwardInvoke(ctx context.Context, req *actor.Request, opts ...grpc.CallOption) (*actor.Response, error) {
+	connected(opts)
 	n := l.net
 	fault := n.fault()
 	n.mu.Lock()
