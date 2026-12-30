@@ -29,7 +29,8 @@ LABEL org.opencontainers.image.title="godo" \
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /bin-out/ /usr/local/bin/
 # -pod keeps its cache here. Kubernetes mounts a volume; plain Docker does not.
-RUN install -d -o 65532 -g 65532 /data
+# A tmpfs mount copies the mode but not the owner, so any user may write, as in /tmp.
+RUN install -d -m 1777 /data
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/godo"]
 CMD ["-pod"]
