@@ -11,7 +11,7 @@ read **Start Here** first.
 - **[Vision](../VISION.md)** — Core principles, non-goals, and design review
   questions.
 - **[Starter Application](guides/starter.md)** — Copy a complete service
-  (actor server, public upstream, Docker, Compose, Kubernetes) into your own
+  (actor server, public upstream, Docker, Compose, Swarm, Kubernetes) into your own
   repo.
 - **[Embedding Quick Start (Inventory)](../examples/inventory/README.md)** —
   Step-by-step walkthrough of a minimal custom actor module, then placing a
@@ -49,6 +49,8 @@ read **Start Here** first.
 - **[Kubernetes Deployment](guides/kubernetes.md)** — Single- and multi-replica
   manifests, Secrets, mTLS peer routing, sticky ingress, HPA, and graceful
   drain.
+- **[Docker Compose and Swarm](guides/docker.md)** — One server on one machine, or a
+  cluster without Kubernetes.
 - **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Workload
   presets, eviction policy selection, durability/latency trade-offs, and
   troubleshooting.

@@ -9,7 +9,7 @@ Durable actors behind a stateless public API, built on
 | [`cmd/server`](cmd/server/main.go) | Private server: registers the actors. Holds storage credentials |
 | [`cmd/upstream`](cmd/upstream/main.go) | Public API: routes, authentication, validation. Keeps no state |
 | [`Dockerfile`](Dockerfile), [`compose.yaml`](compose.yaml) | Both images, and a one-machine deployment |
-| [`deploy/`](deploy/README.md) | Kubernetes: one server or a cluster, rollout, recovery and export |
+| [`deploy/`](deploy/README.md) | Kubernetes or [Docker Swarm](deploy/swarm/README.md): one server or a cluster, rollout, recovery and export |
 
 The two services build, deploy and scale separately. The upstream can be written
 in any language: see the

@@ -25,6 +25,9 @@ services:
       start_period: 60s
     restart: unless-stopped # the process exits when it loses its storage lease
     stop_grace_period: 60s # drain admitted requests and release ownership
+    deploy:
+      resources:
+        limits: {memory: 2G} # eviction under memory pressure needs a limit
 
   upstream:
     build: {context: ., target: upstream}

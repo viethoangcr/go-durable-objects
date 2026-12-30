@@ -100,7 +100,7 @@ drain/migration, crash-recovery, lease-fencing, and `Publisher.RunAlarms` tests.
 | Fast offline inner loop (~1 min) | `./scripts/run-validation.sh --suite fast` | Go 1.27+, C compiler |
 | Full Go lint, race coverage (60% min) & build | `CGO_ENABLED=1 ./scripts/verify.sh` | Go 1.27+, C compiler |
 | Pre-PR integration (lint + unit + Node + starter + S3/Azure + R2) | `./scripts/run-validation.sh --suite quick` | Go, Docker, Node 24 |
-| Kubernetes (`kind`) failure & failover suites | `./scripts/test-kind.sh single\|multi\|mixed\|rolling\|failover\|chat\|editor\|agents\|starter` | Linux, Docker, pinned `kind`, `kubectl 1.37`, Python 3, OpenSSL |
+| Kubernetes (`kind`) failure & failover suites | `./scripts/test-kind.sh single\|multi\|mixed\|rolling\|failover\|chat\|editor\|agents\|starter\|swarm` | Linux, Docker, pinned `kind`, `kubectl 1.37`, Python 3, OpenSSL |
 | Local soak tests (`soak` / `fleet`) | `./scripts/test-kind.sh soak\|fleet` | Same as `kind` (dedicated host for 24 h runs) |
 | Cloud-latency & chaos benchmarks | `./scripts/run-validation.sh --suite bench` | Same as `kind` |
 
@@ -125,7 +125,7 @@ both the minimum and latest stable Go.
 | `lint`, `test`, `library`, `integration` | `ci.yml` | if changed paths match | yes | yes |
 | `package` (`test-consumer.sh`, `test-starter.sh module`) | `ci.yml` | no | no | yes |
 | `kind-smoke` (`single`) & `kind-failover` (`failover`) | `kind.yml` | if changed paths match (unless `full-ci`) | no | yes |
-| Full `kind` matrix (`single`, `multi`, `mixed`, `rolling`, `failover`, `chat`, `editor`, `agents`, `starter`) | `kind.yml` | only with `full-ci` label | no | yes |
+| Full `kind` matrix (`single`, `multi`, `mixed`, `rolling`, `failover`, `chat`, `editor`, `agents`, `starter`, `swarm`) | `kind.yml` | only with `full-ci` label | no | yes |
 
 [`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) maps changed paths to
 jobs (docs-only PRs skip jobs except `docs/guides/starter.md`, whose commands
@@ -160,10 +160,10 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
   Node upstream outside the repo via Compose on S3Mock.
 - `./scripts/test-consumer.sh [version]`: builds and tests `examples/inventory`
   as a standalone module (`GOWORK=off`), verifying module boundaries.
-- `./scripts/test-starter.sh [module [version]|compose|kind]`: extracts and runs
+- `./scripts/test-starter.sh [module [version]|compose|kind|swarm]`: extracts and runs
   the commands from [`docs/guides/starter.md`](starter.md#create-it), applies
   `scripts/starter/add-operation.patch`, and tests standalone, Compose, or
-  `kind` upgrades.
+  `kind` or Swarm upgrades.
 
 ## Reproduce the failure test without cloud credentials
 
