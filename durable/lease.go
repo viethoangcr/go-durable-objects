@@ -23,9 +23,21 @@ var (
 
 const maxHeartbeatBytes = 16 << 10
 
+// NodeID identifies one boot of a node. A restart gets a new one.
+type NodeID [16]byte
+
+// String returns the ID as lowercase hex.
+func (id NodeID) String() string { return store.ID(id).String() }
+
+// MarshalText encodes the ID as lowercase hex.
+func (id NodeID) MarshalText() ([]byte, error) { return store.ID(id).MarshalText() }
+
+// UnmarshalText decodes the form written by MarshalText.
+func (id *NodeID) UnmarshalText(text []byte) error { return (*store.ID)(id).UnmarshalText(text) }
+
 // Peer describes one boot's routing, schema compatibility and drain state.
 type Peer struct {
-	Node       store.ID                   `json:"node"`
+	Node       NodeID                     `json:"node"`
 	Address    string                     `json:"address"`
 	MaxSchema  uint32                     `json:"max_schema_version"`
 	Binary     string                     `json:"binary_version"`
@@ -78,7 +90,7 @@ type lease struct {
 func (l *lease) start(ctx context.Context) error {
 	l.self = l.self.Clone()
 	l.node = store.NewID()
-	l.self.Node = l.node
+	l.self.Node = NodeID(l.node)
 	for _, ns := range l.self.Namespaces {
 		if !ns.valid() {
 			return errors.New("invalid namespace schema history")
@@ -269,7 +281,7 @@ func readBeat(ctx context.Context, st store.Store, owner store.ID) (heartbeat, e
 		return heartbeat{}, errors.New("owner heartbeat exceeds 16 KiB limit")
 	}
 	var beat heartbeat
-	if json.Unmarshal(body, &beat) != nil || beat.Node != owner || beat.Sequence == 0 || beat.Transition == (store.ID{}) {
+	if json.Unmarshal(body, &beat) != nil || beat.Node != NodeID(owner) || beat.Sequence == 0 || beat.Transition == (store.ID{}) {
 		return heartbeat{}, errors.New("invalid owner heartbeat")
 	}
 	for _, ns := range beat.Namespaces {
@@ -315,14 +327,14 @@ func (p *Publisher) Ready() bool {
 // immutable boot attributes and monotonic drain notices between scans.
 // Lists meta/nodes/ (renewed every TTL/6) for compatibility with both new and
 // legacy pods, and sweeps expired advisory .draining notices.
-func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (map[store.ID]Peer, error) {
+func (p *Publisher) Discover(ctx context.Context, previous map[NodeID]Peer) (map[NodeID]Peer, error) {
 	ctx = telemetry.WithPurpose(ctx, "discover")
 	const nodePrefix = "meta/nodes/"
 	items, err := p.data.List(ctx, nodePrefix)
 	if err != nil {
 		return nil, err
 	}
-	peers := map[store.ID]Peer{p.lease.node: p.Self()}
+	peers := map[NodeID]Peer{NodeID(p.lease.node): p.Self()}
 	notices := make(map[string]bool)
 	for _, item := range items {
 		if _, ok := store.ParseDrainNotice(item.Key); ok {
@@ -340,7 +352,7 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 			item.Key != store.NodeKey(id) || id == p.lease.node {
 			continue
 		}
-		peer, ok := previous[id]
+		peer, ok := previous[NodeID(id)]
 		if !ok {
 			beat, err := readBeat(ctx, p.data, id)
 			if err != nil {
@@ -353,7 +365,7 @@ func (p *Publisher) Discover(ctx context.Context, previous map[store.ID]Peer) (m
 		if peer.Address != "" {
 			peer.Draining = peer.Draining || notices[drainKey(id)]
 			peer.Cordoned = peer.Cordoned || notices[cordonKey(id)]
-			peers[id] = peer
+			peers[NodeID(id)] = peer
 		}
 	}
 	return peers, nil

@@ -44,16 +44,16 @@ type route struct {
 type directory interface {
 	Self() durable.Peer
 	Ready() bool
-	Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error)
-	Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error)
-	Observe(context.Context, store.ID) (durable.Peer, bool, error)
+	Discover(context.Context, map[durable.NodeID]durable.Peer) (map[durable.NodeID]durable.Peer, error)
+	Owner(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error)
+	Observe(context.Context, durable.NodeID) (durable.Peer, bool, error)
 	AnnounceDrain(context.Context, bool) error
 	AnnounceCordon(context.Context) error
 }
 
 type ownerFlight struct {
 	done   chan struct{}
-	id     store.ID
+	id     durable.NodeID
 	epoch  uint64
 	schema uint32
 	err    error
@@ -75,14 +75,14 @@ type Router struct {
 	cordoned               atomic.Bool
 	localFirst             atomic.Bool
 	mu                     sync.Mutex
-	peers                  map[store.ID]durable.Peer
+	peers                  map[durable.NodeID]durable.Peer
 	routes                 map[actor.Key]route
 	ownerCalls             map[actor.Key]*ownerFlight
-	conns                  map[store.ID]*peerConn
-	streams                map[store.ID]*streamPool
+	conns                  map[durable.NodeID]*peerConn
+	streams                map[durable.NodeID]*streamPool
 	streamPeers            int // includes detached pools with active borrowers
-	wrong                  map[store.ID]bool
-	saturated              map[store.ID]time.Time
+	wrong                  map[durable.NodeID]bool
+	saturated              map[durable.NodeID]time.Time
 	saturatedTTL           time.Duration
 	streamHandshakeTimeout time.Duration
 	cancel                 context.CancelFunc
@@ -98,8 +98,8 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 	r := &Router{
 		pub: p, manager: m, registry: registry, tel: cmp.Or(tel, telemetry.Detached()), schemas: durable.RegistrySchemas(registry), creds: creds, peers: peers,
 		routes: make(map[actor.Key]route), ownerCalls: make(map[actor.Key]*ownerFlight),
-		conns: make(map[store.ID]*peerConn), streams: make(map[store.ID]*streamPool),
-		wrong: make(map[store.ID]bool), saturated: make(map[store.ID]time.Time),
+		conns: make(map[durable.NodeID]*peerConn), streams: make(map[durable.NodeID]*streamPool),
+		wrong: make(map[durable.NodeID]bool), saturated: make(map[durable.NodeID]time.Time),
 		saturatedTTL: defaultSaturatedTTL, cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
@@ -120,7 +120,7 @@ func (r *Router) Close() {
 
 // LIST controls placement, not ownership. Detach omitted connections now
 // but never interrupt a forward or handoff already using one.
-func (r *Router) detachMissingLocked(next map[store.ID]durable.Peer) []*grpc.ClientConn {
+func (r *Router) detachMissingLocked(next map[durable.NodeID]durable.Peer) []*grpc.ClientConn {
 	var idle []*grpc.ClientConn
 	for id := range r.conns {
 		if _, ok := next[id]; !ok {
@@ -149,7 +149,7 @@ func closeIdle(idle []*grpc.ClientConn) {
 	}
 }
 
-func (r *Router) markDrainingLocked(id store.ID) {
+func (r *Router) markDrainingLocked(id durable.NodeID) {
 	if peer, ok := r.peers[id]; ok {
 		peer.Draining = true
 		r.peers[id] = peer
@@ -231,7 +231,7 @@ func (r *Router) supportsLocal(ns string, schema uint32) bool {
 	return self.SupportsNamespace(ns, schema, r.schemas[ns])
 }
 
-func preferredSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Peer {
+func preferredSystem(key actor.Key, peers map[durable.NodeID]durable.Peer) durable.Peer {
 	var best durable.Peer
 	var score [32]byte
 	for id, p := range peers {
@@ -270,11 +270,11 @@ func releaseVersion(label string) string {
 
 // Prefer a higher release on handoff only. Normal placement spreads load
 // across all capable nodes independently of map iteration order.
-func preferred(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, exclude store.ID) durable.Peer {
+func preferred(key actor.Key, peers map[durable.NodeID]durable.Peer, schema uint32, exclude durable.NodeID) durable.Peer {
 	return preferredForActor(key, peers, schema, durable.NamespaceSchema{}, exclude, nil)
 }
 
-func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema uint32, expected durable.NamespaceSchema, exclude store.ID, eligible func(durable.Peer) bool) durable.Peer {
+func preferredForActor(key actor.Key, peers map[durable.NodeID]durable.Peer, schema uint32, expected durable.NamespaceSchema, exclude durable.NodeID, eligible func(durable.Peer) bool) durable.Peer {
 	var best durable.Peer
 	var score [32]byte
 	for id, p := range peers {
@@ -284,7 +284,7 @@ func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema ui
 		h := sha256.Sum256([]byte(key.Namespace + "\x00" + key.ID + "\x00" + id.String()))
 		if best.Address != "" {
 			wins := bytes.Compare(h[:], score[:]) > 0
-			if exclude != (store.ID{}) {
+			if exclude != (durable.NodeID{}) {
 				pSchema, _ := p.SchemaFor(key.Namespace)
 				bestSchema, _ := best.SchemaFor(key.Namespace)
 				if c := cmp.Or(compareRelease(p.Binary, best.Binary), cmp.Compare(pSchema, bestSchema)); c != 0 {
@@ -300,7 +300,7 @@ func preferredForActor(key actor.Key, peers map[store.ID]durable.Peer, schema ui
 	return best
 }
 
-func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[store.ID]bool) (route, error) {
+func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, failed map[durable.NodeID]bool) (route, error) {
 	r.mu.Lock()
 	cached, ok := r.routes[key]
 	cachedPeer, present := r.peers[cached.peer.Node]
@@ -314,7 +314,7 @@ func (r *Router) resolve(ctx context.Context, key actor.Key, refresh bool, faile
 	if err != nil {
 		return route{}, err
 	}
-	if id != (store.ID{}) {
+	if id != (durable.NodeID{}) {
 		r.mu.Lock()
 		p, found := r.peers[id]
 		wrong := r.wrong[id]
@@ -356,7 +356,7 @@ func (r *Router) selfSaturated() bool {
 	return r.manager != nil && r.manager.Saturated()
 }
 
-func (r *Router) pickColdPeerLocked(key actor.Key, id store.ID, failed map[store.ID]bool, schema uint32, now time.Time) (durable.Peer, error) {
+func (r *Router) pickColdPeerLocked(key actor.Key, id durable.NodeID, failed map[durable.NodeID]bool, schema uint32, now time.Time) (durable.Peer, error) {
 	self := r.pub.Self()
 	selfCordoned := r.cordoned.Load() || r.draining.Load()
 	selfSaturated := r.selfSaturated()
@@ -386,7 +386,7 @@ func (r *Router) pickColdPeerLocked(key actor.Key, id store.ID, failed map[store
 			return durable.Peer{}, actor.ErrNotFound
 		}
 	}
-	peer := preferredForActor(key, r.peers, schema, expected, store.ID{}, func(p durable.Peer) bool {
+	peer := preferredForActor(key, r.peers, schema, expected, durable.NodeID{}, func(p durable.Peer) bool {
 		return p.Node != id && eligible(p)
 	})
 	if peer.Address != "" {
@@ -498,7 +498,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 
 // observeFailed reads the heartbeat of a cold candidate that failed a call. It
 // returns an error only if the store is overloaded, which ends the call.
-func (r *Router) observeFailed(ctx context.Context, id store.ID) error {
+func (r *Router) observeFailed(ctx context.Context, id durable.NodeID) error {
 	peer, _, err := r.pub.Observe(ctx, id)
 	if errors.Is(err, actor.ErrOverloaded) || errors.Is(err, store.ErrThrottled) {
 		return actor.ErrOverloaded
@@ -520,14 +520,14 @@ type routePolicy struct {
 	skipSelf bool
 	// coldFailure runs once a node that failed a cold placement is excluded.
 	// An error ends the loop. Nil only excludes the node.
-	coldFailure func(context.Context, store.ID) error
+	coldFailure func(context.Context, durable.NodeID) error
 }
 
 // withOwner resolves key and calls try with the route until try succeeds, fails
 // for good or uses every attempt. It returns the last error for the caller to
 // map. A cold placement rejected before dispatch does not use an attempt.
 func (r *Router) withOwner(ctx context.Context, key actor.Key, p routePolicy, try func(route) error) error {
-	failed := make(map[store.ID]bool)
+	failed := make(map[durable.NodeID]bool)
 	for attempt, spillovers := 0, 0; ; {
 		if !r.pub.Ready() || r.draining.Load() {
 			return actor.ErrUnavailable
@@ -560,7 +560,7 @@ func (r *Router) withOwner(ctx context.Context, key actor.Key, p routePolicy, tr
 			return err
 		}
 		self := target.peer.Node == r.pub.Self().Node
-		if target.epoch == 0 && target.peer.Node != (store.ID{}) && (p.skipSelf || !self) {
+		if target.epoch == 0 && target.peer.Node != (durable.NodeID{}) && (p.skipSelf || !self) {
 			// Skip this cold candidate only. A real owner on the next
 			// manifest read still wins, even if this attempt timed out.
 			failed[target.peer.Node] = true
@@ -580,7 +580,7 @@ func (r *Router) withOwner(ctx context.Context, key actor.Key, p routePolicy, tr
 	}
 }
 
-func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint64, uint32, error) {
+func (r *Router) ownerShared(ctx context.Context, key actor.Key) (durable.NodeID, uint64, uint32, error) {
 	r.mu.Lock()
 	if f, ok := r.ownerCalls[key]; ok {
 		r.mu.Unlock()
@@ -588,7 +588,7 @@ func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint
 		case <-f.done:
 			return f.id, f.epoch, f.schema, f.err
 		case <-ctx.Done():
-			return store.ID{}, 0, 0, ctx.Err()
+			return durable.NodeID{}, 0, 0, ctx.Err()
 		}
 	}
 	f := &ownerFlight{done: make(chan struct{})}
@@ -614,7 +614,7 @@ func (r *Router) ownerShared(ctx context.Context, key actor.Key) (store.ID, uint
 	case <-f.done:
 		return f.id, f.epoch, f.schema, f.err
 	case <-ctx.Done():
-		return store.ID{}, 0, 0, ctx.Err()
+		return durable.NodeID{}, 0, 0, ctx.Err()
 	}
 }
 
@@ -660,7 +660,7 @@ func (r *Router) localEpoch(ctx context.Context, key actor.Key, epoch uint64) (u
 	// winner; do not enqueue against a known live remote owner.
 	if id == self.Node {
 		epoch = current
-	} else if id != (store.ID{}) {
+	} else if id != (durable.NodeID{}) {
 		_, expired, err := r.pub.Observe(ctx, id)
 		if err != nil {
 			return 0, err
@@ -728,7 +728,7 @@ func (r *Router) handoff(ctx context.Context, self durable.Peer, key actor.Key) 
 			if !checkedCommitted {
 				checkedCommitted = true
 				owner, _, committedSchema, err := r.pub.Owner(call, key)
-				if err == nil && owner == (store.ID{}) && committedSchema < reqSchema {
+				if err == nil && owner == (durable.NodeID{}) && committedSchema < reqSchema {
 					reqSchema = committedSchema
 					continue
 				}

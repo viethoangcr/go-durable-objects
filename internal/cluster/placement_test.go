@@ -11,7 +11,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -22,21 +21,21 @@ import (
 
 type placementDir struct {
 	self      durable.Peer
-	peers     map[store.ID]durable.Peer
+	peers     map[durable.NodeID]durable.Peer
 	announced atomic.Int32
-	owner     store.ID
+	owner     durable.NodeID
 	epoch     uint64
 }
 
 func (d *placementDir) Self() durable.Peer { return d.self }
 func (d *placementDir) Ready() bool        { return true }
-func (d *placementDir) Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
+func (d *placementDir) Discover(context.Context, map[durable.NodeID]durable.Peer) (map[durable.NodeID]durable.Peer, error) {
 	return d.peers, nil
 }
-func (d *placementDir) Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
+func (d *placementDir) Owner(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error) {
 	return d.owner, d.epoch, 1, nil
 }
-func (d *placementDir) Observe(_ context.Context, id store.ID) (durable.Peer, bool, error) {
+func (d *placementDir) Observe(_ context.Context, id durable.NodeID) (durable.Peer, bool, error) {
 	p, ok := d.peers[id]
 	return p, !ok, nil
 }
@@ -50,16 +49,16 @@ func (d *placementDir) AnnounceCordon(context.Context) error {
 }
 
 func TestCordonRejectsColdButAllowsWarm(t *testing.T) {
-	self := durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
-	other := durable.Peer{Node: store.ID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
-	dir := &placementDir{self: self, peers: map[store.ID]durable.Peer{self.Node: self, other.Node: other}}
+	self := durable.Peer{Node: durable.NodeID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
+	other := durable.Peer{Node: durable.NodeID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
+	dir := &placementDir{self: self, peers: map[durable.NodeID]durable.Peer{self.Node: self, other.Node: other}}
 	r := &Router{
 		pub:          dir,
 		peers:        dir.peers,
 		routes:       make(map[actor.Key]route),
 		ownerCalls:   make(map[actor.Key]*ownerFlight),
-		wrong:        make(map[store.ID]bool),
-		saturated:    make(map[store.ID]time.Time),
+		wrong:        make(map[durable.NodeID]bool),
+		saturated:    make(map[durable.NodeID]time.Time),
 		saturatedTTL: 10 * time.Second,
 	}
 
@@ -83,7 +82,7 @@ func TestCordonRejectsColdButAllowsWarm(t *testing.T) {
 	// Cold placement must exclude the cordoned self and select the healthy peer.
 	r.mu.Lock()
 	key := actor.Key{Namespace: "chat", ID: "room-1"}
-	picked, _ := r.pickColdPeerLocked(key, store.ID{}, nil, 1, time.Now())
+	picked, _ := r.pickColdPeerLocked(key, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if picked.Node != other.Node {
 		t.Fatalf("pickColdPeerLocked while cordoned = %v, want %v", picked.Node, other.Node)
@@ -104,23 +103,23 @@ func TestCordonRejectsColdButAllowsWarm(t *testing.T) {
 }
 
 func TestPressureSpilloverAndFallback(t *testing.T) {
-	p1 := durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
-	p2 := durable.Peer{Node: store.ID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
-	dir := &placementDir{self: p1, peers: map[store.ID]durable.Peer{p1.Node: p1, p2.Node: p2}}
+	p1 := durable.Peer{Node: durable.NodeID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
+	p2 := durable.Peer{Node: durable.NodeID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
+	dir := &placementDir{self: p1, peers: map[durable.NodeID]durable.Peer{p1.Node: p1, p2.Node: p2}}
 	r := &Router{
 		pub:          dir,
 		peers:        dir.peers,
 		routes:       make(map[actor.Key]route),
 		ownerCalls:   make(map[actor.Key]*ownerFlight),
-		wrong:        make(map[store.ID]bool),
-		saturated:    make(map[store.ID]time.Time),
+		wrong:        make(map[durable.NodeID]bool),
+		saturated:    make(map[durable.NodeID]time.Time),
 		saturatedTTL: 10 * time.Second,
 	}
 
 	// Mark p1 saturated via rejection trailer; cold placement must spill to p2.
 	r.rejected(p1.Node, "NodeSaturated", metadata.Pairs(saturatedHeader, "1"))
 	r.mu.Lock()
-	picked, _ := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
+	picked, _ := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if picked.Node != p2.Node {
 		t.Fatalf("cold placement with p1 saturated = %v, want %v", picked.Node, p2.Node)
@@ -129,7 +128,7 @@ func TestPressureSpilloverAndFallback(t *testing.T) {
 	// Mark p2 saturated too; placement must return overload rather than bypass pressure.
 	r.rejected(p2.Node, "NodeSaturated", metadata.Pairs(saturatedHeader, "1"))
 	r.mu.Lock()
-	_, err := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, store.ID{}, nil, 1, time.Now())
+	_, err := r.pickColdPeerLocked(actor.Key{Namespace: "chat", ID: "a"}, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if !errors.Is(err, actor.ErrOverloaded) {
 		t.Fatalf("all saturated = %v, want overload", err)
@@ -138,25 +137,25 @@ func TestPressureSpilloverAndFallback(t *testing.T) {
 
 func TestLocalFirstColdPlacement(t *testing.T) {
 	// Pick a key that rendezvous hashing would normally NOT assign to self.
-	p1 := durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
-	p2 := durable.Peer{Node: store.ID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
-	p3 := durable.Peer{Node: store.ID{3}, Address: "127.0.0.1:1003", MaxSchema: 1}
-	peers := map[store.ID]durable.Peer{p1.Node: p1, p2.Node: p2, p3.Node: p3}
+	p1 := durable.Peer{Node: durable.NodeID{1}, Address: "127.0.0.1:1001", MaxSchema: 1}
+	p2 := durable.Peer{Node: durable.NodeID{2}, Address: "127.0.0.1:1002", MaxSchema: 1}
+	p3 := durable.Peer{Node: durable.NodeID{3}, Address: "127.0.0.1:1003", MaxSchema: 1}
+	peers := map[durable.NodeID]durable.Peer{p1.Node: p1, p2.Node: p2, p3.Node: p3}
 	dir := &placementDir{self: p1, peers: peers}
 	r := &Router{
 		pub:          dir,
 		peers:        peers,
 		routes:       make(map[actor.Key]route),
 		ownerCalls:   make(map[actor.Key]*ownerFlight),
-		wrong:        make(map[store.ID]bool),
-		saturated:    make(map[store.ID]time.Time),
+		wrong:        make(map[durable.NodeID]bool),
+		saturated:    make(map[durable.NodeID]time.Time),
 		saturatedTTL: 10 * time.Second,
 	}
 
 	var remoteKey actor.Key
 	for _, id := range []string{"k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10"} {
 		k := actor.Key{Namespace: "chat", ID: id}
-		if preferred(k, peers, 1, store.ID{}).Node != p1.Node {
+		if preferred(k, peers, 1, durable.NodeID{}).Node != p1.Node {
 			remoteKey = k
 			break
 		}
@@ -167,7 +166,7 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 
 	// Default off: follows rendezvous hash to remote peer.
 	r.mu.Lock()
-	gotDefault, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotDefault, _ := r.pickColdPeerLocked(remoteKey, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotDefault.Node == p1.Node {
 		t.Fatalf("expected default placement to pick remote peer, got self")
@@ -176,7 +175,7 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 	// Opt-in on: healthy self claims cold actor locally.
 	r.SetLocalFirstColdPlacement(true)
 	r.mu.Lock()
-	gotSticky, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotSticky, _ := r.pickColdPeerLocked(remoteKey, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotSticky.Node != p1.Node {
 		t.Fatalf("expected local-first placement to pick self, got %v", gotSticky.Node)
@@ -185,7 +184,7 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 	// Cordoned self must defer to a healthy remote peer even with local-first enabled.
 	r.cordoned.Store(true)
 	r.mu.Lock()
-	gotCordoned, _ := r.pickColdPeerLocked(remoteKey, store.ID{}, nil, 1, time.Now())
+	gotCordoned, _ := r.pickColdPeerLocked(remoteKey, durable.NodeID{}, nil, 1, time.Now())
 	r.mu.Unlock()
 	if gotCordoned.Node == p1.Node {
 		t.Fatalf("expected cordoned self to defer cold placement, got self")
@@ -194,8 +193,8 @@ func TestLocalFirstColdPlacement(t *testing.T) {
 
 type placementPeerServer struct {
 	pb.UnimplementedInternalActorServiceServer
-	healthy   store.ID
-	cordoned  store.ID
+	healthy   durable.NodeID
+	cordoned  durable.NodeID
 	handedOff atomic.Int32
 }
 
@@ -244,15 +243,15 @@ func TestPlacementSpillover(t *testing.T) {
 	peerServer := &placementPeerServer{}
 	pb.RegisterInternalActorServiceServer(server, peerServer)
 	key := actor.Key{Namespace: "chat", ID: "room"}
-	self := durable.Peer{Node: store.ID{7}, Address: ln.Addr().String(), MaxSchema: 1}
-	peers := make(map[store.ID]durable.Peer)
+	self := durable.Peer{Node: durable.NodeID{7}, Address: ln.Addr().String(), MaxSchema: 1}
+	peers := make(map[durable.NodeID]durable.Peer)
 	for i := byte(1); i <= 6; i++ {
-		id := store.ID{i}
+		id := durable.NodeID{i}
 		peers[id] = durable.Peer{Node: id, Address: self.Address, MaxSchema: 1}
 	}
 	// The healthy peer is last in rendezvous order. One of the first five is cordoned.
 	for i := range 6 {
-		p := preferred(key, peers, 1, store.ID{})
+		p := preferred(key, peers, 1, durable.NodeID{})
 		if i == 0 {
 			peerServer.cordoned = p.Node
 		}
@@ -264,9 +263,9 @@ func TestPlacementSpillover(t *testing.T) {
 	go server.Serve(ln)
 	for _, operation := range []string{"invoke", "stream", "handoff", "all-saturated", "warm-owner"} {
 		t.Run(operation, func(t *testing.T) {
-			members := map[store.ID]durable.Peer{self.Node: self}
+			members := map[durable.NodeID]durable.Peer{self.Node: self}
 			for i := byte(1); i <= 6; i++ {
-				id := store.ID{i}
+				id := durable.NodeID{i}
 				if operation != "all-saturated" || id != peerServer.healthy {
 					members[id] = durable.Peer{Node: id, Address: self.Address, MaxSchema: 1}
 				}
@@ -342,7 +341,7 @@ func TestCallAndStreamPoliciesAfterFailedColdPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	self, peer := store.ID{2}, store.ID{1}
+	self, peer := durable.NodeID{2}, durable.NodeID{1}
 	server := grpc.NewServer()
 	defer server.Stop()
 	pb.RegisterInternalActorServiceServer(server, &placementPeerServer{healthy: peer})
@@ -351,9 +350,9 @@ func TestCallAndStreamPoliciesAfterFailedColdPlacement(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		stream  bool
-		first   store.ID // the preferred cold placement
-		address string   // of peer
-		local   []error  // result of each attempt on self
+		first   durable.NodeID // the preferred cold placement
+		address string         // of peer
+		local   []error        // result of each attempt on self
 		want    []string
 		err     error
 	}{
@@ -396,7 +395,7 @@ func TestCallAndStreamPoliciesAfterFailedColdPlacement(t *testing.T) {
 				return -delay
 			}
 			key := actor.Key{Namespace: "chat", ID: "a"}
-			for preferred(key, r.peers, 0, store.ID{}).Node != tc.first {
+			for preferred(key, r.peers, 0, durable.NodeID{}).Node != tc.first {
 				key.ID += "a"
 			}
 			if tc.stream {

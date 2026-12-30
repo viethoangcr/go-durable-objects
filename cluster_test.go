@@ -33,7 +33,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -581,10 +580,10 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 		t.Fatalf("seed actor: resp=%q err=%v", resp.GetPayload(), err)
 	}
 	ownerID, epoch, _, err := r1.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
-	if err != nil || ownerID == (store.ID{}) {
+	if err != nil || ownerID == (durable.NodeID{}) {
 		t.Fatalf("resolve initial owner: id=%v epoch=%d err=%v", ownerID, epoch, err)
 	}
-	byID := map[store.ID]*App{r1.Peer().Node: r1, r2.Peer().Node: r2, r3.Peer().Node: r3}
+	byID := map[durable.NodeID]*App{r1.Peer().Node: r1, r2.Peer().Node: r2, r3.Peer().Node: r3}
 	owner := byID[ownerID]
 	if owner == nil {
 		t.Fatalf("initial owner %s is not a known boot", ownerID)
@@ -613,15 +612,15 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 		survivor = r2
 	}
 	deadline := time.Now().Add(8 * time.Second)
-	var ownerAfter store.ID
+	var ownerAfter durable.NodeID
 	for time.Now().Before(deadline) {
 		ownerAfter, _, _, _ = survivor.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
-		if ownerAfter != (store.ID{}) && ownerAfter != ownerID {
+		if ownerAfter != (durable.NodeID{}) && ownerAfter != ownerID {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if ownerAfter == (store.ID{}) || ownerAfter == ownerID {
+	if ownerAfter == (durable.NodeID{}) || ownerAfter == ownerID {
 		t.Fatalf("actor did not hand off after graceful shutdown: owner=%v old=%v", ownerAfter, ownerID)
 	}
 	got, err := survivor.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: actorID, Method: "get"})

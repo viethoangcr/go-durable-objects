@@ -7,7 +7,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,7 +28,7 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 // where older replicas advertise a smaller set, while legacy-only clusters keep
 // the original all-peer rendezvous. If no advertised peer has a superset set,
 // it falls back to the namespace-agnostic rendezvous rather than electing none.
-func preferredAlarmSystem(key actor.Key, peers map[store.ID]durable.Peer) durable.Peer {
+func preferredAlarmSystem(key actor.Key, peers map[durable.NodeID]durable.Peer) durable.Peer {
 	all := make(map[string]bool)
 	for _, p := range peers {
 		if !p.Draining && p.Address != "" {
@@ -41,7 +40,7 @@ func preferredAlarmSystem(key actor.Key, peers map[store.ID]durable.Peer) durabl
 	// A peer covers every advertised namespace exactly when its count matches
 	// the union's; ineligible peers are filtered by preferredSystem.
 	complete := maps.Clone(peers)
-	maps.DeleteFunc(complete, func(_ store.ID, p durable.Peer) bool {
+	maps.DeleteFunc(complete, func(_ durable.NodeID, p durable.Peer) bool {
 		return len(p.Namespaces) != len(all)
 	})
 	if p := preferredSystem(key, complete); p.Address != "" {

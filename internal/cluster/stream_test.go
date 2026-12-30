@@ -10,7 +10,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -54,7 +53,7 @@ func TestShardedLiveStreams(t *testing.T) {
 	defer server.Stop()
 	pb.RegisterInternalActorServiceServer(server, socketPeer{})
 	go server.Serve(l)
-	p := durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 2}
+	p := durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 2}
 	r, err := New(ctx, testDirectory{current: p}, nil, nil, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +136,7 @@ func TestShardedLiveStreams(t *testing.T) {
 }
 
 func TestStreamPoolBoundsDetachedConnections(t *testing.T) {
-	d := testDirectory{current: durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:7000"}}
+	d := testDirectory{current: durable.Peer{Node: durable.NodeID{1}, Address: "127.0.0.1:7000"}}
 	r, err := New(t.Context(), d, nil, nil, insecure.NewCredentials(), time.Minute, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -189,8 +188,8 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 	}
 	peers := listen()
 	d := testDirectory{
-		old:     durable.Peer{Node: store.ID{1}, Address: peers.Addr().String(), MaxSchema: 2},
-		current: durable.Peer{Node: store.ID{2}, Address: peers.Addr().String(), MaxSchema: 2},
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: peers.Addr().String(), MaxSchema: 2},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: peers.Addr().String(), MaxSchema: 2},
 	}
 	key := actor.Key{Namespace: "chat", ID: "room"}
 	owner, proxy := newManager(), newManager()
@@ -217,7 +216,7 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 	}
 	defer release()
 	for _, tc := range []struct {
-		node                store.ID
+		node                durable.NodeID
 		epoch, hops, reason string
 	}{
 		{d.old.Node, "7", "1", "WrongNode"},

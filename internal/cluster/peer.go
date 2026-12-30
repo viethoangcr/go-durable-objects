@@ -11,7 +11,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -70,7 +69,7 @@ type streamPool struct {
 	active int
 }
 
-func (r *Router) retireStreamsLocked(id store.ID) (idle []*grpc.ClientConn) {
+func (r *Router) retireStreamsLocked(id durable.NodeID) (idle []*grpc.ClientConn) {
 	pool := r.streams[id]
 	if pool == nil {
 		return nil
@@ -87,7 +86,7 @@ func (r *Router) retireStreamsLocked(id store.ID) (idle []*grpc.ClientConn) {
 	return idle
 }
 
-func (r *Router) retireLocked(id store.ID) (idle []*grpc.ClientConn) {
+func (r *Router) retireLocked(id durable.NodeID) (idle []*grpc.ClientConn) {
 	idle = r.retireStreamsLocked(id)
 	if c := r.conns[id]; c != nil && c.active == 0 {
 		idle = append(idle, c.ClientConn)
@@ -266,7 +265,7 @@ func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Re
 			return err
 		}
 		owner, _, schema, err := r.pub.Owner(ctx, key)
-		if err != nil || owner != (store.ID{}) || epoch != 0 || !r.supportsLocal(key.Namespace, schema) {
+		if err != nil || owner != (durable.NodeID{}) || epoch != 0 || !r.supportsLocal(key.Namespace, schema) {
 			return status.Error(codes.FailedPrecondition, "ActorMoved")
 		}
 		return nil
@@ -333,7 +332,7 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	return nil, actor.ErrUnavailable
 }
 
-func (r *Router) rejected(id store.ID, reason string, trailers metadata.MD) {
+func (r *Router) rejected(id durable.NodeID, reason string, trailers metadata.MD) {
 	var idle []*grpc.ClientConn
 	r.mu.Lock()
 	if reason == "WrongNode" {
@@ -349,7 +348,7 @@ func (r *Router) rejected(id store.ID, reason string, trailers metadata.MD) {
 	}
 	if reason == "NodeSaturated" || len(trailers.Get(saturatedHeader)) > 0 {
 		if r.saturated == nil {
-			r.saturated = make(map[store.ID]time.Time)
+			r.saturated = make(map[durable.NodeID]time.Time)
 		}
 		ttl := r.saturatedTTL
 		if ttl <= 0 {
