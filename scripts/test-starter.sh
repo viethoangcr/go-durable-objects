@@ -366,6 +366,12 @@ EOF2
     expect '{"value":2,"changes":2}' POST /add op-2 '{"amount":1}'
   done
   unset counter
+  # The lost server may have owned the counter of the background writes. They
+  # resume within two lease terms: one to notice the loss, one to wait out the lease.
+  for _ in {1..30}; do
+    read -r writes _ <"$tmp/writes" && (( writes > before + 20 )) && break
+    sleep 1
+  done
   touch "$tmp/stop"
   wait "${pids[-1]}"
   unset 'pids[-1]'
