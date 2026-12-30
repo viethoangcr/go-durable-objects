@@ -39,8 +39,6 @@ const (
 	sampleProbeFactor    = 4
 	minCostSampleK       = 16
 
-	ghostMinCapacity = 16
-
 	sieveScanFactor = 2
 	sieveScanSlack  = 2
 
@@ -89,9 +87,6 @@ func (r *entryRing) sampleMin(
 	n := len(r.items)
 	if n == 0 {
 		return nil
-	}
-	if k <= 0 {
-		k = defaultSampleK
 	}
 	var best *Entry
 	bestScore := math.Inf(1)
@@ -203,42 +198,6 @@ func (q *sieveQueue) evict(
 		return e
 	}
 	return nil
-}
-
-// ghostFIFO remembers recently evicted keys (no actor data) in bounded FIFO order.
-type ghostFIFO struct {
-	cap   int
-	ll    *list.List
-	items map[uint64]*list.Element
-}
-
-func newGhostFIFO(cap int) *ghostFIFO {
-	return &ghostFIFO{cap: max(ghostMinCapacity, cap), ll: list.New(), items: make(map[uint64]*list.Element)}
-}
-
-func (g *ghostFIFO) has(id uint64) bool {
-	_, ok := g.items[id]
-	return ok
-}
-
-func (g *ghostFIFO) add(id uint64) {
-	if el, ok := g.items[id]; ok {
-		g.ll.MoveToFront(el)
-		return
-	}
-	g.items[id] = g.ll.PushFront(id)
-	for g.ll.Len() > g.cap {
-		back := g.ll.Back()
-		delete(g.items, back.Value.(uint64))
-		g.ll.Remove(back)
-	}
-}
-
-func (g *ghostFIFO) remove(id uint64) {
-	if el, ok := g.items[id]; ok {
-		g.ll.Remove(el)
-		delete(g.items, id)
-	}
 }
 
 // countMinSketch is a 4-row, 4-bit saturating Count-Min Sketch with periodic

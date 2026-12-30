@@ -12,13 +12,12 @@ import (
 // EvictionConfig selects the idle-actor eviction algorithm and tunes pressure
 // watermarks, sampling, and cold-restore concurrency.
 type EvictionConfig struct {
-	// Policy selects the idle-actor eviction algorithm: "adaptive" (default,
-	// alias for "cost_wtinylfu"), "static", "sieve", "s3fifo", "wtinylfu",
-	// "hyperbolic", "gdsf", "cost_s3fifo", or "cost_wtinylfu".
+	// Policy is "adaptive" (default), which evicts under resource pressure, or
+	// "static", which evicts after CacheOptions.IdleDBClose and IdleEvict, or the
+	// oldest idle actor when a slot or disk space runs out.
 	Policy string
-	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations in
-	// non-static eviction modes (0 defaults to max(16, MaxOpenDBs/4) for
-	// non-static policies and unlimited in static mode).
+	// MaxConcurrentRestores bounds simultaneous Stage-1 cold activations. 0 means
+	// max(16, MaxOpenDBs/4) for "adaptive" and unlimited for "static".
 	MaxConcurrentRestores int
 
 	// Eviction pressure rises from none to full between these percentages of the
@@ -28,11 +27,11 @@ type EvictionConfig struct {
 	MemLowPct, MemHighPct   int
 	FDLowPct, FDHighPct     int
 	DiskLowPct, DiskHighPct int
-	// SampleK is how many candidates a sampling policy compares per eviction
-	// (default 8).
+	// SampleK is how many candidates "adaptive" compares per eviction under disk
+	// pressure (default 8, at least 16 are used).
 	SampleK int
-	// AbundantEvictAge overrides the 60m default idle eviction floor in
-	// non-static policies when not under pressure (0 keeps the 60m floor).
+	// AbundantEvictAge overrides the 60m default idle eviction floor of "adaptive"
+	// when not under pressure (0 keeps the 60m floor).
 	AbundantEvictAge time.Duration
 
 	// Tests replace the OS samplers and the clock.

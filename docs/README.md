@@ -54,7 +54,7 @@ read **Start Here** first.
 - **[Docker Compose and Swarm](guides/docker.md)** — One server on one machine, or a
   cluster without Kubernetes.
 - **[Setup, Configuration & Eviction Tuning](guides/tuning.md)** — Workload
-  presets, eviction policy selection, durability/latency trade-offs, and
+  presets, eviction, durability/latency trade-offs, and
   troubleshooting.
 - **[Operations & Incident Runbook](operations/operations.md)** — Rollout
   verification, Prometheus metrics/alerts, large databases, migration failures,
@@ -75,9 +75,9 @@ read **Start Here** first.
 
 ## Design, Benchmarks & History
 
-- **[Idle-Actor Eviction Policies (Selection Guide)](rfcs/eviction-policies-comparison.md)** —
-  Plain-English guide, 8-scenario simulation matrix, and decision guide across
-  all 8 eviction policies (`adaptive` default).
+- **[Idle-Actor Eviction Policies (RFC)](rfcs/eviction-policies-comparison.md)** —
+  The 8-scenario simulation of eight policies that led to `adaptive`. Only
+  `adaptive` and `static` remain.
 - **[Pressure-Aware Adaptive Eviction (RFC)](rfcs/adaptive-eviction.md)** —
   Two-tier resident lifecycle (`Hot → WarmDormant → Cold`) and pressure
   controller design.

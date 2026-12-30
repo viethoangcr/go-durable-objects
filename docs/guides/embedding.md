@@ -201,10 +201,8 @@ and the response in `_do_requests` inside the same SQLite transaction.
     alarm reads. Set this to validate every read against object storage.
   - `GroupWindow`: `0` means the default of `10ms`; a negative value disables
     group commit.
-  - `Eviction.Policy`: `"adaptive"` default (`"cost_wtinylfu"`), `"static"`, or
-    `"cost_s3fifo"`, `"s3fifo"`, `"wtinylfu"`, `"sieve"`, `"gdsf"`,
-    `"hyperbolic"`. See
-    [eviction policies comparison](../rfcs/eviction-policies-comparison.md).
+  - `Eviction.Policy`: `"adaptive"` (default) or `"static"`. See
+    [eviction](tuning.md#3-eviction-eviction_policy).
 
 ### Save provisional writes on demand
 

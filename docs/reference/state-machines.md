@@ -38,7 +38,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [SQLite working copy & schema bootstrap](#24-sqlite-working-copy--schema-bootstrap) | `internal/sqlite/db.go`, `actor/turn.go` |
 | **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
 | **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
-| **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `s3fifo.go`, `wtinylfu.go`, `sieve.go` |
+| **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `adaptive.go`, `sieve.go` |
 | **3. Storage** | [Manifest generation & journal placement](#31-manifest-generation--journal-placement) | `durable/publisher.go`, `durable/journal_publish.go`, `durable/journal.go` |
 | **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish.go`, `durable/journal_publish.go` |
 | **3. Storage** | [PITR observation receipt](#33-pitr-observation-receipt) | `durable/confirmation.go`, `durable/journal_publish.go`, `durable/publisher.go`, `durable/compact.go` |
@@ -575,26 +575,11 @@ stateDiagram-v2
   demotion and write-behind early-flush, never to Tier-2 cold eviction.
   Instantaneous memory `≥ 92%` sheds cold admission immediately.
 
-#### Tier-2 policy entry queues
+#### Policy entry queues
 
-Non-static policies maintain implicit per-entry states under `Manager.mu`:
+The `adaptive` policy keeps implicit per-entry states under `Manager.mu`:
 
-**S3-FIFO (`s3fifo`, `cost_s3fifo`)**
-
-```mermaid
-stateDiagram-v2
-    [*] --> ProbationS: admit (not in Ghost)
-    ProbationS --> ProbationS: hit (freq++, max 3)
-    ProbationS --> MainM: scan promotes (freq > 0)
-    ProbationS --> GhostG: evicted from S
-    GhostG --> MainM: re-admitted from Ghost
-    GhostG --> [*]: ghost FIFO full
-    MainM --> MainM: hit (freq++) / scan (freq--)
-    MainM --> Evicted: evicted (freq == 0 or cost)
-    Evicted --> [*]
-```
-
-**W-TinyLFU (`wtinylfu`, `adaptive` / `cost_wtinylfu`)**
+**Tier 2: W-TinyLFU**
 
 ```mermaid
 stateDiagram-v2
@@ -608,7 +593,7 @@ stateDiagram-v2
     Evicted --> [*]
 ```
 
-**SIEVE (`sieve`, and SIEVE-based Tier 1 for `s3fifo`, `wtinylfu`, `cost_s3fifo`, `cost_wtinylfu`)**
+**Tier 1: SIEVE**
 
 ```mermaid
 stateDiagram-v2
@@ -616,19 +601,15 @@ stateDiagram-v2
     [*] --> Unvisited: admit (visited=false)
     Unvisited --> Visited: hit (visited=true)
     Visited --> Unvisited: hand clears (second chance)
-    Unvisited --> Evicted: hand selects victim
-    Evicted --> [*]
+    Unvisited --> WarmDormant: hand selects victim
+    WarmDormant --> [*]
 ```
 
-- **Cost variants:** When actual on-disk bytes are binding (`diskPressure`),
-  `cost_s3fifo` and `cost_wtinylfu` sample eligible entries by cost density and
-  bypass queue ordering (so `MainM` with `freq > 0` or `Protected` can be
-  evicted directly), falling back to the queue scan if needed.
-- **SIEVE Tier 1 / Tier 2:** For SIEVE-based policies, Tier 1 and Tier 2 keep
-  separate `visited` bits. Warm reopen resets `visitedT1` and re-pushes at the
-  front; Tier 2 prefers already-`WarmDormant` (`!Open`) entries before `Hot` ones.
-  `gdsf` and `hyperbolic` use policy-native sampled scoring over the entry ring
-  instead of SIEVE queues.
+- **Cost sampling:** When actual on-disk bytes are binding (`diskPressure`),
+  Tier 2 samples eligible entries by cost density and bypasses queue ordering (so
+  a `Protected` entry can be evicted directly), falling back to the queue scan if
+  needed.
+- **Warm reopen:** resets the `visited` bit and pushes the entry at the front.
 
 ---
 

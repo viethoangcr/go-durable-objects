@@ -1,5 +1,8 @@
 # RFC: Idle-Actor Eviction Policies — Comparative Evaluation & Selection Guide
 
+> [!IMPORTANT]
+> **Since v0.1.0** only `adaptive` (called `cost_wtinylfu` here) and `static` exist. The other policies were removed; this document keeps their evaluation as history.
+
 > **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
 > **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)
 > **Reproducible Suite:** `EVICTION_SIM_FULL=1 CGO_ENABLED=1 go test -race -v ./internal/eviction -run TestEvictionSimulationMatrix`

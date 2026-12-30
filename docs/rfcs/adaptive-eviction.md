@@ -1,5 +1,8 @@
 # RFC: Pressure-Aware Smart Idle-Actor Eviction
 
+> [!IMPORTANT]
+> **Since v0.1.0** only `adaptive` (called `cost_wtinylfu` here) and `static` exist. The other policies were removed; this document keeps their evaluation as history.
+
 > **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
 > **Grounded in:** [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md#56-suite-4--2-pod-2-cpu--4-gib-1000-rps-stress-progression--pprof) (`2 CPU / 4 GiB` pod profile)
 > **Related:** [eviction-policies-comparison.md](eviction-policies-comparison.md) · [architecture.md](../architecture.md) · [guides/testing.md](../guides/testing.md)

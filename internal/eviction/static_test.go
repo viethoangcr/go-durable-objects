@@ -12,9 +12,9 @@ func TestStaticPolicyPicksOldestEligible(t *testing.T) {
 		t.Fatal(err)
 	}
 	entries := []*Entry{
-		{ID: 1, Open: true, AdmitTime: now, LastAccess: now.Add(-2 * time.Minute)},
-		{ID: 2, Open: true, AdmitTime: now, LastAccess: now.Add(-5 * time.Minute)},
-		{ID: 3, Open: true, AdmitTime: now, LastAccess: now.Add(-9 * time.Minute), Dirty: true},
+		{ID: 1, Open: true, LastAccess: now.Add(-2 * time.Minute)},
+		{ID: 2, Open: true, LastAccess: now.Add(-5 * time.Minute)},
+		{ID: 3, Open: true, LastAccess: now.Add(-9 * time.Minute), Dirty: true},
 	}
 	for _, e := range entries {
 		pol.OnAdmit(e, now)

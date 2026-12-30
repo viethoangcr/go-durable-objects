@@ -1,5 +1,5 @@
-// Package eviction implements pluggable, two-tier, dimension-routed idle-actor
-// eviction policies for godo.
+// Package eviction implements the two-tier, dimension-routed idle-actor eviction
+// policies of godo.
 //
 // Tier 1 (Hot -> WarmDormant) closes idle SQLite handles to free file
 // descriptors, SQLite page-cache RAM, and transient disk growth reserves at
@@ -8,16 +8,10 @@
 // Tier 2 (WarmDormant -> Evicted) releases actor lease ownership and removes
 // the local working copy (1 PublishAndRelease PUT; cold restore on return).
 //
-// Every non-static policy routes those tiers differently:
-//   - sieve: one FIFO queue with a moving hand and a visited bit (second chance).
-//   - s3fifo: small probation FIFO S + main FIFO M + key-only ghost FIFO G.
-//   - wtinylfu: small LRU window + probation/protected SLRU + Count-Min Sketch.
-//   - hyperbolic: O(k) sampling by (hits * restore cost) / (age * disk MiB).
-//   - gdsf: O(k) sampling by fading hit rate * restore cost / actual disk MiB.
-//   - cost_s3fifo, cost_wtinylfu: their base policy, plus cost-density sampling
-//     when actual on-disk bytes are the binding constraint.
-//
-// static keeps legacy fixed timers and oldest-first eviction.
+// There are two policies:
+//   - adaptive: SIEVE on Tier 1 and W-TinyLFU on Tier 2, with cost-density
+//     sampling when actual on-disk bytes are the binding constraint.
+//   - static: fixed timers and oldest-first eviction.
 package eviction
 
 import (
@@ -28,9 +22,6 @@ import (
 )
 
 const (
-	// MaxHitHint saturates the per-actor recent-hit hint at 0..3.
-	MaxHitHint = 3
-
 	defaultMemLowPct   = 55
 	defaultMemHighPct  = 85
 	defaultFDLowPct    = 50
@@ -40,7 +31,7 @@ const (
 	defaultSampleK     = 8
 )
 
-// Config tunes pressure watermarks and sampled eviction policies.
+// Config tunes the pressure watermarks and the adaptive policy.
 type Config struct {
 	MemLowPct, MemHighPct   int
 	FDLowPct, FDHighPct     int
@@ -93,23 +84,14 @@ type Entry struct {
 	Open            bool
 	Pinned          bool // active streams/alarms/in-flight callers (cannot cold-evict)
 	Dirty           bool // unpublished write-behind commits (cannot close or evict until flushed)
-	AdmitTime       time.Time
 	LastAccess      time.Time
 	ActualDiskBytes int64   // actual on-disk DB (+ LTX image) size, excluding GrowthReserveBytes
 	RestoreMS       float64 // observed cold-restore latency in milliseconds
 	RestoreGETs     int     // optional estimate of GETs required for cold restore
-	Hits            uint64
-	HitHint         uint8 // saturating 0..MaxHitHint
 
 	// Algorithm-private state (owned by the active Policy under Manager.mu).
 	ringIdx   int
-	rate      float64
-	rateAt    time.Time
-	priority  float64
 	visitedT1 bool
-	visitedT2 bool
-	freqS3    uint8
-	inMainS3  bool
 	queueKind uint8 // 0=window, 1=probation, 2=protected
 }
 
@@ -167,30 +149,13 @@ type Policy interface {
 	PickVictimT2(now time.Time, minIdle time.Duration, diskPressure bool, eligible func(*Entry) bool) *Entry
 }
 
-// Canonical policy names supported by EVICTION_POLICY.
+// Policy names supported by EVICTION_POLICY.
 const (
-	PolicyStatic       = "static"
-	PolicyAdaptive     = "adaptive" // alias for cost_wtinylfu (best overall aggregate policy)
-	PolicySIEVE        = "sieve"
-	PolicyS3FIFO       = "s3fifo"
-	PolicyWTinyLFU     = "wtinylfu"
-	PolicyHyperbolic   = "hyperbolic"
-	PolicyGDSF         = "gdsf"
-	PolicyCostS3FIFO   = "cost_s3fifo"
-	PolicyCostWTinyLFU = "cost_wtinylfu"
+	PolicyStatic   = "static"
+	PolicyAdaptive = "adaptive"
 )
 
-var validPolicies = []string{
-	PolicyStatic,
-	PolicyAdaptive,
-	PolicySIEVE,
-	PolicyS3FIFO,
-	PolicyWTinyLFU,
-	PolicyHyperbolic,
-	PolicyGDSF,
-	PolicyCostS3FIFO,
-	PolicyCostWTinyLFU,
-}
+var validPolicies = []string{PolicyStatic, PolicyAdaptive}
 
 // ValidPolicy reports whether name is a recognized EVICTION_POLICY value.
 func ValidPolicy(name string) bool {
@@ -200,39 +165,14 @@ func ValidPolicy(name string) bool {
 // PolicyList returns the recognized names for an error message.
 func PolicyList() string { return strings.Join(validPolicies, ", ") }
 
-// PolicyNames returns all supported non-static policy names in canonical order.
-func PolicyNames() []string {
-	return []string{
-		PolicySIEVE,
-		PolicyS3FIFO,
-		PolicyWTinyLFU,
-		PolicyHyperbolic,
-		PolicyGDSF,
-		PolicyCostS3FIFO,
-		PolicyCostWTinyLFU,
-	}
-}
-
-// NewPolicy constructs a pluggable Policy by name.
+// NewPolicy constructs a Policy by name.
 func NewPolicy(name string, cap Capacity, cfg Config) (Policy, error) {
 	cfg.Defaults()
 	switch name {
 	case "", PolicyStatic:
 		return newStatic(), nil
-	case PolicySIEVE:
-		return newSIEVE(), nil
-	case PolicyS3FIFO:
-		return newS3FIFO(cap.MaxActors), nil
-	case PolicyWTinyLFU:
-		return newWTinyLFU(cap.MaxActors), nil
-	case PolicyHyperbolic:
-		return newHyperbolic(cfg.SampleK), nil
-	case PolicyGDSF:
-		return newGDSF(cap.MaxActors, cfg.SampleK), nil
-	case PolicyCostS3FIFO:
-		return newCostS3FIFO(cap.MaxActors, cfg.SampleK), nil
-	case PolicyCostWTinyLFU, PolicyAdaptive:
-		return newCostWTinyLFU(cap.MaxActors, cfg.SampleK), nil
+	case PolicyAdaptive:
+		return newAdaptive(cap.MaxActors, cfg.SampleK), nil
 	default:
 		return nil, fmt.Errorf("unknown eviction policy %q; must be one of %s", name, PolicyList())
 	}

@@ -1,5 +1,8 @@
 # `godo` Architecture Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmark Compendium
 
+> [!IMPORTANT]
+> **Since v0.1.0** only `adaptive` (called `cost_wtinylfu` here) and `static` exist. The other policies were removed; this document keeps their evaluation as history.
+
 > [!NOTE]
 > **Historical Reference:** This compendium documents the internal `v1 → v2 → v3`
 > design milestones (unrelated to the `v0.1.x` Go module version, `v1/` bucket

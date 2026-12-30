@@ -14,7 +14,7 @@ disk cache, resumable streams, and alarms.
 - `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, lease-bounded reads (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
-- `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
+- `eviction.go` — Adapter over `internal/eviction` (`Controller` + the `adaptive` and `static` `Policy`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
 - `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `triggerAlarm`.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 - `events.go` — `Turn.EmitBroadcast` / `EmitEphemeral` and the client-side `Cursor`.

@@ -29,9 +29,9 @@ var (
 	evictDefaults = eviction.DefaultConfig()
 	evictPolicy   = SettingDoc{
 		Name: "EVICTION_POLICY", Default: eviction.PolicyAdaptive, DurableOnly: true,
-		Range:   "static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu",
+		Range:   "static|adaptive",
 		Meaning: "Selects two-tier idle-actor eviction policy and dimension-routed pressure controller.",
-		Tuning:  "Use adaptive for general workloads, cost_s3fifo for abrupt cohort shifts, or gdsf for extreme DB size skew. Avoid static in production.",
+		Tuning:  "Keep adaptive. static uses fixed idle timers and ignores memory and FD pressure, which costs more cold restores.",
 	}
 	evictMemLow = intSpec{
 		name: "EVICTION_MEM_LOW_PCT", def: evictDefaults.MemLowPct, min: 1, max: 98, durableOnly: true,
@@ -65,8 +65,8 @@ var (
 	}
 	evictSampleK = intSpec{
 		name: "EVICTION_SAMPLE_K", def: evictDefaults.SampleK, min: 1, max: 128, durableOnly: true,
-		meaning: "Candidate sample size for sampled eviction policies (gdsf, hyperbolic, cost_*).",
-		tuning:  "8 is balanced; raise to 16 for slightly better victim quality under extreme size skew at minimal CPU cost.",
+		meaning: "Candidates that adaptive compares per eviction under disk pressure.",
+		tuning:  "Values below 16 count as 16; raise to 32 for better victims under extreme size skew at a small CPU cost.",
 	}
 	evictMaxRestores = intSpec{
 		name: "EVICTION_MAX_CONCURRENT_RESTORES", def: 0, min: 1, max: 1024, durableOnly: true, defText: "unset (auto)",
@@ -92,7 +92,7 @@ func loadEvictionRuntime(getenv func(string) string) (EvictionRuntime, error) {
 	if e.Policy == "" {
 		e.Policy = eviction.PolicyAdaptive
 	} else if !eviction.ValidPolicy(e.Policy) {
-		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY must be one of %s", eviction.PolicyList())
+		return EvictionRuntime{}, fmt.Errorf("EVICTION_POLICY is %q; must be one of %s", e.Policy, eviction.PolicyList())
 	}
 	var err error
 	if e.Mem, err = parsePctBand(getenv, evictMemLow, evictMemHigh); err != nil {

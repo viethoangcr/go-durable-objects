@@ -146,8 +146,7 @@ func TestAdaptiveWarmingCapacity(t *testing.T) {
 }
 
 func TestEvictionAllPoliciesEndToEnd(t *testing.T) {
-	policies := append([]string{"static", "adaptive"}, eviction.PolicyNames()...)
-	for _, pol := range policies {
+	for _, pol := range []string{"static", "adaptive"} {
 		t.Run(pol, func(t *testing.T) {
 			var (
 				clockMu sync.Mutex
@@ -357,72 +356,68 @@ func TestEvictionDimensionRoutingFDTier1OnlyAndInstantMemRecovery(t *testing.T) 
 }
 
 // Regression test for Bug B2: ActualDiskBytes (excluding GrowthReserveBytes)
-// must be used in GDSF / cost-* policies so a Hot actor with a 32 MiB growth
+// must be used under disk pressure so a Hot actor with a 32 MiB growth
 // reserve is never score-inverted against an equal-sized WarmDormant actor.
 func TestEvictionActualDiskPreventsHotScoreInversion(t *testing.T) {
-	for _, pol := range []string{"gdsf", "cost_s3fifo", "cost_wtinylfu"} {
-		t.Run(pol, func(t *testing.T) {
-			pub := NewVolatile(64 << 20)
-			cache := CacheOptions{
-				IdleDBClose:        time.Hour,
-				IdleEvict:          2 * time.Hour,
-				GrowthReserveBytes: 32 << 20,
-			}
-			evict := EvictionConfig{
-				Policy:    pol,
-				SampleK:   16,
-				sampleMem: func() (int64, int64, bool) { return 20, 100, true },
-				sampleFD:  func() (int, int, bool) { return 10, 100, true },
-			}
-			m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
-				Cache:    cache,
-				Eviction: evict,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer m.Close()
+	pub := NewVolatile(64 << 20)
+	cache := CacheOptions{
+		IdleDBClose:        time.Hour,
+		IdleEvict:          2 * time.Hour,
+		GrowthReserveBytes: 32 << 20,
+	}
+	evict := EvictionConfig{
+		Policy:    "adaptive",
+		SampleK:   16,
+		sampleMem: func() (int64, int64, bool) { return 20, 100, true },
+		sampleFD:  func() (int, int, bool) { return 10, 100, true },
+	}
+	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
+		Cache:    cache,
+		Eviction: evict,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
 
-			// Cold/WarmDormant actor with 1 hit.
-			coldKey := Key{"counter", "warm-dormant"}
-			if _, err := m.Invoke(t.Context(), &Request{Namespace: coldKey.Namespace, ActorId: coldKey.ID, Method: "inc", IdempotencyKey: "c1"}); err != nil {
-				t.Fatal(err)
-			}
-			// Demote coldKey to WarmDormant so its reserved a.disk drops from ~96 MiB to ~8 KiB.
-			m.mu.Lock()
-			m.actors[coldKey].requestClose()
-			m.mu.Unlock()
-			waitFor(t, 2*time.Second, func() bool {
-				m.mu.Lock()
-				defer m.mu.Unlock()
-				a := m.actors[coldKey]
-				return a != nil && !a.open && !a.closing
-			}, "warm-dormant actor should close SQLite")
+	// Cold/WarmDormant actor with 1 hit.
+	coldKey := Key{"counter", "warm-dormant"}
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: coldKey.Namespace, ActorId: coldKey.ID, Method: "inc", IdempotencyKey: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	// Demote coldKey to WarmDormant so its reserved a.disk drops from ~96 MiB to ~8 KiB.
+	m.mu.Lock()
+	m.actors[coldKey].requestClose()
+	m.mu.Unlock()
+	waitFor(t, 2*time.Second, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		a := m.actors[coldKey]
+		return a != nil && !a.open && !a.closing
+	}, "warm-dormant actor should close SQLite")
 
-			// Hot actor with 3 hits and full ~96 MiB reserved GrowthReserveBytes!
-			hotKey := Key{"counter", "hot-with-reserve"}
-			for i := range 3 {
-				if _, err := m.Invoke(t.Context(), &Request{Namespace: hotKey.Namespace, ActorId: hotKey.ID, Method: "inc", IdempotencyKey: fmt.Sprintf("h-%d", i)}); err != nil {
-					t.Fatal(err)
-				}
-			}
+	// Hot actor with 3 hits and full ~96 MiB reserved GrowthReserveBytes!
+	hotKey := Key{"counter", "hot-with-reserve"}
+	for i := range 3 {
+		if _, err := m.Invoke(t.Context(), &Request{Namespace: hotKey.Namespace, ActorId: hotKey.ID, Method: "inc", IdempotencyKey: fmt.Sprintf("h-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
-			m.mu.Lock()
-			hot := m.actors[hotKey]
-			warm := m.actors[coldKey]
-			if hot.disk <= warm.disk*10 {
-				t.Fatalf("expected huge reserved disk gap: hot.disk=%d warm.disk=%d", hot.disk, warm.disk)
-			}
-			v := m.pickVictimLocked(false, 0, true, time.Now())
-			m.mu.Unlock()
-			if v == nil || v.key != coldKey {
-				var got Key
-				if v != nil {
-					got = v.key
-				}
-				t.Fatalf("%s picked %v under diskPressure=true, want WarmDormant %v (not Hot %v)", pol, got, coldKey, hotKey)
-			}
-		})
+	m.mu.Lock()
+	hot := m.actors[hotKey]
+	warm := m.actors[coldKey]
+	if hot.disk <= warm.disk*10 {
+		t.Fatalf("expected huge reserved disk gap: hot.disk=%d warm.disk=%d", hot.disk, warm.disk)
+	}
+	v := m.pickVictimLocked(false, 0, true, time.Now())
+	m.mu.Unlock()
+	if v == nil || v.key != coldKey {
+		var got Key
+		if v != nil {
+			got = v.key
+		}
+		t.Fatalf("picked %v under diskPressure=true, want WarmDormant %v (not Hot %v)", got, coldKey, hotKey)
 	}
 }
 
