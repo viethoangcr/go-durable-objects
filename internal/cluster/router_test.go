@@ -441,6 +441,45 @@ func TestStoppedColdPeer(t *testing.T) {
 	}
 }
 
+// The address of a dead pod may accept nothing and refuse nothing. A caller with the
+// deadline of the Go client (4.5 s) must still get an answer from another peer.
+func TestSilentColdPeer(t *testing.T) {
+	t.Parallel()
+	l, err := net.Listen("tcp", "127.0.0.1:0") // never served
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	d := &staleDirectory{testDirectory: testDirectory{
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1},
+	}}
+	add := actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		return &actor.Response{}, nil
+	}}
+	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
+	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	peers, _ := d.Discover(t.Context(), nil)
+	key := actor.Key{Namespace: "counter", ID: "a"}
+	for len(key.ID) < 128 && preferred(key, peers, 0, durable.NodeID{}).Node != d.old.Node {
+		key.ID += "a"
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4500*time.Millisecond)
+	defer cancel()
+	if _, err := r.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "add", IdempotencyKey: "once"}); err != nil || d.observed != 1 {
+		t.Fatalf("err %v, observed %d", err, d.observed)
+	}
+}
+
 // A peer that may have run a cold call is not a peer that never got it. Sending the
 // call elsewhere could apply it twice.
 func TestColdPlacementLostReply(t *testing.T) {
