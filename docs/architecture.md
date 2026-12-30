@@ -84,8 +84,8 @@ stateDiagram-v2
     Activating --> [*]: error / fenced
     Hot --> WarmDormant: pressure / IdleDBClose (clean, !dirty)
     WarmDormant --> Hot: reopen local SQLite (0 GETs)
-    Hot --> Draining: pressure / IdleEvict / DrainErr
-    WarmDormant --> Draining: pressure / IdleEvict / DrainErr
+    Hot --> Draining: pressure / IdleEvict / Drain
+    WarmDormant --> Draining: pressure / IdleEvict / Drain
     Draining --> [*]: PublishAndRelease + Close (deletes p.active)
 ```
 

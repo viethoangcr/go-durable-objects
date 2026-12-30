@@ -81,6 +81,16 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 - `Peer.Node`, `Publisher.Owner`, `Observe` and `Discover` use `durable.NodeID`. The stored
   form is the same.
 
+**Some `actor` names changed.**
+
+| Before | Now |
+| --- | --- |
+| `Manager.DrainErr` | `Manager.Drain`, which now returns the error |
+| `Manager.GetStreams` | `Manager.Streams` |
+| `Turn.GetAlarm` | `Turn.Alarm` |
+| `Manager.PressureBand` | removed; use the `godo_eviction_band` metric |
+| `EvictionConfig.SampleMem`, `SampleFD`, `Now` | removed; they were test hooks |
+
 ### v0.1.0-rc.1 to v0.1.0-rc.2
 
 Services that use `godo.ConfigFromEnv` need no source changes. The protocol is

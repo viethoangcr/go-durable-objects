@@ -21,18 +21,24 @@ type EvictionConfig struct {
 	// non-static policies and unlimited in static mode).
 	MaxConcurrentRestores int
 
+	// Eviction pressure rises from none to full between these percentages of the
+	// memory limit, of the file descriptor limit or CacheOptions.MaxOpenDBs, and of
+	// CacheOptions.DiskHigh. They default to 55 and 85, 50 and 85, and 60 and 85. Set
+	// both bounds of a pair, within 1 to 99, or neither.
 	MemLowPct, MemHighPct   int
 	FDLowPct, FDHighPct     int
 	DiskLowPct, DiskHighPct int
-	SampleK                 int
+	// SampleK is how many candidates a sampling policy compares per eviction
+	// (default 8).
+	SampleK int
 	// AbundantEvictAge overrides the 60m default idle eviction floor in
 	// non-static policies when not under pressure (0 keeps the 60m floor).
 	AbundantEvictAge time.Duration
 
-	// Optional hooks for deterministic unit testing; nil uses OS samplers.
-	SampleMem func() (used, limit int64, ok bool)
-	SampleFD  func() (open, limit int, ok bool)
-	Now       func() time.Time
+	// Tests replace the OS samplers and the clock.
+	sampleMem func() (used, limit int64, ok bool)
+	sampleFD  func() (open, limit int, ok bool)
+	now       func() time.Time
 }
 
 func (c EvictionConfig) toInternal() eviction.Config {
@@ -45,9 +51,9 @@ func (c EvictionConfig) toInternal() eviction.Config {
 		DiskHighPct:      c.DiskHighPct,
 		SampleK:          c.SampleK,
 		AbundantEvictAge: c.AbundantEvictAge,
-		SampleMem:        c.SampleMem,
-		SampleFD:         c.SampleFD,
-		Now:              c.Now,
+		SampleMem:        c.sampleMem,
+		SampleFD:         c.sampleFD,
+		Now:              c.now,
 	}
 }
 
@@ -195,12 +201,6 @@ func (m *Manager) sweepAdaptiveLocked(now time.Time, sample eviction.OSSample) e
 		}
 	}
 	return plan
-}
-
-// PressureBand returns the most recently sampled adaptive eviction band
-// (0=abundant, 1=elevated, 2=scarce, 3=critical). Static mode returns 0.
-func (m *Manager) PressureBand() int {
-	return int(m.lastBand.Load())
 }
 
 // Saturated reports whether the most recently sampled adaptive eviction band

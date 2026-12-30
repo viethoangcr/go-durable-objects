@@ -53,8 +53,8 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 		DiskLowPct:  60,
 		DiskHighPct: 90,
 		SampleK:     8,
-		SampleMem:   func() (int64, int64, bool) { return memUsed.Load(), memLimit, true },
-		SampleFD:    func() (int, int, bool) { return 10, 1000, true },
+		sampleMem:   func() (int64, int64, bool) { return memUsed.Load(), memLimit, true },
+		sampleFD:    func() (int, int, bool) { return 10, 1000, true },
 	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{Eviction: evict})
 	if err != nil {
@@ -73,8 +73,8 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	if got := step(10); got != eviction.BandAbundant {
 		t.Fatalf("10%% mem band = %v, want Abundant", got)
 	}
-	if m.Saturated() || m.PressureBand() != int(eviction.BandAbundant) {
-		t.Fatalf("expected unsaturated Abundant, got band=%d sat=%v", m.PressureBand(), m.Saturated())
+	if m.Saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandAbundant {
+		t.Fatalf("expected unsaturated Abundant, got band=%d sat=%v", m.lastBand.Load(), m.Saturated())
 	}
 	// Jump to 90% (p_mem=1.0): EWMA climbs past 0.50 -> 0.75 -> 0.90.
 	var b eviction.Band
@@ -84,8 +84,8 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	if b != eviction.BandCritical {
 		t.Fatalf("sustained 90%% mem band = %v, want Critical", b)
 	}
-	if !m.Saturated() || m.PressureBand() != int(eviction.BandCritical) {
-		t.Fatalf("expected saturated Critical, got band=%d sat=%v", m.PressureBand(), m.Saturated())
+	if !m.Saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandCritical {
+		t.Fatalf("expected saturated Critical, got band=%d sat=%v", m.lastBand.Load(), m.Saturated())
 	}
 
 	// Drop to 10%: hysteresis must prevent instant jump to Abundant;
@@ -178,9 +178,9 @@ func TestEvictionAllPoliciesEndToEnd(t *testing.T) {
 			evict := EvictionConfig{
 				Policy:    pol,
 				SampleK:   8,
-				SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-				SampleFD:  func() (int, int, bool) { return int(fdPct.Load()), 100, true },
-				Now:       getNow,
+				sampleMem: func() (int64, int64, bool) { return 20, 100, true },
+				sampleFD:  func() (int, int, bool) { return int(fdPct.Load()), 100, true },
+				now:       getNow,
 			}
 			m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
 				Cache:    cache,
@@ -282,8 +282,8 @@ func TestEvictionDimensionRoutingFDTier1OnlyAndInstantMemRecovery(t *testing.T) 
 		DiskLowPct:  60,
 		DiskHighPct: 90,
 		SampleK:     8,
-		SampleMem:   func() (int64, int64, bool) { return memPct.Load(), 100, true },
-		SampleFD:    func() (int, int, bool) { return int(fdPct.Load()), 100, true },
+		sampleMem:   func() (int64, int64, bool) { return memPct.Load(), 100, true },
+		sampleFD:    func() (int, int, bool) { return int(fdPct.Load()), 100, true },
 	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
 		Cache:    cache,
@@ -371,8 +371,8 @@ func TestEvictionActualDiskPreventsHotScoreInversion(t *testing.T) {
 			evict := EvictionConfig{
 				Policy:    pol,
 				SampleK:   16,
-				SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-				SampleFD:  func() (int, int, bool) { return 10, 100, true },
+				sampleMem: func() (int64, int64, bool) { return 20, 100, true },
+				sampleFD:  func() (int, int, bool) { return 10, 100, true },
 			}
 			m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
 				Cache:    cache,
@@ -442,8 +442,8 @@ func TestEvictionResizeDemotesTier1BeforeColdEvicting(t *testing.T) {
 	evict := EvictionConfig{
 		Policy:    "adaptive",
 		SampleK:   8,
-		SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-		SampleFD:  func() (int, int, bool) { return 10, 100, true },
+		sampleMem: func() (int64, int64, bool) { return 20, 100, true },
+		sampleFD:  func() (int, int, bool) { return 10, 100, true },
 	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
 		Cache:    cache,
@@ -508,8 +508,8 @@ func TestEvictionMaxConcurrentRestoresCap(t *testing.T) {
 	evict := EvictionConfig{
 		Policy:                "adaptive",
 		MaxConcurrentRestores: 2,
-		SampleMem:             func() (int64, int64, bool) { return 10, 100, true },
-		SampleFD:              func() (int, int, bool) { return 5, 100, true },
+		sampleMem:             func() (int64, int64, bool) { return 10, 100, true },
+		sampleFD:              func() (int, int, bool) { return 5, 100, true },
 	}
 	m, err := NewManager(adaptiveCounterRegistry(), gate, Options{
 		Cache:    cache,
@@ -577,8 +577,8 @@ func TestEvictionEarlyFlushRelievesDirtyWriteBehindStarvation(t *testing.T) {
 	}
 	evict := EvictionConfig{
 		Policy:    "adaptive",
-		SampleMem: func() (int64, int64, bool) { return 20, 100, true },
-		SampleFD:  func() (int, int, bool) { return 10, 100, true },
+		sampleMem: func() (int64, int64, bool) { return 20, 100, true },
+		sampleFD:  func() (int, int, bool) { return 10, 100, true },
 	}
 	m, err := NewManager(reg, pub, Options{
 		Cache:    cache,
@@ -647,8 +647,8 @@ func TestAdaptiveTwoStageRestoreReservation(t *testing.T) {
 	}
 	evict := EvictionConfig{
 		Policy:    "adaptive",
-		SampleMem: func() (int64, int64, bool) { return 10, 100, true },
-		SampleFD:  func() (int, int, bool) { return 1, 1000, true },
+		sampleMem: func() (int64, int64, bool) { return 10, 100, true },
+		sampleFD:  func() (int, int, bool) { return 1, 1000, true },
 	}
 	m, err := NewManager(adaptiveCounterRegistry(), pub, Options{
 		Cache:    cache,

@@ -243,7 +243,7 @@ func TestSlowStreamPagedResumeAndGroupOrder(t *testing.T) {
 		}
 	}
 	await(t, slow.Done())
-	if len(slow.out) != 64 || len(m.GetStreams(fast.key, "")) != 1 {
+	if len(slow.out) != 64 || len(m.Streams(fast.key, "")) != 1 {
 		t.Fatal("slow reader was not isolated at the queue bound")
 	}
 	fast.Close()
@@ -292,7 +292,7 @@ func TestHibernationAndTagIsolation(t *testing.T) {
 	receive(t, a, "world", 0, "")
 	receive(t, a, "attached", 0, "")
 	receive(t, a, "ephemeral.broadcast", 0, "typing")
-	info := m.GetStreams(a.key, "blue")
+	info := m.Streams(a.key, "blue")
 	if len(info) != 1 || string(info[0].Attachment) != "user" || len(b.out) != 0 || reads.Load() != 2 {
 		t.Fatal("unexpected delivery, attachment or read")
 	}

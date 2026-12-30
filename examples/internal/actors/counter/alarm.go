@@ -32,7 +32,7 @@ func EnableAlarms(def actor.Definition) actor.Definition {
 		return nil, t.DeleteAlarm(ctx)
 	}}
 	def.Methods["get_alarm"] = actor.Method{Retryable: true, ReadOnly: true, Handle: func(ctx context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
-		at, err := t.GetAlarm(ctx)
+		at, err := t.Alarm(ctx)
 		if err != nil || at.IsZero() {
 			return nil, err
 		}

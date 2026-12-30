@@ -639,11 +639,11 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		<-a.alarms.done
 	}
 	// This goroutine owns cleanup even if a waiter times out. Closing the
-	// publisher before DrainErr returns can interrupt admitted publications.
+	// publisher before Drain returns can interrupt admitted publications.
 	var drainErr error
 	if a.router != nil {
 		handoffCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Cluster.HandoffTimeout)
-		drainErr = a.router.DrainErr(handoffCtx)
+		drainErr = a.router.Drain(handoffCtx)
 		// Stop the local lease watchdog before intentionally fencing the
 		// stopped heartbeat. AnnounceDrain(true) closes Publisher.Done();
 		// letting the still-active watcher observe that closure misreports
@@ -657,7 +657,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		a.router.Close()
 		a.servers.Wait()
 	} else {
-		drainErr = a.manager.DrainErr(nil)
+		drainErr = a.manager.Drain(nil)
 	}
 	if drainErr != nil {
 		drainErr = fmt.Errorf("drain failed: %w", drainErr)

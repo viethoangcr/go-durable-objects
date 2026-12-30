@@ -108,8 +108,8 @@ func (t *Turn) schedule(ctx context.Context, at time.Time, retries int) error {
 	return err
 }
 
-// GetAlarm returns the zero time when no alarm is scheduled.
-func (t *Turn) GetAlarm(ctx context.Context) (time.Time, error) {
+// Alarm returns when the alarm is due, or the zero time when none is scheduled.
+func (t *Turn) Alarm(ctx context.Context) (time.Time, error) {
 	info, err := t.alarmInfo(ctx)
 	return info.At, err
 }

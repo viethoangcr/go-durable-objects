@@ -185,7 +185,7 @@ and the response in `_do_requests` inside the same SQLite transaction.
   and connection attachments (`Turn.Streams`). See
   [how to choose](streams.md#choose-how-to-send-state).
 - **Alarms (`Definition.Alarm`):** One durable, at-least-once timer per actor
-  (`Turn.SetAlarm` / `GetAlarm` / `DeleteAlarm`). See [Alarms](alarms.md).
+  (`Turn.SetAlarm` / `Alarm` / `DeleteAlarm`). See [Alarms](alarms.md).
 - **Write-behind (provisional replies):** Opt in to 0-RTT provisional replies
   (`provisional=true`) for safe mutations (no schema/alarm change, stream
   events, `AfterCommit`, or `Method.RequireDurable`) that flush durably on a

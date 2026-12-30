@@ -48,7 +48,7 @@ This section defines every term and mechanism referenced in this report so the d
 - **`WRITE_BEHIND_WINDOWS` (provisional replies):** Opt-in per-namespace window (e.g. `{"counter":"2s"}`) returning `200 OK` with `X-Actor-Provisional: true` immediately after the local SQLite commit while flushing batched deltas to S3 asynchronously within the deadline.
 - **Storage concurrency:** `MAX_CONCURRENT_UPLOADS` limits server publications (default `64`); each can stage multiple PUTs. The server publisher permits `32` restores by default. An explicit `EVICTION_MAX_CONCURRENT_RESTORES` also sets the publisher limit, capped at `256`. The Go library has the same defaults.
 - **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (default `512`, range `16..4096`). Requests beyond this cap fail fast with HTTP `429`.
-- **Two-phase `DrainErr`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
+- **Two-phase `Drain`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
 - **Eviction policies (`EVICTION_POLICY`):**
   - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore, doubled to `2 GiB` when the folded image is cached).
   - `sieve`: Scan-resistant FIFO-based eviction using a single visited bit and moving hand pointer.
@@ -124,7 +124,7 @@ Historical PR #45 shared baseline env across all modes: `JOURNAL_INLINE=1`, `OPE
 | **`S2`** | Scale-up `3 → 6` pods with viral cold actors (verifies new actors distribute evenly across new pods, `47/90`). |
 | **`S3`** | Scale-up `2 → 5` pods with bursty idle eviction (`static` reclaims across all 5 pods vs `adaptive` keeps hot actors warm with `0` restore GETs). |
 | **`S4`** | Staggered scale-down `5 → 3` under load (`4a` light pod first, `4b` heavy pod). |
-| **`S5`** | Simultaneous scale-down `6 → 3` (`5a` `static` vs `adaptive`) and `5b` `DrainErr` head-of-line blocking under slow/failing handoffs. |
+| **`S5`** | Simultaneous scale-down `6 → 3` (`5a` `static` vs `adaptive`) and `5b` `Drain` head-of-line blocking under slow/failing handoffs. |
 | **`S6`** | Abrupt `SIGKILL` of 1 of 4 pods under load. Verifies retained ownership at crash, lease expiry, takeover of every affected actor, exact counters and zero survivor errors. |
 
 ---
@@ -134,7 +134,7 @@ Historical PR #45 shared baseline env across all modes: `JOURNAL_INLINE=1`, `OPE
 ### Round 1 — Latency, Drain, Connection Pooling & SQLite Read Path (included in `8ce9b79`, `4e4fe43`)
 1. **Zero-wait clean `leaseBounded` read fast-path** ([gate.go](../../actor/gate.go)): skips `GroupWindow` (`10ms`) timer and goroutine/channel allocation when `pending == nil && publishing == nil && !a.dirty.Load()`.
 2. **Graceful write-behind degradation + flush jitter** ([gate.go](../../actor/gate.go), [writebehind.go](../../actor/writebehind.go)): falls back to synchronous durable commits instead of hard `429` rejections when `wb.missed` is set; adds `[0, min(500ms, window/10)]` jitter to flush timers.
-3. **Two-phase `DrainErr`** ([manager.go](../../actor/manager.go)): releases all resident actors in parallel (32-wide) before running best-effort hottest-first handoffs (32-wide).
+3. **Two-phase `Drain`** ([manager.go](../../actor/manager.go)): releases all resident actors in parallel (32-wide) before running best-effort hottest-first handoffs (32-wide).
 4. **Fresh-actor post-claim `Validate` skip** ([publisher.go](../../durable/publisher.go)): skips redundant `GET leader.json` when `head.Pos.IsZero()`.
 5. **Larger S3 HTTP pool** ([client.go](../../internal/store/s3api/client.go)): `MaxIdleConns=512`, `MaxIdleConnsPerHost=256` (from `100`/`64`).
 6. **SQLite `mmap_size` & read-only capture skip** ([db.go](../../internal/sqlite/db.go)): adds `PRAGMA mmap_size=4194304` (4 MiB) and skips `d.capture(dst)` on read-only turns (saves 2 FDs per read-only actor + skips WAL checksums).
@@ -260,7 +260,7 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 | `S2` (`3 → 6`, viral new) | `360/360` ok, `0` errors; new actors land evenly (`47/90` on new pods); `leaderGET` `-20%` vs baseline. |
 | `S3` (`2 → 5`, bursty idle) | `static`: `40` restore GETs, `p99=416ms`; `adaptive`: **`0` restore GETs, `p99=41ms` (10× faster)**. |
 | `S4` (`5 → 3`, staggered) | `880/880` ok, `0` errors, `p99=41ms` (`4a` light pod first). |
-| `S5b` (`DrainErr` HoL blocking) | Actor `#33` release gap **`1,300ms → 25ms` (52×)**, handoffs OK **`8/48 → 16/48`**, 5s timeouts **`12 → 4`**, hot `p99` **`4.80s → 1.30s`**, cool `p99` **`4.88s → 1.63s`**. |
+| `S5b` (`Drain` HoL blocking) | Actor `#33` release gap **`1,300ms → 25ms` (52×)**, handoffs OK **`8/48 → 16/48`**, 5s timeouts **`12 → 4`**, hot `p99` **`4.80s → 1.30s`**, cool `p99` **`4.88s → 1.63s`**. |
 | `S6` (`SIGKILL` 1 of 4 pods) | With the corrected crash simulation, first recovery took `30.83–30.86s` across three runs with a `15s` TTL. Non-retryable calls can forward until discovery drops the dead peer, then contenders need a full TTL of unchanged heartbeats. Every affected actor advanced epoch; survivors had zero errors. The earlier `15.3s` result included graceful releases. |
 
 ---

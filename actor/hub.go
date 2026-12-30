@@ -93,9 +93,9 @@ func (s *subscription) matches(tag string) bool {
 	return tag == "" || s.tag == tag || slices.Contains(s.tags, tag)
 }
 
-// GetStreams snapshots local owner-side attachments. Tags are routing hints,
+// Streams snapshots local owner-side attachments. Tags are routing hints,
 // not authorization. An empty tag returns all connected streams.
-func (m *Manager) GetStreams(key Key, tag string) []StreamInfo {
+func (m *Manager) Streams(key Key, tag string) []StreamInfo {
 	m.mu.Lock()
 	a := m.actors[key]
 	m.mu.Unlock()

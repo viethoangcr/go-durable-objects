@@ -795,7 +795,7 @@ func (c *hpaCluster) gracefulDrainPod(pod *hpaPod, endpointDelay, streamStagger 
 	// 4. Announce drain and release/handoff actors hottest-first (32 workers).
 	handoffCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
-	drainErr := pod.router.DrainErr(handoffCtx)
+	drainErr := pod.router.Drain(handoffCtx)
 	if err := pod.pub.AnnounceDrain(handoffCtx, true); err != nil {
 		c.t.Logf("pod %s announce drain: %v", pod.name, err)
 	}
@@ -1517,7 +1517,7 @@ func TestHPASimulation(t *testing.T) {
 			})
 		}
 
-		t.Run("5b_DrainErr_HeadOfLine_Blocking", func(t *testing.T) {
+		t.Run("5b_Drain_HeadOfLine_Blocking", func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				defer durable.IsolateTestZstd()()
 				ctx := t.Context()
@@ -1530,14 +1530,14 @@ func TestHPASimulation(t *testing.T) {
 					synctest.Wait()
 				}()
 
-				// Boot pod-0 alone and warm up 48 actors so pod-0 owns ALL 48 (>32 DrainErr workers).
+				// Boot pod-0 alone and warm up 48 actors so pod-0 owns ALL 48 (>32 Drain workers).
 				p0 := c.addPod(ctx, "pod-0")
 				time.Sleep(2 * time.Second)
 				actors := actorList("hol", 48)
 				expected := make(map[string]int64)
 				var mu sync.Mutex
 				runTrafficWaves(ctx, c, actors, 1, 0, nil, expected, &mu)
-				// Give actors 0..31 extra hits so DrainErr sorts them ahead of 32..47.
+				// Give actors 0..31 extra hits so Drain sorts them ahead of 32..47.
 				runTrafficWaves(ctx, c, actors[:32], 2, 0, nil, expected, &mu)
 
 				// Join pod-1 and pod-2 (4 total m.warming slots across the 2 survivors).
@@ -1616,7 +1616,7 @@ func TestHPASimulation(t *testing.T) {
 				net := c.net.snapshot().sub(net0)
 				rels := c.store.releaseEventsSince(drainStart)
 				var firstRel, rel32, rel33, lastRel time.Duration
-				// With 0 active streams, DrainStreams returns immediately; DrainErr starts right after the 2s endpointDelay.
+				// With 0 active streams, DrainStreams returns immediately; Drain starts right after the 2s endpointDelay.
 				releaseOrigin := beginDrainAt.Add(2 * time.Second)
 				if len(rels) > 0 {
 					firstRel = rels[0].at.Sub(releaseOrigin)

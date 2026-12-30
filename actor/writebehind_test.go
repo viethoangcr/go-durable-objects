@@ -99,7 +99,7 @@ func TestWriteBehindProvisionalAndAtomicDrain(t *testing.T) {
 		t.Fatalf("inc after durable read: %v %v", r, err)
 	}
 	// Clean drain must flush pending writes via atomic PublishAndRelease.
-	if err := m.DrainErr(nil); err != nil {
+	if err := m.Drain(nil); err != nil {
 		t.Fatalf("clean drain failed: %v", err)
 	}
 	if sess.releases.Load() == 0 {

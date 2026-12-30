@@ -73,7 +73,7 @@ func New(t testing.TB, registry actor.Registry, opts Options) *Harness {
 	h := &Harness{Manager: m, t: t}
 	h.store, _ = opts.Publisher.(*Store)
 	h.close = sync.OnceFunc(func() {
-		if err := m.DrainErr(nil); err != nil {
+		if err := m.Drain(nil); err != nil {
 			t.Errorf("godotest: drain: %v", err)
 		}
 	})

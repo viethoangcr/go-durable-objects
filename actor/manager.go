@@ -612,18 +612,15 @@ func (m *Manager) Evict(key Key) bool {
 
 // Close stops admission and drains accepted calls through the output gate.
 func (m *Manager) Close() {
-	m.Drain(nil)
+	_ = m.Drain(nil)
 }
 
-// Drain stops admission, then releases the hottest instances first. A
-// successor still has to win its own conditional claim after release.
-func (m *Manager) Drain(handoff func(Key)) {
-	_ = m.DrainErr(handoff)
-}
-
-// DrainErr behaves like Drain and returns any flush or release failure
-// observed while draining dirty write-behind actors.
-func (m *Manager) DrainErr(handoff func(Key)) error {
+// Drain stops admission, flushes write-behind turns and releases every actor. It
+// then calls handoff, if any, for each released actor, the hottest first. A
+// successor still has to win its own conditional claim. Drain returns the
+// failures to publish pending turns. It does not report a failed release of an
+// actor that had nothing to publish.
+func (m *Manager) Drain(handoff func(Key)) error {
 	m.DrainStreams(context.Background(), 0)
 	m.mu.Lock()
 	if !m.closed {
@@ -688,7 +685,7 @@ func (m *Manager) DrainErr(handoff func(Key)) error {
 	return err
 }
 
-func (m *Manager) recordDrainErr(err error) {
+func (m *Manager) recordDrainError(err error) {
 	if err == nil {
 		return
 	}

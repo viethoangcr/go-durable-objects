@@ -694,14 +694,10 @@ func (r *Router) BeginDrain(ctx context.Context) {
 	}
 }
 
-func (r *Router) Drain(ctx context.Context) {
-	_ = r.DrainErr(ctx)
-}
-
-func (r *Router) DrainErr(ctx context.Context) error {
+func (r *Router) Drain(ctx context.Context) error {
 	r.BeginDrain(ctx)
 	self := r.pub.Self()
-	return r.manager.DrainErr(func(key actor.Key) {
+	return r.manager.Drain(func(key actor.Key) {
 		r.handoff(ctx, self, key)
 	})
 }
