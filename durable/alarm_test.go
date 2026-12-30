@@ -639,6 +639,20 @@ func TestAlarmRepairSchedule(t *testing.T) {
 		st.fail.Store(false)
 		until(60, 28, 52)
 	})
+	// An interval that does not divide evenly into checks is not a check longer.
+	synctest.Test(t, func(t *testing.T) {
+		st := &repairStore{Memory: storetest.New(time.Now), begin: time.Now(), passes: make(chan time.Duration, 100)}
+		p := node(t, st, 15*time.Second)
+		p.alarmRepairInterval = 10_000 * time.Second
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, nil)
+		time.Sleep(10_001 * time.Second)
+		if len(st.passes) != 2 {
+			t.Fatalf("%d passes, want one at the start and one after the interval", len(st.passes))
+		}
+	})
 }
 
 func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {

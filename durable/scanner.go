@@ -99,7 +99,8 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	}
 	var group sync.WaitGroup
 	// Split the interval evenly into checks at most maxRepairCheck apart.
-	repairCheck := repairInterval / ((repairInterval + maxRepairCheck - 1) / maxRepairCheck)
+	checks := (repairInterval + maxRepairCheck - 1) / maxRepairCheck
+	repairCheck := (repairInterval + checks - 1) / checks // rounded up, or it takes one more
 	group.Go(func() { run(0, repairCheck, repairInterval, "alarm.repair", p.repairAlarms) })
 	for shard := range shards {
 		group.Go(func() {

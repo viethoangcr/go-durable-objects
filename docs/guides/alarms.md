@@ -114,7 +114,8 @@ storage so scanners can wake them on time:
   repair pass costs `LIST` + one `GET` per manifest and per scheduled hint;
   budget this linear cost before enabling alarms at very high actor
   cardinality. A failed pass is retried, and a new owner of shard 0 starts its
-  own pass, within an hour.
+  own pass, within an hour. An actor whose manifest cannot be read fails the whole
+  pass, so repair stays hourly until that is fixed.
 - **Removing a namespace or its alarm handler:** Its alarms are kept, not
   delivered, and cannot delay others. While another namespace handles alarms, each
   repair pass deletes the outdated hints and logs a warning with the number of
