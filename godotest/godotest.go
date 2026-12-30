@@ -34,7 +34,7 @@ type Options struct {
 	// private registry, so parallel tests share nothing. Unless Cache.IdleDBClose
 	// or Cache.IdleEvict is set, actors do not go idle on their own: a synctest
 	// clock jump would otherwise race idle eviction against the next call. Use
-	// Harness.Reactivate to test eviction.
+	// Harness.Reactivate to test eviction. GroupWindow defaults to no delay.
 	Actor actor.Options
 }
 
@@ -62,6 +62,9 @@ func New(t testing.TB, registry actor.Registry, opts Options) *Harness {
 	}
 	if c := &opts.Actor.Cache; c.IdleDBClose == 0 && c.IdleEvict == 0 {
 		c.IdleDBClose = neverIdle // IdleEvict defaults to twice this
+	}
+	if opts.Actor.GroupWindow == 0 {
+		opts.Actor.GroupWindow = -1
 	}
 	m, err := actor.NewManager(registry, opts.Publisher, opts.Actor)
 	if err != nil {
@@ -184,7 +187,7 @@ func (h *Harness) LoseNextResponse(ctx context.Context, key actor.Key) {
 func (h *Harness) InterceptPublish(ctx context.Context, key actor.Key, fn func(commit func() error) error) {
 	h.t.Helper()
 	s := h.needStore()
-	// Activating a new actor publishes its empty baseline. Get that out of the way.
+	// Report a failing activation here, not as an uncertain write.
 	h.warm(ctx, key)
 	s.intercept(key, fn)
 }

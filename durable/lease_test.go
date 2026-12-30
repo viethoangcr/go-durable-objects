@@ -21,7 +21,7 @@ var testKey = actor.Key{Namespace: "counter", ID: "a/b"}
 
 func TestPublisherConcurrencyDefaults(t *testing.T) {
 	p := node(t, storetest.New(time.Now), 20*time.Second)
-	if cap(p.uploads) != 16 || cap(p.restores) != 4 {
+	if cap(p.uploads) != 64 || cap(p.restores) != 32 {
 		t.Fatalf("got %d uploads, %d restores", cap(p.uploads), cap(p.restores))
 	}
 }

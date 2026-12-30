@@ -70,7 +70,7 @@ type alarmFixture struct {
 }
 
 func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
-	return groupedAlarmFixture(t, handler, 0)
+	return groupedAlarmFixture(t, handler, -1)
 }
 
 func groupedAlarmFixture(t *testing.T, handler actor.AlarmHandler, window time.Duration) *alarmFixture {

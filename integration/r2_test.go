@@ -155,8 +155,7 @@ func runDurableIntegration(t *testing.T, prefixBase string, makeStore func(prefi
 					BucketPrefix: prefix,
 					Dir:          t.TempDir(),
 					Durability: actor.DurabilityOptions{
-						OpenFresh:         !tc.format.DisableInline,
-						LeaseBoundedReads: !tc.format.DisableInline,
+						DisableLeaseBoundedReads: tc.format.DisableInline,
 					},
 				})
 				if err != nil {

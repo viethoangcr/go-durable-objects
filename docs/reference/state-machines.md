@@ -426,22 +426,23 @@ stateDiagram-v2
     [*] --> BaselinePublished: restore Schema=0 with Pos
     [*] --> SchemaCommitted: restore Schema > 0
     [*] --> Rejected: head.Schema > len(Migrations)
-    Uninitialized --> Previewing: OpenFresh read or check
+    Uninitialized --> Previewing: read or check
     BaselinePublished --> Previewing: read at Schema=0
     SchemaCommitted --> Previewing: read with migrations pending
     Previewing --> Uninitialized: rollback (if Pos=0)
     Previewing --> BaselinePublished: rollback (if Schema=0, Pos>0)
     Previewing --> SchemaCommitted: rollback (if Schema>0)
-    Uninitialized --> BaselinePublished: eager _do_requests batch 1
-    Uninitialized --> SchemaCommitted: first mutation (OpenFresh)
+    Uninitialized --> SchemaCommitted: first mutation
+    Uninitialized --> BaselinePublished: first mutation, no migrations
     BaselinePublished --> SchemaCommitted: first new mutation
     SchemaCommitted --> SchemaCommitted: newer binary migrates on new mutation
     Rejected --> [*]
 ```
 
-- Without `OpenFresh`, activation eagerly publishes batch 1 containing
-  `_do_requests` (still `Schema=0`). With `OpenFresh`, cold reads skip that
-  baseline PUT (they still perform the 1 claim CAS PUT on `leader.json`).
+- Activation publishes no batch: a cold read of an absent actor performs only
+  the 1 claim CAS PUT on `leader.json`. `BaselinePublished` actors have no
+  migrations, or were opened by a release up to `v0.1.0-rc.2` with `OPEN_FRESH=0` or
+  the old Go zero value.
 - Idempotency replays run before `mutate`, so replays never migrate. Migrations
   commit atomically with the first new mutation and verify
   `PRAGMA user_version == next.Schema`.
@@ -657,8 +658,7 @@ stateDiagram-v2
 - Every transition stamps a fresh `Transition` nonce and uses strict
   `If-None-Match: *` or `If-Match: <etag>`. Every manifest has `Format=2`; any
   other value is rejected with an error, never treated as absent.
-- `EmptyOwned` stays empty across `OpenFresh` reads and `OpenFresh` `Warm`
-  calls (without `OpenFresh`, activation publishes batch 1 immediately).
+- `EmptyOwned` stays empty across reads and `Warm` calls.
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets
   `Deleted=true`, clears `Owner`/`Journal`/`PrevSeg`, increments `Epoch`, and
   retires any alarm hint. Calling `DeleteAll` on an already-tombstoned matching

@@ -85,7 +85,7 @@ func checkExport(t *testing.T, p *Publisher, at Point, now time.Time, want int) 
 	}
 	defer db.Close()
 	var count, requests int
-	if err := db.QueryRow("SELECT n, (SELECT count(*) FROM _do_requests) FROM t").Scan(&count, &requests); err != nil || count != want || requests != want {
+	if err := db.QueryRow("SELECT n, (SELECT count(*) FROM _do_requests WHERE key<>?) FROM t", baselineKey).Scan(&count, &requests); err != nil || count != want || requests != want {
 		t.Fatalf("ledger %d/%d, want %d: %v", count, requests, want, err)
 	}
 	if _, err := p.export(t.Context(), testKey, at, path, now); !errors.Is(err, os.ErrExist) {
@@ -118,7 +118,7 @@ func checkRetentionLedger(t *testing.T, inline bool) {
 	p := node(t, mem, 20*time.Second)
 	p.ratio = 1
 	p.enableInline = inline
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	early := time.Now().Add(-time.Second)
 	var first reference
 	var points []reference
@@ -207,7 +207,7 @@ func TestIdleSmallTailAndLateUpload(t *testing.T) {
 	mem := storetest.New(func() time.Time { return time.Unix(1, 0) })
 	p := node(t, mem, 20*time.Second)
 	p.ratio = 1
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "only", "1")
 	before, k := current(t, p)
 	if before.Latest.Size >= 128<<10 {
@@ -360,7 +360,7 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 		p := node(t, storetest.New(time.Now), 20*time.Second)
 		p.minCompactObjects, p.enableInline = 3, false
 		p.runMaintenance(1)
-		m := manager(t, p, 1)
+		m := seeded(t, p, 1)
 		expect(t, m, "one", "1")
 		time.Sleep(3 * time.Second)
 		s := resident(t, p)
@@ -456,7 +456,7 @@ func TestReadLeadingFullTail(t *testing.T) {
 		delay:   pendingAge + 200*time.Millisecond,
 	}
 	p := node(t, st, 20*time.Second)
-	first := manager(t, p, 1)
+	first := seeded(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
 		expect(t, first, n, n)
@@ -520,7 +520,7 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
 	opts := actor.Options{Admission: actor.AdmissionOptions{MaxPendingAge: pendingAge}}
-	first := manager(t, p, 1)
+	first := seeded(t, p, 1)
 	for i := 1; i <= 512; i++ {
 		n := strconv.Itoa(i)
 		expect(t, first, n, n)
@@ -607,7 +607,7 @@ func TestPausedSnapshot(t *testing.T) {
 			defer resume()
 			p := node(t, pause, 20*time.Second)
 			p.ratio = 1
-			m := manager(t, p, 1)
+			m := seeded(t, p, 1)
 			expect(t, m, "original", "1")
 			before, _ := current(t, p)
 			s := resident(t, p)
@@ -652,7 +652,7 @@ func TestPausedSnapshot(t *testing.T) {
 			}
 			q := node(t, mem, 20*time.Second)
 			q.ratio = 1
-			next := manager(t, q, 1)
+			next := seeded(t, q, 1)
 			want := 2
 			if action == "recreate" {
 				want = 1
@@ -716,7 +716,7 @@ func TestAmbiguousSnapshotRelease(t *testing.T) {
 	mem := storetest.New(time.Now)
 	p := node(t, &lostReplacement{Memory: mem}, 20*time.Second)
 	p.ratio = 1
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "one", "1")
 	if err := compact(ctx, resident(t, p)); !errors.Is(err, store.ErrOutcomeUnknown) {
 		t.Fatal("expected uncertain installation", err)
@@ -744,7 +744,7 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 	st := &damageSnapshot{Memory: storetest.New(time.Now)}
 	p := node(t, st, 20*time.Second)
 	p.ratio = 1
-	m := manager(t, p, 1)
+	m := seeded(t, p, 1)
 	expect(t, m, "one", "1")
 	s := resident(t, p)
 	before, k := current(t, p)
@@ -825,6 +825,7 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		actors = append(actors, k)
+		seed(t, m, id)
 		add(m, id)
 		s, _ := p.active.Load(k)
 		if err := compact(ctx, s.(*session)); err != nil {

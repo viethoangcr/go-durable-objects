@@ -42,7 +42,7 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 				}
 				return &actor.Response{Payload: []byte(fmt.Sprintf("%d", v))}, nil
 			}},
-			"get": {ReadOnly: true, LeaseBoundedRead: true, Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+			"get": {ReadOnly: true, Handle: func(ctx context.Context, tr *actor.Turn, _ *actor.Request) (*actor.Response, error) {
 				var v int64
 				if err := tr.SQL.QueryRowContext(ctx, "SELECT n FROM counter").Scan(&v); err != nil {
 					return nil, err
@@ -52,24 +52,23 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 		},
 	}}
 	m, err := actor.NewManager(reg, p, actor.Options{
-		Dir:        t.TempDir(),
-		Durability: actor.DurabilityOptions{OpenFresh: true},
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	key := actor.Key{Namespace: "counter", ID: "j1"}
-	// Cold read on absent actor with OpenFresh skips baseline _do_requests upload
-	// (at most 1 claim PUT on leader.json, 0 data PUTs).
+	// A cold read of an absent actor uploads no data: at most 1 claim PUT on
+	// leader.json.
 	beforeRead := inst.Counts()
 	resp, err := m.Invoke(ctx, &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
 	if err != nil || string(resp.Payload) != "0" {
-		t.Fatalf("cold open_fresh read: %q %v", resp.GetPayload(), err)
+		t.Fatalf("cold read: %q %v", resp.GetPayload(), err)
 	}
 	afterRead := inst.Counts()
 	if got := afterRead.Puts - beforeRead.Puts; got > 1 {
-		t.Fatalf("expected <=1 PUT (claim only, no baseline) on cold read with OpenFresh, got %d", got)
+		t.Fatalf("expected <=1 PUT (claim only) on cold read, got %d", got)
 	}
 
 	// Write enough inline mutations to trigger sealing into .seg objects.
@@ -150,7 +149,7 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	}
 
 	// Reacquire through a fresh manager and verify state + idempotency replay.
-	m2, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir(), Durability: actor.DurabilityOptions{OpenFresh: true}})
+	m2, err := actor.NewManager(reg, p, actor.Options{Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

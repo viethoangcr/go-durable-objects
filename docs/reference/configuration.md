@@ -68,18 +68,17 @@ prefix (`godo` appends `v1/` automatically):
 
 | Env var | Default | Valid range | Durable-only | Purpose |
 | --- | --- | --- | :---: | --- |
-| `OPEN_FRESH` | `1` | `0 \| 1` | Yes | Defer `_do_requests` table creation until first mutation (cold reads skip baseline PUT). |
 | `LEASE_BOUNDED_READS` | `1` | `0 \| 1` | Yes | Allow clean read-only groups to validate via local lease (`0` GETs) unless `RequireDurable` or alarm read. |
-| `MAX_ACTORS_PER_POD` | `4096` | `256..100000` | No | Resident actor cap per pod (`actor.Options` zero value remains `256` for embedders). |
-| `MAX_REQUESTS_PER_ACTOR` | `512` | `16..4096` | No | Per-actor mailbox queue depth (`actor.Options` zero value remains `128` for embedders). |
-| `MAX_STREAMS_PER_POD` | `1024` | `16..100000` | No | Concurrent WebSocket/gRPC streams per pod across both owner and proxy legs (`actor.Options` zero value remains `256` for embedders). |
+| `MAX_ACTORS_PER_POD` | `4096` | `256..100000` | No | Resident actor cap per pod. |
+| `MAX_REQUESTS_PER_ACTOR` | `512` | `16..4096` | No | Per-actor mailbox queue depth. |
+| `MAX_STREAMS_PER_POD` | `1024` | `16..100000` | No | Concurrent WebSocket/gRPC streams per pod across both owner and proxy legs. |
 | `DISK_HIGH_MIB` | `unset` (auto: `7168`) | `2080..1048576` | No | High-water mark in MiB for reserved/on-disk actor cache bytes (leave unset for `7 GiB` default; `0` fails). |
 | `DISK_LOW_MIB` | `unset` (auto: `5/7` of high) | `1..1048575` | No | Low-water target in MiB for disk-pressure eviction. Must be strictly `<` effective `DISK_HIGH_MIB`. |
 | `IDLE_EVICT_DELAY_S` | `unset` (auto: `2×` idle close) | `10..86400` | No | Static-mode idle delay before releasing an actor's lease and deleting local files. Must be `>` `IDLE_DB_CLOSE_DELAY_S`. |
 | `MAX_TOTAL_PENDING_MIB` | `128` | `8..4096` | No | Pod-wide queued pending request/response byte cap before shedding HTTP `429`. |
 | `MAX_WAIT_MS` | `5000` | `100..60000` | No | Maximum admission/turn wait time in milliseconds before failing with overload. |
 | `MAX_PENDING_AGE_S` | `30` | `1..300` | No | Maximum queued mutation age in seconds before rejecting overload. Must be `>` `GROUP_COMMIT_WINDOW_MS`. |
-| `ACTIVATION_TIMEOUT_S` | `21600` | `5..21600` | No | Timeout for cold activation/restore and pre-write maintenance (`actor.Options` zero value remains `900s` for embedders); does not cap resident actor lifetime. |
+| `ACTIVATION_TIMEOUT_S` | `900` | `5..21600` | No | Timeout for cold activation/restore and pre-write maintenance; does not cap resident actor lifetime. |
 | `MAX_DIRTY_ACTORS_PER_POD` | `unset` (unlimited) | `>= 1` | Yes | Cap on simultaneously dirty write-behind actors per pod. |
 | `ACTOR_GROWTH_RESERVE_MIB` | `32` | `2..32` | No | Per-actor SQLite growth headroom reserved on open and after checkpoint. Smaller steps limit growth in a single turn. |
 | `ACTOR_RESTORE_RESERVE_MIB` | `unset` (auto) | `4..1024` | No | Stage-1 disk reservation per cold restore (leave unset for `1 GiB` in `static`, `16 MiB` in non-static). |

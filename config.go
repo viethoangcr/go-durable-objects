@@ -251,6 +251,10 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 	if rt.Eviction.MaxConcurrentRestores > 0 {
 		maxRestores = min(rt.Eviction.MaxConcurrentRestores, 256)
 	}
+	groupWindow := cfg.GroupCommitWindow
+	if groupWindow == 0 {
+		groupWindow = -1 // 0 disables it here, but selects the default in actor.Options
+	}
 	return Config{
 		Storage: durable.Config{
 			Store:    config.LoadStore(cfg.Bucket),
@@ -275,7 +279,7 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 		},
 		Actor: actor.Options{
 			BucketPrefix: cfg.Bucket.Prefix,
-			GroupWindow:  cfg.GroupCommitWindow,
+			GroupWindow:  groupWindow,
 			Cache: actor.CacheOptions{
 				MaxActors:           rt.Actor.MaxActorsPerPod,
 				MaxOpenDBs:          cfg.MaxOpenDBsPerPod,
@@ -295,9 +299,8 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 				ActivationTimeout: rt.Actor.ActivationTimeout,
 			},
 			Durability: actor.DurabilityOptions{
-				OpenFresh:         rt.Actor.OpenFresh,
-				LeaseBoundedReads: rt.Actor.LeaseBoundedReads,
-				MaxDirtyActors:    rt.Actor.MaxDirtyActorsPerPod,
+				DisableLeaseBoundedReads: !rt.Actor.LeaseBoundedReads,
+				MaxDirtyActors:           rt.Actor.MaxDirtyActorsPerPod,
 			},
 			Eviction: actor.EvictionConfig{
 				Policy:                rt.Eviction.Policy,

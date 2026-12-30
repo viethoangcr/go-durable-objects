@@ -29,7 +29,7 @@ func TestExportTimeBeforeWindow(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p := journalNode(t, storetest.New(time.Now), r2ClockError)
 				p.enableInline = inline
-				m := manager(t, p, 1)
+				m := seeded(t, p, 1)
 				expect(t, m, "one", "1")
 				time.Sleep(3 * time.Second)
 				expect(t, m, "two", "2")
@@ -147,7 +147,7 @@ func TestExportTimeBeforeUnprovenHead(t *testing.T) {
 			t.Run(name+"/"+clockError.String(), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					p := journalNode(t, storetest.New(time.Now), clockError)
-					h := &history{T: t, p: p, m: manager(t, p, 1)}
+					h := &history{T: t, p: p, m: seeded(t, p, 1)}
 					build(h)
 					head := h.writes[len(h.writes)-1]
 					if m, _ := current(t, p); m.Latest != head.ref || m.Journal[len(m.Journal)-1].Observed != 0 {
@@ -222,7 +222,7 @@ func TestExportTimeAcrossLostReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &lostReply{Memory: storetest.New(time.Now), applied: make(chan struct{}), resume: make(chan struct{})}
 		p := journalNode(t, st, 0)
-		m := manager(t, p, 1)
+		m := seeded(t, p, 1)
 		expect(t, m, "one", "1")
 		time.Sleep(time.Second)
 		st.armed = true
@@ -264,7 +264,7 @@ func TestExportTimeAcrossLostReply(t *testing.T) {
 func TestExportTimeBeforeGeneration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := journalNode(t, storetest.New(time.Now), 0)
-		m := manager(t, p, 1)
+		m := seeded(t, p, 1)
 		expect(t, m, "old", "1")
 		m.Close()
 		time.Sleep(time.Second)
@@ -275,7 +275,7 @@ func TestExportTimeBeforeGeneration(t *testing.T) {
 		if err := p.DeleteAll(t.Context(), testKey, old.Generation.String()); err != nil {
 			t.Fatal(err)
 		}
-		expect(t, manager(t, p, 1), "new", "1")
+		expect(t, seeded(t, p, 1), "new", "1")
 		if m, _ := current(t, p); m.Generation == old.Generation {
 			t.Fatal("generation was not replaced")
 		}

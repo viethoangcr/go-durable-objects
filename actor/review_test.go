@@ -69,7 +69,7 @@ func testLeaseBoundedReads(t *testing.T) {
 		},
 	}
 	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{
-		Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond, Durability: DurabilityOptions{LeaseBoundedReads: true},
+		Dir: t.TempDir(), GroupWindow: 20 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +123,15 @@ func testLeaseBoundedReads(t *testing.T) {
 	}
 }
 
+func TestDisableLeaseBoundedReads(t *testing.T) {
+	sess := &localCheckSession{}
+	m := manager(t, fixture(), localCheckPub{sess: sess}, Options{Durability: DurabilityOptions{DisableLeaseBoundedReads: true}})
+	expect(t, m, "get", "", "0")
+	if local, val := sess.localCalls.Load(), sess.valCalls.Load(); local != 0 || val != 1 {
+		t.Fatalf("got ValidateLocal=%d Validate=%d, want 0 and 1", local, val)
+	}
+}
+
 // ValidateLocal is optional. Without it, a lease-bounded read must still be
 // fenced by Validate, on an idle actor and behind a write in flight.
 func TestLeaseBoundedReadsWithoutValidateLocal(t *testing.T) {
@@ -139,7 +148,7 @@ func TestLeaseBoundedReadsWithoutValidateLocal(t *testing.T) {
 					}
 					return nil
 				}
-				m := manager(t, fixture(), p, Options{Durability: DurabilityOptions{LeaseBoundedReads: true}})
+				m := manager(t, fixture(), p, Options{})
 				expect(t, m, "add", "a", "1")
 				expect(t, m, "get", "", "1")
 				if n := validations.Load(); n != 1 {

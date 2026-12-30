@@ -97,7 +97,7 @@ func TestUnknownCommitReleasedWithoutDroppingHead(t *testing.T) {
 	fault := &uncertain{Store: mem}
 	fault.lose.Store(true)
 	p := node(t, fault, 20*time.Second)
-	if _, err := invoke(t, manager(t, p, 1), "one"); !errors.Is(err, actor.ErrUnavailable) {
+	if _, err := invoke(t, seeded(t, p, 1), "one"); !errors.Is(err, actor.ErrUnavailable) {
 		t.Fatal("expected an unknown outcome", err)
 	}
 	peer := manager(t, node(t, mem, 20*time.Second), 1)
@@ -397,7 +397,7 @@ func TestRestoreThroughSegments(t *testing.T) {
 			p := node(t, storetest.New(time.Now), 20*time.Second)
 			p.enableInline = tc.inline
 			p.ratio = 1 // a full tail must be compacted before a replay
-			m := manager(t, p, 1)
+			m := seeded(t, p, 1)
 			for i := 1; i <= tc.writes; i++ {
 				expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
 			}

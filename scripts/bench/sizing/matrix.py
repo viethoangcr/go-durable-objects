@@ -39,7 +39,6 @@ S3_SAME_REGION = {
 
 BASE_ENV = {
     "JOURNAL_INLINE": "1",
-    "OPEN_FRESH": "1",
     "LEASE_BOUNDED_READS": "1",
     "EVICTION_POLICY": "adaptive",
     "ALARM_SHARDS": "1",

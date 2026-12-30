@@ -2,6 +2,7 @@ package actor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -184,8 +185,11 @@ func (a *instance) requestEarlyFlush() {
 }
 
 func (a *instance) closedDB(path string) error {
-	fi, err := os.Stat(path)
-	if err != nil {
+	// Closing a database that was never written removes its file.
+	var size int64
+	if fi, err := os.Stat(path); err == nil {
+		size = fi.Size()
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	a.m.mu.Lock()
@@ -194,9 +198,9 @@ func (a *instance) closedDB(path string) error {
 	a.m.open--
 	a.open, a.closing = false, false
 	a.evictEntry.Open = false
-	actual := a.withImage(fi.Size())
+	actual := a.withImage(size)
 	a.setActualDiskLocked(actual)
-	a.m.recordKnownSizeLocked(a.key, fi.Size())
+	a.m.recordKnownSizeLocked(a.key, size)
 	if a.admitted {
 		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
 	}

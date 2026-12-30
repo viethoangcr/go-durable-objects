@@ -61,14 +61,13 @@ func TestWriteBehindProvisionalAndAtomicDrain(t *testing.T) {
 		},
 	}}
 	m, err := NewManager(reg, wbPub{sess: sess}, Options{
-		Dir:        t.TempDir(),
-		Durability: DurabilityOptions{OpenFresh: true},
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	// First mutation with OpenFresh migrates schema so it goes durable.
+	// The first mutation migrates the schema so it goes durable.
 	r1, err := m.Invoke(ctx, &Request{Namespace: "telemetry", ActorId: "a1", Method: "inc", IdempotencyKey: "k1"})
 	if err != nil || string(r1.Payload) != "1" {
 		t.Fatalf("first inc: %v %v", r1, err)
@@ -145,8 +144,7 @@ func TestWriteBehindStreamInvokeIsDurable(t *testing.T) {
 		},
 	}}
 	m, err := NewManager(reg, wbPub{sess: sess}, Options{
-		Dir:        t.TempDir(),
-		Durability: DurabilityOptions{OpenFresh: true},
+		Dir: t.TempDir(),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -28,7 +28,7 @@ var errHandlerAuth = errors.New("handler returned an auth error")
 type capture struct {
 	bytes.Buffer
 	actor *instance
-	call  *call // nil for activation
+	call  *call
 }
 
 func (w *capture) Write(p []byte) (int, error) {
@@ -131,55 +131,13 @@ func (a *instance) run() {
 	}
 	a.releaseColdSlot()
 
-	// Only the runtime table belongs in the empty baseline. User migrations
-	// commit with the first mutation, even for a brand-new generation.
-	// With OpenFresh enabled, defer even _do_requests creation to the first
-	// mutation so cold reads on absent actors cost 0 PUTs.
-	if head.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
-		var version uint32
-		if err := db.Preview(ctx, func(tx sqlite.Tx) error {
-			return tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-		}, func(sqlite.Tx) error { return nil }); err != nil || version != head.Schema {
-			return
-		}
-	} else {
-		initial := capture{actor: a}
-		pos, err := db.Turn(ctx, &initial, func(tx sqlite.Tx) error {
-			var version uint32
-			if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil || version != head.Schema {
-				return ErrUnavailable
-			}
-			if !head.Pos.IsZero() {
-				return nil
-			}
-			_, err := tx.ExecContext(ctx, `CREATE TABLE _do_requests (
-				key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
-			) WITHOUT ROWID`)
-			return err
-		})
-		if err != nil {
-			if errors.Is(err, errCaptureBudget) {
-				failure = ErrOverloaded
-			}
-			return
-		}
-		if !head.Pos.IsZero() && pos != head.Pos {
-			return
-		}
-		if head.Pos.IsZero() {
-			next := Head{Pos: pos}
-			if err := session.Publish(ctx, head, next, initial.Bytes()); err != nil {
-				if errors.Is(err, ErrOverloaded) {
-					failure = ErrOverloaded
-				}
-				return
-			}
-			a.reserve(nil, -initial.Len())
-			if db.Checkpoint(ctx, pos) != nil {
-				return
-			}
-			head = next
-		}
+	// An absent actor publishes nothing here, so cold reads of it cost no PUTs.
+	// Its first mutation creates every table.
+	var version uint32
+	if err := db.Preview(ctx, func(tx sqlite.Tx) error {
+		return tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	}, func(sqlite.Tx) error { return nil }); err != nil || version != head.Schema {
+		return
 	}
 	cancel()
 	a.releaseWarmSlot()
@@ -337,7 +295,7 @@ func (a *instance) replay(ctx context.Context, tx sqlite.Tx, c *call, base Head)
 	}
 	sum := sha256.Sum256(raw)
 	var stored, payload []byte
-	if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
+	if base.Pos.IsZero() {
 		err = sql.ErrNoRows
 	} else {
 		err = tx.QueryRowContext(ctx, "SELECT fingerprint, result FROM _do_requests WHERE key=?", c.req.IdempotencyKey).Scan(&stored, &payload)
@@ -366,7 +324,7 @@ func (a *instance) replay(ctx context.Context, tx sqlite.Tx, c *call, base Head)
 // pending migrations, recording the new version in next, and checks that the
 // handler left the schema version alone.
 func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *Head, deadline time.Time, invoke func(sqlite.Tx) error) error {
-	if base.Pos.IsZero() && a.m.opts.Durability.OpenFresh {
+	if base.Pos.IsZero() {
 		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_requests (
 			key TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, result BLOB NOT NULL
 		) WITHOUT ROWID`); err != nil {

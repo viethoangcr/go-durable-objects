@@ -54,8 +54,7 @@ func TestVacuumSharesPublication(t *testing.T) {
 			if m.bytes != 0 || a.bytes != 0 {
 				t.Errorf("still charged: %d for the pod, %d for the actor", m.bytes, a.bytes)
 			}
-			// The first publication creates the empty database.
-			if n := int(sess.publishes.Load()); tc.window == 0 && n != len(writes)+1 {
+			if n := int(sess.publishes.Load()); tc.window == 0 && n != len(writes) {
 				t.Errorf("%d publications for %d writes", n, len(writes))
 			}
 		})

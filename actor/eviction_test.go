@@ -581,9 +581,8 @@ func TestEvictionEarlyFlushRelievesDirtyWriteBehindStarvation(t *testing.T) {
 		SampleFD:  func() (int, int, bool) { return 10, 100, true },
 	}
 	m, err := NewManager(reg, pub, Options{
-		Cache:      cache,
-		Durability: DurabilityOptions{OpenFresh: true},
-		Eviction:   evict,
+		Cache:    cache,
+		Eviction: evict,
 	})
 	if err != nil {
 		t.Fatal(err)

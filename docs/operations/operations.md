@@ -29,7 +29,7 @@ cosign verify ghcr.io/viethoangcr/go-durable-objects@sha256:<digest> \
   match `LEASE_TTL_S` across every pod, and keep host UTC clocks within **1 s**.
 - **Rollout order:**
   1. If upgrading a bucket last written by `v0.1.0-rc.1`, confirm no legacy v1
-     actors remain ([upgrading](../guides/upgrading.md#v010-rc1-to-v010)).
+     actors remain ([upgrading](../guides/upgrading.md#v010-rc1-to-v010-rc2)).
   2. When enabling alarms on an existing cluster, roll out `ALARMS_ENABLED=1`
      and the alarm handler to **all** pods before scheduling alarms
      ([alarms](../guides/alarms.md#rollout-and-failure-behavior)).

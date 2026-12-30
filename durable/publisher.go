@@ -47,9 +47,9 @@ type AlarmConfig struct {
 
 // ConcurrencyConfig bounds simultaneous object-store uploads and restores.
 type ConcurrencyConfig struct {
-	// MaxUploads bounds concurrent publications (0 defaults to 16, range 1..512).
+	// MaxUploads bounds concurrent publications (0 defaults to 64, range 1..512).
 	MaxUploads int
-	// MaxRestores bounds concurrent restores (0 defaults to 4, range 1..256).
+	// MaxRestores bounds concurrent restores (0 defaults to 32, range 1..256).
 	MaxRestores int
 }
 
@@ -117,10 +117,10 @@ func (c *Config) defaults() {
 		c.Format.IdleConfirmDelay = 2 * time.Second
 	}
 	if c.Limits.MaxUploads == 0 {
-		c.Limits.MaxUploads = 16
+		c.Limits.MaxUploads = 64
 	}
 	if c.Limits.MaxRestores == 0 {
-		c.Limits.MaxRestores = 4
+		c.Limits.MaxRestores = 32
 	}
 }
 

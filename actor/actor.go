@@ -87,13 +87,12 @@ type Definition struct {
 
 // Method routes one method name to its handler and retry semantics.
 type Method struct {
-	ReadOnly         bool
-	Retryable        bool
-	LeaseBoundedRead bool // allow serving clean reads under local lease without Validate GET
-	RequireDurable   bool // force durable CAS gate even in write-behind namespaces
-	Handle           func(context.Context, *Turn, *Request) (*Response, error)
-	alarmHint        string // internal only; never selected by an InvokeRequest
-	storedSchema     bool   // internal reads of _do_ tables: skip pending migrations
+	ReadOnly       bool
+	Retryable      bool
+	RequireDurable bool // force durable CAS gate even in write-behind namespaces
+	Handle         func(context.Context, *Turn, *Request) (*Response, error)
+	alarmHint      string // internal only; never selected by an InvokeRequest
+	storedSchema   bool   // internal reads of _do_ tables: skip pending migrations
 }
 
 // Turn is the transaction context passed to one method handler. It must be
@@ -167,11 +166,11 @@ type AdmissionOptions struct {
 // DurabilityOptions configures read/write durability shortcuts and write-behind
 // concurrency bounds.
 type DurabilityOptions struct {
-	// OpenFresh skips eager _do_requests baseline upload on empty actors.
-	OpenFresh bool
-	// LeaseBoundedReads permits clean read-only groups to skip Validate GETs while the lease holds.
-	// A Session without a ValidateLocal(Head) error method still gets Validate calls.
-	LeaseBoundedReads bool
+	// DisableLeaseBoundedReads makes every clean read revalidate ownership with the
+	// publisher. By default such reads rely on the local lease while it holds, except
+	// in sessions that do not implement LocalValidator. To revalidate the reads of one
+	// method only, set Method.RequireDurable.
+	DisableLeaseBoundedReads bool
 	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
 	MaxDirtyActors int
 }
@@ -197,11 +196,13 @@ type ObservabilityOptions struct {
 type Options struct {
 	Dir          string
 	BucketPrefix string
-	GroupWindow  time.Duration
-	Cache        CacheOptions
-	Admission    AdmissionOptions
-	Durability   DurabilityOptions
-	Eviction     EvictionConfig
+	// GroupWindow delays a commit so that concurrent requests can share it. It
+	// defaults to 10ms and is at most 20ms. A negative value disables the delay.
+	GroupWindow time.Duration
+	Cache       CacheOptions
+	Admission   AdmissionOptions
+	Durability  DurabilityOptions
+	Eviction    EvictionConfig
 	// Observability selects the logger, metrics registerer and tracing.
 	Observability ObservabilityOptions
 	// OnEffectError observes failed best-effort callbacks, not admission failures.
@@ -212,11 +213,16 @@ func (o *Options) defaults() {
 	if o.BucketPrefix == "" {
 		o.BucketPrefix = "v1/"
 	}
+	if o.GroupWindow == 0 {
+		o.GroupWindow = 10 * time.Millisecond
+	} else if o.GroupWindow < 0 {
+		o.GroupWindow = -1
+	}
 	if o.Cache.MaxActors == 0 {
-		o.Cache.MaxActors = 256
+		o.Cache.MaxActors = 4096
 	}
 	if o.Cache.MaxOpenDBs == 0 {
-		o.Cache.MaxOpenDBs = o.Cache.MaxActors
+		o.Cache.MaxOpenDBs = min(1000, o.Cache.MaxActors)
 	}
 	if o.Cache.IdleDBClose == 0 {
 		o.Cache.IdleDBClose = 15 * time.Second
@@ -238,10 +244,10 @@ func (o *Options) defaults() {
 		o.Cache.GrowthReserveBytes = 32 << 20
 	}
 	if o.Admission.MaxRequests == 0 {
-		o.Admission.MaxRequests = 128
+		o.Admission.MaxRequests = 512
 	}
 	if o.Admission.MaxStreams == 0 {
-		o.Admission.MaxStreams = 256
+		o.Admission.MaxStreams = 1024
 	}
 	if o.Admission.MaxBytes == 0 {
 		o.Admission.MaxBytes = DefaultMaxBytes
@@ -274,7 +280,7 @@ var errInvalidOptions = errors.New("invalid actor configuration")
 // Validate checks option limits after applying defaults.
 func (o Options) Validate() error {
 	o.defaults()
-	if o.GroupWindow < 0 || o.GroupWindow > 20*time.Millisecond ||
+	if o.GroupWindow > 20*time.Millisecond ||
 		o.Cache.MaxActors < 1 || o.Admission.MaxRequests < 1 || o.Admission.MaxStreams < 1 ||
 		o.Admission.MaxBytes < 1 || o.Admission.MaxTotalBytes < 1 ||
 		o.Cache.MaxOpenDBs < 1 || o.Cache.IdleDBClose <= 0 || o.Cache.IdleEvict <= o.Cache.IdleDBClose ||

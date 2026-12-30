@@ -169,17 +169,17 @@ fi
 cp "deploy/$base.yaml" "$tmp/base.yaml"
 cp scripts/kind/single.yaml "$tmp/patch.yaml"
 # Default kind suites (failover, chat, editor, agents) run on the shipping
-# default stack (v2 journal + inline, OPEN_FRESH=1, LEASE_BOUNDED_READS=1,
+# default stack (v2 journal + inline, LEASE_BOUNDED_READS=1,
 # EVICTION_POLICY=adaptive). Override only what specific suites assert:
-# - single: keeps OPEN_FRESH=1 + LEASE_BOUNDED_READS=1, pins static eviction for churn() 429/25s sweeps.
-# - rolling/multi/mixed/soak/fleet: pin OPEN_FRESH=0, LEASE_BOUNDED_READS=0, static for TXID-1 exports,
+# - single: keeps LEASE_BOUNDED_READS=1, pins static eviction for churn() 429/25s sweeps.
+# - rolling/multi/mixed/soak/fleet: pin LEASE_BOUNDED_READS=0, static for
 #   block-GET warm read checks, and fixed static idle-close sweeps.
 case "$mode" in
   single)
     sed -i '/ALARMS_ENABLED/a\            - {name: EVICTION_POLICY, value: "static"}' "$tmp/patch.yaml"
     ;;
   rolling|multi|mixed|soak|fleet)
-    sed -i '/ALARMS_ENABLED/a\            - {name: OPEN_FRESH, value: "0"}\n            - {name: LEASE_BOUNDED_READS, value: "0"}\n            - {name: EVICTION_POLICY, value: "static"}' "$tmp/patch.yaml"
+    sed -i '/ALARMS_ENABLED/a\            - {name: LEASE_BOUNDED_READS, value: "0"}\n            - {name: EVICTION_POLICY, value: "static"}' "$tmp/patch.yaml"
     ;;
 esac
 if [[ $mode == fleet ]]; then
@@ -192,7 +192,7 @@ fi
 if [[ $mode == multi || $mode == rolling ]]; then
   # Any write makes an actor due for compaction. The next maintenance tick
   # stages a snapshot and the write after that installs it.
-  sed -i '/{name: OPEN_FRESH,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
+  sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then
   sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"
