@@ -100,8 +100,8 @@ request.
    add a route in `cmd/upstream` that calls it. Deploy the server first: an older
    one answers a new method with 404.
 3. **Change the schema.** Add a file to `migrations/`, embed it and append it to the
-   `migrations` list in `actor.go`. Never edit or reorder one that has been deployed. Each actor migrates on its next write, and older builds
-   cannot open it after that.
+   `migrations` list in `actor.go`. Never edit or reorder one that has been deployed.
+   Each actor migrates on its next write, and older builds cannot open it after that.
 4. **Set `RequireDurable: true`** on methods that confirm something to a user.
 5. **Add an actor.** Give it its own package in `internal/actors`, and register it in
    `cmd/server`.

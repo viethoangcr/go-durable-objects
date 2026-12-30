@@ -162,7 +162,8 @@ part of this example: `release`, which returns reserved stock.
 
 1. **`actor.go`:** add `migrations/003_released.sql`, embed it and append it to
    `migrations`. Write the handler, and add
-   `"release": {RequireDurable: true, Handle: release}` to `Methods`. `main.go` registers the whole definition, so it does not change.
+   `"release": {RequireDurable: true, Handle: release}` to `Methods`. `main.go`
+   registers the whole definition, so it does not change.
 2. **`actor_test.go`:** cover the result, its replay and each rejection.
 3. **`contract/`:** add the operation and a fixture.
 4. **`server.ts`:** add the route, its authorization and validation, and `release`
