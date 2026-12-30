@@ -12,6 +12,8 @@ import (
 	"syscall"
 
 	godo "github.com/viethoangcr/go-durable-objects"
+
+	"github.com/viethoangcr/go-durable-objects/examples/inventory/internal/actors/inventory"
 )
 
 func main() {
@@ -42,7 +44,7 @@ func run(ctx context.Context, local bool, addr, health string) error {
 	if err != nil {
 		return err
 	}
-	if err := app.Register("inventory", inventory()); err != nil {
+	if err := app.Register(inventory.Namespace, inventory.Definition()); err != nil {
 		return err
 	}
 	if err := app.Start(ctx); err != nil {

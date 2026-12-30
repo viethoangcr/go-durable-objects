@@ -10,7 +10,7 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 // MCP credentials belong to this local stdio connection, never the actor.
@@ -39,7 +39,7 @@ func (b *bridge) closeServers() {
 }
 
 func (b *bridge) attach(ctx context.Context, id acp.SessionId, method, cwd string, configs []acp.McpServer) error {
-	if !agents.ValidID(string(id)) {
+	if !agent.ValidID(string(id)) {
 		return unknownSession(id)
 	}
 	for _, config := range configs {
@@ -56,8 +56,8 @@ func (b *bridge) attach(ctx context.Context, id acp.SessionId, method, cwd strin
 	local := &servers{configs: configs}
 	if len(configs) > 0 && method == "load" {
 		// Never start a local process for an unknown or mismatched session.
-		var current agents.Session
-		if err := b.call(ctx, id, "read", agents.Command{}, &current); err != nil {
+		var current agent.Session
+		if err := b.call(ctx, id, "read", agent.Command{}, &current); err != nil {
 			return err
 		}
 		if current.Cwd != cwd {
@@ -92,7 +92,7 @@ func (b *bridge) attach(ctx context.Context, id acp.SessionId, method, cwd strin
 			local.connected = append(local.connected, cs)
 		}
 	}
-	if err := b.call(ctx, id, method, agents.Command{Cwd: cwd}, nil); err != nil {
+	if err := b.call(ctx, id, method, agent.Command{Cwd: cwd}, nil); err != nil {
 		local.close()
 		return err
 	}

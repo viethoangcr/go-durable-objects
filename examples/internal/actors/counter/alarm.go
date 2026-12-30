@@ -1,4 +1,4 @@
-package demo
+package counter
 
 import (
 	"context"
@@ -13,8 +13,7 @@ import (
 // EnableAlarms lets a counter defer one increment until both the alarm and an
 // optional minimum count are reached. The condition is part of the scheduling
 // turn.
-func EnableAlarms(registry actor.Registry) {
-	def := registry["counter"]
+func EnableAlarms(def actor.Definition) actor.Definition {
 	def.Methods["set_alarm"] = actor.Method{Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
 		var input struct {
 			At      int64 `json:"at_ms"`
@@ -52,5 +51,5 @@ func EnableAlarms(registry actor.Registry) {
 			return err
 		}, nil
 	}
-	registry["counter"] = def
+	return def
 }

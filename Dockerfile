@@ -14,6 +14,7 @@ COPY examples/chat/ examples/chat/
 COPY examples/cmd/ examples/cmd/
 COPY examples/demo/ examples/demo/
 COPY examples/editor/ examples/editor/
+COPY examples/internal/ examples/internal/
 COPY internal/ internal/
 COPY proto/ proto/
 RUN export CGO_ENABLED=1 && \

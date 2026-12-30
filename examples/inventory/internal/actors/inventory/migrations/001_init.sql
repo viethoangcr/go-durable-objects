@@ -1,0 +1,2 @@
+CREATE TABLE stock(available INTEGER NOT NULL);
+INSERT INTO stock VALUES(0);

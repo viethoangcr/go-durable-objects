@@ -157,13 +157,14 @@ outside the turn.
 ## Add an operation
 
 `TestAddOperation` in
-[`inventory_test.go`](../inventory/inventory_test.go) shows the Go part of this
-example: `release`, which returns reserved stock.
+[`actor_test.go`](../inventory/internal/actors/inventory/actor_test.go) shows the Go
+part of this example: `release`, which returns reserved stock.
 
-1. **`inventory.go`:** append a migration to `migrations`, write the handler, and
-   add `"release": {RequireDurable: true, Handle: release}` to `Methods`.
-   `main.go` registers the whole definition, so it does not change.
-2. **`inventory_test.go`:** cover the result, its replay and each rejection.
+1. **`actor.go`:** add `migrations/003_released.sql`, embed it and append it to
+   `migrations`. Write the handler, and add
+   `"release": {RequireDurable: true, Handle: release}` to `Methods`. `main.go`
+   registers the whole definition, so it does not change.
+2. **`actor_test.go`:** cover the result, its replay and each rejection.
 3. **`contract/`:** add the operation and a fixture.
 4. **`server.ts`:** add the route, its authorization and validation, and `release`
    to the methods `invoke` accepts. Prefix its keys with `release:`.

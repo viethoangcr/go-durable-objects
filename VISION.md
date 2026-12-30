@@ -87,7 +87,8 @@ wins.
 
 ### 8. Be easy to adopt and to leave
 
-- Run as an embedded Go library or a standalone server.
+- Actors are defined in Go: embed `godo` in a Go service, or build a standalone server
+  with it that callers in any language can use.
 - Store state in plain SQLite, exportable offline without a running cluster.
 - Support zero-downtime rolling upgrades and provide migration paths for breaking changes.
 

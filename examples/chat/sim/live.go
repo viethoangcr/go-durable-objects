@@ -19,31 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/viethoangcr/go-durable-objects/actor"
 )
-
-// ChatroomDefinition returns the exact Beacon chatroom actor definition used by
-// examples/demo so live simulations match production behavior.
-func ChatroomDefinition() actor.Definition {
-	send := actor.Method{Retryable: true, Handle: func(ctx context.Context, t *actor.Turn, req *actor.Request) (*actor.Response, error) {
-		if len(req.Payload) == 0 {
-			return nil, actor.ErrInvalid
-		}
-		seq, err := t.EmitBroadcast(ctx, "", "message.created", req.Payload)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := t.SQL.ExecContext(ctx, "INSERT INTO messages VALUES(?,?)", seq, req.Payload); err != nil {
-			return nil, err
-		}
-		return &actor.Response{Payload: []byte(strconv.FormatUint(seq, 10))}, nil
-	}}
-	return actor.Definition{
-		Migrations: []string{"CREATE TABLE messages(seq INTEGER PRIMARY KEY, body BLOB NOT NULL)"},
-		Methods:    map[string]actor.Method{"send_message": send},
-		Streams:    &actor.StreamConfig{},
-	}
-}
 
 // LiveConfig configures live HTTP/WebSocket execution of a generated Workload.
 type LiveConfig struct {

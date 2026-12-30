@@ -1,4 +1,4 @@
-package main
+package inventory
 
 import (
 	"context"
@@ -52,9 +52,9 @@ func applyNext(t *testing.T, s *client.Stream) client.Event {
 }
 
 func TestClientFixtures(t *testing.T) {
-	contract := loadJSON[contractFile](t, "contract/contract.json")
-	fixtures := loadJSON[fixtureFile](t, "contract/fixtures.json")
-	web, _ := serve(t, open(t, inventory(), godotest.Options{}).Manager)
+	contract := loadJSON[contractFile](t, "../../../contract/contract.json")
+	fixtures := loadJSON[fixtureFile](t, "../../../contract/fixtures.json")
+	web, _ := serve(t, open(t, Definition(), godotest.Options{}).Manager)
 	c := dial(t, client.Config{BaseURL: web})
 
 	kinds := map[int]error{400: client.ErrInvalid, 404: client.ErrNotFound, 409: client.ErrConflict}
@@ -128,7 +128,7 @@ func (l *loseReplies) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestClientFaults(t *testing.T) {
-	h := open(t, inventory(), godotest.Options{})
+	h := open(t, Definition(), godotest.Options{})
 	var overloads, stalls atomic.Int32
 	api := actor.Server{Manager: h.Manager, Auth: actor.AuthOptions{
 		Authenticate: func(context.Context, actor.Credentials) (actor.Identity, error) {
@@ -183,7 +183,7 @@ func TestClientFaults(t *testing.T) {
 }
 
 func TestClientResumesAfterDisconnects(t *testing.T) {
-	web, _ := serve(t, open(t, inventory(), godotest.Options{}).Manager)
+	web, _ := serve(t, open(t, Definition(), godotest.Options{}).Manager)
 	var mu sync.Mutex
 	var conns []net.Conn
 	c := dial(t, client.Config{

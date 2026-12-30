@@ -69,6 +69,9 @@ CREATE INDEX orders_by_customer ON orders(customer);
 
 ## Write safe migrations
 
+Keep each migration in its own SQL file, in the
+[actor's package](embedding.md#lay-out-an-actor-package).
+
 - **Append only.** Never edit, reorder or remove a deployed migration. Only
   [some formatting may change](../reference/compatibility.md#sqlite-migrations), so keep
   SQL formatters away from it.
@@ -148,7 +151,8 @@ An actor runs only the migrations it is missing. A new actor needs them all, and
 repeats them on every read until its first write.
 
 godo does not squash migrations: an idle actor may still need the old ones. Leave
-deployed migrations where they are. Moving one to a file can add a final newline, which
+deployed migrations where they are. If you move one to a file, copy it byte for byte:
+many editors add a final newline, which
 [can stop the app from starting](../reference/compatibility.md#sqlite-migrations).
 
 The [hard limit](storage.md#migration-history) is about 800 per namespace, or about 400

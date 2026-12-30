@@ -1,13 +1,18 @@
-package main
+// Package inventory defines the inventory actor: one item's stock per actor.
+package inventory
 
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json/v2"
 	"errors"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 )
+
+// Namespace identifies these actors in URLs and in storage.
+const Namespace = "inventory"
 
 // Names and limits published in contract/contract.json.
 const (
@@ -19,13 +24,16 @@ const (
 	maxQuantity       = 1_000_000
 )
 
+var (
+	//go:embed migrations/001_init.sql
+	migration001 string
+	//go:embed migrations/002_reservations.sql
+	migration002 string
+)
+
 // migrations is append-only: add a script to change the schema, and never edit
 // or reorder one that has been deployed.
-var migrations = []string{
-	`CREATE TABLE stock(available INTEGER NOT NULL);
-	 INSERT INTO stock VALUES(0)`,
-	`CREATE TABLE reservations(id INTEGER PRIMARY KEY, quantity INTEGER NOT NULL)`,
-}
+var migrations = []string{migration001, migration002}
 
 type change struct {
 	Quantity int64 `json:"quantity"`
@@ -38,7 +46,8 @@ type stock struct {
 	ReservationID int64  `json:"reservation_id,omitzero"`
 }
 
-func inventory() actor.Definition {
+// Definition returns the migrations and methods to register.
+func Definition() actor.Definition {
 	return actor.Definition{
 		Migrations: migrations,
 		Methods: map[string]actor.Method{

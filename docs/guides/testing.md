@@ -18,12 +18,15 @@ dependencies. Each harness gets an isolated store, directory, and metrics
 registry (safe for `t.Parallel()`), and drains automatically at test end.
 Create one harness per `t.Run`.
 
+Keep the tests in the [actor's package](embedding.md#lay-out-an-actor-package), in
+`actor_test.go`:
+
 ```go
 func TestRestock(t *testing.T) {
 	t.Parallel()
-	h := godotest.New(t, actor.Registry{"inventory": inventory()}, godotest.Options{})
+	h := godotest.New(t, actor.Registry{Namespace: Definition()}, godotest.Options{})
 	res := h.MustInvoke(t.Context(), &actor.Request{
-		Namespace: "inventory", ActorId: "widget", Method: "restock",
+		Namespace: Namespace, ActorId: "widget", Method: "restock",
 		IdempotencyKey: "restock-1", Payload: []byte(`{"quantity":10}`),
 	})
 	if got := string(res.GetPayload()); got != `{"available":10}` {
@@ -45,7 +48,7 @@ func TestRestock(t *testing.T) {
 
 Handlers must not do external I/O—inject fake clients into your alarm callback
 or outbox sender instead. See
-[`examples/inventory/inventory_test.go`](../../examples/inventory/inventory_test.go)
+[the inventory tests](../../examples/inventory/internal/actors/inventory/actor_test.go)
 and [`godotest/godotest_test.go`](../../godotest/godotest_test.go).
 
 ### In-memory store vs. durable recovery

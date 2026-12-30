@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/coder/acp-go-sdk"
-	"github.com/viethoangcr/go-durable-objects/examples/agents"
+	"github.com/viethoangcr/go-durable-objects/examples/internal/actors/agent"
 )
 
 type client struct {
@@ -92,7 +92,7 @@ func (r *runner) update(n acp.SessionNotification) {
 		return
 	}
 	part := chunk.Content.Text.Text
-	if len(part) > agents.MaxText-r.text.Len() {
+	if len(part) > agent.MaxText-r.text.Len() {
 		r.overflow = true
 		return
 	}

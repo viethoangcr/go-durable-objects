@@ -1,0 +1,1 @@
+CREATE TABLE reservations(id INTEGER PRIMARY KEY, quantity INTEGER NOT NULL);
