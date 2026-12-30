@@ -44,7 +44,8 @@ secrets, deployment, upgrades and its network rules. Compared with Kubernetes:
   no node to start on.
 - Swarm replaces a container that stays unhealthy. That is safe here: `/ready` fails
   only during startup, shutdown or after the lease is lost.
-- The private overlay network replaces the `NetworkPolicy`. There is no autoscaler.
+- Keeping other services off the private overlay network replaces the `NetworkPolicy`.
+  There is no autoscaler.
 
 `./scripts/test-starter.sh swarm` checks this on three nodes: an upgrade under
 constant writes, then the loss of a node.

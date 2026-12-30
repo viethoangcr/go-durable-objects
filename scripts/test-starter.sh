@@ -297,16 +297,37 @@ EOF2
   running() { # SERVICE prints the images of its running tasks
     on node1 docker service ps "orders_$1" --filter desired-state=running --format '{{.Image}} {{.CurrentState}}' | awk '$2 == "Running" {print $1}'
   }
+  watch_tasks() { # SERVICE REPLICAS records when fewer tasks run during an update
+    local count
+    while [[ ! -e $tmp/updated ]]; do
+      count=$(running "$1" | wc -l)
+      (( count >= $2 )) || echo "$count" >>"$tmp/low"
+      sleep 0.2
+    done
+  }
   upgrade() { # SERVICE REPLICAS
-    sed -i "s#$id-$1:1#$id-$1:2#" $stack
-    deploy
     local state
+    sed -i "s#$id-$1:1#$id-$1:2#" $stack
+    rm -f "$tmp/updated"
+    watch_tasks "$@" &
+    pids+=($!)
+    deploy
     for _ in {1..60}; do # it also waits for the delay after the last task
       state=$(on node1 docker service inspect "orders_$1" --format '{{.UpdateStatus.State}}')
       [[ $state == updating ]] || break
       sleep 1
     done
     [[ $state == completed ]] || fail "the $1 update is $state"
+    touch "$tmp/updated"
+    wait "${pids[-1]}" || fail "could not watch the $1 update"
+    unset 'pids[-1]'
+    [[ ! -e $tmp/low ]] || fail "only $(sort -n "$tmp/low" | head -n 1) of $2 $1 tasks ran during the update"
+    for _ in {1..100}; do # "completed" does not mean that the old tasks have drained
+      state=$(on node1 docker service ps "orders_$1" --filter desired-state=shutdown --format '{{.CurrentState}}')
+      [[ $state == *Running* ]] || break
+      sleep 1
+    done
+    [[ $state != *Running* ]] || fail "old $1 tasks are still running"
     [[ $(running "$1" | grep -c ":2$") == "$2" ]] || fail "$1 does not run $2 new tasks"
   }
 
@@ -336,6 +357,7 @@ EOF2
     [[ $(running server | wc -l) == 3 && $(on node1 docker node inspect "$id-$lost" --format '{{.Status.State}}') == down ]] && break
     sleep 1
   done
+  [[ $(running server | wc -l) == 3 ]] || fail "the lost server was not replaced"
   url=http://$(docker port "$id-$kept" 8081/tcp) # any node answers for the service
   for i in {1..12}; do
     export counter=lost-$i

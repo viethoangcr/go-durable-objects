@@ -61,7 +61,7 @@ services:
         limits: {memory: 128M}
 
 networks:
-  backend: # an overlay network that only this stack can join
+  backend: # do not attach other services: the server has no authentication
 
 # Secrets cannot be changed. To rotate one, create the next number and edit its name.
 secrets:

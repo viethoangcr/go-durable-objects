@@ -12,6 +12,10 @@ managers, so that the Swarm itself survives losing one.
 Edit `stack.yaml`: the two `image` names, `BUCKET_URL`, replicas and memory. Add
 tuning variables under the server's `environment`.
 
+Make the peer certificate with the commands in
+[`deploy/README.md`](../README.md#configure), but leave out the last two, `kubectl` and
+`rm`. They leave the files in `$dir`.
+
 Create the secrets on a manager. `storage.env` is read by a shell, so put every value
 in single quotes:
 
@@ -23,11 +27,12 @@ AWS_SECRET_ACCESS_KEY='...'
 EOF
 docker secret create starter-app-storage-1 storage.env
 printf '%s' '{"<token>":"<tenant>"}' | docker secret create starter-app-api-tokens-1 -
-# $dir holds the peer certificate made with the commands in deploy/README.md.
 docker secret create starter-app-peer-ca-1 $dir/ca.crt
 docker secret create starter-app-peer-cert-1 $dir/tls.crt
 docker secret create starter-app-peer-key-1 $dir/tls.key
 rm storage.env
+# Back up $dir/ca.key safely, then:
+rm -rf "$dir"
 ```
 
 `R2_*` or `AZURE_STORAGE_*` credentials work too. Never put credentials under
@@ -50,8 +55,9 @@ other services to its network.
 
 To upgrade, change the **server** tag, deploy, and wait until
 `docker service inspect starter-app_server --format '{{.UpdateStatus.State}}'` prints
-`completed`. Then change the **upstream** tag and deploy again. Roll back in the
-reverse order, within the
+`completed` and `docker service ps starter-app_server --filter desired-state=shutdown`
+lists no task that is still `Running`: old servers serve until they have drained. Then
+change the **upstream** tag and deploy again. Roll back in the reverse order, within the
 [limits that migrations set](../README.md#upgrade-and-roll-back).
 
 A failed server update pauses instead of rolling back, because older servers cannot
