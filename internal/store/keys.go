@@ -43,6 +43,10 @@ func (id *ID) UnmarshalText(text []byte) error {
 // NodeKey returns the key of a node heartbeat.
 func NodeKey(node ID) string { return "meta/nodes/" + node.String() + ".json" }
 
+// DeadNodeKey returns the key where GC archives the heartbeat of a boot that is long
+// gone, outside the prefix that every node lists.
+func DeadNodeKey(node ID) string { return "meta/dead/" + node.String() + ".json" }
+
 // ActorKey keeps arbitrary actor IDs in a single, reversible path segment.
 type ActorKey struct {
 	path  string
@@ -112,6 +116,37 @@ type AlarmHint struct {
 	Millis            uint64
 }
 
+// ParseNodeKey returns the boot whose heartbeat has this key.
+func ParseNodeKey(key string) (ID, bool) {
+	raw, ok := strings.CutPrefix(strings.TrimSuffix(key, ".json"), "meta/nodes/")
+	var id ID
+	if !ok || id.UnmarshalText([]byte(raw)) != nil || key != NodeKey(id) {
+		return ID{}, false
+	}
+	return id, true
+}
+
+// ProbePrefix holds the objects that Probe leaves behind at every boot.
+const ProbePrefix = "meta/probes/"
+
+// IsProbe reports whether key names an object that Probe writes.
+func IsProbe(key string) bool {
+	parts := strings.Split(strings.TrimPrefix(key, ProbePrefix), "/")
+	if !strings.HasPrefix(key, ProbePrefix) || len(parts) != 2 && len(parts) != 3 || !validID(parts[0]) {
+		return false
+	}
+	if len(parts) == 2 {
+		return validID(parts[1])
+	}
+	id, ok := strings.CutPrefix(parts[1], "ord-")
+	return ok && validID(id) && (parts[2] == "a" || parts[2] == "b")
+}
+
+func validID(s string) bool {
+	var id ID
+	return id.UnmarshalText([]byte(s)) == nil && s == id.String()
+}
+
 // ParseDrainNotice validates an advisory drain or cordon key under meta/nodes/.
 // It never matches live .json heartbeats.
 func ParseDrainNotice(key string) (ID, bool) {
@@ -171,11 +206,13 @@ func IsSnapshot(key string) bool {
 }
 
 // Deletable reports whether key may ever be deleted: immutable actor data, an
-// alarm hint or a drain notice. Leader manifests and node heartbeats may not.
+// alarm hint, a drain notice, a startup probe, or a node heartbeat once archived.
+// Leader manifests and archived heartbeats may not.
 func Deletable(key string) bool {
 	_, hint := ParseHint(key)
 	_, drain := ParseDrainNotice(key)
-	return hint || drain || strings.HasPrefix(key, "data/do/")
+	_, node := ParseNodeKey(key)
+	return hint || drain || node || IsProbe(key) || strings.HasPrefix(key, "data/do/")
 }
 
 func actorShard(ns, actorID string) uint32 {

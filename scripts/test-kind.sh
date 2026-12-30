@@ -95,9 +95,9 @@ timeout 30 docker run --rm --user 1000 -v /data --entrypoint mkdir "$app" /data/
 timeout 240 docker build -q -t "$fixture" scripts/r2
 initial=$name
 if [[ $mode == rolling ]]; then
-  # Build the last commit before encoding/json/v2 (#115), including its own
-  # pinned Dockerfile and modules. Both versions write the v2 journal.
-  previous=ad720a5a76a61af4afabfe002d15d66f3e7e0331
+  # Build the first commit that reads archived heartbeats (#200), with its own
+  # pinned Dockerfile and modules. Older builds cannot run beside this one.
+  previous=d56070549cbeebdf67af2579535b0646942f2d4b
   initial=$name-previous
   images+=("godo:$initial")
   echo "Building previous release from $previous"
@@ -190,9 +190,12 @@ elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi
 if [[ $mode == multi || $mode == rolling ]]; then
-  # Any write makes an actor due for compaction. The next maintenance tick
+  # multi: any write makes an actor due for compaction. The next maintenance tick
   # stages a snapshot and the write after that installs it.
-  sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
+  # rolling: only the second segment after a snapshot does. An idle actor can then
+  # keep one segment, without a staged snapshot that its release would install.
+  objects=$([[ $mode == rolling ]] && echo 3 || echo 1)
+  sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "'"$objects"'"}' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then
   sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"

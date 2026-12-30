@@ -161,8 +161,8 @@ func TestAzureDurableIntegration(t *testing.T) {
 			t.Fatalf("DeleteImmutable data key: %v", err)
 		}
 		id := store.NewID()
-		if err := c.DeleteImmutable(ctx, "meta/nodes/"+id.String()+".json"); err == nil {
-			t.Fatal("expected live heartbeat .json delete to be rejected")
+		if err := c.DeleteImmutable(ctx, store.DeadNodeKey(id)); err == nil {
+			t.Fatal("expected archived heartbeat delete to be rejected")
 		}
 
 		// Container name equals storage account name.

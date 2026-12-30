@@ -353,8 +353,9 @@ EOF2
   for i in {1..12}; do counter=lost-$i expect '{"value":1,"changes":1}' POST /add op-1 '{"amount":1}'; done
   docker kill "$id-$lost" >/dev/null
   before=$(cut -d ' ' -f 1 "$tmp/writes")
-  for _ in {1..90}; do
-    [[ $(running server | wc -l) == 3 && $(on node1 docker node inspect "$id-$lost" --format '{{.Status.State}}') == down ]] && break
+  for _ in {1..90}; do # until Swarm no longer counts the lost node's tasks
+    [[ $(on node1 docker node inspect "$id-$lost" --format '{{.Status.State}}') == down &&
+      -z $(on node1 docker node ps "$id-$lost" --filter desired-state=running -q) && $(running server | wc -l) == 3 ]] && break
     sleep 1
   done
   [[ $(running server | wc -l) == 3 ]] || fail "the lost server was not replaced"
@@ -366,6 +367,12 @@ EOF2
     expect '{"value":2,"changes":2}' POST /add op-2 '{"amount":1}'
   done
   unset counter
+  # The lost server may have owned the counter of the background writes. They
+  # resume within two lease terms: one to notice the loss, one to wait out the lease.
+  for _ in {1..30}; do
+    read -r writes _ <"$tmp/writes" && (( writes > before + 20 )) && break
+    sleep 1
+  done
   touch "$tmp/stop"
   wait "${pids[-1]}"
   unset 'pids[-1]'

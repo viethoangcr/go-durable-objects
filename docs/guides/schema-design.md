@@ -155,5 +155,5 @@ deployed migrations where they are. If you move one to a file, copy it byte for 
 many editors add a final newline, which
 [can stop the app from starting](../reference/compatibility.md#sqlite-migrations).
 
-The [hard limit](storage.md#migration-history) is about 800 per namespace, or about 400
-across all namespaces of a clustered server.
+The [hard limit](storage.md#migration-history) is about 800 per namespace, and also about
+800 across all namespaces of a clustered server.

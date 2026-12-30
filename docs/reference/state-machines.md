@@ -118,6 +118,8 @@ stateDiagram-v2
     Eligible --> Observing: B changed (reset timer)
 ```
 
+- **First GET:** Peer discovery sends it once a heartbeat is older than TTL/4, so the
+  wait usually starts before the first call for one of the owner's actors.
 - **Bypass:** Empty owner or self owner is immediately eligible without a GET.
 - **Fail-closed:** A missing or malformed heartbeat fails closed without
   advancing state. The first sight of even a dead boot returns `ErrOwned`.
@@ -174,8 +176,9 @@ stateDiagram-v2
   A definite cold rejection (`epoch == 0`) caused by cordon, drain, or
   saturation skips ordinary backoff. For remote rejections, trailers update
   peer eligibility. Other retryable cold failures exclude the failed candidate for
-  that request; unary routing also refreshes the remote heartbeat. A live
-  manifest owner still takes precedence.
+  that request; unary routing also refreshes the remote heartbeat. A unary
+  cold call that never got a connection counts as `ErrMoved`, so any method moves
+  on to another peer. A live manifest owner still takes precedence.
 
 ### 1.4 Peer membership, route cache & connection pool
 
@@ -535,15 +538,16 @@ stateDiagram-v2
     Active --> Retired: replaced or DeleteAll
     Active --> Missing: object absent
     Missing --> Active: repair recreates
-    Retired --> Deleted: cleanHints or due scan
+    Retired --> Deleted: cleanHints, due scan or repair
     Active --> Deleted: superseded or deleted gen
     Deleted --> [*]
 ```
 
 - Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
   at the first future timestamp and deletes an unreferenced hint only when its
-  body no longer matches the manifest's `Transition`. The repair runs on
-  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default `3600s`).
+  body no longer matches the manifest's `Transition`. It skips namespaces without
+  an alarm handler, whose outdated hints the repair deletes. The repair runs on
+  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default 24 h).
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -710,8 +714,9 @@ stateDiagram-v2
 
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
-  verified snapshot for the next publish to install. At the hard 512-delta /
-  240 MiB barrier, compaction installs it with its own CAS.
+  verified snapshot for the next publish, or the release, to install. At the
+  hard 512-delta / 240 MiB barrier, compaction installs it with its own CAS.
+  `Close` does not wait for a snapshot that is still uploading; GC deletes it.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.

@@ -107,7 +107,7 @@ func New(ctx context.Context, p directory, m *actor.Manager, registry actor.Regi
 		saturatedTTL: defaultSaturatedTTL, cancel: cancel, done: make(chan struct{}),
 	}
 	r.Borrow, r.Jitter = r.borrow, rand.N[time.Duration]
-	go r.discover(run, ttl/6)
+	go r.discover(run, ttl/6) // as often as peers renew their heartbeats
 	return r, nil
 }
 

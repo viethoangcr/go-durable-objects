@@ -519,7 +519,7 @@ func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.Objec
 	}
 }
 
-// DeleteImmutable deletes an exact immutable actor data, hint, or drain-notice key.
+// DeleteImmutable deletes an exact key that store.Deletable allows.
 func (c *Client) DeleteImmutable(ctx context.Context, key string) error {
 	if !store.Deletable(key) {
 		return errors.New("not deletable immutable key")

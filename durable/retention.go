@@ -14,8 +14,21 @@ func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
 	return now.Add(-retention - p.clockError)
 }
 
-// maxDeleteFailures actors in a row with a failed delete end the pass: the store
-// probably refuses all deletes.
+// probeAge is how long the objects of a startup probe stay. A probe takes seconds.
+const probeAge = 24 * time.Hour
+
+// sweepProbes deletes the objects that startup probes left behind.
+func (p *Publisher) sweepProbes(ctx context.Context, now time.Time) error {
+	return p.data.Walk(ctx, store.ProbePrefix, func(item store.ObjectMeta) error {
+		if !store.IsProbe(item.Key) || now.Sub(item.LastModified) < probeAge {
+			return nil
+		}
+		return p.data.DeleteImmutable(ctx, item.Key)
+	})
+}
+
+// maxDeleteFailures actors, or heartbeats, in a row with a failed delete end the pass:
+// the store probably refuses all deletes.
 const maxDeleteFailures = 5
 
 // collection is what one pass knows about the actor it has reached. An empty
@@ -103,13 +116,16 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	tx := uint64(floor.Head.Pos.TXID)
 	covered := d.Generation == m.Generation &&
 		(d.TXID < tx || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == tx)
-	// Only a prior epoch can be proven unable to install its staged
-	// suffix. Never infer orphanhood from the age of a pending upload.
+	// Only an ended epoch can be proven unable to install its staged suffix:
+	// a prior one, or the current one once released, since the release used up
+	// its guard and the next claim takes a new epoch. Never infer orphanhood
+	// from the age of a pending upload.
+	ended := d.Epoch < m.Epoch || d.Epoch == m.Epoch && m.Owner == (store.ID{})
 	frontier := m.Latest
 	if d.Snapshot {
 		frontier = m.Snapshot
 	}
-	orphan := d.Epoch < m.Epoch && d.Generation == m.Generation &&
+	orphan := ended && d.Generation == m.Generation &&
 		d.TXID > uint64(frontier.Head.Pos.TXID)
 	return retired || covered || orphan
 }

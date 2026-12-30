@@ -135,16 +135,30 @@ func (p *Publisher) runMaintenance(ratio float64) {
 			case <-ctx.Done():
 				return
 			case now := <-tick.C:
-				tick.Reset(24 * time.Hour)
+				// Check the ownership hourly, so that a node that gains it, for example
+				// after a restart of the owner, does not wait a day for its first pass.
+				tick.Reset(time.Hour)
 				if fnPtr := p.gcOwner.Load(); fnPtr != nil && !(*fnPtr)() {
 					continue
 				}
-				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
-					p.tel.Log().Warn("retention failed", "error", err)
-				}
+				tick.Reset(24 * time.Hour)
+				p.retain(telemetry.WithPurpose(ctx, "gc"), now)
 			}
 		}
 	})
+}
+
+// retain runs one GC pass. A failed step does not stop the next one.
+func (p *Publisher) retain(ctx context.Context, now time.Time) {
+	if err := p.archiveHeartbeats(ctx); err != nil {
+		p.tel.Log().Warn("heartbeats of dead nodes not archived", "error", err)
+	}
+	if err := p.sweepProbes(ctx, now); err != nil {
+		p.tel.Log().Warn("startup probes not deleted", "error", err)
+	}
+	if err := p.collect(ctx, now); err != nil {
+		p.tel.Log().Warn("retention failed", "error", err)
+	}
 }
 
 func (s *session) full() bool {
@@ -218,7 +232,7 @@ func (s *session) makeRoom(ctx context.Context) error {
 // allow new commits during object I/O, then move ONLY the snapshot pointer
 // on the current guard. A takeover or a competing replacement wins outright.
 // With install, the pointer moves in its own CAS. Without, the verified snapshot
-// waits for the next write, which saves one PUT.
+// waits for the next write or release, which saves one PUT.
 func (s *session) compact(ctx context.Context, install bool) (err error) {
 	ctx, done := s.p.tel.Start(ctx, "compact")
 	defer func() { done(err) }()

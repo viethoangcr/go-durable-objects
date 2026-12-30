@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/diskbudget"
 )
@@ -102,7 +101,7 @@ func TestRestoreReservesDatabaseSize(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &restoring{Publisher: NewVolatile(1 << 20), size: tc.size, reserved: make(chan struct{}), release: make(chan struct{})}
-			m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}, Admission: AdmissionOptions{MaxWait: 200 * time.Millisecond}})
+			m := manager(t, fixture(), p, Options{Cache: CacheOptions{DiskHigh: maxWorkingSet}})
 			first := invokeAsync(t.Context(), m, request("add", "key"))
 			await(t, p.reserved)
 			second := request("add", "key")

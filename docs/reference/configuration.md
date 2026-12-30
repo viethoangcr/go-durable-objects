@@ -41,6 +41,8 @@ environment variables—set them in Go through `godo.Config`
 > `godo.LocalConfigFromEnv()`) rejects every durable-only environment variable
 > listed below and **ignores all other env vars**, returning the fixed
 > `godo.LocalConfig()` defaults (`GroupWindow: 2ms`, `128 MiB` in-memory budget).
+> The budget also holds every past change, which nothing compacts: 18,000 updates of a
+> 2 KiB row use it up. Restart to clear it.
 
 ## 1. Bucket & Provider Credentials
 
@@ -119,7 +121,7 @@ All alarm settings are durable-only.
 | --- | --- | --- | --- |
 | `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
 | `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../guides/alarms.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
-| `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 scans that repair missing alarm hints. |
+| `ALARM_REPAIR_INTERVAL_S` | `86400` | `>= 1` | Seconds between shard-0 passes that repair missing alarm hints. Each pass reads every actor in alarm namespaces. |
 
 ## 7. Diagnostics, Cluster & Examples
 

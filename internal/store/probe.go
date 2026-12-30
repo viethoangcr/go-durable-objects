@@ -11,7 +11,7 @@ import (
 // Probe checks raw backend semantics before a node can become ready.
 // Every attempt has a disposable key outside the membership namespace.
 func Probe(ctx context.Context, s Store, node ID) error {
-	key := "meta/probes/" + node.String() + "/" + NewID().String()
+	key := ProbePrefix + node.String() + "/" + NewID().String()
 	initial := probeBody(false)
 	v1, created, err := s.PutIfAbsent(ctx, key, initial)
 	if err != nil {
@@ -77,7 +77,7 @@ func probeRead(ctx context.Context, s Store, key string, expected []byte, versio
 // probeOrder verifies ASCII lexical ordering across two sibling probe keys,
 // required for safe early-stop alarm walks across R2, S3 and Azure.
 func probeOrder(ctx context.Context, s Store, node ID) error {
-	prefix := "meta/probes/" + node.String() + "/ord-" + NewID().String() + "/"
+	prefix := ProbePrefix + node.String() + "/ord-" + NewID().String() + "/"
 	keyA, keyB := prefix+"a", prefix+"b"
 	for _, k := range []string{keyB, keyA} {
 		v, created, err := s.PutIfAbsent(ctx, k, probeBody(true))

@@ -33,7 +33,8 @@ to fence stale owners; a **TXID** is a committed LTX transaction number. See
 Use **one exclusive bucket prefix per cluster**. `godo` appends `v1/`, checks
 key lengths against R2's 1,024-byte limit, and runs a startup capability probe
 under `meta/probes/` (testing `LIST`, readback, conditional create/update, and
-tombstone semantics) before opening listeners.
+tombstone semantics) before opening listeners. Daily GC deletes probe objects
+older than 24 hours.
 
 | Provider | `BUCKET_URL` | Required env vars | Optional env vars |
 | --- | --- | --- | --- |
@@ -42,8 +43,8 @@ tombstone semantics) before opening listeners.
 | **Azure Blob** | `az://<container>[/<prefix>]` | `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` or `AZURE_STORAGE_TOKEN` | `AZURE_STORAGE_SERVICE_ENDPOINT` (see [Running on Azure](azure.md) for Entra ID token hooks) |
 
 Grant object `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` (for
-immutable data and alarm hints). Keep **both metadata and history** out of
-bucket lifecycle expiry rules, and back up the prefix independently (including
+immutable data, alarm hints, cluster notices, startup probes and the heartbeats of
+dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry rules, and back up the prefix independently (including
 `meta/schemas/`).
 
 Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
@@ -66,10 +67,13 @@ CGO_ENABLED=1 go run ./examples/cmd/godo
   Every pod renews its random boot ID heartbeat every `TTL/6` on a separate
   transport (use the same TTL across all pods). A cleanly released actor can be
   claimed immediately; after a crash, a contender must observe an unchanged
-  heartbeat across a full local monotonic TTL before taking over. Missing
-  heartbeats fail closed; lease expiry fences the process. Failed releases retry
-  with 5 s attempts (up to 10 s backoff); at 256 pending release retries, lease
-  renewal stops so peers can recover ownership.
+  heartbeat across a full local monotonic TTL before taking over. Clustered pods
+  start that wait when a peer misses a renewal, so they can take its actors over
+  within about 1.5 TTL of the crash. A pod that starts more than one TTL after the
+  crash waits a full TTL from its first call for such an actor, and rejects calls
+  for it until then. Missing heartbeats fail closed; lease expiry fences the
+  process. Failed releases retry with 5 s attempts (up to 10 s backoff); at 256
+  pending release retries, lease renewal stops so peers can recover ownership.
 - **Group commit & journaling (`GROUP_COMMIT_WINDOW_MS`, default `10`, range `0..20`):**
   Only the conditional `PUT` of `leader.json` commits a batch. Clean reads
   validate locally while the lease is valid (`LEASE_BOUNDED_READS=1`), or
@@ -91,8 +95,9 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```text
 <prefix>/v1/
 ├── meta/
-│   ├── probes/<boot-id>/<nonce>               # startup conditional-write probe
-│   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
+│   ├── probes/<boot-id>/...                   # startup conditional-write probes (deleted after 24 h)
+│   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (archived 24 h after the last renewal)
+│   ├── dead/<boot-id>.json                    # archived heartbeat, read only by takeovers (never deleted)
 │   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
@@ -106,9 +111,9 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, and
-valid `.cordoned` / `.draining` notices—never `leader.json`, `meta/schemas/`, or
-live `.json` heartbeats.
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
+first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
 ### Migration history
 
@@ -122,7 +127,7 @@ An app whose migrations conflict with it
 - Costs 1 `GET` per migrated namespace at startup, plus up to 1 `GET` + 1 `PUT`
   on the first commit of a new version.
 - Capped at `16 KiB` (~800 migrations per namespace; in cluster mode, all
-  namespaces share one `16 KiB` heartbeat, ~400 migrations total).
+  namespaces share one `16 KiB` heartbeat, ~800 migrations total).
 
 ## Offline export and retention
 
@@ -156,16 +161,24 @@ and `_do_events`.
   more), `max(COMPACTION_MIN_KIB, ratio × snapshot size)` (default `1 MiB`),
   `352` batches, or `176 MiB`. Background compaction streams a folded LTX image,
   reads back and verifies the new snapshot + `.idx`, and stages it (`s.prepared`)
-  to be installed by the **next write's** manifest CAS (saving 1 PUT). A
+  to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
-- **Retention GC:** With delete permission on `data/do/`, GC runs 1 hour after
-  boot and daily thereafter, keeping the newest verified snapshot at or before
-  the 7-day cutoff plus every delta after it. Snapshots are downloaded and
+- **Retention GC:** With delete permission on `data/do/`, `meta/nodes/` and `meta/probes/`, one node runs GC daily.
+  It starts within an hour of becoming the GC owner, even if the previous owner
+  has just finished a pass, but not in the first hour after boot, so processes that
+  live less than an hour never collect. GC keeps the newest verified snapshot at or
+  before the 7-day cutoff plus every delta after it. Snapshots are downloaded and
   verified only when there is an older object to delete. Five consecutive actor
-  delete failures abort the pass (fix the cause before the next daily run). GC
-  is best-effort: orphans, `.ack` files, and external backups have no physical
+  delete failures abort the pass (fix the cause before the next daily run). GC is
+  best-effort: orphans, `.ack` files, and external backups have no physical
   erasure SLA.
+- **Objects of quiet actors:** GC deletes the `.ack`, log and segment objects of a
+  write only once a later snapshot is 7 days old. A write followed by an idle
+  period adds one small `.ack`, so an actor with one small write every 10 minutes
+  keeps up to about 1,300. An actor that stops writing makes no new snapshot, and
+  keeps those of its last writes, up to a few hundred. Its log and segment objects
+  are part of its current state: never delete them by hand.
 
 ### Free pages
 
@@ -180,7 +193,8 @@ returns up to 1 MiB of it, until less than that is free.
   of milliseconds when hundreds of MiB are free. Until the group is published, its change
   log (about 1 MiB) counts against the actor's memory budget.
 * An actor that is short of memory, or just had a very large write, skips it until a later
-  group.
+  group. If every write is larger than the WAL checkpoint limit (half of
+  `ACTOR_GROWTH_RESERVE_MIB`, at most 8 MiB), the file does not shrink until a smaller one.
 * Reads never shrink a file, and an idle actor keeps its free pages until its next write.
 * A handler can return more at once with `PRAGMA incremental_vacuum(N)`. Run it with
   `QueryContext` and read every row: SQLite frees one page per row, so `ExecContext` frees

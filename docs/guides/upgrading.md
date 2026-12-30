@@ -35,7 +35,18 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.2 to v0.1.0
 
-Stored data and the protocol do not change.
+Actor data and the client protocol do not change.
+
+**Stop every replica before you start v0.1.0, and do not go back.** A rolling upgrade does
+not work: release candidates reject the heartbeats of v0.1.0, which carry each migration
+digest only once.
+
+- Daily GC now moves the heartbeats of nodes that stopped more than 24 hours ago from
+  `meta/nodes/` to `meta/dead/`. Release candidates do not look there, so on them the
+  actors that such a node owned are unavailable.
+- If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
+  `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
+  growing.
 
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:
@@ -71,6 +82,9 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 
 - `ACTIVATION_TIMEOUT_S` defaults to 15 minutes instead of 6 hours. Raise it if a cold
   restore from very slow storage needs longer.
+- `ALARM_REPAIR_INTERVAL_S` (`Alarms.RepairInterval`) defaults to 24 hours instead of
+  one. Only hints deleted by something other than `godo` need repair. Set `3600` to
+  restore them within an hour, at one `GET` per actor in alarm namespaces each time.
 - A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
   clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
 

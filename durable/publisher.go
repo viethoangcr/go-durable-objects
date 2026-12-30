@@ -41,7 +41,7 @@ type FormatConfig struct {
 type AlarmConfig struct {
 	Shards int // 1..16 (default 16)
 	// RepairInterval is how often the owner of shard 0 recreates missing
-	// alarm hints. Zero means one hour.
+	// alarm hints. Zero means 24 hours.
 	RepairInterval time.Duration
 }
 
@@ -491,7 +491,7 @@ type session struct {
 	image                   *os.File
 	snapshotBytes, logBytes int64
 	compacting              chan struct{}
-	prepared                *reference // staged snapshot that the next write installs
+	prepared                *reference // staged snapshot that the next write or release installs
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
@@ -633,6 +633,9 @@ func (s *session) release(ctx context.Context) error {
 	// A fresh ownerless PUT consumes even an absent or already released guard.
 	m := cloneManifest(s.m)
 	m.Owner = store.ID{}
+	if s.prepared != nil {
+		m.Snapshot = *s.prepared
+	}
 	if len(m.Journal) > 0 && s.confirmed != 0 {
 		last := &m.Journal[len(m.Journal)-1]
 		if last.Observed == 0 && s.confirmed >= last.Ref.Started {

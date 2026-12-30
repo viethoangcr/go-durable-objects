@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -386,6 +388,58 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 			t.Fatal("next write did not install the snapshot", after)
 		}
 	})
+}
+
+// A release installs the held snapshot. A snapshot that finishes uploading after
+// the release can no longer be installed, so GC deletes it.
+func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
+	for _, mode := range []string{"held", "late", "late, released by a write"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mem := storetest.New(time.Now)
+				pause := &pauseSnapshot{mem, make(chan string, 1), make(chan struct{})}
+				p := node(t, pause, 20*time.Second)
+				p.minCompactObjects, p.enableInline = 3, false
+				p.runMaintenance(1)
+				m := managerWithOptions(t, p, 1, actor.Options{GroupWindow: 20 * time.Millisecond})
+				seed(t, m, testKey.ID)
+				expect(t, m, "one", "1")
+				expect(t, m, "two", "2")
+				key := <-pause.held
+				resume := func() { close(pause.resume); synctest.Wait() }
+				want := "2"
+				switch mode {
+				case "held":
+					resume()
+					m.Close()
+					if after, k := current(t, p); after.Snapshot.key(k, after.Generation) != key {
+						t.Fatal("release did not install the held snapshot", after)
+					}
+				case "late":
+					m.Close()
+					resume()
+				case "late, released by a write":
+					written := make(chan error, 1)
+					go func() { _, err := invoke(t, m, "three"); written <- err }()
+					synctest.Wait() // the write waits for its group
+					m.Close()
+					if err := <-written; err != nil {
+						t.Fatal(err)
+					}
+					want = "3"
+					resume()
+				}
+				if err := p.collect(t.Context(), time.Now().Add(retention+24*time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				_, _, err := mem.Get(t.Context(), key)
+				if kept := mode == "held"; kept != (err == nil) {
+					t.Fatal("after collection:", err)
+				}
+				expect(t, manager(t, node(t, mem, 20*time.Second), 1), "", want)
+			})
+		})
+	}
 }
 
 // A large actor starts its snapshot with room to spare. At the batch limit, a
@@ -922,6 +976,73 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 			t.Fatal(id, r, err)
 		}
 	}
+}
+
+func TestSweepProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		node(t, mem, 20*time.Second)
+		time.Sleep(probeAge)
+		p := node(t, mem, 20*time.Second)
+		if err := p.sweepProbes(t.Context(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		left, err := mem.List(t.Context(), store.ProbePrefix)
+		if err != nil || len(left) != 3 {
+			t.Fatal("want only the three probes of the new node", left, err)
+		}
+		for _, item := range left {
+			if !strings.HasPrefix(item.Key, store.ProbePrefix+p.lease.node.String()) {
+				t.Fatal("wrong probe left", item.Key)
+			}
+			if !store.Deletable(item.Key) {
+				t.Fatal("real stores refuse to delete", item.Key)
+			}
+		}
+	})
+}
+
+type collectTimes struct {
+	*storetest.Memory
+	begin time.Time
+	hours []int
+}
+
+func (s *collectTimes) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if prefix == "data/do/" {
+		s.hours = append(s.hours, int(time.Since(s.begin).Hours()))
+		time.Sleep(5 * time.Hour) // a large bucket
+	}
+	return s.Memory.Walk(ctx, prefix, visit)
+}
+
+// A node that gains GC after its first check does not wait a day for a pass, and a
+// long pass does not delay the next one.
+func TestCollectSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &collectTimes{Memory: storetest.New(time.Now), begin: time.Now()}
+		p := node(t, st, 20*time.Second)
+		gone := store.NewID()
+		if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(gone), []byte("heartbeat")); err != nil {
+			t.Fatal(err)
+		}
+		var owner atomic.Bool
+		p.setGCOwner(owner.Load)
+		p.runMaintenance(1)
+		time.Sleep(90 * time.Minute)
+		owner.Store(true)
+		time.Sleep(50 * time.Hour)
+		p.Close()
+		if want := []int{2, 26, 50}; !slices.Equal(st.hours, want) {
+			t.Fatalf("passes after %v hours, want %v", st.hours, want)
+		}
+		if left, err := st.List(t.Context(), store.ProbePrefix); err != nil || len(left) != 0 {
+			t.Fatal("a pass left startup probes", left, err)
+		}
+		if _, _, err := st.Get(t.Context(), store.DeadNodeKey(gone)); err != nil {
+			t.Fatal("a pass did not archive the heartbeat of a dead node", err)
+		}
+	})
 }
 
 func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
