@@ -14,6 +14,19 @@ func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
 	return now.Add(-retention - p.clockError)
 }
 
+// probeAge is how long the objects of a startup probe stay. A probe takes seconds.
+const probeAge = 24 * time.Hour
+
+// sweepProbes deletes the objects that startup probes left behind.
+func (p *Publisher) sweepProbes(ctx context.Context, now time.Time) error {
+	return p.data.Walk(ctx, store.ProbePrefix, func(item store.ObjectMeta) error {
+		if !store.IsProbe(item.Key) || now.Sub(item.LastModified) < probeAge {
+			return nil
+		}
+		return p.data.DeleteImmutable(ctx, item.Key)
+	})
+}
+
 // maxDeleteFailures actors in a row with a failed delete end the pass: the store
 // probably refuses all deletes.
 const maxDeleteFailures = 5

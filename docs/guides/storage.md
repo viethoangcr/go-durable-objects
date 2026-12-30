@@ -33,7 +33,8 @@ to fence stale owners; a **TXID** is a committed LTX transaction number. See
 Use **one exclusive bucket prefix per cluster**. `godo` appends `v1/`, checks
 key lengths against R2's 1,024-byte limit, and runs a startup capability probe
 under `meta/probes/` (testing `LIST`, readback, conditional create/update, and
-tombstone semantics) before opening listeners.
+tombstone semantics) before opening listeners. Daily GC deletes probe objects
+older than 24 hours.
 
 | Provider | `BUCKET_URL` | Required env vars | Optional env vars |
 | --- | --- | --- | --- |
@@ -42,7 +43,7 @@ tombstone semantics) before opening listeners.
 | **Azure Blob** | `az://<container>[/<prefix>]` | `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` or `AZURE_STORAGE_TOKEN` | `AZURE_STORAGE_SERVICE_ENDPOINT` (see [Running on Azure](azure.md) for Entra ID token hooks) |
 
 Grant object `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` (for
-immutable data and alarm hints). Keep **both metadata and history** out of
+immutable data, alarm hints, cluster notices and startup probes). Keep **both metadata and history** out of
 bucket lifecycle expiry rules, and back up the prefix independently (including
 `meta/schemas/`).
 
@@ -91,7 +92,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```text
 <prefix>/v1/
 ├── meta/
-│   ├── probes/<boot-id>/<nonce>               # startup conditional-write probe
+│   ├── probes/<boot-id>/...                   # startup conditional-write probes (deleted after 24 h)
 │   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
 │   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
@@ -106,8 +107,8 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, and
-valid `.cordoned` / `.draining` notices—never `leader.json`, `meta/schemas/`, or
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+valid `.cordoned` / `.draining` notices, and startup probes—never `leader.json`, `meta/schemas/`, or
 live `.json` heartbeats.
 
 ### Migration history

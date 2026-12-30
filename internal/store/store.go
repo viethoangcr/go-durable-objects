@@ -64,9 +64,8 @@ type Store interface {
 	// Walk visits each object. ErrStopWalk from visit ends the walk without an
 	// error.
 	Walk(ctx context.Context, prefix string, visit func(ObjectMeta) error) error
-	// DeleteImmutable deletes one immutable object: a data/do/ key, an alarm
-	// hint or a drain notice. Provider adapters refuse every other key. A
-	// missing key is not an error.
+	// DeleteImmutable deletes one immutable object, whose key is Deletable.
+	// Provider adapters refuse every other key. A missing key is not an error.
 	DeleteImmutable(ctx context.Context, key string) error
 	// PutSnapshot creates key from body. It returns false if the key exists.
 	PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (applied bool, err error)
