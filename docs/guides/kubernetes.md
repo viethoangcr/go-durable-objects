@@ -8,7 +8,8 @@ These manifests deploy the bundled demo image
 (`ghcr.io/viethoangcr/go-durable-objects:<version>`), which has only sample actors.
 Use it to try and test `godo`. For your own app, build an image with your actors
 from the [starter application](starter.md). For rollouts, metrics, and incident
-handling, see [Operations](../operations/operations.md).
+handling, see [Operations](../operations/operations.md). Without Kubernetes, see
+[Docker Compose and Swarm](docker.md).
 
 ## Ports & Services at a glance
 

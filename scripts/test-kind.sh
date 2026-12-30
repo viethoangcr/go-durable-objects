@@ -6,6 +6,7 @@ mode=${1:-}
 case "$mode" in
   single|multi|mixed|rolling|chat|editor|agents|failover) limit=720 ;;
   starter) exec ./scripts/test-starter.sh kind ;;
+  swarm) exec ./scripts/test-starter.sh swarm ;;
   soak)
     export SOAK_SECONDS=${SOAK_SECONDS:-90}
     if [[ ! $SOAK_SECONDS =~ ^[1-9][0-9]{1,4}$ ]] || (( SOAK_SECONDS < 60 || SOAK_SECONDS > 86400 )); then
@@ -29,7 +30,7 @@ case "$mode" in
     (( $(df -k --output=avail "$DOCKER_ROOT" | tail -1) >= FREE_GIB*1024*1024 )) ||
       { echo "need $FREE_GIB GiB free on Docker filesystem" >&2; exit 1; }
     ;;
-  *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|starter|failover|soak|fleet" >&2; exit 2 ;;
+  *) echo "usage: $0 single|multi|mixed|rolling|chat|editor|agents|starter|swarm|failover|soak|fleet" >&2; exit 2 ;;
 esac
 export KIND_EXPERIMENTAL_PROVIDER=docker
 # shellcheck source=/dev/null

@@ -9,7 +9,8 @@ into two binaries:
 - **`cmd/upstream`** — the public stateless HTTP API (handles bearer-token auth,
   input validation, safe retries, and calls `cmd/server`).
 
-It includes unit tests, Dockerfiles, Docker Compose, and Kubernetes manifests.
+It includes unit tests, Dockerfiles, Docker Compose, and Swarm and Kubernetes
+manifests.
 
 **Prerequisites:** Go 1.27+, a C compiler (for SQLite/CGO), and `perl` (for the
 rename command below).

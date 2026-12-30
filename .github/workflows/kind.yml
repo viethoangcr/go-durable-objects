@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [single, multi, mixed, rolling, failover, chat, editor, agents, starter, soak, fleet]
+        mode: [single, multi, mixed, rolling, failover, chat, editor, agents, starter, swarm, soak, fleet]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

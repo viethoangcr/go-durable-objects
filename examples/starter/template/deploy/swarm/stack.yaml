@@ -1,0 +1,72 @@
+# Clustered servers on Docker Swarm. See README.md for the secrets it needs.
+services:
+  server:
+    image: registry.example.com/starter-app-server:1
+    # Swarm mounts secrets as files, and has no variable for the container address.
+    # The address turns on clustering. It must be the only one, so keep the server
+    # on one network and publish none of its ports.
+    entrypoint: ["bash", "-ec", "set -a; . /run/secrets/storage; POD_IP=$$(hostname -i); exec server \"$$@\"", "server"]
+    command: ["-http", ":8080", "-health", ":7001"]
+    environment:
+      # A prefix no other deployment uses. Changing it starts with empty data.
+      BUCKET_URL: s3://my-bucket/starter-app
+    secrets:
+      - storage
+      - {source: peer-ca, target: /peer/ca.crt}
+      - {source: peer-cert, target: /peer/tls.crt}
+      - {source: peer-key, target: /peer/tls.key, uid: "65532", mode: 0400}
+    networks: [backend]
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7001 && printf 'GET /ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 2s
+      start_period: 60s
+    stop_grace_period: 100s # 15s load balancer removal + up to 50s drain
+    deploy:
+      replicas: 3
+      # Do not set max_replicas_per_node: 1. The extra server that an update starts
+      # first would have no node to run on.
+      update_config: &update
+        order: start-first
+        parallelism: 1
+        delay: 25s # let the previous owner hand off before the next one stops
+        failure_action: pause # an automatic rollback cannot undo a migration
+      rollback_config: *update
+      resources:
+        limits: {memory: 2G} # eviction under memory pressure needs a limit
+
+  upstream:
+    image: registry.example.com/starter-app-upstream:1
+    entrypoint: ["bash", "-ec", "API_TOKENS=$$(cat /run/secrets/api-tokens) exec upstream \"$$@\"", "upstream"]
+    command: ["-http", ":8081"]
+    environment:
+      GODO_URL: http://server:8080
+    secrets: [api-tokens]
+    networks: [backend]
+    # Open on every node, without TLS. Put a TLS proxy in front of it.
+    ports: ["8081:8081"]
+    read_only: true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /healthz HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 2s
+      timeout: 2s
+      start_period: 10s
+    stop_grace_period: 30s
+    deploy:
+      replicas: 2
+      update_config: {order: start-first, parallelism: 1}
+      resources:
+        limits: {memory: 128M}
+
+networks:
+  backend: # do not attach other services: the server has no authentication
+
+# Secrets cannot be changed. To rotate one, create the next number and edit its name.
+secrets:
+  storage: {external: true, name: starter-app-storage-1}
+  api-tokens: {external: true, name: starter-app-api-tokens-1}
+  peer-ca: {external: true, name: starter-app-peer-ca-1}
+  peer-cert: {external: true, name: starter-app-peer-cert-1}
+  peer-key: {external: true, name: starter-app-peer-key-1}
