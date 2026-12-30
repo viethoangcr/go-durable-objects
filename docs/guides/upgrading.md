@@ -33,6 +33,17 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ## Migration guide
 
+### v0.1.0 to the next release
+
+**Run v0.1.0 on every replica first.** Do not roll out from a release candidate, or
+back to one.
+
+- Daily GC moves the heartbeats of nodes that stopped more than 24 hours ago from
+  `meta/nodes/` to `meta/dead/`. Older builds do not look there, so on them the actors
+  that such a node owned stay unavailable. No data is lost: v0.1.0 or newer opens them.
+- Heartbeats no longer repeat each migration digest in an old form, which doubles the
+  number of migrations that fit. Release candidates reject such heartbeats.
+
 ### v0.1.0-rc.2 to v0.1.0
 
 Stored data and the protocol do not change.

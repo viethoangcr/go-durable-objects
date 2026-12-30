@@ -14,7 +14,7 @@ import (
 // deterministic cumulative migration-chain digests.
 type NamespaceSchema struct {
 	MaxSchema uint32 `json:"max_schema_version"`
-	// History hashes each migration's exact text, for peers without Digests.
+	// History hashes each migration's exact text. Older peers send it too.
 	History []string `json:"history,omitempty"`
 	// Digests ignores most formatting; see canonicalMigration.
 	Digests []string `json:"digests,omitempty"`
@@ -33,7 +33,7 @@ func (s NamespaceSchema) Clone() NamespaceSchema {
 	return s
 }
 
-// valid also accepts Digests without History, which a later release writes.
+// valid accepts History and Digests, or either one alone.
 func (s NamespaceSchema) valid() bool {
 	n := int(s.MaxSchema)
 	complete := len(s.History) == n || len(s.Digests) == n
@@ -64,7 +64,6 @@ func RegistrySchemas(reg actor.Registry) map[string]NamespaceSchema {
 	for ns, def := range reg {
 		out[ns] = NamespaceSchema{
 			MaxSchema: uint32(len(def.Migrations)),
-			History:   chainDigests("godo-schema-v1\x00"+ns, def.Migrations, func(sql string) string { return sql }),
 			Digests:   chainDigests("godo-schema-v2\x00"+ns, def.Migrations, canonicalMigration),
 		}
 	}

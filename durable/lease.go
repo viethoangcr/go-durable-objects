@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -324,6 +325,58 @@ func (l *lease) observe(ctx context.Context, owner store.ID) (Peer, error) {
 		return beat.Peer.Clone(), ErrOwned
 	}
 	return beat.Peer.Clone(), nil
+}
+
+// heartbeatArchiveAge is far longer than any lease, so its node is gone.
+const heartbeatArchiveAge = 24 * time.Hour
+
+// archiveHeartbeats moves the heartbeats of nodes that are gone out of the prefix that
+// every node lists. They are kept, because a takeover still needs them. Should a live
+// node lose its heartbeat, for example after a clock error, its next renewal fails and
+// it fences itself, while a takeover waits a full TTL on the archived copy.
+func (p *Publisher) archiveHeartbeats(ctx context.Context, now time.Time) error {
+	var failure error
+	failures := 0
+	err := p.data.Walk(ctx, "meta/nodes/", func(item store.ObjectMeta) error {
+		id, ok := store.ParseNodeKey(item.Key)
+		if !ok || id == p.lease.node || now.Sub(item.LastModified) < heartbeatArchiveAge {
+			return nil
+		}
+		if err := p.archiveHeartbeat(ctx, id); err != nil {
+			failure = fmt.Errorf("%s: %w", item.Key, err)
+			if failures++; failures == maxDeleteFailures {
+				return store.ErrStopWalk
+			}
+			return nil
+		}
+		failures = 0
+		return nil
+	})
+	return errors.Join(failure, err)
+}
+
+func (p *Publisher) archiveHeartbeat(ctx context.Context, id store.ID) error {
+	body, _, err := p.data.Get(ctx, store.NodeKey(id))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // archived by another node
+	}
+	if err != nil {
+		return err
+	}
+	_, created, err := store.PutIfSettled(ctx, p.data, store.DeadNodeKey(id), body, "")
+	if err != nil {
+		return err
+	}
+	if !created { // an earlier pass stopped before the delete
+		archived, _, err := p.data.Get(ctx, store.DeadNodeKey(id))
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(archived, body) {
+			return errors.New("the archived copy differs")
+		}
+	}
+	return p.data.DeleteImmutable(ctx, store.NodeKey(id))
 }
 
 // Self returns this boot's published peer record.

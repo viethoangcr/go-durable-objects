@@ -27,8 +27,8 @@ func (p *Publisher) sweepProbes(ctx context.Context, now time.Time) error {
 	})
 }
 
-// maxDeleteFailures actors in a row with a failed delete end the pass: the store
-// probably refuses all deletes.
+// maxDeleteFailures actors, or heartbeats, in a row with a failed delete end the pass:
+// the store probably refuses all deletes.
 const maxDeleteFailures = 5
 
 // collection is what one pass knows about the actor it has reached. An empty

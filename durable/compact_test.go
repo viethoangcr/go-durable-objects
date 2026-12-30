@@ -1022,6 +1022,10 @@ func TestCollectSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &collectTimes{Memory: storetest.New(time.Now), begin: time.Now()}
 		p := node(t, st, 20*time.Second)
+		gone := store.NewID()
+		if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(gone), []byte("heartbeat")); err != nil {
+			t.Fatal(err)
+		}
 		var owner atomic.Bool
 		p.setGCOwner(owner.Load)
 		p.runMaintenance(1)
@@ -1034,6 +1038,9 @@ func TestCollectSchedule(t *testing.T) {
 		}
 		if left, err := st.List(t.Context(), store.ProbePrefix); err != nil || len(left) != 0 {
 			t.Fatal("a pass left startup probes", left, err)
+		}
+		if _, _, err := st.Get(t.Context(), store.DeadNodeKey(gone)); err != nil {
+			t.Fatal("a pass did not archive the heartbeat of a dead node", err)
 		}
 	})
 }

@@ -47,7 +47,7 @@ type schemaGuard struct {
 func (p *Publisher) CheckSchemas(ctx context.Context, schemas map[string]NamespaceSchema) error {
 	guards := make(map[string]*schemaGuard, len(schemas))
 	for ns, s := range schemas {
-		if !s.valid() || len(s.Digests) != len(s.History) {
+		if !s.valid() || len(s.Digests) != int(s.MaxSchema) {
 			return fmt.Errorf("namespace %q: invalid schema history", ns)
 		}
 		hash := store.NamespaceHash(ns)

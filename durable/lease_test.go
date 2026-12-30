@@ -302,8 +302,8 @@ func TestTakeoverAndDelayedUpload(t *testing.T) {
 	})
 }
 
-// A later release archives the heartbeats of dead nodes. Their actors stay fenced for
-// a full TTL, and an owner with no heartbeat at all still blocks a takeover.
+// GC archives the heartbeats of dead nodes. Their actors stay fenced for a full TTL, and
+// an owner with no heartbeat at all still blocks a takeover.
 func TestTakeoverFromArchivedHeartbeat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -321,26 +321,95 @@ func TestTakeoverFromArchivedHeartbeat(t *testing.T) {
 				t.Fatalf("claim: %v, want %v", err, want)
 			}
 		}
+		archive := func(now time.Time, listed ...store.ID) {
+			t.Helper()
+			if err := p.archiveHeartbeats(ctx, now); err != nil {
+				t.Fatal(err)
+			}
+			items, err := mem.List(ctx, "meta/nodes/")
+			if err != nil || len(items) != len(listed) {
+				t.Fatal("listed", items, err)
+			}
+			for _, id := range listed {
+				if _, _, err := mem.Get(ctx, store.NodeKey(id)); err != nil {
+					t.Fatal(id, err)
+				}
+			}
+		}
 		id := dead.lease.node
 		body, _, err := mem.Get(ctx, store.NodeKey(id))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := mem.DeleteImmutable(ctx, store.NodeKey(id)); err != nil {
-			t.Fatal(err)
-		}
-		claim(store.ErrNotFound)
-		time.Sleep(time.Minute)
-		claim(store.ErrNotFound)
+		time.Sleep(heartbeatArchiveAge - time.Minute)
+		archive(time.Now(), id, p.lease.node)
+		// An earlier pass that stopped before the delete.
 		if _, _, err := mem.PutIfAbsent(ctx, store.DeadNodeKey(id), body); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(2 * time.Minute)
+		archive(time.Now(), p.lease.node)
+
 		claim(ErrOwned)
 		time.Sleep(15*time.Second - time.Nanosecond)
 		claim(ErrOwned)
 		time.Sleep(time.Nanosecond)
 		claim(nil)
+		if err := mem.DeleteImmutable(ctx, store.DeadNodeKey(id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.lease.eligible(ctx, id); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("eligible without a heartbeat", err)
+		}
+
+		// A clock error archives a live node: it must stop within its TTL.
+		live := node(t, mem, 15*time.Second)
+		archive(time.Now().Add(heartbeatArchiveAge+time.Minute), p.lease.node)
+		time.Sleep(15 * time.Second)
+		if live.lease.live() {
+			t.Fatal("a node without a heartbeat kept its lease")
+		}
 	})
+}
+
+type refusePut struct {
+	*storetest.Memory
+	key string
+}
+
+func (s refusePut) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	if key == s.key {
+		return "", false, errors.New("refused")
+	}
+	return s.Memory.PutIfAbsent(ctx, key, body)
+}
+
+// A heartbeat is only deleted once the same bytes are archived, and one that cannot be
+// archived does not hold up the others.
+func TestArchiveHeartbeatFailures(t *testing.T) {
+	ctx := t.Context()
+	noCopy, differs, good := store.ID{1}, store.ID{2}, store.ID{3} // in LIST order
+	st := refusePut{storetest.New(time.Now), store.DeadNodeKey(noCopy)}
+	p := node(t, st, 20*time.Second)
+	for _, id := range []store.ID{noCopy, differs, good} {
+		if _, _, err := st.PutIfAbsent(ctx, store.NodeKey(id), []byte("new")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := st.PutIfAbsent(ctx, store.DeadNodeKey(differs), []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.archiveHeartbeats(ctx, time.Now().Add(heartbeatArchiveAge+time.Minute)); err == nil {
+		t.Fatal("no error")
+	}
+	for key, want := range map[string]error{
+		store.NodeKey(noCopy): nil, store.NodeKey(differs): nil,
+		store.NodeKey(good): store.ErrNotFound, store.DeadNodeKey(good): nil,
+	} {
+		if _, _, err := st.Get(ctx, key); !errors.Is(err, want) {
+			t.Errorf("%s: %v, want %v", key, err, want)
+		}
+	}
 }
 
 func snapshot(t *testing.T, value byte) ([]byte, actor.Head) {

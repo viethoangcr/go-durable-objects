@@ -150,6 +150,9 @@ func (p *Publisher) runMaintenance(ratio float64) {
 
 // retain runs one GC pass. A failed step does not stop the next one.
 func (p *Publisher) retain(ctx context.Context, now time.Time) {
+	if err := p.archiveHeartbeats(ctx, now); err != nil {
+		p.tel.Log().Warn("heartbeats of dead nodes not archived", "error", err)
+	}
 	if err := p.sweepProbes(ctx, now); err != nil {
 		p.tel.Log().Warn("startup probes not deleted", "error", err)
 	}

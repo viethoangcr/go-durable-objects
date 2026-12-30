@@ -93,7 +93,8 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 <prefix>/v1/
 ├── meta/
 │   ├── probes/<boot-id>/...                   # startup conditional-write probes (deleted after 24 h)
-│   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (never deleted)
+│   ├── nodes/<boot-id>.json                   # CAS-renewed boot heartbeat (archived 24 h after the last renewal)
+│   ├── dead/<boot-id>.json                    # archived heartbeat, read only by takeovers (never deleted)
 │   ├── nodes/<boot-id>.cordoned               # cold-placement exclusion (swept after 10×TTL)
 │   ├── nodes/<boot-id>.draining               # advisory drain notice (swept after 10×TTL)
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
@@ -108,8 +109,8 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 ```
 
 `DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
-valid `.cordoned` / `.draining` notices, and startup probes—never `leader.json`, `meta/schemas/`, or
-live `.json` heartbeats.
+valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
+first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
 ### Migration history
 
@@ -123,7 +124,7 @@ An app whose migrations conflict with it
 - Costs 1 `GET` per migrated namespace at startup, plus up to 1 `GET` + 1 `PUT`
   on the first commit of a new version.
 - Capped at `16 KiB` (~800 migrations per namespace; in cluster mode, all
-  namespaces share one `16 KiB` heartbeat, ~400 migrations total).
+  namespaces share one `16 KiB` heartbeat, ~800 migrations total).
 
 ## Offline export and retention
 

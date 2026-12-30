@@ -95,9 +95,9 @@ timeout 30 docker run --rm --user 1000 -v /data --entrypoint mkdir "$app" /data/
 timeout 240 docker build -q -t "$fixture" scripts/r2
 initial=$name
 if [[ $mode == rolling ]]; then
-  # Build the last commit before encoding/json/v2 (#115), including its own
-  # pinned Dockerfile and modules. Both versions write the v2 journal.
-  previous=ad720a5a76a61af4afabfe002d15d66f3e7e0331
+  # Build the first commit that reads archived heartbeats (#200), with its own
+  # pinned Dockerfile and modules. Older builds cannot run beside this one.
+  previous=d56070549cbeebdf67af2579535b0646942f2d4b
   initial=$name-previous
   images+=("godo:$initial")
   echo "Building previous release from $previous"

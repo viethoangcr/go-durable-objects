@@ -426,7 +426,7 @@ Runs on disposable `kind` clusters with an in-cluster signed Miniflare R2 pod (`
 | `single` | 1 pod (`deploy/single.yaml`) | 10,000 acknowledged increments + exact replays, `SIGKILL` & forced pod replacement while holding a committed manifest PUT response, and 96 cold actors disk reclamation / `429` backpressure. |
 | `multi` | 3 workers / 3 pods (`deploy/multi.yaml`) | Concurrent conditional claims, warm handoffs, stale epoch rejection, gRPC/WebSocket streams through owner/proxy failures, mid-takeover `SIGKILL` recovery, remote alarms, and `doctl` export parity. |
 | `mixed` | Stable + canary Deployments | Disjoint migration sets sharing one bucket; ensures migrated state routes only to schema-capable owners and survives targeted GET/PUT interruptions. |
-| `rolling` | 3 pods (`ad720a5` ↔ current; historically `ffa7edc9`) | Zero-downtime forward upgrade and rollback under continuous traffic with **0** retries, **0** failures, and **0** traffic gaps. |
+| `rolling` | 3 pods (`d560705` ↔ current; historically `ad720a5` and `ffa7edc9`) | Zero-downtime forward upgrade and rollback under continuous traffic with **0** retries, **0** failures, and **0** traffic gaps. |
 
 #### Layer 4 — Parameterized Benchmark, Cloud Latency & Resilience Suite (`scripts/bench/`)
 

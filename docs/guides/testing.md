@@ -180,9 +180,9 @@ before and after replaying all 10,000 keys, and tears down cleanly.
 
 Run `./scripts/test-kind.sh <mode>` on a disposable 3-worker `kind` cluster with
 signed Miniflare (needs Go; `rolling` also needs local Git history containing
-commit `ad720a5`; `chat` and `editor` need Playwright + Chrome):
+commit `d560705`; `chat` and `editor` need Playwright + Chrome):
 
-- **`rolling`:** Rolls forward and back between commit `ad720a5` and `HEAD` at
+- **`rolling`:** Rolls forward and back between commit `d560705` and `HEAD` at
   counter schema 1 with zero client retries, verifying bidirectional manifest
   compatibility (including compacted snapshots and `.seg` seals) and zero errors
   or gaps.
