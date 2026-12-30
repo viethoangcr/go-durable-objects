@@ -150,26 +150,28 @@ func writeError(w http.ResponseWriter, err error) {
 	http.Error(w, message, code)
 }
 
+// classify maps an error to its gRPC code, HTTP status and message. The messages
+// are part of the protocol, so they do not follow the text of the Go errors.
 func classify(err error) (codes.Code, int, string) {
 	switch {
 	case errors.Is(err, ErrUnauthenticated):
-		return codes.Unauthenticated, http.StatusUnauthorized, ErrUnauthenticated.Error()
+		return codes.Unauthenticated, http.StatusUnauthorized, "unauthenticated"
 	case errors.Is(err, ErrForbidden):
-		return codes.PermissionDenied, http.StatusForbidden, ErrForbidden.Error()
+		return codes.PermissionDenied, http.StatusForbidden, "operation not permitted"
 	case errors.Is(err, ErrInvalid):
-		return codes.InvalidArgument, http.StatusBadRequest, ErrInvalid.Error()
+		return codes.InvalidArgument, http.StatusBadRequest, "invalid request or missing idempotency key"
 	case errors.Is(err, ErrNotFound):
-		return codes.NotFound, http.StatusNotFound, ErrNotFound.Error()
+		return codes.NotFound, http.StatusNotFound, "unknown namespace or method"
 	case errors.Is(err, ErrConflict):
-		return codes.AlreadyExists, http.StatusConflict, ErrConflict.Error()
+		return codes.AlreadyExists, http.StatusConflict, "idempotency key used for another request"
 	case errors.Is(err, ErrOverloaded):
-		return codes.ResourceExhausted, http.StatusTooManyRequests, ErrOverloaded.Error()
+		return codes.ResourceExhausted, http.StatusTooManyRequests, "actor overloaded"
 	case errors.Is(err, ErrMigration):
-		return codes.Internal, http.StatusInternalServerError, ErrMigration.Error()
+		return codes.Internal, http.StatusInternalServerError, "schema migration failed"
 	case errors.Is(err, ErrStorageFull):
-		return codes.FailedPrecondition, http.StatusInsufficientStorage, ErrStorageFull.Error()
+		return codes.FailedPrecondition, http.StatusInsufficientStorage, "actor storage is full"
 	case errors.Is(err, ErrUnavailable), errors.Is(err, ErrMoved):
-		return codes.Aborted, http.StatusServiceUnavailable, ErrUnavailable.Error()
+		return codes.Aborted, http.StatusServiceUnavailable, "actor unavailable; outcome may be unknown"
 	case errors.Is(err, context.DeadlineExceeded):
 		return codes.DeadlineExceeded, http.StatusGatewayTimeout, "deadline exceeded"
 	case errors.Is(err, context.Canceled):

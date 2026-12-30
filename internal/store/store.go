@@ -11,13 +11,17 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("object not found")
+	// ErrNotFound means the key has no object.
+	ErrNotFound = errors.New("object not found")
+	// ErrOutcomeUnknown means a write may or may not have been applied.
 	ErrOutcomeUnknown = errors.New("write may have been applied")
-	ErrGuardLost      = errors.New("conditional write guard no longer holds")
+	// ErrGuardLost means the object changed, perhaps by our own unconfirmed write.
+	ErrGuardLost = errors.New("conditional write guard no longer holds")
 	// ErrThrottled alone means a write was not applied. Joined with
 	// ErrOutcomeUnknown, the write may have been.
 	ErrThrottled = errors.New("object store throttled")
-	ErrStopWalk  = errors.New("stop walk")
+	// ErrStopWalk ends a Walk early without an error.
+	ErrStopWalk = errors.New("stop walk")
 )
 
 // ContentionPauser optionally provides a provider-specific retry pause when a
@@ -32,10 +36,13 @@ type ClockSkewSource interface {
 	ClockSkew() (time.Duration, bool)
 }
 
-// Compacted snapshots allow the entire 1 GiB DB plus LTX framing and index.
+// MaxBatchBytes bounds one published batch.
 const MaxBatchBytes = 16 << 20
+
+// MaxSnapshotBytes allows the entire 1 GiB database plus LTX framing and index.
 const MaxSnapshotBytes = 1152 << 20
 
+// ObjectMeta describes one listed object.
 type ObjectMeta struct {
 	Key          string
 	Size         int64

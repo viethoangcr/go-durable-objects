@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// OwnsAlarmShard reports whether this node scans the given alarm shard.
 func (r *Router) OwnsAlarmShard(shard int) bool {
 	if r.draining.Load() || !r.pub.Ready() {
 		return false
@@ -61,6 +62,7 @@ func (r *Router) OwnsGC() bool {
 	return preferredSystem(key, r.peers).Node == r.pub.Self().Node
 }
 
+// DispatchAlarm delivers the alarm that hint describes on the node that owns key.
 func (r *Router) DispatchAlarm(ctx context.Context, key actor.Key, hint string) error {
 	if !r.pub.Ready() || r.draining.Load() {
 		return actor.ErrMoved
@@ -92,6 +94,7 @@ func (r *Router) deliverAlarm(ctx context.Context, key actor.Key, epoch uint64, 
 	return r.manager.Cluster(seal.Token{}).TriggerAlarm(ctx, key, current, hint)
 }
 
+// TriggerAlarm serves an alarm that a peer dispatched to this node.
 func (r *Router) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest) (*actor.Response, error) {
 	epoch, err := r.admit(ctx)
 	if err != nil {

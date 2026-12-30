@@ -21,7 +21,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// The CA is private to this cluster. Boot identity remains a separate
+// Credentials loads the peer certificate, key and CA from dir. The CA is
+// private to this cluster. Boot identity remains a separate
 // per-request check even on mutually authenticated, pooled connections.
 func Credentials(dir string) (credentials.TransportCredentials, error) {
 	cert, err := tls.LoadX509KeyPair(dir+"/tls.crt", dir+"/tls.key")
@@ -43,6 +44,7 @@ func Credentials(dir string) (credentials.TransportCredentials, error) {
 	}), nil
 }
 
+// Server returns the gRPC server that peers call. The caller serves and stops it.
 func (r *Router) Server(opts ...grpc.ServerOption) *grpc.Server {
 	s := grpc.NewServer(append(opts, grpc.Creds(r.creds.Clone()), grpc.MaxConcurrentStreams(10000),
 		grpc.InitialConnWindowSize(16<<20), grpc.InitialWindowSize(1<<20),
@@ -221,6 +223,7 @@ func (r *Router) admit(ctx context.Context) (uint64, error) {
 	return epoch, nil
 }
 
+// ForwardInvoke serves a request that a peer routed to this node.
 func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *actor.Response, err error) {
 	ctx, done := r.tel.Start(r.tel.Incoming(ctx), "forward")
 	defer func() { done(err) }()
@@ -255,6 +258,7 @@ func (r *Router) ForwardInvoke(ctx context.Context, req *actor.Request) (_ *acto
 	}
 }
 
+// Handoff warms an actor that a draining peer released.
 func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Response, error) {
 	if _, err := r.admit(ctx); err != nil {
 		return nil, err

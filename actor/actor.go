@@ -20,32 +20,32 @@ import (
 
 var (
 	// ErrInvalid reports malformed input or a missing idempotency key.
-	ErrInvalid = errors.New("invalid request or missing idempotency key")
+	ErrInvalid = errors.New("actor: invalid request or missing idempotency key")
 	// ErrNotFound reports an unknown namespace, actor or method.
-	ErrNotFound = errors.New("unknown namespace or method")
+	ErrNotFound = errors.New("actor: unknown namespace or method")
 	// ErrConflict reports an idempotency key reused for another request.
-	ErrConflict = errors.New("idempotency key used for another request")
+	ErrConflict = errors.New("actor: idempotency key used for another request")
 	// ErrOverloaded reports admission or storage pressure; retry with backoff.
-	ErrOverloaded = errors.New("actor overloaded")
+	ErrOverloaded = errors.New("actor: overloaded")
 	// ErrMigration reports that the actor's pending migrations failed. The turn
 	// was rolled back and the key was not recorded.
-	ErrMigration = errors.New("schema migration failed")
+	ErrMigration = errors.New("actor: schema migration failed")
 	// ErrStorageFull reports that the actor needs more space than it may use:
 	// 1 GiB in total, its growth step in one turn, or the pod's whole disk
 	// budget. The turn was rolled back and the key was not recorded. Do not
 	// retry until the actor's data shrinks or the turn writes less.
-	ErrStorageFull = errors.New("actor storage is full")
+	ErrStorageFull = errors.New("actor: storage is full")
 	// ErrUnavailable reports a failed or ambiguous operation.
-	ErrUnavailable = errors.New("actor unavailable; outcome may be unknown")
+	ErrUnavailable = errors.New("actor: unavailable; outcome may be unknown")
 	// ErrUnauthenticated reports a missing, invalid or expired caller identity.
 	// It is for AuthOptions hooks. Method handlers must not return it: the turn
 	// rolls back and the caller sees a handler failure.
-	ErrUnauthenticated = errors.New("unauthenticated")
+	ErrUnauthenticated = errors.New("actor: unauthenticated")
 	// ErrForbidden reports an operation the caller may not perform. Like
 	// ErrUnauthenticated, it is for AuthOptions hooks, not method handlers.
-	ErrForbidden = errors.New("operation not permitted")
+	ErrForbidden = errors.New("actor: operation not permitted")
 	// ErrMoved reports a route or owner change before admission.
-	ErrMoved = errors.New("actor moved before admission")
+	ErrMoved = errors.New("actor: moved before admission")
 )
 
 // Request is one invocation of an actor method.
@@ -91,8 +91,10 @@ type Registry map[string]Definition
 type Definition struct {
 	Migrations []string
 	Methods    map[string]Method
-	Streams    *StreamConfig
-	Alarm      AlarmHandler
+	// Streams enables streams for the namespace. Nil refuses them.
+	Streams *StreamConfig
+	// Alarm handles due alarms. Without it, Turn.SetAlarm fails.
+	Alarm AlarmHandler
 	// WriteBehindWindow enables opt-in provisional replies for mutations in this
 	// namespace. Zero (default) keeps every reply behind the durable CAS gate.
 	WriteBehindWindow time.Duration
@@ -104,12 +106,18 @@ type Definition struct {
 
 // Method routes one method name to its handler and retry semantics.
 type Method struct {
-	ReadOnly       bool
-	Retryable      bool
-	RequireDurable bool // force durable CAS gate even in write-behind namespaces
-	Handle         func(context.Context, *Turn, *Request) (*Response, error)
-	alarmHint      string // internal only; never selected by an InvokeRequest
-	storedSchema   bool   // internal reads of _do_ tables: skip pending migrations
+	// ReadOnly methods cannot write and need no idempotency key.
+	ReadOnly bool
+	// Retryable lets the cluster router repeat a call whose outcome is unknown.
+	Retryable bool
+	// RequireDurable forces the durable CAS gate even in write-behind namespaces.
+	RequireDurable bool
+	// Handle runs inside the turn. An error rolls the turn back, and a panic also
+	// evicts the actor. Both are logged, except errors with a response of their
+	// own, such as ErrInvalid.
+	Handle       func(context.Context, *Turn, *Request) (*Response, error)
+	alarmHint    string // internal only; never selected by an InvokeRequest
+	storedSchema bool   // internal reads of _do_ tables: skip pending migrations
 }
 
 // Turn is the transaction context passed to one method handler. It must be
@@ -241,7 +249,8 @@ type Options struct {
 	Eviction    EvictionConfig
 	// Observability selects the logger, metrics registerer and tracing.
 	Observability ObservabilityOptions
-	// OnEffectError observes failed best-effort callbacks, not admission failures.
+	// OnEffectError observes failed AfterCommit callbacks, not admission failures.
+	// Without it, their errors are logged. Panics are always logged.
 	OnEffectError func(Key, error)
 }
 

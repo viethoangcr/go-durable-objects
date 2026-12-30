@@ -88,6 +88,26 @@ library reads no `OTEL_*` variables.
 > - Never delete an active pod's local cache directory while it is running.
 > - Never shorten PITR retention to unblock a writer, and never replay raw `meta/alarms/` hint keys.
 
+### Application failures
+
+Callers get a fixed message, so the log of the pod that ran the actor explains a failure
+in application code. Every line has the namespace and actor ID:
+
+| Log message | Cause | Caller sees |
+| --- | --- | --- |
+| `handler failed` | The handler returned an error without a response of its own, unlike `actor.ErrInvalid`, or overran `MAX_PENDING_AGE_S` or the call's deadline (6 s through another replica) | 500, 503 or 504 |
+| `turn failed` | The handler returned no error, but its turn could not be saved: a deferred foreign key failed at commit, SQLite had rolled back, or time ran out | 500, 503 or 504 |
+| `handler panicked` | A panic; the actor is evicted | 503, so clients retry |
+| `effect failed`, `effect panicked` | An `AfterCommit` callback; the write stands | Success |
+| `alarm handler failed` / `panicked`, `alarm turn failed` / `panicked` | The alarm retries | – |
+| `alarm dropped after its last retry` | The seventh attempt failed | – |
+
+A panic is logged with its type and stack, never its value. Returned errors are logged in
+full, so keep credentials and user data out of their text. `turn.Abort()` is not logged.
+`context canceled` in `handler failed` or `turn failed` means that the client disconnected
+or that the call ran past the 6 s limit through another replica; the owner cannot tell
+which.
+
 ## Large databases
 
 Snapshots, cold restores, and disk reservations all scale with an actor's SQLite
@@ -158,7 +178,7 @@ itself if no actor has saved it yet:
 | Changes exceed the actor's pending limit (`8 MiB` default) | Reads succeed; writes return `429` on every retry (fails at commit; not logged as migration failure) |
 | Grows DB by more than `~32 MiB` default growth step | Reads and writes return `500` (`database or disk is full`) |
 | Runs longer than `MAX_PENDING_AGE_S` (`30s` default) | Reads and writes return `503` and restart the actor; logged and counted |
-| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads succeed; writes return `503` (fails at commit; not logged as migration failure) |
+| Violates a `DEFERRABLE INITIALLY DEFERRED` foreign key | Reads succeed; writes return `503` (fails at commit; logged as `turn failed`, not as migration failure) |
 | Fails in a statement with `OR ROLLBACK` | Reads and writes return `503`; logged and counted |
 
 Forwarded writes through a peer have a 6 s hop limit; a slower migration is

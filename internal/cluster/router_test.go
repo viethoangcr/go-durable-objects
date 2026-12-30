@@ -355,7 +355,7 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 		}
 	}
 	broken := &actor.Request{Namespace: "broken", ActorId: "a", Method: "add", IdempotencyKey: "once"}
-	if _, err := client.Invoke(ctx, broken); status.Code(err) != codes.Internal || status.Convert(err).Message() != actor.ErrMigration.Error() {
+	if _, err := client.Invoke(ctx, broken); status.Code(err) != codes.Internal || status.Convert(err).Message() != "schema migration failed" {
 		t.Fatalf("migration failure: %v", err)
 	}
 	attempts.Store(0)

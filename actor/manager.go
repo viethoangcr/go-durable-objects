@@ -331,8 +331,8 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 				return nil, r.err
 			}
 			for _, effect := range r.effects {
-				if err := runEffect(ctx, effect); err != nil && m.opts.OnEffectError != nil {
-					m.opts.OnEffectError(key, err)
+				if err := m.runCallback(ctx, key, "effect panicked", effect); err != nil {
+					m.effectFailed(key, err)
 				}
 				// An effect may outlive the lease. Gate the next effect or
 				// final reply without undoing the committed receipt.
@@ -343,15 +343,6 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 			return r.response, nil
 		}
 	}
-}
-
-func runEffect(ctx context.Context, effect func(context.Context) error) (err error) {
-	defer func() {
-		if recover() != nil {
-			err = ErrUnavailable
-		}
-	}()
-	return effect(ctx)
 }
 
 // Insert the loading instance before opening SQLite. Concurrent cold calls

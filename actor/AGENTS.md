@@ -21,6 +21,7 @@ disk cache, resumable streams, and alarms.
 - `hub.go` — `StreamConfig`, stream tags and the per-actor subscriber hub.
 - `size.go` — Large-database warning levels and `noteSize`.
 - `volatile.go` — `NewVolatile`, the bounded in-memory publisher for local mode and tests.
+- `failure.go` — Logs panics and errors of handlers, `AfterCommit` callbacks and alarms, which callers never see. Log a panic's type and stack, never its value.
 - `auth.go` — Client `AuthOptions` hooks, identities, per-frame stream authorization, and denial metrics.
 
 ## Invariants

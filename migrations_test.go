@@ -12,7 +12,7 @@ import (
 
 func TestAppRefusesBrokenMigrations(t *testing.T) {
 	for _, tc := range []struct{ name, sql, want string }{
-		{"statement", "ALTER TABLE missing ADD COLUMN n", `namespace "orders": schema migration failed: migration 2: no such table: missing`},
+		{"statement", "ALTER TABLE missing ADD COLUMN n", `namespace "orders": actor: schema migration failed: migration 2: no such table: missing`},
 		{"commit", `CREATE TABLE parent(id INTEGER PRIMARY KEY);
 			CREATE TABLE late(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
 			INSERT INTO late VALUES(1)`, "FOREIGN KEY constraint failed"},

@@ -177,8 +177,13 @@ func (a *instance) migrationFailed(version int, err error) {
 }
 
 func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time) (r result, data []byte, next Head) {
+	var turn Turn
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			if !turn.aborted {
+				logPanic(a.m.tel.Log(), "handler panicked", v,
+					"namespace", a.key.Namespace, "actor", a.key.ID, "method", c.req.GetMethod())
+			}
 			r = result{err: ErrUnavailable}
 		}
 	}()
@@ -186,7 +191,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	defer cancel()
 	next = base
 	out := capture{actor: a, call: c}
-	var turn Turn
 	if a.def.Alarm != nil && a.generation != (store.ID{}) {
 		turn.alarm = &alarmState{actor: a, head: &next, readOnly: c.method.ReadOnly}
 	}
@@ -197,11 +201,14 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			turn.reserveEvent = turn.reserveEphemeral
 		}
 	}
+	started := false
+	var handlerErr error // before it is masked for the caller
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = SQL{tx}
-		c.ran = true
+		started, c.ran = true, true
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
+		handlerErr = err
 		if errors.Is(err, ErrMoved) {
 			return ErrUnavailable // admission errors must never originate in user code
 		}
@@ -227,6 +234,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		r.response, r.effects, r.ephemeral = proto.CloneOf(response), turn.effects, turn.ephemeral
 		return nil
 	}
+	defer func() {
+		// Before the handler starts, only the runtime or a migration can fail.
+		if started && !turn.aborted {
+			a.logTurnFailure(c, handlerErr, r.err)
+		}
+	}()
 	if c.method.ReadOnly {
 		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
@@ -348,8 +361,12 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 		return err
 	}
 	var actual uint32
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil || actual != next.Schema {
-		return ErrUnavailable
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if actual != next.Schema {
+		return fmt.Errorf("%w: user_version is %d instead of %d: the handler changed it, or SQLite rolled the turn back",
+			ErrUnavailable, actual, next.Schema)
 	}
 	return nil
 }

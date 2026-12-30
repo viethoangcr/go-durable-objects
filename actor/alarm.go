@@ -1,6 +1,7 @@
 package actor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -67,11 +68,14 @@ func (a *instance) runAlarm(ctx context.Context, cancel context.CancelFunc, info
 		a.m.mu.Unlock()
 	}()
 	a.m.tel.AlarmLag.Observe(time.Since(info.At).Seconds())
-	err = runEffect(ctx, func(ctx context.Context) error {
+	err = a.m.runCallback(ctx, a.key, "alarm handler panicked", func(ctx context.Context) error {
 		var e error
 		apply, e = a.def.Alarm(ctx, info)
-		return e
+		return cmp.Or(e, ctx.Err())
 	})
+	if err != nil {
+		a.m.logAlarmError(ctx, "alarm handler failed", a.key, err)
+	}
 	return apply, err
 }
 
@@ -155,15 +159,20 @@ var (
 // Recover inside the SQLite transaction so a panic rolls back and takes
 // the same retry-then-evict path as Turn.Abort, not an ordinary error.
 func (apply AlarmTurn) run(ctx context.Context, t *Turn) (err error) {
+	a := t.alarm.actor
 	defer func() {
-		if recover() != nil {
+		if v := recover(); v != nil {
+			if !t.aborted {
+				logPanic(a.m.tel.Log(), "alarm turn panicked", v, "namespace", a.key.Namespace, "actor", a.key.ID)
+			}
 			err = errAlarmAbort
 		}
 	}()
-	if apply != nil && apply(ctx, t) != nil {
-		return errAlarmHandler
+	if apply != nil {
+		err = apply(ctx, t)
 	}
-	if ctx.Err() != nil {
+	if err = cmp.Or(err, ctx.Err()); err != nil {
+		a.m.logAlarmError(ctx, "alarm turn failed", a.key, err)
 		return errAlarmHandler
 	}
 	return nil
@@ -182,8 +191,12 @@ func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 	} else {
 		err = t.schedule(ctx, time.Now().Add(2*time.Second<<info.RetryCount), info.RetryCount+1)
 	}
+	a := t.alarm.actor
 	t.AfterCommit(func(context.Context) error {
-		t.alarm.actor.m.tel.Alarms.WithLabelValues(event).Inc()
+		a.m.tel.Alarms.WithLabelValues(event).Inc()
+		if event == "exhausted" {
+			a.m.tel.Log().Error("alarm dropped after its last retry", "namespace", a.key.Namespace, "actor", a.key.ID)
+		}
 		return nil
 	})
 	return nil, err
@@ -262,7 +275,8 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 		commit.Handle = func(turnCtx context.Context, t *Turn, _ *Request) (*Response, error) {
 			ctx, stop := context.WithDeadline(turnCtx, deadline)
 			defer stop()
-			if ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				m.logAlarmError(ctx, "alarm turn failed", key, err)
 				return nil, errAlarmHandler
 			}
 			if e := t.DeleteAlarm(ctx); e != nil {

@@ -21,6 +21,7 @@ const (
 	defaultStreamHandshakeTimeout = 5 * time.Second
 )
 
+// ForwardStream serves a stream that a peer routed to this node.
 func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) error {
 	ctx := r.tel.Incoming(w.Context())
 	epoch, err := r.admit(ctx)

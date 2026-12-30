@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime/debug"
 	"sync/atomic"
 	"time"
 
@@ -173,9 +172,7 @@ func (s Server) authorize(ctx context.Context, op Operation) (err error) {
 // transport's handler goroutine, where a panic would stop the process.
 func (s Server) denyPanic(hook string, denial error, err *error) {
 	if v := recover(); v != nil {
-		// The panic value may hold credentials, so log only its type.
-		s.Manager.tel.Log().Error("auth hook panicked", "hook", hook,
-			"panic_type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))
+		logPanic(s.Manager.tel.Log(), "auth hook panicked", v, "hook", hook)
 		*err = s.refuse(denial, denial)
 	}
 }

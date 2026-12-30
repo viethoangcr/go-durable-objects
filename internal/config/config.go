@@ -1,4 +1,4 @@
-// Package config validates the operator settings from RFC §10.2.
+// Package config validates the operator settings read from the environment.
 package config
 
 import (
@@ -15,6 +15,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
+// Config holds the core settings.
 type Config struct {
 	Bucket            Bucket
 	LeaseTTL          time.Duration
@@ -24,12 +25,14 @@ type Config struct {
 	CompactionRatio   float64
 }
 
+// Bucket is a parsed BUCKET_URL.
 type Bucket struct {
 	Scheme string // r2, s3 or az. Credentials and endpoints are adapter concerns.
 	Name   string
 	Prefix string // Store root, including the v1/ layout version and trailing slash.
 }
 
+// Load reads and validates the core settings from the environment.
 func Load() (Config, error) {
 	return load(os.LookupEnv)
 }
