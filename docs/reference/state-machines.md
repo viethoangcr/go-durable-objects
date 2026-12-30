@@ -118,6 +118,8 @@ stateDiagram-v2
     Eligible --> Observing: B changed (reset timer)
 ```
 
+- **First GET:** Peer discovery sends it once a heartbeat is older than TTL/4, so the
+  wait usually starts before the first call for one of the owner's actors.
 - **Bypass:** Empty owner or self owner is immediately eligible without a GET.
 - **Fail-closed:** A missing or malformed heartbeat fails closed without
   advancing state. The first sight of even a dead boot returns `ErrOwned`.
