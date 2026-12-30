@@ -26,7 +26,7 @@ var (
 	}
 	alarmRepairIntervalSec = intSpec{
 		name: "ALARM_REPAIR_INTERVAL_S", def: 3600, min: 1, durableOnly: true,
-		meaning: "Interval in seconds between shard-0 RepairAlarms scans.",
+		meaning: "Interval in seconds between shard-0 scans that repair missing alarm hints.",
 		tuning:  "Keep 3600s in production; lower only during controlled recovery/testing.",
 	}
 )

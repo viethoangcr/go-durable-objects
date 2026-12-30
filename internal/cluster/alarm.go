@@ -7,6 +7,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -88,7 +89,7 @@ func (r *Router) deliverAlarm(ctx context.Context, key actor.Key, epoch uint64, 
 	if err != nil {
 		return err
 	}
-	return r.manager.TriggerAlarm(ctx, key, current, hint)
+	return r.manager.Cluster(seal.Token{}).TriggerAlarm(ctx, key, current, hint)
 }
 
 func (r *Router) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest) (*actor.Response, error) {

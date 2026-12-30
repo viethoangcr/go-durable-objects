@@ -33,6 +33,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -489,6 +490,38 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	}
 }
 
+// Without a router, the app must deliver alarms to its own manager.
+func TestAppDeliversAlarmsWithoutCluster(t *testing.T) {
+	cfg := clusterTestConfig(t, newFakeAzureServer(t), "", "")
+	cfg.Cluster = ClusterOptions{}
+	cfg.Alarms = AlarmOptions{Enabled: true, Shards: 1}
+	cfg.Diagnostics.MetricsRegisterer = prometheus.NewRegistry()
+	app, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Register("orders", customClusterDef("orders", 1, true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer app.Shutdown(context.Background())
+	call := func(method, key string) string {
+		resp, err := app.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "one", Method: method, IdempotencyKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(resp.GetPayload())
+	}
+	call("schedule", "k")
+	for deadline := time.Now().Add(15 * time.Second); call("get", "") != "10"; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("alarm not delivered")
+		}
+	}
+}
+
 func TestClusterLeaseLossCallbackWithoutExit(t *testing.T) {
 	done := make(chan struct{})
 	var called atomic.Bool
@@ -579,7 +612,7 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	if err != nil || string(resp.GetPayload()) != "1" {
 		t.Fatalf("seed actor: resp=%q err=%v", resp.GetPayload(), err)
 	}
-	ownerID, epoch, _, err := r1.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
+	ownerID, epoch, _, err := r1.durablePub.Cluster(seal.Token{}).Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
 	if err != nil || ownerID == (durable.NodeID{}) {
 		t.Fatalf("resolve initial owner: id=%v epoch=%d err=%v", ownerID, epoch, err)
 	}
@@ -614,7 +647,7 @@ func TestClusterGracefulShutdownAndRestart(t *testing.T) {
 	deadline := time.Now().Add(8 * time.Second)
 	var ownerAfter durable.NodeID
 	for time.Now().Before(deadline) {
-		ownerAfter, _, _, _ = survivor.durablePub.Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
+		ownerAfter, _, _, _ = survivor.durablePub.Cluster(seal.Token{}).Owner(t.Context(), actor.Key{Namespace: "orders", ID: actorID})
 		if ownerAfter != (durable.NodeID{}) && ownerAfter != ownerID {
 			break
 		}

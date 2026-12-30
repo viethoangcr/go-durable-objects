@@ -203,10 +203,10 @@ func (m *Manager) sweepAdaptiveLocked(now time.Time, sample eviction.OSSample) e
 	return plan
 }
 
-// Saturated reports whether the most recently sampled adaptive eviction band
+// saturated reports whether the most recently sampled adaptive eviction band
 // is BandScarce or higher, indicating the pod should shed new cold placements
 // and handoffs to healthier peers.
-func (m *Manager) Saturated() bool {
+func (m *Manager) saturated() bool {
 	return eviction.Band(m.lastBand.Load()) >= eviction.BandScarce
 }
 

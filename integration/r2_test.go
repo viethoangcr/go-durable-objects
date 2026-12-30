@@ -221,7 +221,7 @@ func runDurableIntegration(t *testing.T, prefixBase string, makeStore func(prefi
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				pub.RunAlarms(run, manager, reg, nil)
+				pub.RunAlarms(run, manager, reg)
 			}()
 			for {
 				response, err := manager.Invoke(run, &actor.Request{Namespace: "counter", ActorId: "demo", Method: "get_alarm"})

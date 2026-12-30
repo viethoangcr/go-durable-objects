@@ -193,9 +193,9 @@ func (m *Manager) validateKey(ctx context.Context, key Key) error {
 	return nil
 }
 
-// HasEpoch reports whether this manager currently holds an active non-closed
+// hasEpoch reports whether this manager currently holds an active non-closed
 // incarnation of key at epoch.
-func (m *Manager) HasEpoch(key Key, epoch uint64) bool {
+func (m *Manager) hasEpoch(key Key, epoch uint64) bool {
 	if epoch == 0 {
 		return false
 	}
@@ -206,9 +206,9 @@ func (m *Manager) HasEpoch(key Key, epoch uint64) bool {
 	return ok
 }
 
-// LocalEpoch returns the epoch of key if this manager currently owns an active,
+// localEpoch returns the epoch of key if this manager currently owns an active,
 // non-closing local incarnation.
-func (m *Manager) LocalEpoch(key Key) (uint64, bool) {
+func (m *Manager) localEpoch(key Key) (uint64, bool) {
 	m.mu.Lock()
 	a := m.actors[key]
 	var epoch uint64
@@ -221,13 +221,7 @@ func (m *Manager) LocalEpoch(key Key) (uint64, bool) {
 
 // Invoke runs one actor request through local activation and ownership checks.
 func (m *Manager) Invoke(ctx context.Context, req *Request) (*Response, error) {
-	return m.InvokeAt(ctx, req, 0)
-}
-
-// InvokeAt pins a known route to an already acquired incarnation. Zero
-// permits ordinary cold activation, including the publisher's ownership CAS.
-func (m *Manager) InvokeAt(ctx context.Context, req *Request, epoch uint64) (*Response, error) {
-	return m.invokeAt(ctx, req, epoch, nil)
+	return m.invokeAt(ctx, req, 0, nil)
 }
 
 func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stream *subscription) (*Response, error) {
@@ -256,12 +250,12 @@ func (m *Manager) invokeAt(ctx context.Context, req *Request, epoch uint64, stre
 // Warm restores a released actor through normal admission without invoking
 // any application method or upgrading its schema.
 func (m *Manager) Warm(ctx context.Context, key Key) error {
-	return m.WarmIf(ctx, key, nil)
+	return m.warmIf(ctx, key, nil)
 }
 
-// WarmIf checks admission after waiting for restore capacity. The optional
+// warmIf checks admission after waiting for restore capacity. The optional
 // check runs outside manager locks and must honor ctx.
-func (m *Manager) WarmIf(ctx context.Context, key Key, check func() error) error {
+func (m *Manager) warmIf(ctx context.Context, key Key, check func() error) error {
 	if err := m.validateKey(ctx, key); err != nil {
 		return err
 	}

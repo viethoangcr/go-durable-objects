@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -127,7 +128,7 @@ func TestAlarmApplyDoesNotExpireLeadingGroup(t *testing.T) {
 		f.call("set", "one")
 		initial := f.hint()
 		alarm, read := make(chan error, 1), make(chan error, 1)
-		go func() { alarm <- f.m.TriggerAlarm(ctx, f.key, 0, initial) }()
+		go func() { alarm <- f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, initial) }()
 		<-entered
 		go func() {
 			_, err := f.m.Invoke(ctx, &actor.Request{Namespace: f.key.Namespace, ActorId: f.key.ID, Method: "get"})
@@ -188,14 +189,14 @@ func checkAlarmRelease(t *testing.T, method string) {
 		}
 		defer other.Close()
 		done := make(chan error, 1)
-		go func() { done <- f.m.TriggerAlarm(ctx, f.key, 0, hint) }()
+		go func() { done <- f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, hint) }()
 		<-canceled
 		synctest.Wait()
-		owner, _, _, err := f.p.Owner(ctx, f.key)
+		owner, _, _, err := f.p.owner(ctx, f.key)
 		if err != nil || owner != f.p.Self().Node {
 			t.Error("released during handler cleanup", owner, err)
 		}
-		if err := other.TriggerAlarm(ctx, f.key, 0, hint); err == nil || deliveries.Load() != 0 {
+		if err := other.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, hint); err == nil || deliveries.Load() != 0 {
 			t.Error("overlapping delivery", err)
 		}
 		close(exit)
@@ -203,11 +204,11 @@ func checkAlarmRelease(t *testing.T, method string) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		owner, _, _, err = f.p.Owner(ctx, f.key)
+		owner, _, _, err = f.p.owner(ctx, f.key)
 		if err != nil || owner != (NodeID{}) || f.hint() != hint {
 			t.Fatal("failed to release for redelivery", owner, err)
 		}
-		if err := other.TriggerAlarm(ctx, f.key, 0, hint); err != nil || deliveries.Load() != 1 || f.hint() != "" {
+		if err := other.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, hint); err != nil || deliveries.Load() != 1 || f.hint() != "" {
 			t.Fatal("failed to redeliver", err)
 		}
 	})
@@ -248,7 +249,7 @@ func checkAlarmTurnEviction(t *testing.T, mode string) {
 			start := time.Now()
 			hint := f.hint()
 			alarm, read := make(chan error, 1), make(chan error, 1)
-			go func() { alarm <- f.m.TriggerAlarm(t.Context(), f.key, 0, hint) }()
+			go func() { alarm <- f.m.Cluster(seal.Token{}).TriggerAlarm(t.Context(), f.key, 0, hint) }()
 			select {
 			case <-entered:
 			case err := <-alarm:
@@ -256,7 +257,7 @@ func checkAlarmTurnEviction(t *testing.T, mode string) {
 			}
 			go func() {
 				req := &actor.Request{Namespace: f.key.Namespace, ActorId: f.key.ID, Method: "get"}
-				_, err := f.m.InvokeAt(t.Context(), req, uint64(i+1))
+				_, err := f.m.Cluster(seal.Token{}).InvokeAt(t.Context(), req, uint64(i+1))
 				read <- err
 			}()
 			synctest.Wait() // the old-epoch read is queued behind the failing turn
@@ -268,7 +269,7 @@ func checkAlarmTurnEviction(t *testing.T, mode string) {
 				t.Errorf("queued old-epoch read: %v", err)
 			}
 			synctest.Wait()
-			owner, epoch, _, err := f.p.Owner(t.Context(), f.key)
+			owner, epoch, _, err := f.p.owner(t.Context(), f.key)
 			if err != nil || owner != (NodeID{}) || epoch != uint64(i+1) {
 				t.Fatal("aborted incarnation not evicted", owner, epoch, err)
 			}
@@ -319,7 +320,7 @@ func TestAlarmApplyDeadlineAndLostCommit(t *testing.T) {
 		}
 		f.call("set", "lost")
 		f.data.loseCommit.Store(true)
-		err := f.m.TriggerAlarm(t.Context(), f.key, 0, f.hint())
+		err := f.m.Cluster(seal.Token{}).TriggerAlarm(t.Context(), f.key, 0, f.hint())
 		if !errors.Is(err, actor.ErrUnavailable) || f.hint() != "" || f.scan() != 0 || f.call("get", "") != "12" {
 			t.Fatal("lost CAS reply mistaken for rollback", err)
 		}
@@ -450,7 +451,7 @@ func TestLegacyAlarmArrivingAfterEmptyScan(t *testing.T) {
 		router := blockedAlarmRouter{make(chan struct{})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go p.RunAlarms(ctx, old.m, actor.Registry{"test": {Alarm: handler}}, router)
+		go p.runAlarms(ctx, old.m, actor.Registry{"test": {Alarm: handler}}, router)
 		synctest.Wait()
 		old.call("set", "one")
 		if strings.HasPrefix(old.hint(), store.AlarmShardPrefix(0)) {
@@ -505,7 +506,7 @@ func TestLegacyShardScanBackoff(t *testing.T) {
 		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go p.RunAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
+		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
 		// until runs to a time between two ticks and checks the scans so far.
 		until := func(at time.Duration, want ...int) {
 			t.Helper()
@@ -563,7 +564,7 @@ func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			f.p.RunAlarms(t.Context(), f.m, actor.Registry{"test": {Alarm: handler}}, router)
+			f.p.runAlarms(t.Context(), f.m, actor.Registry{"test": {Alarm: handler}}, router)
 		}()
 		<-router.started
 		<-f.data.repairStarted
@@ -601,7 +602,7 @@ func (f *alarmFixture) scan() int {
 	for shard := range 16 {
 		err := f.p.scanAlarms(f.t.Context(), shard, time.Now(), func(h store.AlarmHint, hint string) error {
 			n++
-			return f.m.TriggerAlarm(f.t.Context(), f.key, 0, hint)
+			return f.m.Cluster(seal.Token{}).TriggerAlarm(f.t.Context(), f.key, 0, hint)
 		})
 		if err != nil {
 			f.t.Fatal(err)
@@ -663,9 +664,9 @@ func TestAlarmSingleFlightAndReplacement(t *testing.T) {
 	f.call("set", "a")
 	old := f.hint()
 	done := make(chan error, 1)
-	go func() { done <- f.m.TriggerAlarm(ctx, f.key, 0, old) }()
+	go func() { done <- f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, old) }()
 	<-entered
-	if err := f.m.TriggerAlarm(ctx, f.key, 0, old); err != nil || calls.Load() != 1 || f.m.Evict(f.key) {
+	if err := f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, old); err != nil || calls.Load() != 1 || f.m.Evict(f.key) {
 		t.Fatal("duplicate", err)
 	}
 	f.call("set", "b")
@@ -753,7 +754,7 @@ func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
 	if err := f.data.DeleteImmutable(ctx, hint); err != nil {
 		t.Fatal(err)
 	}
-	if f.scan() != 0 || f.p.RepairAlarms(ctx) != nil || f.scan() != 1 || calls != 1 {
+	if f.scan() != 0 || f.p.repairAlarms(ctx) != nil || f.scan() != 1 || calls != 1 {
 		t.Fatal("idle repair")
 	}
 	f.call("set", "b")
@@ -762,7 +763,7 @@ func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
 	if err != nil || !f.m.Evict(f.key) || f.p.DeleteAll(ctx, f.key, gen) != nil {
 		t.Fatal("delete")
 	}
-	if err := f.m.TriggerAlarm(ctx, f.key, 0, stale); err == nil {
+	if err := f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, stale); err == nil {
 		t.Fatal("stale cold trigger")
 	}
 	m, _, err := f.p.read(ctx, f.k)
@@ -770,7 +771,7 @@ func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
 		t.Fatal("trigger resurrected tombstone")
 	}
 	f.call("set", "b")
-	if err := f.m.TriggerAlarm(ctx, f.key, 0, stale); err != nil || calls != 1 || f.scan() != 1 || calls != 2 {
+	if err := f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, stale); err != nil || calls != 1 || f.scan() != 1 || calls != 2 {
 		t.Fatal("generation fence", err)
 	}
 }

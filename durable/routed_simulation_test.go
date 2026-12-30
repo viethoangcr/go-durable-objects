@@ -14,6 +14,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/testutil/linearizability"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
@@ -160,7 +161,7 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 			t.Fatal(err)
 		}
 		defer m.Close()
-		r, err := cluster.New(ctx, p, m, reg, insecure.NewCredentials(), 15*time.Second, nil)
+		r, err := cluster.New(ctx, p.Cluster(seal.Token{}), m, reg, insecure.NewCredentials(), 15*time.Second, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +170,7 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 		r.Jitter = net.duration
 		net.routers[p.Self().Address] = r
 		net.managers[p.Self().Address] = m
-		scanners = append(scanners, func(ctx context.Context) { p.RunAlarms(ctx, m, reg, r) })
+		scanners = append(scanners, func(ctx context.Context) { p.Cluster(seal.Token{}).RunAlarms(ctx, m, reg, r) })
 	}
 	for _, room := range rooms {
 		req := &actor.Request{Namespace: room.Key.Namespace, ActorId: room.Key.ID, Method: "add", IdempotencyKey: "heal"}
@@ -189,11 +190,11 @@ func recoverRooms(t *testing.T, seed uint64, attempts *linearizability.Recorder,
 			}
 			time.Sleep(time.Second)
 		}
-		id, epoch, schema, err := pubs[0].Owner(ctx, room.Key)
+		id, epoch, schema, err := pubs[0].Cluster(seal.Token{}).Owner(ctx, room.Key)
 		if err != nil || epoch <= room.Epoch {
 			t.Fatalf("no takeover for %v: %d %v", room.Key, epoch, err)
 		}
-		peers, err := pubs[0].Discover(ctx, nil)
+		peers, err := pubs[0].Cluster(seal.Token{}).Discover(ctx, nil)
 		if err != nil || peers[id].Address == "" || peers[id].MaxSchema < schema {
 			t.Fatalf("invalid owner %s: %v", id, err)
 		}
@@ -255,7 +256,7 @@ func invoke(ctx context.Context, attempts *linearizability.Recorder, client stri
 // seeds the owner instead stops renewing its lease but keeps running.
 func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net *network, pubs []*durable.Publisher, rooms []durable.SimulationRoom, inject func(bool)) {
 	ctx := t.Context()
-	owner, epoch, _, err := pubs[0].Owner(ctx, rooms[0].Key)
+	owner, epoch, _, err := pubs[0].Cluster(seal.Token{}).Owner(ctx, rooms[0].Key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,13 +332,13 @@ func overlap(t *testing.T, seed uint64, attempts *linearizability.Recorder, net 
 		if p.Self().Node == owner {
 			continue
 		}
-		if _, after, _, err := p.Owner(ctx, rooms[0].Key); err != nil || after <= epoch {
+		if _, after, _, err := p.Cluster(seal.Token{}).Owner(ctx, rooms[0].Key); err != nil || after <= epoch {
 			t.Fatalf("no takeover during concurrent traffic: epoch %d after %d: %v", after, epoch, err)
 		}
 	}
 	if paused != nil {
 		request("successor", final, rooms[0], "after-takeover", true)
-		if id, _, _, err := paused.Owner(ctx, rooms[0].Key); err != nil || id == owner {
+		if id, _, _, err := paused.Cluster(seal.Token{}).Owner(ctx, rooms[0].Key); err != nil || id == owner {
 			t.Fatalf("paused owner was not displaced: %v", err)
 		}
 		// Bypass the router, which would forward the read: the old owner must

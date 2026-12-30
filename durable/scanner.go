@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
@@ -19,20 +20,25 @@ const (
 	legacyScanMax = 15 * time.Minute
 )
 
-// AlarmRouter separates advisory shard placement from the actor's fenced
+// alarmRouter separates advisory shard placement from the actor's fenced
 // delivery. Dispatch must preserve the exact hint across the peer hop.
-type AlarmRouter interface {
+type alarmRouter interface {
 	OwnsAlarmShard(int) bool
 	DispatchAlarm(context.Context, actor.Key, string) error
 	// OwnsGC reports whether this node is the one that collects garbage.
 	OwnsGC() bool
 }
 
-// RunAlarms scans until canceled or fenced. Pass nil for standalone use.
+// RunAlarms delivers due alarms to m until ctx is canceled or the lease is lost.
 // Share the manager's immutable registry and stop before closing the manager.
-func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router AlarmRouter) {
+func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry) {
+	p.runAlarms(ctx, m, registry, nil)
+}
+
+// runAlarms delivers through router, or directly to m if it is nil.
+func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router alarmRouter) {
 	if router != nil {
-		p.SetGCOwner(router.OwnsGC)
+		p.setGCOwner(router.OwnsGC)
 	}
 	names := make(map[string]string)
 	for name, def := range registry {
@@ -58,7 +64,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 		}
 	}()
 	dispatch := func(ctx context.Context, key actor.Key, hint string) error {
-		return m.TriggerAlarm(ctx, key, 0, hint)
+		return m.Cluster(seal.Token{}).TriggerAlarm(ctx, key, 0, hint)
 	}
 	if router != nil {
 		dispatch = router.DispatchAlarm
@@ -84,7 +90,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 		repairInterval = defaultRepairInterval
 	}
 	var group sync.WaitGroup
-	group.Go(func() { run(0, repairInterval, "alarm.repair", p.RepairAlarms) })
+	group.Go(func() { run(0, repairInterval, "alarm.repair", p.repairAlarms) })
 	for shard := range shards {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}

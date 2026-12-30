@@ -58,10 +58,10 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
 **Starting the scanner:**
 
 - **`godo.App`:** Set `Config.Alarms.Enabled = true` (or `ALARMS_ENABLED=1` via
-  `godo.ConfigFromEnv()`). In cluster mode, `godo` wires an `AlarmRouter`
-  automatically.
+  `godo.ConfigFromEnv()`). In cluster mode, `godo` spreads the shards
+  over the nodes and delivers each alarm to the owner of its actor.
 - **Direct `durable.Open` + `actor.NewManager`:** Run
-  `go pub.RunAlarms(ctx, manager, registry, nil)` and cancel/join it before
+  `go pub.RunAlarms(ctx, manager, registry)` and cancel/join it before
   closing the manager.
 
 ## Rollout and failure behavior

@@ -534,7 +534,7 @@ stateDiagram-v2
     Staged --> Deleted: other transition commits
     Active --> Retired: replaced or DeleteAll
     Active --> Missing: object absent
-    Missing --> Active: RepairAlarms recreates
+    Missing --> Active: repair recreates
     Retired --> Deleted: cleanHints or due scan
     Active --> Deleted: superseded or deleted gen
     Deleted --> [*]
@@ -542,7 +542,7 @@ stateDiagram-v2
 
 - Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
   at the first future timestamp and deletes an unreferenced hint only when its
-  body no longer matches the manifest's `Transition`. `RepairAlarms` runs on
+  body no longer matches the manifest's `Transition`. The repair runs on
   shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default `3600s`).
 
 ### 2.7 Eviction pressure hysteresis & policy queues

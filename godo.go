@@ -17,6 +17,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	"github.com/viethoangcr/go-durable-objects/internal/version"
 	"google.golang.org/grpc"
@@ -152,15 +153,14 @@ func (a *App) Start(ctx context.Context) (retErr error) {
 
 // appRuntime is what Start builds before it binds and serves.
 type appRuntime struct {
-	reg         actor.Registry
-	pub         actor.Publisher
-	dp          *durable.Publisher
-	mgr         *actor.Manager
-	router      *cluster.Router
-	alarmRouter durable.AlarmRouter
-	api         actor.Server
-	tel         *telemetry.Telemetry
-	handler     http.Handler
+	reg     actor.Registry
+	pub     actor.Publisher
+	dp      *durable.Publisher
+	mgr     *actor.Manager
+	router  *cluster.Router
+	api     actor.Server
+	tel     *telemetry.Telemetry
+	handler http.Handler
 }
 
 // buildRuntime opens everything behind the listeners. It adds what it acquires
@@ -236,11 +236,11 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 
 	api := actor.Server{Manager: mgr, Auth: a.cfg.Auth, RequestTimeout: a.cfg.Server.RequestTimeout}
 	var router *cluster.Router
-	var alarmRouter durable.AlarmRouter
 	if a.cfg.Cluster.Enabled {
 		discoverCtx, cancel := context.WithTimeout(ctx, a.cfg.Cluster.DiscoveryTimeout)
 		defer cancel()
-		r, rErr := cluster.New(discoverCtx, dp, mgr, reg, peerCreds, dp.LeaseTTL(), tel)
+		sealed := dp.Cluster(seal.Token{})
+		r, rErr := cluster.New(discoverCtx, sealed, mgr, reg, peerCreds, dp.LeaseTTL(), tel)
 		if rErr != nil {
 			return none, fmt.Errorf("cluster discovery: %w", rErr)
 		}
@@ -248,10 +248,9 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		router = r
 		*closers = append(*closers, router.Close)
 		router.SetLocalFirstColdPlacement(a.cfg.Cluster.StickyLocalPlacement)
-		dp.SetGCOwner(router.OwnsGC)
+		sealed.SetGCOwner(router.OwnsGC)
 		api.Route = router.Invoke
 		api.RouteStream = router.Stream
-		alarmRouter = router
 	}
 	handler := api.HTTP()
 	if a.cfg.Server.HTTPWrap != nil {
@@ -260,7 +259,7 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 
 	return appRuntime{
 		reg: reg, pub: pub, dp: dp, mgr: mgr, router: router,
-		alarmRouter: alarmRouter, api: api, tel: tel, handler: handler,
+		api: api, tel: tel, handler: handler,
 	}, nil
 }
 
@@ -386,7 +385,11 @@ func (a *App) serveLocked(rt appRuntime, lns listeners) {
 
 	if rt.dp != nil && a.cfg.Alarms.Enabled {
 		a.alarms = startWorker(func(ctx context.Context) {
-			rt.dp.RunAlarms(ctx, rt.mgr, rt.reg, rt.alarmRouter)
+			if rt.router != nil {
+				rt.dp.Cluster(seal.Token{}).RunAlarms(ctx, rt.mgr, rt.reg, rt.router)
+			} else {
+				rt.dp.RunAlarms(ctx, rt.mgr, rt.reg)
+			}
 		})
 	}
 
@@ -649,7 +652,7 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 		// letting the still-active watcher observe that closure misreports
 		// a clean shutdown as lease loss and fires OnLeaseLoss.
 		a.watch.stop()
-		_ = a.durablePub.AnnounceDrain(handoffCtx, true)
+		_ = a.durablePub.Cluster(seal.Token{}).AnnounceDrain(handoffCtx, true)
 		cancel()
 		if a.peerSrv != nil {
 			a.peerSrv.Stop()

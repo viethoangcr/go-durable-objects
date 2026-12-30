@@ -7,7 +7,7 @@ and offline `doctl export`.
 
 ## File Map
 
-- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`, `SetGCOwner`, `AlarmShards`.
+- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`, `AlarmShards`.
 - `store_config.go` — `StoreConfig` and the R2, S3 and Azure Blob configs, with credential redaction.
 - `schema.go` — `NamespaceSchema` versions and migration-chain digests, advertised by peers and stored in `meta/schemas/`; `canonicalMigration` must never change.
 - `schema_guard.go` — `CheckSchemas` and `schemaGuard`: check at startup and claim; record after the migration ran, before the manifest CAS.
@@ -17,7 +17,8 @@ and offline `doctl export`.
 - `journal.go` — Binary-framed manifest (`format` 2) & `"GSEG"` `.seg` encoder/decoder, `validJournal()`, zstd compression.
 - `compact.go` — Folded compaction image (`s.image`), background maintenance loop, snapshot staging & CAS sharing.
 - `retention.go`, `export.go`, `confirmation.go` — 7-day PITR cutoff, GC `collect`/`floor`, `snapshotLink`, offline `Export`.
-- `lease.go`, `alarm.go`, `scanner.go` — Node lease renewal, `Discover`, alarm hint scan/repair/cleanup.
+- `cluster.go` — `Publisher.Cluster`, the sealed operations for `internal/cluster`: placement, drain notices and routed alarms.
+- `lease.go`, `alarm.go`, `scanner.go` — Node lease renewal, peer discovery, alarm hint scan/repair/cleanup.
 
 ## Invariants
 
