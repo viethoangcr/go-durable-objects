@@ -28,6 +28,8 @@ LABEL org.opencontainers.image.title="godo" \
       org.opencontainers.image.version="${VERSION}"
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /bin-out/ /usr/local/bin/
+# -pod keeps its cache here. Kubernetes mounts a volume; plain Docker does not.
+RUN install -d -o 65532 -g 65532 /data
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/godo"]
 CMD ["-pod"]
