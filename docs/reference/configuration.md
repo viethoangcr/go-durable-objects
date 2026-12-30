@@ -41,6 +41,8 @@ environment variables—set them in Go through `godo.Config`
 > `godo.LocalConfigFromEnv()`) rejects every durable-only environment variable
 > listed below and **ignores all other env vars**, returning the fixed
 > `godo.LocalConfig()` defaults (`GroupWindow: 2ms`, `128 MiB` in-memory budget).
+> The budget also holds every past change, which nothing compacts: 18,000 updates of a
+> 2 KiB row use it up. Restart to clear it.
 
 ## 1. Bucket & Provider Credentials
 
