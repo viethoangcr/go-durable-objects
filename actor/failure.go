@@ -21,25 +21,28 @@ func logPanic(log *slog.Logger, msg string, v any, attrs ...any) {
 	log.Error(msg, append(attrs, "panic_type", fmt.Sprintf("%T", v), "stack", string(debug.Stack()))...)
 }
 
-// logHandlerError records an error whose cause the caller cannot learn. Other
-// errors have a response that explains them, such as ErrInvalid.
-func (a *instance) logHandlerError(c *call, err error) {
-	switch _, status, _ := classify(storageFull(err)); status {
-	case http.StatusInternalServerError, http.StatusServiceUnavailable,
-		http.StatusUnauthorized, http.StatusForbidden: // errHandlerAuth hides the last two
-		a.logTurn("handler failed", c, err)
+// logTurnFailure records why a turn failed after its handler started, unless
+// the response explains it or the caller gave up. handlerErr is what the handler
+// returned, and err is what the turn made of it.
+func (a *instance) logTurnFailure(c *call, handlerErr, err error) {
+	switch {
+	case err == nil,
+		errors.Is(err, errCaptureBudget),                                                              // answered as ErrOverloaded
+		errors.Is(err, errStaleAlarm), errors.Is(err, errAlarmHandler), errors.Is(err, errAlarmAbort), // logged by the alarm
+		c.ctx.Err() != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
+		return
 	}
-}
-
-// logBrokenTurn records why a turn cost the actor its working copy, such as a
-// deferred constraint that fails at commit, after the handler succeeded.
-func (a *instance) logBrokenTurn(c *call, err error) {
-	if errors.Is(err, sqlite.ErrBroken) && !errors.Is(err, errCaptureBudget) {
-		a.logTurn("turn failed", c, err)
+	if !errors.Is(err, sqlite.ErrBroken) { // answered as ErrUnavailable
+		switch _, status, _ := classify(err); status {
+		case http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusRequestTimeout:
+		default:
+			return
+		}
 	}
-}
-
-func (a *instance) logTurn(msg string, c *call, err error) {
+	msg := "turn failed"
+	if handlerErr != nil {
+		msg, err = "handler failed", handlerErr
+	}
 	a.m.tel.Log().Error(msg, "namespace", a.key.Namespace, "actor", a.key.ID, "method", c.req.GetMethod(), "error", err)
 }
 

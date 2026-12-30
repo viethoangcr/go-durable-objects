@@ -201,14 +201,14 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			turn.reserveEvent = turn.reserveEphemeral
 		}
 	}
+	started := false
+	var handlerErr error // before it is masked for the caller
 	invoke := func(tx sqlite.Tx) error {
 		turn.SQL = SQL{tx}
-		c.ran = true
+		started, c.ran = true, true
 		a.m.tel.LocalTurns.Inc()
 		response, err := c.method.Handle(ctx, &turn, c.req)
-		if err != nil && !turn.aborted && c.method.alarmHint == "" { // alarms log their own failures
-			a.logHandlerError(c, err)
-		}
+		handlerErr = err
 		if errors.Is(err, ErrMoved) {
 			return ErrUnavailable // admission errors must never originate in user code
 		}
@@ -234,6 +234,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		r.response, r.effects, r.ephemeral = proto.CloneOf(response), turn.effects, turn.ephemeral
 		return nil
 	}
+	defer func() {
+		// Before the handler starts, only the runtime or a migration can fail.
+		if started && !turn.aborted {
+			a.logTurnFailure(c, handlerErr, r.err)
+		}
+	}()
 	if c.method.ReadOnly {
 		if base.Schema < uint32(len(a.def.Migrations)) && !c.method.storedSchema {
 			r.err = db.Preview(ctx, func(tx sqlite.Tx) error {
@@ -242,7 +248,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		} else {
 			_, r.err = db.Read(ctx, invoke)
 		}
-		a.logBrokenTurn(c, r.err)
 		r.err = storageFull(r.err)
 		return r, nil, base
 	}
@@ -278,7 +283,6 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		return a.remember(ctx, tx, key, fingerprint, r.response)
 	})
 	if err != nil {
-		a.logBrokenTurn(c, err)
 		return result{err: storageFull(err)}, nil, base
 	}
 	next.Pos = pos
@@ -358,10 +362,11 @@ func (a *instance) mutate(ctx context.Context, tx sqlite.Tx, base Head, next *He
 	}
 	var actual uint32
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&actual); err != nil {
-		return ErrUnavailable
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	if actual != next.Schema {
-		return fmt.Errorf("%w: the handler changed user_version from %d to %d", sqlite.ErrBroken, next.Schema, actual)
+		return fmt.Errorf("%w: user_version is %d instead of %d: the handler changed it, or SQLite rolled the turn back",
+			ErrUnavailable, actual, next.Schema)
 	}
 	return nil
 }

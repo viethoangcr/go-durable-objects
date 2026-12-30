@@ -48,9 +48,6 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 			turn.AfterCommit(func(context.Context) error { panic("secret value") })
 			return nil
 		}, 200, "", []string{`msg="effect panicked"`, "panic_type=string", "failure_test.go"}},
-		// Both evict the actor, and the response does not say why.
-		{"unavailable", func(context.Context, *actor.Turn) error { return errors.Join(cause, actor.ErrUnavailable) }, 503,
-			"actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "the cause"}},
 		{"moved", func(context.Context, *actor.Turn) error { return errors.Join(cause, actor.ErrMoved) }, 503,
 			"actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "the cause"}},
 		{"commit", func(ctx context.Context, turn *actor.Turn) error {
@@ -64,6 +61,18 @@ func TestHandlerFailuresAreLogged(t *testing.T) {
 			_, err := turn.SQL.ExecContext(ctx, "PRAGMA user_version=9")
 			return err
 		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="turn failed"`, "user_version"}},
+		{"ignored rollback", func(ctx context.Context, turn *actor.Turn) error {
+			_, _ = turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(zeroblob(40<<20))")
+			return nil
+		}, 500, "handler failed", []string{`msg="turn failed"`, "namespace=test"}},
+		{"returned rollback", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE one(id INTEGER PRIMARY KEY); INSERT INTO one VALUES(1); INSERT OR ROLLBACK INTO one VALUES(1)")
+			return err
+		}, 503, "actor unavailable; outcome may be unknown", []string{`msg="handler failed"`, "UNIQUE constraint failed"}},
+		{"too large", func(ctx context.Context, turn *actor.Turn) error {
+			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(randomblob(12<<20))")
+			return err
+		}, 429, "actor overloaded", nil},
 		{"storage full", func(ctx context.Context, turn *actor.Turn) error {
 			_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE big(b BLOB); INSERT INTO big VALUES(zeroblob(40<<20))")
 			return err
@@ -154,6 +163,8 @@ func TestAlarmFailuresAreLogged(t *testing.T) {
 			return nil, nil
 		}, []string{`msg="alarm handler failed"`, `error="context deadline exceeded"`}},
 		{"turn error", apply(func(*actor.Turn) error { return cause }), []string{`msg="alarm turn failed"`, `error="the cause"`, "namespace=test", "actor=a"}},
+		{"turn overrun", apply(func(*actor.Turn) error { time.Sleep(time.Minute); return nil }),
+			[]string{`msg="alarm turn failed"`, `error="context deadline exceeded"`}},
 		{"turn panic", apply(func(*actor.Turn) error { panic("secret value") }), []string{`msg="alarm turn panicked"`, "panic_type=string", "failure_test.go"}},
 		{"turn abort", apply(func(turn *actor.Turn) error { turn.Abort(); return nil }), nil},
 	} {
@@ -236,4 +247,48 @@ func TestCanceledAlarmIsNotLogged(t *testing.T) {
 		}
 		checkLog(t, log.String(), nil)
 	})
+}
+
+// A handler can overrun the turn's own deadline while its caller still waits.
+// When the caller gave up, it knows why.
+func TestOverrunIsLogged(t *testing.T) {
+	type handle = func(context.Context, *actor.Turn) error
+	returned := func(d time.Duration) handle {
+		return func(ctx context.Context, _ *actor.Turn) error { time.Sleep(d); return ctx.Err() }
+	}
+	ignored := func(d time.Duration) handle {
+		return func(context.Context, *actor.Turn) error { time.Sleep(d); return nil }
+	}
+	for _, tc := range []struct {
+		name    string
+		handle  handle
+		timeout time.Duration
+		want    []string
+	}{
+		{"returned", returned(time.Minute), time.Hour, []string{`msg="handler failed"`, "context deadline exceeded", "method=run"}},
+		{"ignored", ignored(time.Minute), time.Hour, []string{`msg="turn failed"`, "context deadline exceeded", "method=run"}},
+		{"caller gave up", returned(2 * time.Second), time.Second, nil},
+		{"caller gave up, ignored", ignored(2 * time.Second), time.Second, nil},
+	} {
+		for _, readOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/read=%t", tc.name, readOnly), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var log bytes.Buffer
+					method := handler(tc.handle)
+					method.ReadOnly = readOnly
+					h := godotest.New(t, actor.Registry{"test": {Methods: map[string]actor.Method{"run": method}}}, godotest.Options{
+						Actor: actor.Options{Observability: actor.ObservabilityOptions{Logger: slog.New(slog.NewTextHandler(&log, nil))}},
+					})
+					ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+					defer cancel()
+					req := &actor.Request{Namespace: "test", ActorId: "a", Method: "run", IdempotencyKey: "one"}
+					if _, err := h.Invoke(ctx, req); err == nil {
+						t.Error("the overrun succeeded")
+					}
+					h.Close()
+					checkLog(t, log.String(), tc.want)
+				})
+			})
+		}
+	}
 }
