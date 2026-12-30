@@ -60,7 +60,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != time.Hour ||
+	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != 24*time.Hour ||
 		!rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
 		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 ||
 		rt.Storage.MaxConcurrentUploads != 64 ||

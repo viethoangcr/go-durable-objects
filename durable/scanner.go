@@ -13,7 +13,8 @@ import (
 
 const (
 	alarmScanInterval     = 5 * time.Second
-	defaultRepairInterval = time.Hour
+	defaultRepairInterval = 24 * time.Hour
+	maxRepairCheck        = time.Hour
 	// An empty legacy shard is polled after legacyScanMin, then half as
 	// often after each empty scan, up to once per legacyScanMax.
 	legacyScanMin = 15 * time.Second
@@ -69,13 +70,21 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if router != nil {
 		dispatch = router.DispatchAlarm
 	}
-	run := func(shard int, interval time.Duration, name string, work func(context.Context) error) {
-		ticker := time.NewTicker(interval)
+	// run works at once and then every interval, however long the work takes, or at every
+	// check if interval is 0. A failed run, or a shard gained when one is overdue, waits
+	// only for the next check.
+	run := func(shard int, check, interval time.Duration, name string, work func(context.Context) error) {
+		ticker := time.NewTicker(check)
 		defer ticker.Stop()
+		var next time.Time
 		for {
-			if p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
+			if now := time.Now(); !now.Before(next) && p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
 				call, done := p.tel.Start(ctx, name)
-				done(work(call))
+				err := work(call)
+				done(err)
+				if err == nil {
+					next = now.Add(interval - check/2) // the nearest check
+				}
 			}
 			select {
 			case <-ctx.Done():
@@ -90,11 +99,13 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 		repairInterval = defaultRepairInterval
 	}
 	var group sync.WaitGroup
-	group.Go(func() { run(0, repairInterval, "alarm.repair", p.repairAlarms) })
+	// Split the interval evenly into checks at most maxRepairCheck apart.
+	repairCheck := repairInterval / ((repairInterval-1)/maxRepairCheck + 1)
+	group.Go(func() { run(0, repairCheck, repairInterval, "alarm.repair", p.repairAlarms) })
 	for shard := range shards {
 		group.Go(func() {
 			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
-			run(shard, alarmScanInterval, "alarm.scan", s.scan)
+			run(shard, alarmScanInterval, 0, "alarm.scan", s.scan)
 			s.calls.Wait()
 		})
 	}

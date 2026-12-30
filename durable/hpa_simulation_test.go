@@ -389,6 +389,7 @@ func (l hpaLink) ForwardInvoke(ctx context.Context, req *actor.Request, opts ...
 		l.net.forwardErrs.Add(1)
 		return nil, status.Error(codes.Unavailable, "pod not found")
 	}
+	connected(opts)
 	if err := l.sleepRTT(ctx); err != nil {
 		l.net.forwardErrs.Add(1)
 		return nil, status.FromContextError(err).Err()
