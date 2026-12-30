@@ -89,6 +89,8 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 timeout 480 docker build -q -t "$app" .
+# Without Kubernetes' fsGroup, the image itself must let any user write to /data.
+timeout 30 docker run --rm --user 1000 -v /data --entrypoint mkdir "$app" /data/godo-cache
 timeout 240 docker build -q -t "$fixture" scripts/r2
 initial=$name
 if [[ $mode == rolling ]]; then
