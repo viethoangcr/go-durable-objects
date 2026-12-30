@@ -353,8 +353,9 @@ EOF2
   for i in {1..12}; do counter=lost-$i expect '{"value":1,"changes":1}' POST /add op-1 '{"amount":1}'; done
   docker kill "$id-$lost" >/dev/null
   before=$(cut -d ' ' -f 1 "$tmp/writes")
-  for _ in {1..90}; do
-    [[ $(running server | wc -l) == 3 && $(on node1 docker node inspect "$id-$lost" --format '{{.Status.State}}') == down ]] && break
+  for _ in {1..90}; do # until Swarm no longer counts the lost node's tasks
+    [[ $(on node1 docker node inspect "$id-$lost" --format '{{.Status.State}}') == down &&
+      -z $(on node1 docker node ps "$id-$lost" --filter desired-state=running -q) && $(running server | wc -l) == 3 ]] && break
     sleep 1
   done
   [[ $(running server | wc -l) == 3 ]] || fail "the lost server was not replaced"
