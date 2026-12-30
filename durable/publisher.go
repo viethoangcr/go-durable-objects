@@ -41,7 +41,7 @@ type FormatConfig struct {
 type AlarmConfig struct {
 	Shards int // 1..16 (default 16)
 	// RepairInterval is how often the owner of shard 0 recreates missing
-	// alarm hints. Zero means one hour.
+	// alarm hints. Zero means 24 hours.
 	RepairInterval time.Duration
 }
 

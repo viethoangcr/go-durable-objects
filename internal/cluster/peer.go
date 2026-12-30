@@ -14,10 +14,12 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
@@ -98,6 +100,10 @@ func (r *Router) retireLocked(id durable.NodeID) (idle []*grpc.ClientConn) {
 	return idle
 }
 
+// connectTimeout is short enough to try another peer within one call, since the
+// address of a dead pod may never answer.
+const connectTimeout = 3 * time.Second
+
 func (r *Router) borrow(p durable.Peer) (pb.InternalActorServiceClient, func(), error) {
 	return r.borrowPeer(p, -1)
 }
@@ -124,6 +130,7 @@ func (r *Router) borrowPeer(p durable.Peer, shard int) (pb.InternalActorServiceC
 		conn, err := grpc.NewClient("passthrough:///"+p.Address, grpc.WithTransportCredentials(r.creds.Clone()),
 			grpc.WithInitialConnWindowSize(16<<20), grpc.WithInitialWindowSize(1<<20),
 			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes), grpc.MaxCallSendMsgSize(actor.DefaultMaxBytes)),
+			grpc.WithConnectParams(grpc.ConnectParams{Backoff: backoff.DefaultConfig, MinConnectTimeout: connectTimeout}),
 			grpc.WithDisableRetry(), grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 5 * time.Second, PermitWithoutStream: true}))
 		if err != nil {
 			return nil, nil, actor.ErrMoved
@@ -296,7 +303,8 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	var trailers metadata.MD
-	res, err := client.ForwardInvoke(r.outgoing(ctx, target), req, grpc.Trailer(&trailers))
+	var sentTo peer.Peer
+	res, err := client.ForwardInvoke(r.outgoing(ctx, target), req, grpc.Trailer(&trailers), grpc.Peer(&sentTo))
 	if err == nil {
 		return res, nil
 	}
@@ -332,6 +340,9 @@ func (r *Router) forward(ctx context.Context, req *actor.Request, target route) 
 		case "WrongNode", "ActorMoved", "RequestNotDelivered", "NodeSaturated":
 			return nil, actor.ErrMoved
 		}
+	}
+	if target.epoch == 0 && sentTo.Addr == nil {
+		return nil, actor.ErrMoved // no connection, so nothing was sent
 	}
 	// Transport errors (including Unavailable) are ambiguous after send.
 	return nil, actor.ErrUnavailable

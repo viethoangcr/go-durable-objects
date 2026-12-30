@@ -71,6 +71,9 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 
 - `ACTIVATION_TIMEOUT_S` defaults to 15 minutes instead of 6 hours. Raise it if a cold
   restore from very slow storage needs longer.
+- `ALARM_REPAIR_INTERVAL_S` (`Alarms.RepairInterval`) defaults to 24 hours instead of
+  one. Only hints deleted by something other than `godo` need repair. Set `3600` to
+  restore them within an hour, at one `GET` per actor in alarm namespaces each time.
 - A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
   clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
 
