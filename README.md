@@ -1,7 +1,8 @@
 # Go Durable Objects (`godo`)
 
-`godo` is a Go library and server for building stateful services without operating
-a central database, cache, message broker, or consensus cluster.
+`godo` is a Go framework for building stateful services without operating a
+central database, cache, message broker, or consensus cluster. You define actors
+in Go, build your own server, and call it from any language.
 
 Instead of storing every user's or room's data in one shared database, `godo`
 gives each entity—a chat room, document, shopping cart, or AI agent session—its
@@ -25,8 +26,8 @@ simple:
   restart.
 - **Scheduled work:** Each durable actor can schedule an **alarm** that fires
   even if the actor is unloaded from memory.
-- **Easy to adopt:** Embed `godo` directly in your Go service, or run it as a
-  private backend behind an API gateway in any language.
+- **Easy to adopt:** Embed `godo` directly in your Go service, or build a private
+  actor server in Go and call it from any language.
 
 Read [VISION.md](VISION.md) for the project's guiding principles and
 [docs/architecture.md](docs/architecture.md) for how requests, leases, and
@@ -40,6 +41,9 @@ is only needed when editing `proto/`.
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
 ```
+
+This is a demo server with sample actors. For your own app, copy the
+[starter application](docs/guides/starter.md).
 
 `-local` runs in-memory on `127.0.0.1` and loses all state when stopped. Leave
 it running and try any of the bundled examples:
@@ -117,7 +121,9 @@ request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
    (complete with Docker, Compose, and Kubernetes manifests).
 2. **Learn the moving parts:** Walk through the
    [inventory quick start](examples/inventory/README.md) and its
-   [stateless Node upstream](examples/inventory-upstream/README.md).
+   [stateless Node upstream](examples/inventory-upstream/README.md). To write your
+   business logic in another language, see the
+   [generic state actor](examples/state/README.md).
 3. **Go deeper:** Read [embedding `godo`](docs/guides/embedding.md),
    [schema design](docs/guides/schema-design.md),
    [transports & auth](docs/guides/transports-and-auth.md), and

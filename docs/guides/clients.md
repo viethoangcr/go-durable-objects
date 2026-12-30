@@ -192,7 +192,10 @@ per-connection limits prove too low in practice.
 
 ## Write your own client
 
-Any language can call an actor:
+Any language can call an actor, but actors are defined in Go. To keep your business
+logic in another language, copy the [generic state actor](../../examples/state/README.md).
+
+A call is one HTTP request:
 
 ```sh
 curl -i -X POST http://127.0.0.1:8080/v1/actors/inventory/acme%3Awidget/reserve \
