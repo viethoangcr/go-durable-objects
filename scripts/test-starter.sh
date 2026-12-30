@@ -251,7 +251,7 @@ if [[ $mode == swarm ]]; then
   # outlives a lost node.
   swarm_up=true
   docker network create "$id" >/dev/null
-  chmod 644 "$tmp/key" # for the image's user
+  chmod 644 "$tmp/key" "$tmp/cert" # for the image's user, whose ID differs in CI
   docker run -d --name "$id-storage" --network "$id" --env-file "$tmp/fixture.env" \
     -v "$tmp/key:/tls/tls.key:ro" -v "$tmp/cert:/tls/tls.crt:ro" "miniflare:$id" >/dev/null
   for node in "${nodes[@]}"; do
