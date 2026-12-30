@@ -302,6 +302,58 @@ func TestTakeoverAndDelayedUpload(t *testing.T) {
 	})
 }
 
+// Discovery starts the wait for a dead owner, so that its actors do not also wait for
+// their first call. Peers that renew cost no reads.
+func TestDiscoveryObservesDeadPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		const ttl = 15 * time.Second
+		mem := storetest.New(time.Now)
+		peer := func() *Publisher {
+			p, err := startPeer(ctx, mem, mem, "v1/", testConfig(ttl, Peer{Address: "peer", MaxSchema: 1}), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Close)
+			return p
+		}
+		live, dead := peer(), peer()
+		if _, _, err := dead.Acquire(ctx, testKey, dbPath(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		dead.lease.cancel()
+		<-dead.lease.done
+
+		reads := 0
+		p := node(t, &storetest.FaultStore{Memory: mem, Decide: func(op, key string) storetest.Verdict {
+			if op == "get" && key == store.NodeKey(live.lease.node) {
+				reads++
+			}
+			return storetest.Apply
+		}}, ttl)
+		var known map[NodeID]Peer
+		for range 7 {
+			time.Sleep(ttl / 6)
+			var err error
+			if known, err = p.discover(ctx, known); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, ok := known[NodeID(dead.lease.node)]; ok || len(known) != 2 || reads != 1 {
+			t.Fatalf("%d reads of the live peer, want 1; peers %v", reads, known)
+		}
+		// The second scan saw that a renewal was missing, a third of a TTL after the last.
+		time.Sleep(ttl/3 + ttl - 7*ttl/6 - time.Nanosecond)
+		if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); !errors.Is(err, ErrOwned) {
+			t.Fatal("early takeover", err)
+		}
+		time.Sleep(time.Nanosecond)
+		if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // GC archives the heartbeats of dead nodes. Their actors stay fenced for a full TTL, and
 // an owner with no heartbeat at all still blocks a takeover.
 func TestTakeoverFromArchivedHeartbeat(t *testing.T) {

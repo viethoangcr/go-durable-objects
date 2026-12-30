@@ -419,12 +419,17 @@ func (p *Publisher) discover(ctx context.Context, previous map[NodeID]Peer) (map
 			notices[item.Key] = true
 		}
 	}
+	var overdue []store.ID
 	for _, item := range items {
 		var id store.ID
 		s := strings.TrimSuffix(strings.TrimPrefix(item.Key, nodePrefix), ".json")
-		if time.Since(item.LastModified).Abs() > p.lease.ttl || id.UnmarshalText([]byte(s)) != nil ||
+		age := time.Since(item.LastModified).Abs()
+		if age > p.lease.ttl || id.UnmarshalText([]byte(s)) != nil ||
 			item.Key != store.NodeKey(id) || id == p.lease.node {
 			continue
+		}
+		if age > p.lease.ttl/4 {
+			overdue = append(overdue, id)
 		}
 		peer, ok := previous[NodeID(id)]
 		if !ok {
@@ -441,6 +446,11 @@ func (p *Publisher) discover(ctx context.Context, previous map[NodeID]Peer) (map
 			peer.Cordoned = peer.Cordoned || notices[cordonKey(id)]
 			peers[NodeID(id)] = peer
 		}
+	}
+	// These peers missed a renewal. Start their takeover wait now, not at the first call
+	// for one of their actors. A failed read only leaves the wait to that call.
+	for _, id := range overdue {
+		_, _ = p.lease.observe(ctx, id)
 	}
 	return peers, nil
 }
