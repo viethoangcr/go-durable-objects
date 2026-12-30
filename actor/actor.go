@@ -149,17 +149,23 @@ type Head struct {
 
 // CacheOptions configures actor residency, idle DB closing, and disk budgets.
 type CacheOptions struct {
-	MaxActors  int
+	// MaxActors is how many actors can be resident at once (default 4096, at least 1).
+	MaxActors int
+	// MaxOpenDBs is how many of them can have an open database (default the lower of
+	// 1000 and MaxActors, at least 1). Each uses up to 6 file descriptors.
 	MaxOpenDBs int
 	// IdleDBClose (default 15s) and IdleEvict (default twice IdleDBClose) are
 	// the idle timers of the static eviction policy. Other policies use them
 	// only to raise their own idle floors when not under pressure; see
-	// EvictionConfig.AbundantEvictAge.
+	// EvictionConfig.AbundantEvictAge. IdleEvict must be the greater one.
 	IdleDBClose time.Duration
 	IdleEvict   time.Duration
-	// DiskHigh and DiskLow bound reserved working-copy bytes, including restores.
+	// DiskHigh bounds the bytes reserved for working copies, including restores
+	// (default DefaultDiskHigh, at least 2080 MiB). Eviction above it stops at
+	// DiskLow (default 5/7 of DiskHigh).
 	DiskHigh, DiskLow int64
-	// GrowthReserveBytes sets per-actor SQLite growth reservation step ([2 MiB, 32 MiB]).
+	// GrowthReserveBytes is the disk reserved at a time for each open database to
+	// grow (default 32 MiB; values outside 2 to 32 MiB are clamped).
 	GrowthReserveBytes int64
 	// RestoreReserveBytes overrides the initial disk reservation per cold restore
 	// (0 reserves 16 MiB at Stage 1, or the conservative ltxlog.MaxPages *
@@ -170,13 +176,22 @@ type CacheOptions struct {
 // AdmissionOptions bounds per-actor and per-pod mailboxes, streams, payload
 // bytes, and queueing timeouts.
 type AdmissionOptions struct {
-	MaxRequests   int
-	MaxStreams    int
-	MaxBytes      int
+	// MaxRequests is how many requests can wait for or run on one actor (default 512).
+	MaxRequests int
+	// MaxStreams is how many streams the manager serves at once (default 1024).
+	MaxStreams int
+	// MaxBytes bounds one message, and the pending bytes of one actor (default
+	// DefaultMaxBytes).
+	MaxBytes int
+	// MaxTotalBytes bounds the pending bytes of all actors (default 128 MiB).
 	MaxTotalBytes int
-	MaxWait       time.Duration
+	// MaxWait bounds how long a request waits for its turn (default 5s).
+	MaxWait time.Duration
+	// MaxPendingAge bounds how long a committed turn can wait to be published
+	// (default 30s). It must be greater than GroupWindow.
 	MaxPendingAge time.Duration
-	// ActivationTimeout bounds cold restore independently of mailbox wait.
+	// ActivationTimeout bounds a cold restore and the maintenance before a write,
+	// independently of MaxWait (default 15m).
 	ActivationTimeout time.Duration
 }
 
@@ -188,7 +203,8 @@ type DurabilityOptions struct {
 	// in sessions that do not implement LocalValidator. To revalidate the reads of one
 	// method only, set Method.RequireDurable.
 	DisableLeaseBoundedReads bool
-	// MaxDirtyActors bounds simultaneously dirty write-behind actors per pod.
+	// MaxDirtyActors is how many write-behind actors can have unpublished turns at
+	// once (0 means no limit). Above it, turns wait for their publication.
 	MaxDirtyActors int
 }
 
@@ -211,7 +227,10 @@ type ObservabilityOptions struct {
 
 // Options configures actor admission, caching, durability, and eviction.
 type Options struct {
-	Dir          string
+	// Dir holds the working copies of the databases. It is created if missing and
+	// defaults to the system's temporary directory. Nothing in it is reused after a restart.
+	Dir string
+	// BucketPrefix must be the prefix of the durable store (default "v1/").
 	BucketPrefix string
 	// GroupWindow delays a commit so that concurrent requests can share it. It
 	// defaults to 10ms and is at most 20ms. A negative value disables the delay.

@@ -461,7 +461,7 @@ func (l *turnLoop) finishFlight(ctx context.Context, err error) error {
 	a.releaseRetained(l.flight.retainedBytes)
 	if err != nil {
 		if a.releasing.Load() && a.m.isClosed() {
-			a.m.recordDrainErr(err)
+			a.m.recordDrainError(err)
 		}
 		return loopError(err)
 	}

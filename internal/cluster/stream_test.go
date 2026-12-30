@@ -232,7 +232,7 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 		if _, err = s.Recv(); status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != tc.reason {
 			t.Fatalf("want %s: %v", tc.reason, err)
 		}
-		if len(owner.GetStreams(key, "")) != 0 {
+		if len(owner.Streams(key, "")) != 0 {
 			t.Fatal("stale call registered")
 		}
 	}
@@ -268,7 +268,7 @@ func TestReusedStreamAddressAndProxyDrain(t *testing.T) {
 	r.mu.Lock()
 	retired := r.wrong[d.old.Node] && r.streams[d.old.Node] == nil && r.streams[d.current.Node] != nil
 	r.mu.Unlock()
-	if !retired || len(owner.GetStreams(key, "")) != 2 || len(proxy.GetStreams(key, "")) != 0 {
+	if !retired || len(owner.Streams(key, "")) != 2 || len(proxy.Streams(key, "")) != 0 {
 		t.Fatal("stale boot not retired or wrong endpoint")
 	}
 	if err := remote.Send(&actor.Frame{Type: "ephemeral.broadcast", Payload: []byte("typing")}); err != nil {

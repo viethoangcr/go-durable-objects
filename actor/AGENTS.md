@@ -8,7 +8,7 @@ disk cache, resumable streams, and alarms.
 
 - `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`).
 - `publisher.go` — `Publisher`, `Session` and their optional capabilities, resolved once per manager or activation.
-- `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `DrainErr`, provisional byte accounting.
+- `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `Drain`, provisional byte accounting.
 - `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, preview of absent actors.
 - `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, lease-bounded reads (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.

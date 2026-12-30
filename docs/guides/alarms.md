@@ -36,7 +36,7 @@ the alarm increments the counter once if its value is at least `minimum`
 ## Using alarms in Go
 
 Register an `Alarm` handler on your `actor.Definition` and manage the schedule
-from normal write turns using `Turn.SetAlarm`, `Turn.GetAlarm`, and
+from normal write turns using `Turn.SetAlarm`, `Turn.Alarm`, and
 `Turn.DeleteAlarm`—all participate in the same SQLite transaction as your
 application SQL. Setting an alarm replaces any previous schedule and resets its
 retry count.

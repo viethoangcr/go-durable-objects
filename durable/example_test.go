@@ -52,7 +52,7 @@ func ExampleOpen() {
 			// Another process may own these actors now. Stop serving and exit.
 			lost = durable.ErrFenced
 		}
-		return errors.Join(lost, m.DrainErr(nil))
+		return errors.Join(lost, m.Drain(nil))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

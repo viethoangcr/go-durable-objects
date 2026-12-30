@@ -245,7 +245,7 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 				case action == 8:
 					// Graceful release and fresh takeover node.
 					ds.setFaultProb(0)
-					_ = m.DrainErr(nil)
+					_ = m.Drain(nil)
 					p.Close()
 					ds.setFaultProb(0.25)
 					p, m = newNode(ds)
@@ -257,12 +257,12 @@ func TestJournalV2DeterministicSimulation(t *testing.T) {
 
 			// Heal network completely and verify durable state against the independent ledger.
 			ds.setFaultProb(0)
-			_ = m.DrainErr(nil)
+			_ = m.Drain(nil)
 			p.Close()
 
 			pFinal, mFinal := newNode(base)
 			defer pFinal.Close()
-			defer mFinal.DrainErr(nil)
+			defer mFinal.Drain(nil)
 
 			// If an injected fault prevented graceful release of the prior boot,
 			// expire its lease record directly in the healed test store so pFinal

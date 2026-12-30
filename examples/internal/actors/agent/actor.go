@@ -172,7 +172,7 @@ func change(ctx context.Context, t *actor.Turn, req *actor.Request, invoke Invok
 			// also clears the wake after exhausting failed apply attempts.
 			var wake time.Time
 			if durable {
-				wake, err = t.GetAlarm(ctx)
+				wake, err = t.Alarm(ctx)
 				if err != nil {
 					return err
 				}

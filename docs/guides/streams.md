@@ -139,7 +139,7 @@ tags or attachments for authorization—validate them in an
   durable event counts toward the actor's 1 GiB limit. Keep payloads small, and
   [split busy actors](../operations/operations.md#large-databases).
 - **Inspecting connections:** `Turn.Streams(tag)` and
-  `Manager.GetStreams(key, tag)` return owner-local tags and attachments.
+  `Manager.Streams(key, tag)` return owner-local tags and attachments.
 
 ### Ephemeral events from handlers
 
