@@ -3,6 +3,7 @@ package durable
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,19 @@ func TestPublisherConcurrencyDefaults(t *testing.T) {
 	p := node(t, storetest.New(time.Now), 20*time.Second)
 	if cap(p.uploads) != 64 || cap(p.restores) != 32 {
 		t.Fatalf("got %d uploads, %d restores", cap(p.uploads), cap(p.restores))
+	}
+}
+
+// Old and new nodes read each other's heartbeats during a rollout.
+func TestPeerNodeIsHexInJSON(t *testing.T) {
+	peer := Peer{Node: NodeID{0xab, 1}}
+	raw, err := json.Marshal(peer)
+	if want := `{"node":"ab010000000000000000000000000000",`; err != nil || !strings.HasPrefix(string(raw), want) {
+		t.Fatalf("got %s, %v; want prefix %s", raw, err, want)
+	}
+	var got Peer
+	if err := json.Unmarshal(raw, &got); err != nil || got.Node != peer.Node {
+		t.Fatal(got.Node, err)
 	}
 }
 
@@ -47,7 +61,7 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 	if err != nil || !known[id].Cordoned || known[id].Draining {
 		t.Fatalf("cordon must only exclude cold placements: %v, %v", known, err)
 	}
-	beat, err := readBeat(ctx, mem, id)
+	beat, err := readBeat(ctx, mem, store.ID(id))
 	if err != nil || beat.Draining || beat.Stopped {
 		t.Fatalf("cordon must leave the live heartbeat intact: %+v, %v", beat, err)
 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -50,7 +49,7 @@ func TestWarmRestoresOutliveHandoffDeadlines(t *testing.T) {
 		}
 		defer m.Close()
 		defer close(pub.fail)
-		d := &staleDirectory{testDirectory: testDirectory{current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1}}}
+		d := &staleDirectory{testDirectory: testDirectory{current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1}}}
 		r, err := New(t.Context(), d, m, reg, insecure.NewCredentials(), time.Minute, nil)
 		if err != nil {
 			t.Fatal(err)

@@ -5,7 +5,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 func TestCompareRelease(t *testing.T) {
@@ -30,9 +29,9 @@ func TestCompareRelease(t *testing.T) {
 }
 
 func TestHandoffPrefersNewerRelease(t *testing.T) {
-	self := store.ID{1}
+	self := durable.NodeID{1}
 	peer := func(id byte, release string, schema uint32) durable.Peer {
-		return durable.Peer{Node: store.ID{id}, Address: "peer", MaxSchema: schema, Binary: release}
+		return durable.Peer{Node: durable.NodeID{id}, Address: "peer", MaxSchema: schema, Binary: release}
 	}
 	for _, tc := range []struct {
 		name  string
@@ -47,12 +46,12 @@ func TestHandoffPrefersNewerRelease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for i := range 64 { // vary the hash and the map order
-				peers := map[store.ID]durable.Peer{self: peer(1, "v99.0.0", 9)}
+				peers := map[durable.NodeID]durable.Peer{self: peer(1, "v99.0.0", 9)}
 				for _, p := range tc.peers {
 					peers[p.Node] = p
 				}
 				key := actor.Key{Namespace: "test", ID: string(rune('a' + i))}
-				if got := preferred(key, peers, 1, self); got.Node != (store.ID{tc.want}) {
+				if got := preferred(key, peers, 1, self); got.Node != (durable.NodeID{tc.want}) {
 					t.Fatalf("%s: chose %q", key.ID, got.Binary)
 				}
 			}

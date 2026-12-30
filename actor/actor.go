@@ -4,6 +4,7 @@ package actor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"time"
@@ -53,8 +54,24 @@ type Request = actorv1.InvokeRequest
 // Response is the serialized result of an actor method.
 type Response = actorv1.InvokeResponse
 
-// SQL is the transaction available to a handler turn.
-type SQL = sqlite.Tx
+// SQL is the transaction of one handler turn. It has no commit, rollback or
+// connection access: the runtime commits when the handler succeeds.
+type SQL struct{ tx sqlite.Tx }
+
+// ExecContext runs a statement that returns no rows.
+func (s SQL) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return s.tx.ExecContext(ctx, query, args...)
+}
+
+// QueryContext runs a query. Close the rows before the handler returns.
+func (s SQL) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return s.tx.QueryContext(ctx, query, args...)
+}
+
+// QueryRowContext runs a query expected to return at most one row.
+func (s SQL) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return s.tx.QueryRowContext(ctx, query, args...)
+}
 
 // DefaultMaxBytes counts the complete serialized message, not just payload.
 const DefaultMaxBytes = 8 << 20

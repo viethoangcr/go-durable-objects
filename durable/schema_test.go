@@ -205,7 +205,7 @@ func rejectBeat(t *testing.T, st store.Store, namespaces map[string]NamespaceSch
 	t.Helper()
 	id := store.NewID()
 	raw, err := json.Marshal(heartbeat{
-		Peer:     Peer{Node: id, Address: "127.0.0.1:7000", MaxSchema: 2, Namespaces: namespaces},
+		Peer:     Peer{Node: NodeID(id), Address: "127.0.0.1:7000", MaxSchema: 2, Namespaces: namespaces},
 		Sequence: 1, Transition: store.NewID(),
 	})
 	if err != nil {

@@ -204,7 +204,7 @@ func checkAlarmRelease(t *testing.T, method string) {
 		}
 		synctest.Wait()
 		owner, _, _, err = f.p.Owner(ctx, f.key)
-		if err != nil || owner != (store.ID{}) || f.hint() != hint {
+		if err != nil || owner != (NodeID{}) || f.hint() != hint {
 			t.Fatal("failed to release for redelivery", owner, err)
 		}
 		if err := other.TriggerAlarm(ctx, f.key, 0, hint); err != nil || deliveries.Load() != 1 || f.hint() != "" {
@@ -269,7 +269,7 @@ func checkAlarmTurnEviction(t *testing.T, mode string) {
 			}
 			synctest.Wait()
 			owner, epoch, _, err := f.p.Owner(t.Context(), f.key)
-			if err != nil || owner != (store.ID{}) || epoch != uint64(i+1) {
+			if err != nil || owner != (NodeID{}) || epoch != uint64(i+1) {
 				t.Fatal("aborted incarnation not evicted", owner, epoch, err)
 			}
 			if i < 6 {

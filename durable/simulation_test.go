@@ -267,7 +267,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			return false
 		}
 		m, _, err := r.owner.p.read(ctx, r.owner.key)
-		if err != nil || m.Epoch != r.epoch || m.Owner != r.owner.p.Self().Node || m.Latest.Head != next ||
+		if err != nil || m.Epoch != r.epoch || NodeID(m.Owner) != r.owner.p.Self().Node || m.Latest.Head != next ||
 			next.Schema < r.ack.Schema || !strings.HasPrefix(history, r.history) {
 			t.Fatalf("step %d: invalid acknowledgment, epoch %d manifest %+v", step, r.epoch, m)
 		}

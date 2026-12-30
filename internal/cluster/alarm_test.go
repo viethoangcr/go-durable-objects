@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 type alarmDirectory struct {
@@ -15,10 +14,10 @@ type alarmDirectory struct {
 func (d alarmDirectory) Self() durable.Peer { return d.self }
 
 func TestAlarmShardsReassignOnlyLostOwner(t *testing.T) {
-	peers := map[store.ID]durable.Peer{}
+	peers := map[durable.NodeID]durable.Peer{}
 	var fleet []*Router
 	for i := range 3 {
-		p := durable.Peer{Node: store.ID{byte(i + 1)}, Address: "peer"}
+		p := durable.Peer{Node: durable.NodeID{byte(i + 1)}, Address: "peer"}
 		peers[p.Node] = p
 		fleet = append(fleet, &Router{pub: alarmDirectory{self: p}, peers: peers})
 	}

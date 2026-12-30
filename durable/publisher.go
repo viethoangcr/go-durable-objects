@@ -512,21 +512,21 @@ func (s *session) AlarmGeneration() [16]byte {
 
 // Owner reads the current route, never a LIST result. A cold route still
 // needs Acquire to recheck eligibility and CAS the exact manifest.
-func (p *Publisher) Owner(ctx context.Context, key actor.Key) (store.ID, uint64, uint32, error) {
+func (p *Publisher) Owner(ctx context.Context, key actor.Key) (NodeID, uint64, uint32, error) {
 	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
 	if err != nil {
-		return store.ID{}, 0, 0, actor.ErrInvalid
+		return NodeID{}, 0, 0, actor.ErrInvalid
 	}
 	m, _, err := p.read(telemetry.WithPurpose(ctx, "route"), k)
 	if errors.Is(err, store.ErrNotFound) || m.Deleted {
-		return store.ID{}, 0, 0, nil
+		return NodeID{}, 0, 0, nil
 	}
-	return m.Owner, m.Epoch, m.Latest.Head.Schema, classify(err)
+	return NodeID(m.Owner), m.Epoch, m.Latest.Head.Schema, classify(err)
 }
 
 // Observe reads a peer heartbeat and reports whether it is currently live.
-func (p *Publisher) Observe(ctx context.Context, id store.ID) (Peer, bool, error) {
-	peer, err := p.lease.observe(telemetry.WithPurpose(ctx, "lease"), id)
+func (p *Publisher) Observe(ctx context.Context, id NodeID) (Peer, bool, error) {
+	peer, err := p.lease.observe(telemetry.WithPurpose(ctx, "lease"), store.ID(id))
 	if errors.Is(err, ErrOwned) {
 		return peer, false, nil
 	}

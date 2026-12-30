@@ -12,37 +12,37 @@ import (
 )
 
 type stubOwnerDir struct {
-	ownerFn func(context.Context, actor.Key) (store.ID, uint64, uint32, error)
+	ownerFn func(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error)
 }
 
 func (s *stubOwnerDir) Self() durable.Peer { return durable.Peer{} }
 func (s *stubOwnerDir) Ready() bool        { return true }
-func (s *stubOwnerDir) Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
+func (s *stubOwnerDir) Discover(context.Context, map[durable.NodeID]durable.Peer) (map[durable.NodeID]durable.Peer, error) {
 	return nil, nil
 }
-func (s *stubOwnerDir) Owner(ctx context.Context, k actor.Key) (store.ID, uint64, uint32, error) {
+func (s *stubOwnerDir) Owner(ctx context.Context, k actor.Key) (durable.NodeID, uint64, uint32, error) {
 	return s.ownerFn(ctx, k)
 }
-func (s *stubOwnerDir) Observe(context.Context, store.ID) (durable.Peer, bool, error) {
+func (s *stubOwnerDir) Observe(context.Context, durable.NodeID) (durable.Peer, bool, error) {
 	return durable.Peer{}, false, nil
 }
 func (s *stubOwnerDir) AnnounceDrain(context.Context, bool) error { return nil }
 func (s *stubOwnerDir) AnnounceCordon(context.Context) error      { return nil }
 
 func TestOwnerSharedCancellationIsolationAndPanicRecovery(t *testing.T) {
-	wantID := store.NewID()
+	wantID := durable.NodeID(store.NewID())
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var calls sync.WaitGroup
 	r := &Router{
 		pub: &stubOwnerDir{
-			ownerFn: func(ctx context.Context, _ actor.Key) (store.ID, uint64, uint32, error) {
+			ownerFn: func(ctx context.Context, _ actor.Key) (durable.NodeID, uint64, uint32, error) {
 				started <- struct{}{}
 				select {
 				case <-release:
 					return wantID, 7, 1, nil
 				case <-ctx.Done():
-					return store.ID{}, 0, 0, ctx.Err()
+					return durable.NodeID{}, 0, 0, ctx.Err()
 				}
 			},
 		},
@@ -51,7 +51,7 @@ func TestOwnerSharedCancellationIsolationAndPanicRecovery(t *testing.T) {
 	key := actor.Key{Namespace: "counter", ID: "shared-1"}
 	ctxA, cancelA := context.WithCancel(t.Context())
 	var errA, errB error
-	var idB store.ID
+	var idB durable.NodeID
 	var epB uint64
 	calls.Add(2)
 	go func() {
@@ -76,7 +76,7 @@ func TestOwnerSharedCancellationIsolationAndPanicRecovery(t *testing.T) {
 
 	panicOnce := true
 	r.pub = &stubOwnerDir{
-		ownerFn: func(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
+		ownerFn: func(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error) {
 			if panicOnce {
 				panicOnce = false
 				panic("boom")

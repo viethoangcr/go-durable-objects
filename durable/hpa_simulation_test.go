@@ -830,8 +830,8 @@ func (c *hpaCluster) closeAll() {
 	}
 }
 
-func (c *hpaCluster) ownerName(id store.ID) string {
-	if id == (store.ID{}) {
+func (c *hpaCluster) ownerName(id durable.NodeID) string {
+	if id == (durable.NodeID{}) {
 		return "unowned"
 	}
 	c.mu.Lock()
@@ -1171,7 +1171,7 @@ func TestHPASimulation(t *testing.T) {
 					var waveRetries int
 					for _, id := range actors {
 						owner, _, _, err := c.readyPods()[0].pub.Owner(ctx, actor.Key{Namespace: "counter", ID: id})
-						if err == nil && owner == (store.ID{}) {
+						if err == nil && owner == (durable.NodeID{}) {
 							waveRetries++
 							runTrafficWaves(ctx, c, []string{id}, 1, 0, nil, expected, &mu)
 						}

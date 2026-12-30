@@ -15,7 +15,6 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,18 +29,18 @@ type testDirectory struct {
 	old, current durable.Peer
 }
 
-func (d testDirectory) Self() durable.Peer { return durable.Peer{Node: store.ID{3}} }
+func (d testDirectory) Self() durable.Peer { return durable.Peer{Node: durable.NodeID{3}} }
 func (d testDirectory) Ready() bool        { return true }
 func (d testDirectory) AnnounceCordon(context.Context) error {
 	return nil
 }
-func (d testDirectory) Discover(context.Context, map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
-	return map[store.ID]durable.Peer{d.old.Node: d.old, d.current.Node: d.current}, nil
+func (d testDirectory) Discover(context.Context, map[durable.NodeID]durable.Peer) (map[durable.NodeID]durable.Peer, error) {
+	return map[durable.NodeID]durable.Peer{d.old.Node: d.old, d.current.Node: d.current}, nil
 }
-func (d testDirectory) Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
+func (d testDirectory) Owner(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error) {
 	return d.current.Node, 8, 2, nil
 }
-func (d testDirectory) Observe(_ context.Context, id store.ID) (durable.Peer, bool, error) {
+func (d testDirectory) Observe(_ context.Context, id durable.NodeID) (durable.Peer, bool, error) {
 	if id != d.current.Node {
 		return durable.Peer{}, false, errors.New("wrong refresh")
 	}
@@ -61,7 +60,7 @@ type omittingDirectory struct {
 	refreshed chan struct{}
 }
 
-func (d *omittingDirectory) Discover(ctx context.Context, previous map[store.ID]durable.Peer) (map[store.ID]durable.Peer, error) {
+func (d *omittingDirectory) Discover(ctx context.Context, previous map[durable.NodeID]durable.Peer) (map[durable.NodeID]durable.Peer, error) {
 	if !d.omit.Load() {
 		return d.testDirectory.Discover(ctx, previous)
 	}
@@ -72,7 +71,7 @@ func (d *omittingDirectory) Discover(ctx context.Context, previous map[store.ID]
 		default:
 		}
 	}
-	return map[store.ID]durable.Peer{}, nil
+	return map[durable.NodeID]durable.Peer{}, nil
 }
 
 func TestDiscoveryOmissionDrainsActiveConnection(t *testing.T) {
@@ -97,7 +96,7 @@ func TestDiscoveryOmissionDrainsActiveConnection(t *testing.T) {
 	pb.RegisterInternalActorServiceServer(s, end)
 	go s.Serve(l)
 	d := &omittingDirectory{refreshed: make(chan struct{}, 1)}
-	d.current = durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2}
+	d.current = durable.Peer{Node: durable.NodeID{2}, Address: l.Addr().String(), MaxSchema: 2}
 	add := actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
 		panic("unexpected local dispatch")
 	}}
@@ -173,7 +172,7 @@ func (e *endpoint) ForwardInvoke(ctx context.Context, req *actor.Request) (*acto
 		return nil, e.then
 	}
 	md, _ := metadata.FromIncomingContext(ctx)
-	if !slices.Equal(md.Get(nodeHeader), []string{(store.ID{2}).String()}) || !slices.Equal(md.Get(epochHeader), []string{"8"}) || req.IdempotencyKey != "once" {
+	if !slices.Equal(md.Get(nodeHeader), []string{(durable.NodeID{2}).String()}) || !slices.Equal(md.Get(epochHeader), []string{"8"}) || req.IdempotencyKey != "once" {
 		return nil, status.Error(codes.InvalidArgument, "untrusted metadata or altered request")
 	}
 	return &actor.Response{Payload: []byte("ok")}, nil
@@ -212,8 +211,8 @@ func TestForwardingPolicy(t *testing.T) {
 			pb.RegisterInternalActorServiceServer(s, end)
 			go s.Serve(l)
 			d := testDirectory{
-				old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
-				current: durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2},
+				old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
+				current: durable.Peer{Node: durable.NodeID{2}, Address: l.Addr().String(), MaxSchema: 2},
 			}
 			add := actor.Method{Retryable: tc.retryable, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) { panic("local dispatch") }}
 			reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
@@ -263,7 +262,7 @@ func TestProxyCommitAndWireLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := testDirectory{current: durable.Peer{Node: store.ID{2}, Address: l.Addr().String(), MaxSchema: 2}}
+	d := testDirectory{current: durable.Peer{Node: durable.NodeID{2}, Address: l.Addr().String(), MaxSchema: 2}}
 	var turns, attempts atomic.Int32
 	large := bytes.Repeat([]byte("x"), 5<<20)
 	add := actor.Method{Retryable: true, Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
@@ -377,13 +376,13 @@ type staleDirectory struct {
 }
 
 func (d *staleDirectory) Self() durable.Peer { return d.current }
-func (d *staleDirectory) Owner(context.Context, actor.Key) (store.ID, uint64, uint32, error) {
+func (d *staleDirectory) Owner(context.Context, actor.Key) (durable.NodeID, uint64, uint32, error) {
 	if d.owned {
 		return d.old.Node, 7, 1, nil
 	}
-	return store.ID{}, 0, 0, nil
+	return durable.NodeID{}, 0, 0, nil
 }
-func (d *staleDirectory) Observe(context.Context, store.ID) (durable.Peer, bool, error) {
+func (d *staleDirectory) Observe(context.Context, durable.NodeID) (durable.Peer, bool, error) {
 	d.observed++
 	peer := d.old
 	peer.Draining = d.draining
@@ -397,8 +396,8 @@ func TestStoppedColdPeer(t *testing.T) {
 	}
 	l.Close()
 	d := &staleDirectory{testDirectory: testDirectory{
-		old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
-		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1},
 	}}
 	get := actor.Method{ReadOnly: true, Retryable: true, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
 		return &actor.Response{Payload: []byte("ok")}, nil
@@ -418,10 +417,10 @@ func TestStoppedColdPeer(t *testing.T) {
 	for i := range 2 {
 		d.draining = i == 1
 		peers, _ := d.Discover(t.Context(), nil)
-		for len(key.ID) < 128 && preferred(key, peers, 0, store.ID{}).Node != d.old.Node {
+		for len(key.ID) < 128 && preferred(key, peers, 0, durable.NodeID{}).Node != d.old.Node {
 			key.ID += "a"
 		}
-		if preferred(key, peers, 0, store.ID{}).Node != d.old.Node {
+		if preferred(key, peers, 0, durable.NodeID{}).Node != d.old.Node {
 			t.Fatal("no cold key preferred the stopped peer")
 		}
 		got, err := r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
@@ -434,38 +433,38 @@ func TestStoppedColdPeer(t *testing.T) {
 		key.ID += "a"
 	}
 	d.owned = true
-	if _, err := r.resolve(t.Context(), key, true, map[store.ID]bool{d.old.Node: true}); !errors.Is(err, actor.ErrMoved) {
+	if _, err := r.resolve(t.Context(), key, true, map[durable.NodeID]bool{d.old.Node: true}); !errors.Is(err, actor.ErrMoved) {
 		t.Fatal("bypassed still-owned manifest", err)
 	}
 }
 
 func TestPlacement(t *testing.T) {
-	peers := map[store.ID]durable.Peer{}
+	peers := map[durable.NodeID]durable.Peer{}
 	for i := byte(1); i <= 4; i++ {
-		id := store.ID{i}
+		id := durable.NodeID{i}
 		peers[id] = durable.Peer{Node: id, Address: "peer", MaxSchema: uint32(i), Binary: string('a' + i), Draining: i == 4}
 	}
-	keys := make(map[store.ID]bool)
+	keys := make(map[durable.NodeID]bool)
 	for i := range 100 {
 		key := actor.Key{Namespace: "test", ID: string(rune(i))}
-		p := preferred(key, peers, 2, store.ID{})
-		if !p.Equal(preferred(key, peers, 2, store.ID{})) || p.MaxSchema < 2 || p.Draining {
+		p := preferred(key, peers, 2, durable.NodeID{})
+		if !p.Equal(preferred(key, peers, 2, durable.NodeID{})) || p.MaxSchema < 2 || p.Draining {
 			t.Fatal(p)
 		}
 		keys[p.Node] = true
-		if preferred(key, peers, 1, store.ID{1}).Node != (store.ID{3}) {
+		if preferred(key, peers, 1, durable.NodeID{1}).Node != (durable.NodeID{3}) {
 			t.Fatal("did not prefer newer successor")
 		}
 	}
-	if len(keys) != 2 || preferred(actor.Key{}, peers, 4, store.ID{}).Address != "" {
+	if len(keys) != 2 || preferred(actor.Key{}, peers, 4, durable.NodeID{}).Address != "" {
 		t.Fatal("placement did not respect capacity", keys)
 	}
 }
 
 func TestResolveInvalidatesDepartedPeerRoute(t *testing.T) {
 	d := &staleDirectory{testDirectory: testDirectory{
-		old:     durable.Peer{Node: store.ID{1}, Address: "127.0.0.1:1", MaxSchema: 1},
-		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: "127.0.0.1:1", MaxSchema: 1},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1},
 	}}
 	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"get": {ReadOnly: true}}}}
 	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
@@ -514,8 +513,8 @@ func TestProxyStreamHandshakeTimeout(t *testing.T) {
 	}()
 
 	d := &staleDirectory{testDirectory: testDirectory{
-		old:     durable.Peer{Node: store.ID{1}, Address: l.Addr().String(), MaxSchema: 1},
-		current: durable.Peer{Node: store.ID{2}, Address: "local", MaxSchema: 1},
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1},
 	}}
 	reg := actor.Registry{"chatroom": {Methods: map[string]actor.Method{"get": {ReadOnly: true}}}}
 	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})

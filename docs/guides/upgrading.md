@@ -74,6 +74,13 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 - A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
   clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
 
+**Types from internal packages now have public names.** Handlers that use
+`turn.SQL.ExecContext`, `QueryContext` and `QueryRowContext` do not change.
+
+- `actor.SQL` is a struct with those three methods, not an alias of an internal type.
+- `Peer.Node`, `Publisher.Owner`, `Observe` and `Discover` use `durable.NodeID`. The stored
+  form is the same.
+
 ### v0.1.0-rc.1 to v0.1.0-rc.2
 
 Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
