@@ -23,6 +23,7 @@ type alarmStore struct {
 	*storetest.Memory
 	fail          atomic.Bool
 	loseCommit    atomic.Bool
+	leaderReads   atomic.Int32
 	repairStarted chan struct{}
 	staged        chan string
 	proceed       chan struct{}
@@ -35,6 +36,13 @@ func (s *alarmStore) PutIfMatch(ctx context.Context, key string, body []byte, ve
 		return "", false, store.ErrOutcomeUnknown
 	}
 	return v, ok, err
+}
+
+func (s *alarmStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if strings.HasSuffix(key, "/leader.json") {
+		s.leaderReads.Add(1)
+	}
+	return s.Memory.Get(ctx, key)
 }
 
 func (s *alarmStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
@@ -554,6 +562,34 @@ func TestLegacyShardScanBackoff(t *testing.T) {
 	})
 }
 
+// Hints of a namespace that no longer handles alarms must not cost the scan a read,
+// or they delay the alarms behind them. Repair removes the outdated ones.
+func TestAlarmsOfRetiredNamespace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		f.call("set", "one")
+		outdated := f.hint()
+		time.Sleep(time.Second)
+		f.call("set", "two")
+		due := f.hint()
+		f.p.alarmNamespaces.Store(&map[string]bool{store.NamespaceHash("other"): true})
+
+		reads := f.data.leaderReads.Load()
+		if f.scan() != 0 || f.data.leaderReads.Load() != reads {
+			t.Fatal("scan read or visited an alarm without a handler")
+		}
+		if err := f.p.repairAlarms(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.data.Get(t.Context(), outdated); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("outdated hint is left", err)
+		}
+		if _, _, err := f.data.Get(t.Context(), due); err != nil {
+			t.Fatal("due alarm was dropped", err)
+		}
+	})
+}
+
 func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
@@ -600,7 +636,7 @@ func (f *alarmFixture) scan() int {
 	f.t.Helper()
 	n := 0
 	for shard := range 16 {
-		err := f.p.scanAlarms(f.t.Context(), shard, time.Now(), func(h store.AlarmHint, hint string) error {
+		err := f.p.scanAlarms(f.t.Context(), shard, time.Now(), true, func(h store.AlarmHint, hint string) error {
 			n++
 			return f.m.Cluster(seal.Token{}).TriggerAlarm(f.t.Context(), f.key, 0, hint)
 		})

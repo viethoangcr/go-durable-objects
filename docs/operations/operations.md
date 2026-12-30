@@ -70,7 +70,7 @@ library reads no `OTEL_*` variables.
 | `godo_clock_skew_seconds` | Observed host vs. storage clock skew | Keep within **1 s** for PITR time selection. |
 | `godo_journal_group_size` / `godo_journal_seal_entries` | Batching efficiency and `.seg` seal sizes | Low group size on hot actors may warrant tuning `GROUP_COMMIT_WINDOW_MS`. |
 | `godo_write_behind_dirty_actors` / `godo_write_behind_oldest_unpublished_seconds` | Unflushed write-behind actors and oldest dirty age | Rising age means storage cannot keep up with provisional writes. |
-| `godo_alarm_events_total` / `godo_alarm_lag_seconds` | `event` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`) and lag | **Alert on `increase(event="exhausted")[5m] > 0`** or growing lag. |
+| `godo_alarm_events_total` / `godo_alarm_lag_seconds` | `event` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`, `cleanup_dropped`) and lag | **Alert on `increase(event="exhausted")[5m] > 0`** or growing lag. |
 
 ### Incident response
 
@@ -81,7 +81,7 @@ library reads no `OTEL_*` variables.
 | Readiness or lease renewal failures | Network, bucket credentials, host UTC offset, peer TLS certs, CPU throttling | Restore storage/network access and let surviving pods take over normally. |
 | `doctl export --at-time` fails for a recent timestamp | Check whether an idle actor's `.ack` write failed | Reads and writes are unaffected; the batch is still committed. The next write, release, or takeover records a timestamp. |
 | Exact mutation retry fails during a storage outage | Check whether the actor hit the 512-delta / 240 MiB compaction barrier | Required compaction runs before idempotency lookup at that barrier. Restore storage access and retry with the **same** key. |
-| Alarm exhaustion or growing lag | `godo_alarm_events_total` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`), `alarm.scan` / `alarm.repair` errors | Verify every pod has `ALARMS_ENABLED=1` and the handler. Restore `LIST`/`GET`/`PUT` for automatic repair. For exhausted alarms, reconcile external effects and reschedule with a fresh key. |
+| Alarm exhaustion or growing lag | `godo_alarm_events_total` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`, `cleanup_dropped`), `alarm.scan` / `alarm.repair` errors | Verify every pod has `ALARMS_ENABLED=1` and the handler. Restore `LIST`/`GET`/`PUT` for automatic repair. For exhausted alarms, reconcile external effects and reschedule with a fresh key. |
 
 > **Never do these during an incident:**
 > - Never hand-edit `leader.json`, delete `meta/nodes/*.json` heartbeats, or write `.ack` files by hand.

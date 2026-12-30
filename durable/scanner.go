@@ -140,7 +140,7 @@ type alarmScanner struct {
 }
 
 func (s *alarmScanner) scan(ctx context.Context) error {
-	return s.pub.scanAlarms(ctx, s.shard, time.Now(), func(h store.AlarmHint, hint string) error {
+	return s.pub.scanAlarms(ctx, s.shard, time.Now(), true, func(h store.AlarmHint, hint string) error {
 		key := actor.Key{Namespace: s.names[h.NamespaceHash], ID: h.ID}
 		if key.Namespace == "" {
 			return actor.ErrNotFound
