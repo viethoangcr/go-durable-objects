@@ -134,9 +134,9 @@ type leaseUpdate struct {
 	result chan error
 }
 
-// AnnounceDrain serializes advisory membership changes with renewals.
+// announceDrain serializes advisory membership changes with renewals.
 // Only individual actor releases permit immediate takeover.
-func (p *Publisher) AnnounceDrain(ctx context.Context, stopped bool) error {
+func (p *Publisher) announceDrain(ctx context.Context, stopped bool) error {
 	if stopped && len(p.releases) > 0 {
 		return errors.New("unresolved actor releases; leaving heartbeat to expire")
 	}
@@ -172,9 +172,9 @@ func drainKey(id store.ID) string { return "meta/nodes/" + id.String() + ".drain
 
 func cordonKey(id store.ID) string { return "meta/nodes/" + id.String() + ".cordoned" }
 
-// AnnounceCordon excludes this boot from cold placements without changing its
+// announceCordon excludes this boot from cold placements without changing its
 // heartbeat or the routability of its existing owners.
-func (p *Publisher) AnnounceCordon(ctx context.Context) error {
+func (p *Publisher) announceCordon(ctx context.Context) error {
 	_, _, err := store.PutIfSettled(ctx, p.data, cordonKey(p.lease.node), []byte(p.lease.node.String()), "")
 	return err
 }
@@ -323,11 +323,11 @@ func (p *Publisher) Ready() bool {
 	return p.lease.validFor(time.Second)
 }
 
-// Discover uses LIST timestamps only to filter placement hints. Cache only
+// discover uses LIST timestamps only to filter placement hints. Cache only
 // immutable boot attributes and monotonic drain notices between scans.
 // Lists meta/nodes/ (renewed every TTL/6) for compatibility with both new and
 // legacy pods, and sweeps expired advisory .draining notices.
-func (p *Publisher) Discover(ctx context.Context, previous map[NodeID]Peer) (map[NodeID]Peer, error) {
+func (p *Publisher) discover(ctx context.Context, previous map[NodeID]Peer) (map[NodeID]Peer, error) {
 	ctx = telemetry.WithPurpose(ctx, "discover")
 	const nodePrefix = "meta/nodes/"
 	items, err := p.data.List(ctx, nodePrefix)

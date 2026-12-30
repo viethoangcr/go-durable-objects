@@ -237,8 +237,8 @@ func (m *Manager) DrainStreams(ctx context.Context, window time.Duration) {
 	}
 }
 
-// StreamStatus maps a stream error to its public gRPC status.
-func StreamStatus(err error) error {
+// streamStatus maps a stream error to its public gRPC status.
+func streamStatus(err error) error {
 	switch {
 	case errors.Is(err, ErrInvalid), errors.Is(err, ErrNotFound), errors.Is(err, ErrConflict), errors.Is(err, ErrOverloaded),
 		errors.Is(err, ErrUnauthenticated), errors.Is(err, ErrForbidden):
@@ -253,7 +253,7 @@ func StreamStatus(err error) error {
 func (s Server) Stream(w grpc.BidiStreamingServer[Frame, Frame]) error {
 	ctx, err := s.authenticate(s.Manager.tel.Incoming(w.Context()), func() Credentials { return grpcCredentials(w.Context()) })
 	if err != nil {
-		return StreamStatus(err)
+		return streamStatus(err)
 	}
-	return StreamStatus(s.serveStream(ctx, w, TransportGRPCStream, Key{}))
+	return streamStatus(s.serveStream(ctx, w, TransportGRPCStream, Key{}))
 }

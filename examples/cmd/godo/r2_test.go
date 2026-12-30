@@ -87,7 +87,7 @@ func TestSignedR2(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.RunAlarms(run, second, reg, nil)
+		b.RunAlarms(run, second, reg)
 	}()
 	t.Cleanup(func() { stop(); <-done })
 	for {

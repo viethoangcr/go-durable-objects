@@ -189,9 +189,9 @@ func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 	return nil, err
 }
 
-// TriggerAlarm is a trusted control-plane operation. Admission pins the
+// triggerAlarm is a trusted control-plane operation. Admission pins the
 // epoch, and the final turn checks the schedule again after external I/O.
-func (m *Manager) TriggerAlarm(parent context.Context, key Key, epoch uint64, hint string) (err error) {
+func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hint string) (err error) {
 	handler := m.registry[key.Namespace].Alarm
 	h, ok := store.ParseHint(hint)
 	if !ok || handler == nil || h.NamespaceHash != store.NamespaceHash(key.Namespace) || h.ID != key.ID {

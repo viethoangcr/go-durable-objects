@@ -19,6 +19,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/cluster"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
@@ -662,7 +663,7 @@ func (c *hpaCluster) addPod(ctx context.Context, name string) *hpaPod {
 		pub.Close()
 		c.t.Fatalf("NewManager %s: %v", name, err)
 	}
-	router, err := cluster.New(ctx, pub, mgr, reg, insecure.NewCredentials(), c.cfg.ttl, nil)
+	router, err := cluster.New(ctx, pub.Cluster(seal.Token{}), mgr, reg, insecure.NewCredentials(), c.cfg.ttl, nil)
 	if err != nil {
 		mgr.Close()
 		pub.Close()
@@ -796,7 +797,7 @@ func (c *hpaCluster) gracefulDrainPod(pod *hpaPod, endpointDelay, streamStagger 
 	handoffCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	drainErr := pod.router.Drain(handoffCtx)
-	if err := pod.pub.AnnounceDrain(handoffCtx, true); err != nil {
+	if err := pod.pub.Cluster(seal.Token{}).AnnounceDrain(handoffCtx, true); err != nil {
 		c.t.Logf("pod %s announce drain: %v", pod.name, err)
 	}
 	// 5. Terminate pod process.
@@ -853,7 +854,7 @@ func (c *hpaCluster) ownershipDist(ctx context.Context, actorIDs []string) (map[
 	dist := make(map[string]int)
 	epochs := make(map[string]uint64)
 	for _, id := range actorIDs {
-		owner, epoch, _, err := ready[0].pub.Owner(ctx, actor.Key{Namespace: "counter", ID: id})
+		owner, epoch, _, err := ready[0].pub.Cluster(seal.Token{}).Owner(ctx, actor.Key{Namespace: "counter", ID: id})
 		if err != nil {
 			c.t.Fatalf("Owner(%s): %v", id, err)
 		}
@@ -1170,7 +1171,7 @@ func TestHPASimulation(t *testing.T) {
 					// Retry any 429s sequentially so post-wave measures final rebalanced ownership across all 40 actors.
 					var waveRetries int
 					for _, id := range actors {
-						owner, _, _, err := c.readyPods()[0].pub.Owner(ctx, actor.Key{Namespace: "counter", ID: id})
+						owner, _, _, err := c.readyPods()[0].pub.Cluster(seal.Token{}).Owner(ctx, actor.Key{Namespace: "counter", ID: id})
 						if err == nil && owner == (durable.NodeID{}) {
 							waveRetries++
 							runTrafficWaves(ctx, c, []string{id}, 1, 0, nil, expected, &mu)
@@ -1683,7 +1684,7 @@ func TestHPASimulation(t *testing.T) {
 			// Partition actors into victim (pod-3) vs survivor (pod-0..2).
 			var victimActors, survivorActors []string
 			for _, id := range actors {
-				owner, _, _, err := c.readyPods()[0].pub.Owner(ctx, actor.Key{Namespace: "counter", ID: id})
+				owner, _, _, err := c.readyPods()[0].pub.Cluster(seal.Token{}).Owner(ctx, actor.Key{Namespace: "counter", ID: id})
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -510,9 +510,9 @@ func (s *session) AlarmGeneration() [16]byte {
 	return s.m.Generation
 }
 
-// Owner reads the current route, never a LIST result. A cold route still
+// owner reads the current route, never a LIST result. A cold route still
 // needs Acquire to recheck eligibility and CAS the exact manifest.
-func (p *Publisher) Owner(ctx context.Context, key actor.Key) (NodeID, uint64, uint32, error) {
+func (p *Publisher) owner(ctx context.Context, key actor.Key) (NodeID, uint64, uint32, error) {
 	k, err := store.NewActorKey(p.prefix, key.Namespace, key.ID)
 	if err != nil {
 		return NodeID{}, 0, 0, actor.ErrInvalid
@@ -524,8 +524,8 @@ func (p *Publisher) Owner(ctx context.Context, key actor.Key) (NodeID, uint64, u
 	return NodeID(m.Owner), m.Epoch, m.Latest.Head.Schema, classify(err)
 }
 
-// Observe reads a peer heartbeat and reports whether it is currently live.
-func (p *Publisher) Observe(ctx context.Context, id NodeID) (Peer, bool, error) {
+// observe reads a peer heartbeat and reports whether it is currently live.
+func (p *Publisher) observe(ctx context.Context, id NodeID) (Peer, bool, error) {
 	peer, err := p.lease.observe(telemetry.WithPurpose(ctx, "lease"), store.ID(id))
 	if errors.Is(err, ErrOwned) {
 		return peer, false, nil
@@ -541,8 +541,8 @@ func (p *Publisher) AlarmShards() int {
 	return p.alarmShards
 }
 
-// SetGCOwner installs the single-owner GC predicate safely from any goroutine.
-func (p *Publisher) SetGCOwner(fn func() bool) {
+// setGCOwner installs the single-owner GC predicate safely from any goroutine.
+func (p *Publisher) setGCOwner(fn func() bool) {
 	if fn == nil {
 		p.gcOwner.Store(nil)
 		return

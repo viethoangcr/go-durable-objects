@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
@@ -43,7 +44,7 @@ func (r *Router) ForwardStream(w pb.InternalActorService_ForwardStreamServer) er
 	if errors.Is(err, actor.ErrMoved) {
 		return status.Error(codes.FailedPrecondition, "ActorMoved")
 	}
-	return actor.StreamStatus(err)
+	return r.manager.Cluster(seal.Token{}).StreamStatus(err)
 }
 
 // Stream retries only the read-only subscription handshake. After the first

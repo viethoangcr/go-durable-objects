@@ -73,8 +73,8 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	if got := step(10); got != eviction.BandAbundant {
 		t.Fatalf("10%% mem band = %v, want Abundant", got)
 	}
-	if m.Saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandAbundant {
-		t.Fatalf("expected unsaturated Abundant, got band=%d sat=%v", m.lastBand.Load(), m.Saturated())
+	if m.saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandAbundant {
+		t.Fatalf("expected unsaturated Abundant, got band=%d sat=%v", m.lastBand.Load(), m.saturated())
 	}
 	// Jump to 90% (p_mem=1.0): EWMA climbs past 0.50 -> 0.75 -> 0.90.
 	var b eviction.Band
@@ -84,8 +84,8 @@ func TestEvictionControllerBandsAndHysteresis(t *testing.T) {
 	if b != eviction.BandCritical {
 		t.Fatalf("sustained 90%% mem band = %v, want Critical", b)
 	}
-	if !m.Saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandCritical {
-		t.Fatalf("expected saturated Critical, got band=%d sat=%v", m.lastBand.Load(), m.Saturated())
+	if !m.saturated() || eviction.Band(m.lastBand.Load()) != eviction.BandCritical {
+		t.Fatalf("expected saturated Critical, got band=%d sat=%v", m.lastBand.Load(), m.saturated())
 	}
 
 	// Drop to 10%: hysteresis must prevent instant jump to Abundant;

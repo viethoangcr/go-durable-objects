@@ -11,6 +11,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -259,7 +260,7 @@ func (r *Router) Handoff(ctx context.Context, req *pb.HandoffRequest) (*actor.Re
 		return nil, err
 	}
 	key := actor.Key{Namespace: req.Namespace, ID: req.ActorId}
-	err := r.manager.WarmIf(ctx, key, func() error {
+	err := r.manager.Cluster(seal.Token{}).WarmIf(ctx, key, func() error {
 		epoch, err := r.admit(ctx)
 		if err != nil {
 			return err

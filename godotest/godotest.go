@@ -19,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 )
 
 const neverIdle = 100 * 365 * 24 * time.Hour
@@ -165,7 +166,7 @@ func (h *Harness) DeliverAlarm(ctx context.Context, key actor.Key) error {
 		return ctx.Err()
 	case <-time.After(time.Until(at)):
 	}
-	return h.Manager.TriggerAlarm(ctx, key, 0, hint)
+	return h.Manager.Cluster(seal.Token{}).TriggerAlarm(ctx, key, 0, hint)
 }
 
 // LoseNextResponse commits the actor's next mutation but reports it as

@@ -8,13 +8,14 @@ disk cache, resumable streams, and alarms.
 
 - `actor.go` — Public API (`Registry`, `Definition`, `Method`, `Turn`, `Head`, `Options`).
 - `publisher.go` — `Publisher`, `Session` and their optional capabilities, resolved once per manager or activation.
-- `manager.go` — Admission, activation, `Invoke` / `InvokeAt`, `LocalEpoch`, `Evict`, `Drain`, provisional byte accounting.
+- `manager.go` — Admission, activation, `Invoke`, `Evict`, `Drain`, provisional byte accounting.
+- `cluster.go` — `Manager.Cluster`, the sealed operations for `internal/cluster`. Never add a public method that only the router needs.
 - `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, preview of absent actors.
 - `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, lease-bounded reads (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + non-nil pluggable `Policy` implementations including `static.go`: `static`, `adaptive`/`cost_wtinylfu`, `cost_s3fifo`, `wtinylfu`, `s3fifo`, `sieve`, `gdsf`, `hyperbolic`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
-- `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `TriggerAlarm`.
+- `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `triggerAlarm`.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 - `events.go` — `Turn.EmitBroadcast` / `EmitEphemeral` and the client-side `Cursor`.
 - `hub.go` — `StreamConfig`, stream tags and the per-actor subscriber hub.

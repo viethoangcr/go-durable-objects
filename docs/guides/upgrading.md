@@ -78,8 +78,7 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 `turn.SQL.ExecContext`, `QueryContext` and `QueryRowContext` do not change.
 
 - `actor.SQL` is a struct with those three methods, not an alias of an internal type.
-- `Peer.Node`, `Publisher.Owner`, `Observe` and `Discover` use `durable.NodeID`. The stored
-  form is the same.
+- `durable.Peer.Node` is a `durable.NodeID`. The stored form is the same.
 
 **Some `actor` names changed.**
 
@@ -90,6 +89,25 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 | `Turn.GetAlarm` | `Turn.Alarm` |
 | `Manager.PressureBand` | removed; use the `godo_eviction_band` metric |
 | `EvictionConfig.SampleMem`, `SampleFD`, `Now` | removed; they were test hooks |
+
+**Methods that only the cluster router used are no longer public.** `godo.App` still
+calls them for you.
+
+- `actor.Manager`: `HasEpoch`, `LocalEpoch`, `InvokeAt`, `WarmIf`, `Saturated` and
+  `TriggerAlarm`, and the function `actor.StreamStatus`. Use `Invoke`, `Warm` and
+  `actor.Server.Stream`, which maps its own errors; in tests, deliver alarms with
+  `godotest.Harness.DeliverAlarm`.
+- `durable.Publisher`: `Discover`, `Owner`, `Observe`, `AnnounceDrain`, `AnnounceCordon`,
+  `SetGCOwner` and `RepairAlarms`. `RunAlarms` still repairs missing hints.
+- `durable.AlarmRouter`: custom alarm routers are not supported anymore. Drop the last
+  argument of `RunAlarms`:
+
+  ```go
+  // Before
+  pub.RunAlarms(ctx, manager, registry, nil)
+  // After
+  pub.RunAlarms(ctx, manager, registry)
+  ```
 
 ### v0.1.0-rc.1 to v0.1.0-rc.2
 
@@ -187,7 +205,7 @@ one, so `v0.10.0` now ranks above `v0.9.0`. Other labels still compare as text, 
 rank below semantic versions.
 
 **Optional capabilities are named interfaces.** This matters only if you write your own
-`actor.Publisher`, `actor.Session` or `durable.AlarmRouter`:
+`actor.Publisher` or `actor.Session`:
 
 - `actor` looks for `LeaseWatcher` (`Live` and `Done`), `AlarmPublisher` (`AcquireAlarm`
   and `AlarmShards`), `OwnedSession` (`Epoch` and `AlarmGeneration`) and
@@ -196,8 +214,6 @@ rank below semantic versions.
   `LeaseWatcher`. See [optional capabilities](embedding.md#optional-capabilities).
 - `AlarmGeneration` now returns `[16]byte` instead of an internal type, so your session
   can support alarms.
-- `durable.AlarmRouter` requires `OwnsGC() bool`. Return `true` if this node should
-  collect garbage, as it did without the method.
 
 **`durable.StoreConfig` is now an interface** (#79). Replace the single struct and its
 `Scheme` with the type for your backend:

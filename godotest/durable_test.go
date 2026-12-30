@@ -201,7 +201,7 @@ func TestDurableAlarm(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	scanned := make(chan struct{})
-	go func() { defer close(scanned); pub.RunAlarms(ctx, h.Manager, registry, nil) }()
+	go func() { defer close(scanned); pub.RunAlarms(ctx, h.Manager, registry) }()
 	defer func() { cancel(); <-scanned }() // before the harness closes
 	for string(h.MustInvoke(ctx, request("count", "", "")).GetPayload()) != "1" {
 		time.Sleep(50 * time.Millisecond)

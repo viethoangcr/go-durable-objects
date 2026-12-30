@@ -119,7 +119,7 @@ All alarm settings are durable-only.
 | --- | --- | --- | --- |
 | `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
 | `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../guides/alarms.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
-| `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 `RepairAlarms` scans. |
+| `ALARM_REPAIR_INTERVAL_S` | `3600` | `>= 1` | Interval in seconds between shard-0 scans that repair missing alarm hints. |
 
 ## 7. Diagnostics, Cluster & Examples
 

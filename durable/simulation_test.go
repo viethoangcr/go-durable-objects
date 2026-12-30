@@ -309,7 +309,7 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 			boot(2, 1+random.Uint32N(2))
 		case 3, 4, 5:
 			skew.Store(int64(time.Duration(random.IntN(97)-48) * time.Hour))
-			if _, err := p.Discover(ctx, nil); err != nil {
+			if _, err := p.discover(ctx, nil); err != nil {
 				t.Fatal(err)
 			}
 		case 6, 7, 8, 9, 10:

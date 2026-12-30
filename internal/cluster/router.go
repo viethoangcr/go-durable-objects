@@ -18,6 +18,7 @@ import (
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
+	"github.com/viethoangcr/go-durable-objects/internal/seal"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
@@ -353,7 +354,7 @@ func (r *Router) SetLocalFirstColdPlacement(enabled bool) {
 }
 
 func (r *Router) selfSaturated() bool {
-	return r.manager != nil && r.manager.Saturated()
+	return r.manager != nil && r.manager.Cluster(seal.Token{}).Saturated()
 }
 
 func (r *Router) pickColdPeerLocked(key actor.Key, id durable.NodeID, failed map[durable.NodeID]bool, schema uint32, now time.Time) (durable.Peer, error) {
@@ -470,7 +471,7 @@ func (r *Router) Invoke(ctx context.Context, req *actor.Request) (*actor.Respons
 			return err
 		}
 		if target.epoch == 0 && self {
-			if ep, ok := r.manager.LocalEpoch(key); ok {
+			if ep, ok := r.manager.Cluster(seal.Token{}).LocalEpoch(key); ok {
 				target.epoch = ep
 			}
 		}
@@ -626,25 +627,25 @@ func (r *Router) dispatch(ctx context.Context, req *actor.Request, epoch uint64,
 	if r.pub.Ready() {
 		warmEpoch := epoch
 		if warmEpoch == 0 {
-			if ep, ok := r.manager.LocalEpoch(key); ok {
+			if ep, ok := r.manager.Cluster(seal.Token{}).LocalEpoch(key); ok {
 				warmEpoch = ep
 			}
 		}
-		if warmEpoch != 0 && r.manager.HasEpoch(key, warmEpoch) {
-			resp, err := r.manager.InvokeAt(ctx, req, warmEpoch)
+		if warmEpoch != 0 && r.manager.Cluster(seal.Token{}).HasEpoch(key, warmEpoch) {
+			resp, err := r.manager.Cluster(seal.Token{}).InvokeAt(ctx, req, warmEpoch)
 			if !errors.Is(err, actor.ErrMoved) {
 				return resp, err
 			}
 		}
 	}
 	if epoch == 0 && resolvedCold {
-		return r.manager.InvokeAt(ctx, req, 0)
+		return r.manager.Cluster(seal.Token{}).InvokeAt(ctx, req, 0)
 	}
 	epoch, err := r.localEpoch(ctx, key, epoch)
 	if err != nil {
 		return nil, err
 	}
-	return r.manager.InvokeAt(ctx, req, epoch)
+	return r.manager.Cluster(seal.Token{}).InvokeAt(ctx, req, epoch)
 }
 
 func (r *Router) localEpoch(ctx context.Context, key actor.Key, epoch uint64) (uint64, error) {

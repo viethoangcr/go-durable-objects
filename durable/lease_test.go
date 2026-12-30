@@ -50,14 +50,14 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 	}
 	defer b.Close()
 	id := b.Self().Node
-	known, err := a.Discover(ctx, nil)
+	known, err := a.discover(ctx, nil)
 	if err != nil || known[id].Address == "" || known[id].Draining {
 		t.Fatal(known, err)
 	}
-	if err := b.AnnounceCordon(ctx); err != nil {
+	if err := b.announceCordon(ctx); err != nil {
 		t.Fatal(err)
 	}
-	known, err = a.Discover(ctx, known)
+	known, err = a.discover(ctx, known)
 	if err != nil || !known[id].Cordoned || known[id].Draining {
 		t.Fatalf("cordon must only exclude cold placements: %v, %v", known, err)
 	}
@@ -66,10 +66,10 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 		t.Fatalf("cordon must leave the live heartbeat intact: %+v, %v", beat, err)
 	}
 	for _, stop := range []bool{false, true} {
-		if err := b.AnnounceDrain(ctx, stop); err != nil {
+		if err := b.announceDrain(ctx, stop); err != nil {
 			t.Fatal(err)
 		}
-		next, err := a.Discover(ctx, known)
+		next, err := a.discover(ctx, known)
 		if err != nil || !next[id].Draining {
 			t.Fatal("cached peer remained eligible", next, err)
 		}

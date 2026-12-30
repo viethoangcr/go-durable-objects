@@ -74,10 +74,10 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, vi
 	return errors.Join(err, failure)
 }
 
-// RepairAlarms walks the authoritative directory independently of the
+// repairAlarms walks the authoritative directory independently of the
 // wake index. When alarmNamespaces is populated it scans only those namespace
 // prefixes rather than every actor in the bucket.
-func (p *Publisher) RepairAlarms(ctx context.Context) error {
+func (p *Publisher) repairAlarms(ctx context.Context) error {
 	prefixes := []string{"meta/do/"}
 	if nsPtr := p.alarmNamespaces.Load(); nsPtr != nil && len(*nsPtr) > 0 {
 		prefixes = prefixes[:0]
