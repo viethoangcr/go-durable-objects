@@ -190,9 +190,12 @@ elif [[ $mode != single ]]; then
   sed -i 's/DELAY_S, value: "5"/DELAY_S, value: "120"/' "$tmp/patch.yaml"
 fi
 if [[ $mode == multi || $mode == rolling ]]; then
-  # Any write makes an actor due for compaction. The next maintenance tick
+  # multi: any write makes an actor due for compaction. The next maintenance tick
   # stages a snapshot and the write after that installs it.
-  sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "1"}' "$tmp/patch.yaml"
+  # rolling: only the second segment after a snapshot does. An idle actor can then
+  # keep one segment, without a staged snapshot that its release would install.
+  objects=$([[ $mode == rolling ]] && echo 3 || echo 1)
+  sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "'"$objects"'"}' "$tmp/patch.yaml"
 fi
 if [[ $mode == mixed ]]; then
   sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"
