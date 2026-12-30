@@ -302,6 +302,47 @@ func TestTakeoverAndDelayedUpload(t *testing.T) {
 	})
 }
 
+// A later release archives the heartbeats of dead nodes. Their actors stay fenced for
+// a full TTL, and an owner with no heartbeat at all still blocks a takeover.
+func TestTakeoverFromArchivedHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		mem := storetest.New(time.Now)
+		dead := node(t, mem, 15*time.Second)
+		if _, _, err := dead.Acquire(ctx, testKey, dbPath(t), 1); err != nil {
+			t.Fatal(err)
+		}
+		dead.lease.cancel()
+		<-dead.lease.done
+		p := node(t, mem, 15*time.Second)
+		claim := func(want error) {
+			t.Helper()
+			if _, _, err := p.Acquire(ctx, testKey, dbPath(t), 1); !errors.Is(err, want) {
+				t.Fatalf("claim: %v, want %v", err, want)
+			}
+		}
+		id := dead.lease.node
+		body, _, err := mem.Get(ctx, store.NodeKey(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mem.DeleteImmutable(ctx, store.NodeKey(id)); err != nil {
+			t.Fatal(err)
+		}
+		claim(store.ErrNotFound)
+		time.Sleep(time.Minute)
+		claim(store.ErrNotFound)
+		if _, _, err := mem.PutIfAbsent(ctx, store.DeadNodeKey(id), body); err != nil {
+			t.Fatal(err)
+		}
+		claim(ErrOwned)
+		time.Sleep(15*time.Second - time.Nanosecond)
+		claim(ErrOwned)
+		time.Sleep(time.Nanosecond)
+		claim(nil)
+	})
+}
+
 func snapshot(t *testing.T, value byte) ([]byte, actor.Head) {
 	t.Helper()
 	tracker, err := ltxlog.Open(dbPath(t), actor.Head{}.Pos)

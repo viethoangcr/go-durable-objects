@@ -142,12 +142,20 @@ func (p *Publisher) runMaintenance(ratio float64) {
 					continue
 				}
 				tick.Reset(24 * time.Hour)
-				if err := p.collect(telemetry.WithPurpose(ctx, "gc"), now); err != nil {
-					p.tel.Log().Warn("retention failed", "error", err)
-				}
+				p.retain(telemetry.WithPurpose(ctx, "gc"), now)
 			}
 		}
 	})
+}
+
+// retain runs one GC pass. A failed step does not stop the next one.
+func (p *Publisher) retain(ctx context.Context, now time.Time) {
+	if err := p.sweepProbes(ctx, now); err != nil {
+		p.tel.Log().Warn("startup probes not deleted", "error", err)
+	}
+	if err := p.collect(ctx, now); err != nil {
+		p.tel.Log().Warn("retention failed", "error", err)
+	}
 }
 
 func (s *session) full() bool {
