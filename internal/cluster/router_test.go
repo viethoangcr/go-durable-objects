@@ -399,10 +399,13 @@ func TestStoppedColdPeer(t *testing.T) {
 		old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
 		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1},
 	}}
-	get := actor.Method{ReadOnly: true, Retryable: true, Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+	// Not retryable: it moves on only because the stopped peer never got it.
+	turns := 0
+	add := actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) {
+		turns++
 		return &actor.Response{Payload: []byte("ok")}, nil
 	}}
-	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"get": get}}}
+	reg := actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}
 	m, err := actor.NewManager(reg, actor.NewVolatile(16<<20), actor.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -423,12 +426,12 @@ func TestStoppedColdPeer(t *testing.T) {
 		if preferred(key, peers, 0, durable.NodeID{}).Node != d.old.Node {
 			t.Fatal("no cold key preferred the stopped peer")
 		}
-		got, err := r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "get"})
+		got, err := r.Invoke(t.Context(), &actor.Request{Namespace: key.Namespace, ActorId: key.ID, Method: "add", IdempotencyKey: "once"})
 		r.mu.Lock()
 		drained := r.peers[d.old.Node].Draining
 		r.mu.Unlock()
-		if err != nil || string(got.Payload) != "ok" || d.observed != i+1 || drained != d.draining {
-			t.Fatalf("fallback: %v observed=%d draining=%v", err, d.observed, drained)
+		if err != nil || string(got.Payload) != "ok" || turns != i+1 || d.observed != i+1 || drained != d.draining {
+			t.Fatalf("fallback: %v turns=%d observed=%d draining=%v", err, turns, d.observed, drained)
 		}
 		key.ID += "a"
 	}
@@ -436,6 +439,48 @@ func TestStoppedColdPeer(t *testing.T) {
 	if _, err := r.resolve(t.Context(), key, true, map[durable.NodeID]bool{d.old.Node: true}); !errors.Is(err, actor.ErrMoved) {
 		t.Fatal("bypassed still-owned manifest", err)
 	}
+}
+
+// A peer that may have run a cold call is not a peer that never got it. Sending the
+// call elsewhere could apply it twice.
+func TestColdPlacementLostReply(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := grpc.NewServer()
+	defer s.Stop()
+	end := &lostReply{server: s}
+	pb.RegisterInternalActorServiceServer(s, end)
+	go s.Serve(l)
+	d := &staleDirectory{testDirectory: testDirectory{
+		old:     durable.Peer{Node: durable.NodeID{1}, Address: l.Addr().String(), MaxSchema: 1},
+		current: durable.Peer{Node: durable.NodeID{2}, Address: "local", MaxSchema: 1, Cordoned: true},
+	}}
+	add := actor.Method{Handle: func(context.Context, *actor.Turn, *actor.Request) (*actor.Response, error) { panic("local dispatch") }}
+	r, err := New(t.Context(), d, nil, actor.Registry{"counter": {Methods: map[string]actor.Method{"add": add}}}, insecure.NewCredentials(), time.Minute, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	_, err = r.Invoke(t.Context(), &actor.Request{Namespace: "counter", ActorId: "a", Method: "add", IdempotencyKey: "once"})
+	if !errors.Is(err, actor.ErrUnavailable) || end.calls.Load() != 1 || d.observed != 0 {
+		t.Fatalf("err %v, calls %d, observed %d", err, end.calls.Load(), d.observed)
+	}
+}
+
+// lostReply closes the connection with a call in progress.
+type lostReply struct {
+	pb.UnimplementedInternalActorServiceServer
+	server *grpc.Server
+	calls  atomic.Int32
+}
+
+func (e *lostReply) ForwardInvoke(ctx context.Context, _ *actor.Request) (*actor.Response, error) {
+	e.calls.Add(1)
+	go e.server.Stop()
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 func TestPlacement(t *testing.T) {
