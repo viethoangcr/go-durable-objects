@@ -83,7 +83,10 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
 - **Rollback & deletion:** After a confirmed `AlarmTurn` rollback (deadline,
   `Turn.Abort()`, or panic), the runtime records retry state in a fresh
   transaction under the same epoch and hint; an abort/panic also evicts the
-  incarnation. `Publisher.DeleteAll` fences the whole generation, including its
+  incarnation. A turn that cannot be saved, such as one that breaks a deferred
+  foreign key at commit or writes too much, also uses up a retry: the runtime
+  discards the working copy and records the retry in a fresh activation, under
+  the same hint. `Publisher.DeleteAll` fences the whole generation, including its
   pending alarm.
 
 ## Discovery, repair and cost

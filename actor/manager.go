@@ -98,7 +98,8 @@ type call struct {
 	result  chan result
 	stream  *subscription
 	warm    bool
-	ran     bool // the handler started; read only after a result arrives
+	ran     bool        // the handler started; read only after a result arrives
+	unsaved atomic.Bool // the turn ran, but failed before publication
 }
 
 type result struct {

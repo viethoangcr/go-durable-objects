@@ -178,7 +178,7 @@ func (apply AlarmTurn) run(ctx context.Context, t *Turn) (err error) {
 	return nil
 }
 
-// Run only as a separate mutation, fenced by the original hint and epoch.
+// Run only as a separate mutation, fenced by the original hint.
 func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 	info, err := t.alarmInfo(ctx)
 	if err != nil {
@@ -287,7 +287,14 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	}
 	// Bound application by the alarm deadline, but wait for publication
 	// on the caller's context. Unknown outcomes never consume a retry.
-	_, err = m.invoke(parent, key, req, commit, owner.epoch, nil)
+	c := &call{ctx: parent, method: commit}
+	_, err = m.runCall(key, req, c, owner.epoch)
+	if err != nil && c.unsaved.Load() {
+		// Nothing was published. The failure may have evicted the actor, so
+		// accept a new epoch: the exact hint still fences the schedule.
+		commit.Handle = retryAlarm
+		_, err = m.invoke(parent, key, req, commit, 0, nil)
+	}
 	if errors.Is(err, errStaleAlarm) {
 		return nil
 	}
