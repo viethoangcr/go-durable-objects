@@ -981,12 +981,12 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 func TestSweepProbes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := &collectStore{Memory: storetest.New(time.Now)}
-		for range 2 {
+		for range 3 {
 			node(t, st, 20*time.Second)
 		}
 		time.Sleep(probeAge)
 		old, err := st.List(t.Context(), store.ProbePrefix)
-		if err != nil || len(old) != 6 {
+		if err != nil || len(old) != 9 {
 			t.Fatal("want three probes per node", old, err)
 		}
 		p := node(t, st, 20*time.Second)
@@ -1002,12 +1002,12 @@ func TestSweepProbes(t *testing.T) {
 			}
 		}
 		st.refuse = func(string) bool { return true }
-		sweep(true, maxDeleteFailures, 6)
-		// One that cannot be deleted does not hold up the others.
-		st.refuse = func(key string) bool { return key == old[0].Key }
-		sweep(true, 6, 1)
+		sweep(true, maxDeleteFailures, 9)
+		// Many that cannot be deleted, not all in a row, do not hold up the others.
+		st.refuse = func(key string) bool { return key != old[4].Key }
+		sweep(true, 9, 8)
 		st.refuse = nil
-		sweep(false, 1, 0) // the three probes of the new node stay
+		sweep(false, 8, 0) // the three probes of the new node stay
 	})
 }
 
