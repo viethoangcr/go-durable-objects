@@ -28,6 +28,29 @@ func serve(t *testing.T, handler http.Handler) string {
 	return server.URL
 }
 
+// Object names are the caller's own, so the bucket must not apply godo's key rules.
+func TestBucketDeletes(t *testing.T) {
+	url := serve(t, godotest.NewBucket()) + "/test/any/key"
+	for _, step := range []struct {
+		method string
+		status int
+	}{{http.MethodPut, 200}, {http.MethodGet, 200}, {http.MethodDelete, 204}, {http.MethodGet, 404}} {
+		req, err := http.NewRequestWithContext(t.Context(), step.method, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("If-None-Match", "*")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != step.status {
+			t.Fatalf("%s = %d, want %d", step.method, res.StatusCode, step.status)
+		}
+	}
+}
+
 // openDurable starts a new boot of the production publisher on a test bucket.
 // Its cleanup runs after that of a harness created later.
 func openDurable(t *testing.T, url string) *durable.Publisher {

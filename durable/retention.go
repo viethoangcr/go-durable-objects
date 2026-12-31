@@ -19,16 +19,27 @@ const probeAge = 24 * time.Hour
 
 // sweepProbes deletes the objects that startup probes left behind.
 func (p *Publisher) sweepProbes(ctx context.Context, now time.Time) error {
-	return p.data.Walk(ctx, store.ProbePrefix, func(item store.ObjectMeta) error {
+	var refused error
+	failures := 0
+	err := p.data.Walk(ctx, store.ProbePrefix, func(item store.ObjectMeta) error {
 		if !store.IsProbe(item.Key) || now.Sub(item.LastModified) < probeAge {
 			return nil
 		}
-		return p.data.DeleteImmutable(ctx, item.Key)
+		if err := p.data.DeleteImmutable(ctx, item.Key); err != nil {
+			refused = fmt.Errorf("delete %s: %w", item.Key, err)
+			if failures++; failures == maxDeleteFailures {
+				return fmt.Errorf("stopped after %d failed deletes in a row", failures)
+			}
+			return nil
+		}
+		failures = 0
+		return nil
 	})
+	return errors.Join(refused, err)
 }
 
-// maxDeleteFailures actors, or heartbeats, in a row with a failed delete end the pass:
-// the store probably refuses all deletes.
+// maxDeleteFailures actors, heartbeats or probes in a row with a failed delete end the
+// pass: the store probably refuses all deletes.
 const maxDeleteFailures = 5
 
 // collection is what one pass knows about the actor it has reached. An empty

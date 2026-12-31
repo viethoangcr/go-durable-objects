@@ -18,5 +18,7 @@ CMD ["-http", ":8081"]
 
 FROM base AS server
 COPY --from=build /out/server /usr/local/bin/
+# Deleted at every start, so a crash leaves no working copies in a restarted container.
+ENV CACHE_DIR=/tmp/cache
 ENTRYPOINT ["/usr/local/bin/server"]
 CMD ["-http", ":8080", "-health", ":7001"]

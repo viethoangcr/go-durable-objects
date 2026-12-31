@@ -37,6 +37,10 @@ func run(ctx context.Context, local bool, addr, health string) error {
 	if err != nil {
 		return err
 	}
+	if dir := os.Getenv("CACHE_DIR"); dir != "" && !local {
+		cfg.Actor.Dir = dir
+		cfg.Server.CleanOwnedCacheDir = true // storage is the source of truth
+	}
 	cfg.Server.HTTPAddr = addr
 	cfg.Server.GRPCAddr = "" // HTTP only
 	cfg.Server.HealthAddr = health

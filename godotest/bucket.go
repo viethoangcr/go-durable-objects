@@ -68,7 +68,7 @@ func (b *Bucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPut:
 		b.put(w, r, key)
 	case r.Method == http.MethodDelete:
-		if err := b.objects.DeleteImmutable(ctx, key); err != nil {
+		if err := b.objects.Delete(ctx, key); err != nil {
 			s3Error(w, http.StatusInternalServerError, "InternalError")
 			return
 		}

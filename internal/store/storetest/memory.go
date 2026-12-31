@@ -82,8 +82,17 @@ func (m *Memory) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker
 	return ok, err
 }
 
-// DeleteImmutable implements store.Store.
+// DeleteImmutable implements store.Store. Like the real stores, it refuses a key that
+// store.Deletable does not allow.
 func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
+	if !store.Deletable(key) {
+		return errors.New("not deletable immutable key")
+	}
+	return m.Delete(ctx, key)
+}
+
+// Delete deletes any key, as a bucket does.
+func (m *Memory) Delete(ctx context.Context, key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -58,6 +59,21 @@ func (a *instance) releaseColdSlot() {
 	}
 }
 
+func dirSize(dir string) (size int64, err error) {
+	err = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		size += info.Size()
+		return nil
+	})
+	return size, err
+}
+
 func (a *instance) run() {
 	failure := ErrUnavailable
 	defer func() { a.finish(failure) }()
@@ -66,11 +82,19 @@ func (a *instance) run() {
 		return
 	}
 	defer func() {
-		if os.RemoveAll(dir) != nil {
-			// Leave the leaked bytes charged until process restart.
+		if err := os.RemoveAll(dir); err != nil {
+			a.m.tel.Log().Error("actor directory not removed", "namespace", a.key.Namespace, "actor", a.key.ID, "error", err)
+			// Leave the leaked bytes charged until process restart, or everything
+			// that was charged if they cannot be counted.
+			left, err := dirSize(dir)
 			a.m.mu.Lock()
-			a.disk = 0
-			a.actualDisk = 0
+			if err == nil {
+				a.disk -= left
+				a.actualDisk -= left
+			} else {
+				a.disk = 0
+				a.actualDisk = 0
+			}
 			a.m.mu.Unlock()
 		}
 	}()

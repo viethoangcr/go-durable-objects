@@ -980,25 +980,34 @@ func TestCollectRequestsAndFailures(t *testing.T) {
 
 func TestSweepProbes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		mem := storetest.New(time.Now)
-		node(t, mem, 20*time.Second)
+		st := &collectStore{Memory: storetest.New(time.Now)}
+		for range 3 {
+			node(t, st, 20*time.Second)
+		}
 		time.Sleep(probeAge)
-		p := node(t, mem, 20*time.Second)
-		if err := p.sweepProbes(t.Context(), time.Now()); err != nil {
-			t.Fatal(err)
+		old, err := st.List(t.Context(), store.ProbePrefix)
+		if err != nil || len(old) != 9 {
+			t.Fatal("want three probes per node", old, err)
 		}
-		left, err := mem.List(t.Context(), store.ProbePrefix)
-		if err != nil || len(left) != 3 {
-			t.Fatal("want only the three probes of the new node", left, err)
-		}
-		for _, item := range left {
-			if !strings.HasPrefix(item.Key, store.ProbePrefix+p.lease.node.String()) {
-				t.Fatal("wrong probe left", item.Key)
+		p := node(t, st, 20*time.Second)
+		sweep := func(refused bool, deletes, left int) {
+			t.Helper()
+			st.deletes = 0
+			if err := p.sweepProbes(t.Context(), time.Now()); errors.Is(err, store.ErrThrottled) != refused || !refused && err != nil {
+				t.Fatal(err)
 			}
-			if !store.Deletable(item.Key) {
-				t.Fatal("real stores refuse to delete", item.Key)
+			items, err := st.List(t.Context(), store.ProbePrefix)
+			if err != nil || st.deletes != deletes || len(items) != left+3 {
+				t.Fatalf("%d deletes tried, left %v, %v", st.deletes, items, err)
 			}
 		}
+		st.refuse = func(string) bool { return true }
+		sweep(true, maxDeleteFailures, 9)
+		// Many that cannot be deleted, not all in a row, do not hold up the others.
+		st.refuse = func(key string) bool { return key != old[4].Key }
+		sweep(true, 9, 8)
+		st.refuse = nil
+		sweep(false, 8, 0) // the three probes of the new node stay
 	})
 }
 

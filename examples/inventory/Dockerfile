@@ -8,6 +8,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /inventory /usr/local/bin/
+# Deleted at every start, so a crash leaves no working copies in a restarted container.
+ENV CACHE_DIR=/tmp/cache
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/inventory"]
 CMD ["-http", ":8080", "-health", ":7000"]

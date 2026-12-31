@@ -49,6 +49,34 @@ func TestIdleCloseReopenAndEviction(t *testing.T) {
 	expect(t, m, "add", "first", "1")
 }
 
+// A directory that cannot be removed costs the bytes left in it, not the much larger
+// reservation of an open database.
+func TestUnremovableDirectoryKeepsItsSize(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	var dir string
+	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { dir = filepath.Dir(db) }}
+	m := manager(t, fixture(), p, Options{})
+	expect(t, m, "add", "first", "1")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	r := request("add", "")
+	if !m.Evict(Key{Namespace: r.Namespace, ID: r.ActorId}) {
+		t.Fatal("not evicted")
+	}
+	until(t, m, func() bool { return len(m.actors) == 0 })
+	left, err := dirSize(dir)
+	if err != nil || left == 0 {
+		t.Fatal("nothing left behind", left, err)
+	}
+	if m.disk != left || m.actualDisk != left {
+		t.Fatalf("charged %d, actual %d, want %d", m.disk, m.actualDisk, left)
+	}
+}
+
 func TestHandlePressureAndLostWorkingCopy(t *testing.T) {
 	var paths []string
 	p := &instrumented{Publisher: NewVolatile(1 << 20), onAcquire: func(db string) { paths = append(paths, db) }}
