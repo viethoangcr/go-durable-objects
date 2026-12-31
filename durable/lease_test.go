@@ -412,10 +412,7 @@ func TestTakeoverFromArchivedHeartbeat(t *testing.T) {
 		claim(ErrOwned)
 		time.Sleep(time.Nanosecond)
 		claim(nil)
-		if err := mem.DeleteImmutable(ctx, store.DeadNodeKey(id)); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.lease.eligible(ctx, id); !errors.Is(err, store.ErrNotFound) {
+		if err := p.lease.eligible(ctx, store.NewID()); !errors.Is(err, store.ErrNotFound) {
 			t.Fatal("eligible without a heartbeat", err)
 		}
 	})

@@ -53,8 +53,10 @@ curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
 Repeat the `order-1` request: it returns the same reservation and takes no more
 stock. `-local` loses all state on exit. For durable state, drop the flag and
 set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
-[storage](../../docs/guides/storage.md). Run one replica: this example does not
-set [`Config.Cluster`](../../docs/guides/embedding.md#reusable-application-lifecycle-root-package-godo).
+[storage](../../docs/guides/storage.md). `CACHE_DIR` sets a directory for working
+copies that is **deleted at every start**; the image uses `/tmp/cache`. Run one
+replica: this example does not set
+[`Config.Cluster`](../../docs/guides/embedding.md#reusable-application-lifecycle-root-package-godo).
 It also sets no `Config.Auth`, so keep the listener private or add
 [TLS and authorization](../../docs/guides/transports-and-auth.md).
 

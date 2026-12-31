@@ -336,16 +336,17 @@ func TestSettleWaits(t *testing.T) {
 }
 
 func TestSettleUpdate(t *testing.T) {
+	const key = "data/do/key"
 	for _, mode := range []string{"applied", "retry", "superseded", "missing", "unchanged", "canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			base := storetest.New(time.Now)
-			old, _, _ := base.PutIfAbsent(ctx, "key", []byte("old"))
+			old, _, _ := base.PutIfAbsent(ctx, key, []byte("old"))
 			body := []byte("ours")
-			s := &lostResponse{Store: base, retry: mode == "retry", write: func(_ int, key string, got []byte, version string) {
-				if key != "key" || string(got) != "ours" || version != old {
-					t.Fatalf("wrong guarded write: %s %q %s", key, got, version)
+			s := &lostResponse{Store: base, retry: mode == "retry", write: func(_ int, k string, got []byte, version string) {
+				if k != key || string(got) != "ours" || version != old {
+					t.Fatalf("wrong guarded write: %s %q %s", k, got, version)
 				}
 				switch mode {
 				case "applied", "superseded":
@@ -361,13 +362,13 @@ func TestSettleUpdate(t *testing.T) {
 					cancel()
 				}
 			}}
-			v, ok, err := store.PutIfSettled(ctx, s, "key", body, old)
+			v, ok, err := store.PutIfSettled(ctx, s, key, body, old)
 			if mode == "applied" || mode == "retry" {
 				wantAttempts := 1
 				if mode == "retry" {
 					wantAttempts = 2
 				}
-				stored, version, getErr := base.Get(ctx, "key")
+				stored, version, getErr := base.Get(ctx, key)
 				if !ok || err != nil || getErr != nil || v != version || string(stored) != "ours" || s.attempts != wantAttempts {
 					t.Fatalf("applied: %q, %v, %v after %d attempts", v, ok, err, s.attempts)
 				}

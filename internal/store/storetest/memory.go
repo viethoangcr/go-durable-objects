@@ -89,6 +89,9 @@ func (m *Memory) DeleteImmutable(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !store.Deletable(key) {
+		return errors.New("not deletable immutable key")
+	}
 	delete(m.objects, key)
 	return nil
 }
