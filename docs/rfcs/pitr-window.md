@@ -590,7 +590,7 @@ before.
 | 0.9 MiB, saved every 10 min | 6 | 2 | **1** |
 | 87 MiB, saved every 5 min | 447 | 145 | **49** |
 
-Stored snapshots are compressed, so they can be smaller than the database. The first actor had 728 MiB after 8 days and 779 MiB on average on day 9.
+Stored snapshots are compressed, so they can be smaller than the database. The first actor had 728 MiB after 8 days, just after a cleanup, and 779 MiB on average on day 9.
 
 A 4.9 MiB actor with **one save a second** has 9,022 MiB (8.8 GiB) after one day with the old design, 8,860 MiB if only a daily cleanup deletes files, and **3.3 MiB** with PITR off.
 

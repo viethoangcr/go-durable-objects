@@ -6,7 +6,7 @@
 
 ## 1. In short
 
-The [proposal](pitr-window.md) says *what* we built and why. This document says exactly *how* each step works, and *why* it cannot lose data.
+The [design](pitr-window.md) says *what* we built and why. This document says exactly *how* each step works, and *why* it cannot lose data.
 
 It has three parts:
 
@@ -15,9 +15,9 @@ It has three parts:
 3. **A check by computer** of the same facts, with a specification in TLA+, a language made for this, and why we chose it.
 
 **What the proof is worth.** It shows that the *idea* is right, if the bucket behaves as described in [section 2](#2-what-we-rely-on). It does not show that the *code* follows the
-idea. For that we have tests that run the code with a failure at every step ([proposal, section 5](pitr-window.md#5-how-we-make-sure-no-data-is-lost)).
+idea. For that we have tests that run the code with a failure at every step ([design, section 5](pitr-window.md#5-how-we-make-sure-no-data-is-lost)).
 
-The words are those of the proposal: a **save** is one successful write, a **change** is what it changed, a **snapshot** is a full copy, the **pointer** is the small file
+The words are those of the design: a **save** is one successful write, a **change** is what it changed, a **snapshot** is a full copy, the **pointer** is the small file
 `leader.json`, and a **reminder** is a tiny file that says "look at this actor at this time".
 
 ## 2. What we rely on
@@ -392,9 +392,9 @@ We wrote the rules of 3.1 to 3.4 and 3.6 down in **TLA+**, without the reminders
 
 | Program | What it does | Result |
 |---|---|---|
-| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, up to 3 changes of the owner. Any delete may arrive late or never. | 51 million different situations, no promise broken |
+| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, up to 3 changes of the owner. Any delete may arrive late or never. | 6.0 million different situations, no promise broken |
 | **Apalache, the window** | Proves F4 and F4b for **any** times and settings, and any number of changes | Proved |
-| **Apalache, the files** | Proves F1 to F4 for any number of steps, and any times and settings, with 2 nodes, 1 cleaning node, and at most 4 saves, 3 more snapshots and 3 changes of the owner in total | Proved |
+| **Apalache, the files** | Proves F1 to F4 for any number of steps, and any times and settings, with 2 nodes, 1 cleaning node, and at most 3 saves, 2 more snapshots and 2 changes of the owner in total | Proved |
 | **Planted mistakes** | The same rules with one of them left out | 10 of 10 found |
 | **The Go code of the window** | `TestHistoryRule` compares it with a plain list of all promises, for every sequence of up to 3 changes. `TestHistoryRuleInduction` checks single steps from every possible start. | 4,190,165 comparisons and 287,058 steps, no mistake |
 
@@ -441,7 +441,7 @@ specification first, then the code.
 # the specification and the planted mistakes, about 10 minutes, needs Docker
 ./scripts/spec.sh
 
-# the sizes of section 5, about 1.5 hours
+# longer stories and a larger proof, about 1.5 hours
 ./scripts/spec.sh large
 
 # the stories without failures, and the rule of 3.2 against its definition
