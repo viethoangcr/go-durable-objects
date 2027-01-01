@@ -23,7 +23,7 @@ CONSTANTS
     \* @type: Int;
     MaxSnapshots,   \* not counting the first one
     \* @type: Int;
-    MaxEpoch        \* how often the actor changes hands
+    MaxEpoch        \* how often it gets a new owner, or the cleaning node writes the pointer of a free actor
 
 (* @typeAlias: pointer = { owner: Str, epoch: Int, latest: Int, snapshot: Int, window: $window };
    @typeAlias: save = { at: Int, epoch: Int, promised: Int };
@@ -224,7 +224,7 @@ StartSnapshot(n, base) ==
     IN  /\ me.step = "owner" /\ me.uploading = None /\ me.ready = None
         /\ me.pointer.latest > SaveOf(c) /\ i \in DOMAIN snapshots
         /\ \/ base = c
-           \/ base = Base(c) /\ TimeOf(c) > Begins(me.pointer.window, now)
+           \/ base = Base(c) /\ (TimeOf(c) > Begins(me.pointer.window, now) \/ Mistake = "owner chooses an old base")
         /\ snapshots' = [snapshots EXCEPT ![i] =
                             [ save |-> me.pointer.latest, base |-> base, epoch |-> me.pointer.epoch ]]
         /\ nodes' = [nodes EXCEPT ![n].uploading = i]
@@ -261,8 +261,9 @@ CleanerWrites ==
         /\ UNCHANGED <<now, files, deletes, nodes, snapshots, used, saves, undecided>>
 
 \* Everything before this snapshot can go. None: nothing can go.
-\* @type: ($pointer, Int, Bool) => Int;
-FirstNeeded(p, t, wrote) ==
+\* gone: the base of the snapshot in use is deleted already, so nobody can choose it.
+\* @type: ($pointer, Int, Bool, Bool) => Int;
+FirstNeeded(p, t, wrote, gone) ==
     LET chain == {i \in used : SaveOf(i) <= SaveOf(p.snapshot)}
         later == {i \in chain : TimeOf(i) > Begins(p.window, t)}
         \* Can nobody choose the base of the snapshot in use any more?
@@ -272,11 +273,12 @@ FirstNeeded(p, t, wrote) ==
                  \/ Mistake = "cleaner does not write first" /\ (p.owner = Nobody \/ Window(p.window, t) = 0)
     IN  IF later = chain \/ \E i \in later : Note(i) \notin files THEN None
         ELSE IF later /= {} THEN Base(First(later))
-        ELSE IF final THEN p.snapshot ELSE Base(p.snapshot)
+        ELSE IF final \/ gone THEN p.snapshot ELSE Base(p.snapshot)
 
-CleanerDeletes ==
+\* A base whose delete is on its way can be gone or not.
+CleanerDeletes == \E gone \in BOOLEAN :
     LET p        == cleaner.pointer
-        limit    == FirstNeeded(p, IF Mistake = "cleaner reads the clock last" THEN now ELSE cleaner.clock, cleaner.wrote)
+        limit    == FirstNeeded(p, IF Mistake = "cleaner reads the clock last" THEN now ELSE cleaner.clock, cleaner.wrote, gone)
         chain    == {i \in used : SaveOf(i) <= SaveOf(p.snapshot)}
         \* Later snapshots from which no history starts. They can go even if nothing else can.
         skipped  == {i \in chain \ {p.snapshot} :
@@ -289,6 +291,7 @@ CleanerDeletes ==
         \* Contains the same save as the snapshot in use. A snapshot must contain a later one to come into use.
         copies   == {f \in files : f.kind /= "change" /\ f.number /= p.snapshot /\ SaveOf(f.number) = SaveOf(p.snapshot)}
     IN  /\ cleaner.step = "cleaning"
+        /\ gone => Snapshot(Base(p.snapshot)) \notin files \ deletes
         /\ deletes' = deletes \union unused \union copies \union (files \intersect {Snapshot(i) : i \in skipped})
                          \union (IF limit = None THEN {} ELSE Before(limit))
         /\ cleaner' = NoCleaning
@@ -340,7 +343,8 @@ Spec == Init /\ [][Next]_vars
 (* Shortcuts, so that the computer can try longer stories. large/EveryStep.cfg and the proof do not use them.
 
    1. Deletes never arrive. Instead, DeletesAreHarmless looks at the worst case, that all of them have arrived.
-      No step depends on a file that is there or not, except that a missing note makes the cleaning node delete less.
+      Only the cleaning node looks whether a file is there. Without a note it deletes less. Whether the base of the
+      snapshot in use is gone is chosen freely once its delete is decided.
    2. Two situations count as the same if they differ only in something that cannot matter any more: the memory of a
       node that has lost the actor, and files that no pointer can name. (Such a node can still use up a number for
       a snapshot, so TLC counts a few situations more or fewer in each run.)

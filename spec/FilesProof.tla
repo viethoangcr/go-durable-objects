@@ -1,5 +1,5 @@
 ----------------------------- MODULE FilesProof -----------------------------
-(* Shows that the facts of module Files hold for stories of any length.
+(* Shows that the facts of module Files hold after any number of steps.
 
    Situation lists what is true at every moment. Apalache starts from any situation that fits this list, does one step,
    and looks whether the list is still true. So there is no limit for the number of steps, the times and the settings.

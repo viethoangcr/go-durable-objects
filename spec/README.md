@@ -15,7 +15,7 @@ So the rules are also written in **TLA+**, a language for describing such system
 | [`WindowRule.tla`](WindowRule.tla) | The four numbers that say how long an actor keeps old saves |
 | `Files*.cfg`, [`large/`](large) | How long the stories are that TLC tries: how many saves, nodes, and so on |
 | [`mistakes/`](mistakes) | The same rules with one mistake each. The checker must find every one. |
-| [`WindowProof.tla`](WindowProof.tla), [`FilesProof.tla`](FilesProof.tla) | The same rules for stories of any length, for Apalache |
+| [`WindowProof.tla`](WindowProof.tla), [`FilesProof.tla`](FilesProof.tla) | The same rules for any number of steps, for Apalache |
 
 These promises are checked after every step:
 
@@ -33,8 +33,8 @@ and F4 for any number of saves.
 You need Docker, 4 CPUs and 6 GB of free memory. The first run downloads about 250 MB.
 
 ```sh
-./scripts/spec.sh                                     # everything below except "large", 5 to 10 minutes
-./scripts/spec.sh stories                             # short stories and planted mistakes, 3 to 4 minutes
+./scripts/spec.sh                                     # everything below except "large", about 10 minutes
+./scripts/spec.sh stories                             # short stories and planted mistakes, about 5 minutes
 ./scripts/spec.sh Files.cfg                           # one configuration, and all that TLC says
 ./scripts/spec.sh large                               # longer stories and a larger proof, about 1.5 hours
 ```
@@ -44,10 +44,10 @@ On GitHub, start the workflow **Spec** by hand. It does not run for pull request
 Two programs do the work:
 
 - **TLC** tries every order of steps, in short stories: two nodes, one cleaning node, up to 4 saves, 2 more snapshots, and
-  2 changes of the owner.
-- **Apalache** covers stories of **any length**, with any times and settings. It starts from every situation that fits a
+  2 changes of the owner. `FilesThreeOwners.cfg` has 3 changes of the owner and one node.
+- **Apalache** covers **any number of steps**, with any times and settings. It starts from every situation that fits a
   list of facts (`Situation`), does one step, and shows that the list is still true. The size still has a limit: two
-  nodes, one cleaning node, 3 saves, 2 more snapshots, 2 changes of the owner (`large`: 4, 3 and 3). For the window rule
+  nodes, one cleaning node, and in total 3 saves, 2 more snapshots and 2 changes of the owner (`large`: 4, 3 and 3). For the window rule
   alone there is no limit.
 
 ## Read a story that goes wrong
@@ -64,8 +64,9 @@ what changed in `pointer`, `deletes` and `cleaner`. In short, this story is:
 
 1. `Save`: snapshot 1 comes into use. It contains save 2, and its base is snapshot 0.
 2. `StartSnapshot(n1,0)`: the owner uploads snapshot 2. Its note says "history before me starts at snapshot 0".
-3. `CleanerReads`, `CleanerDeletes`: snapshot 1 is old enough, so everything before it goes, also snapshot 0.
+3. `CleanerReads`: the cleaning node sees that snapshot 1 is in use, and old enough.
 4. `UseSnapshot`: snapshot 2 replaces snapshot 1. The owner deletes snapshot 1, because history starts at snapshot 0.
+5. `CleanerDeletes`: the cleaning node deletes everything before snapshot 1, also snapshot 0.
 
 Now both are gone, and save 3 cannot be restored.
 
@@ -87,21 +88,23 @@ Nothing connects the specification to the code. This table does, so keep it up t
 | `UploadChange` | `stageBatch` in `journal_publish.go` |
 | `Save` | `commitBatch` in `journal_publish.go`. A lost answer is handled in `publishLocked`. |
 | `UseSnapshot` | `compact` in `compact.go`, with `install` |
-| `Release` | `release` in `publisher.go`, or `publishLocked` with `release` |
+| `Release` | `release` in `publisher.go`, or `publishLocked` with `release`, which saves and releases in one write |
 | `StartSnapshot` | The first half of `compact`, which writes the note (`snapshotLink`). `historyBase` in `sparse.go` chooses the base. |
 | `FinishSnapshot` | `stage` in `compact.go` |
 | `Replaced` | `deleteOlder` in `replaced.go`: what the owner deletes after one of these writes |
 | `CleanerReads`, `CleanerWrites`, `CleanerDeletes` | `collect` in `retention.go`. It writes to remove a dead owner, or, if nobody owns an actor with history, before it deletes. |
 | `FirstNeeded` | `floor` in `retention.go`. What is before it, or was never used, is in `collectable`. `collect` also deletes other copies of the snapshot in use. |
 | `DeleteArrives` | A delete request reaches the bucket |
-| `ChangeSetting`, `Window`, `Begins` | `apply`, `window` and `starts` in `window.go`: the window in `leader.json` |
+| `ChangeSetting`, `Window`, `Begins` | `apply`, `window` and `starts` in `window.go`: the window in `leader.json`. The cleaning node uses `cutoff`. |
 
-In three places the code is more careful than the specification. It deletes less, or the same later, so the promises still hold:
+In five places the code is more careful than the specification. It deletes less, or the same later, so the promises still hold:
 
 - The owner does not look at the clock before the write, but uses the time of its last save, which is earlier. If there was no
   history at that time, there is none at the write either, because without a new setting history can only end.
-- If the cleaning node cannot write the pointer, it deletes nothing.
+- If the cleaning node cannot write the pointer, it deletes no history.
 - The cleaning node also keeps what its own setting asks for, and waits a little longer because clocks differ.
+- It does not use `from`, so it keeps some saves longer than promised.
+- It deletes an unneeded snapshot only if the base of the next one is there.
 
 ## Each rule is needed
 
@@ -111,6 +114,7 @@ In three places the code is more careful than the specification. It deletes less
 | If the answer to a write is lost, delete nothing | `delete-after-lost-reply` |
 | The cleaning node keeps what the owner has uploaded and not used yet | `cleaner-deletes-unused` |
 | While somebody can still choose the base of the snapshot in use, the cleaning node keeps it | `cleaner-forgets-base` |
+| History before a new snapshot never starts at the base of one that is older than the window | `owner-chooses-old-base` |
 | The cleaning node looks at the clock first, and then at the pointer | `cleaner-clock-last` |
 | The cleaning node writes the pointer before it deletes that base | `cleaner-does-not-write-first` |
 | The owner looks at the clock before it writes the pointer, and not after it | `owner-clock-after-write` |
@@ -126,7 +130,7 @@ Two of them are easy to miss, and the checker found them:
 - **The owner looks at the clock before the write.** Otherwise it can find that history has just ended, while the next owner has
   looked a moment earlier and made history longer.
 
-One check is **not** needed: nobody has to look whether the base is still there before the replaced snapshot is deleted,
+One check is **not** needed: the owner does not have to look whether the base is still there before the replaced snapshot is deleted,
 or before the base is chosen.
 
 ## Why TLA+
@@ -134,7 +138,7 @@ or before the base is chosen.
 Our risk is the order of steps of several nodes on shared storage. This is what TLA+ describes.
 
 - TLC needs no proofs, and prints the story that goes wrong.
-- Apalache extends this to stories of any length.
+- Apalache extends this to any number of steps.
 - It is widely used for this kind of system, for example [at Amazon](https://cacm.acm.org/practice/systems-correctness-practices-at-amazon-web-services).
 
 | Other option | Why not |
@@ -142,13 +146,13 @@ Our risk is the order of steps of several nodes on shared storage. This is what 
 | Lean 4 with [Veil](https://lean-lang.org/use-cases/veil/) | Tries stories and proves in one tool, but it is younger, needs the Lean tools, and an expert when the automatic proof stops |
 | P | Made for programs that send messages to each other. Ours share only a bucket. |
 | Dafny, or a full proof | The code would have to be written again. IronFleet took [about 3.7 person-years](https://www.andrew.cmu.edu/user/bparno/papers/ironfleet.pdf). |
-| Our own model in Go | It worked, but it is one more thing to trust, only we know it, and it covers short stories only |
+| Our own model in Go | It missed two mistakes, only we know it, and it covers short stories only |
 
 ## What this does not show
 
 - **That the code follows these rules.** The tests that run the code with a failure at every step check that. A specification can
-  look right and still not match the code. Research found this above all for
-  [specifications written by AI](https://arxiv.org/pdf/2606.05792). This is why the table of places in the code and the planted
+  look right and still not match the code, above all if an AI wrote it: in [one study](https://arxiv.org/pdf/2606.05792), most
+  specifications by language models did not even pass the checker. This is why the table of places in the code and the planted
   mistakes exist.
 - **That the bucket works as expected:** only one of two writes to the same version of the pointer succeeds, and a read
   sees the last write.

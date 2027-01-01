@@ -78,6 +78,7 @@ fi
 
 right Files.cfg
 right FilesHistory.cfg
+right FilesThreeOwners.cfg
 for config in spec/mistakes/*.cfg; do wrong "${config#spec/}"; done
 [[ $mode == all ]] || exit 0
 
