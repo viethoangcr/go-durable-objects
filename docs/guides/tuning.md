@@ -196,7 +196,7 @@ Measured peaks are from 3 × `1 CPU / 2 GiB` pods on `gos3mock` (`s3_same_region
 | `429`s under write-behind traffic | Dirty actors pinning open DB handles | Use `EVICTION_POLICY=adaptive` (auto early-flush) and set `MAX_DIRTY_ACTORS_PER_POD` (e.g. `1024–2048`). |
 | High S3 `GET` bill on reads | `LEASE_BOUNDED_READS=0` or cold-restore thrashing | Ensure `LEASE_BOUNDED_READS=1` and `EVICTION_POLICY=adaptive`. |
 | High S3 `PUT` bill on small writes | `JOURNAL_INLINE=0` | Leave `JOURNAL_INLINE=1` (default). |
-| `LIST` requests while idle | Each node lists the heartbeats every `LEASE_TTL_S / 6`; alarms add 4,608 a day per cluster | Run fewer nodes. Keep `ALARMS_ENABLED=0` (default) if no actor sets alarms. |
+| `LIST` requests while idle | In a cluster, each node lists the heartbeats every `LEASE_TTL_S / 6`. A cluster also makes 384 a day for cleanup and, with alarms, 4,608 | Run fewer nodes. Keep `ALARMS_ENABLED=0` (default) if no actor sets alarms. |
 | Cyclic batch actors hit `0%` cache | `EVICTION_POLICY=static` | Switch to `EVICTION_POLICY=adaptive`. |
 | One-shot floods evict hot actors | `EVICTION_POLICY=static` | Switch to `EVICTION_POLICY=adaptive`. |
 | High write `p99` under hot-actor skew | Per-actor serialization behind S3 PUT RTT | Set `GROUP_COMMIT_WINDOW_MS=10–15`, consider `WRITE_BEHIND_WINDOWS`, or shard the hot actor. |

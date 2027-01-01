@@ -46,8 +46,8 @@ older than 24 hours.
 | **Azure Blob** | `az://<container>[/<prefix>]` | `AZURE_STORAGE_ACCOUNT` + `AZURE_STORAGE_KEY` or `AZURE_STORAGE_TOKEN` | `AZURE_STORAGE_SERVICE_ENDPOINT` (see [Running on Azure](azure.md) for Entra ID token hooks) |
 
 Grant object `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` (for
-immutable data, alarm hints, cluster notices, startup probes and the heartbeats of
-dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry rules, and back up the prefix independently (including
+immutable data, alarm hints, cleanup reminders, cluster notices, startup probes and the
+heartbeats of dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry rules, and back up the prefix independently (including
 `meta/schemas/`).
 
 Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
@@ -106,7 +106,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
-│   ├── cleanup/<00..0f>/<due-s>/<ns-hash>/<b64-id>  # cleanup reminders
+│   ├── cleanup/<00..0f>/<asc-s>/<ns-hash>/<b64-id>  # cleanup reminders
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -168,19 +168,21 @@ and `_do_events`.
   or `240 MiB`).
 - **Retention GC:** No node looks at all actors. Before an actor uploads a snapshot, and
   before it is deleted, a **reminder** is written:
-  `meta/cleanup/{00..0f}/{due-seconds}/{namespace-hash}/{encoded-id}`. It falls due at the
-  first midnight (UTC) when everything that the snapshot replaces has left the window, so an
-  actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
+  `meta/cleanup/{00..0f}/{asc-seconds}/{namespace-hash}/{encoded-id}`. It falls due at the
+  first midnight (UTC) that comes at least an hour after everything that the snapshot
+  replaces has left the window, so an actor adds about one a day at most. Each of the 16 shards belongs to one node, which lists it
   hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
   to 32 actors at a time.
   - Cleaning an actor keeps one snapshot and every delta after it. Without history, it is
-    the snapshot in use. With history, it is the newest one from before the window, or the
-    kept one that it builds on while the actor has an owner. Snapshots are downloaded and
+    the snapshot in use. With history, it is the one from which the oldest save in the window
+    is restored, or an older one that the owner may still build on. Later snapshots stay
+    only if a restore needs them. Snapshots are downloaded and
     verified only when there is an older object to delete.
   - Before it deletes history of an actor without an owner, GC writes `leader.json` once. A
     node that is just taking over the actor then fails to claim it and tries again.
   - If something is left for later, the next reminder is written before this one is deleted.
-    After a failure, which is logged, the actor is tried again the next day.
+    After a failure, the actor is tried again the next day. Each pass logs its last
+    failure as `retention failed`.
   - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
     snapshots that it uploaded and never used. A node has to look twice to know that an
     owner is dead, so it looks again the next day.
@@ -188,12 +190,12 @@ and `_do_events`.
     `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. Without permission to write to
     `meta/cleanup/`, snapshots, and later writes, fail. One node removes what startup probes
     and dead nodes left behind, daily.
-  - GC is best-effort. A change that a node uploaded just before it died stays until the
+  - GC is best-effort. A change that a node uploaded just before it died can stay until the
     actor is used again and makes a snapshot. External backups have no physical erasure SLA.
 - **Objects of quiet actors:** With history, GC deletes the `.ack`, log and segment objects of a
   write only once a later snapshot has left the window. A write followed by an idle
   period adds one small `.ack`, so an actor with one small write every 10 minutes
-  keeps up to about 1,300 in 7 days. An actor that stops writing makes no new snapshot, and
+  keeps more than 1,000 with a window of 7 days. An actor that stops writing makes no new snapshot, and
   keeps those of its last writes, up to a few hundred. Its log and segment objects
   are part of its current state: never delete them by hand.
 

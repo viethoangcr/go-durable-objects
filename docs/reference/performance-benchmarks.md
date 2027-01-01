@@ -1,6 +1,6 @@
 # `godo` Full Performance & Optimization Report (`main` → Round 1 → Round 2 → Round 3)
 
-> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist.
+> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist. `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` are gone too.
 
 > [!IMPORTANT]
 > **Self-contained benchmark & optimization report** for [PR #45](https://github.com/viethoangcr/go-durable-objects/pull/45) (branch `perf/hot-path-and-drain-optimizations`), related to [Issue #43](https://github.com/viethoangcr/go-durable-objects/issues/43) (HPA scaling & graceful scale-down handoff) and [Issue #33](https://github.com/viethoangcr/go-durable-objects/issues/33) (sticky-session routing). For earlier `v1 → v2 → v3` benchmarks, see [evolution-v1-to-v3.md](evolution-v1-to-v3.md).

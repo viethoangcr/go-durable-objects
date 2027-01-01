@@ -8,7 +8,8 @@
 > design milestones (unrelated to the `v0.1.x` Go module version, `v1/` bucket
 > prefix, or `format: 2` manifest). The v1 storage format and its flags
 > (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) have since been
-> removed, and all follow-ups in [Section 6](#6-post-v3-follow-ups-completed)
+> removed, and so have `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S`. The 7 days of history
+> described here are now off by default (`PITR_WINDOW_DAYS`), and all follow-ups in [Section 6](#6-post-v3-follow-ups-completed)
 > (including adaptive eviction and hot-path allocation fixes) are now shipped.
 > For current benchmarks and sizing, see
 > [performance-benchmarks.md](performance-benchmarks.md) and
