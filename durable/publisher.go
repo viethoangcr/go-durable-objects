@@ -459,12 +459,12 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 		}
 		prior.Epoch = m.Epoch
 		att := cloneManifest(m)
-		return &session{p: p, key: k, m: prior, version: v, attempted: &att}, err
+		return &session{mu: newMutex(), p: p, key: k, m: prior, version: v, attempted: &att}, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
+	s := &session{mu: newMutex(), p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
 	if len(m.Journal) > 0 {
 		last := m.Journal[len(m.Journal)-1]
 		if last.Observed != 0 {
@@ -484,9 +484,27 @@ var (
 	_ actor.WritePreparer  = (*session)(nil)
 )
 
+// mutex is a lock whose holder can sleep in a test with virtual time: that clock stands
+// still while anyone waits for a sync.Mutex.
+type mutex chan struct{}
+
+func newMutex() mutex { return make(mutex, 1) }
+
+func (m mutex) Lock()   { m <- struct{}{} }
+func (m mutex) Unlock() { <-m }
+
+func (m mutex) TryLock() bool {
+	select {
+	case m <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // The publication lane and snapshot installation share the same CAS guard.
 type session struct {
-	mu                      sync.Mutex
+	mu                      mutex
 	p                       *Publisher
 	key                     store.ActorKey
 	m                       manifest

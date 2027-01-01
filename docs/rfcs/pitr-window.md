@@ -488,7 +488,8 @@ back. It happened again while we built the final code: a faster setup of the tes
 
 | When | What runs | Time |
 |---|---|---|
-| Every pull request | About 60 stories of `TestEveryFailure`, chosen evenly; damaged files; the two checks of the window rule | One or two minutes |
+| Every pull request | The ten stories of `TestEveryFailure` without failures; damaged files; the two checks of the window rule | Less than a minute |
+| Every night | One of 16 parts of all stories with failures | Minutes |
 | By hand, after every change of a rule | All stories (`EVERY_FAILURE=0/1`), the specification in TLA+ (a workflow in GitHub Actions, or Docker), and the planted bugs | About 30 minutes on 16 cores |
 | Before a release | On real S3, R2 and Azure buckets: 24 hours of saves while nodes are killed. At the end, **every** actor is opened and compared with what its callers were told. | About 2 days |
 | After a release | Every day, open at least 100 random actors from the bucket with `doctl export`, and raise an alarm for each one that is damaged or incomplete | Always |
