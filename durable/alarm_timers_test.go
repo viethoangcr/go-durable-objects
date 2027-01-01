@@ -61,9 +61,11 @@ func TestAlarmTimerLimits(t *testing.T) {
 		if !a.set(extra) {
 			t.Fatal("no room after the deliveries")
 		}
+		time.Sleep(time.Second)
+		a.set(hint(time.Minute))
 		a.stop()
 		time.Sleep(time.Hour)
-		if delivered.Load() > maxAlarmTimers+1 || a.timers != nil {
+		if delivered.Load() != maxAlarmTimers+1 {
 			t.Fatal("delivered after the stop")
 		}
 	})

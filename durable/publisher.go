@@ -398,7 +398,7 @@ func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, max
 	}
 	p.active.Store(k, s)
 	if head.Alarm != hint { // otherwise the caller delivers it now
-		p.alarms.set(head.Alarm)
+		p.setAlarmTimer(head.Alarm)
 	}
 	return s, head, nil
 }

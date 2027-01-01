@@ -12,7 +12,7 @@ import (
 
 // alarmReplaced follows a saved change of an actor's alarm. Either hint may be empty.
 func (p *Publisher) alarmReplaced(old, hint string) {
-	p.alarms.set(hint)
+	p.setAlarmTimer(hint)
 	if old == "" {
 		return
 	}
@@ -20,6 +20,14 @@ func (p *Publisher) alarmReplaced(old, hint string) {
 	select {
 	case p.retiredHints <- old:
 	default: // It is deleted when it falls due.
+	}
+}
+
+// setAlarmTimer sets a timer for an alarm that this node has just saved or taken over. If
+// there are too many, only the next read of its list finds it.
+func (p *Publisher) setAlarmTimer(hint string) {
+	if !p.alarms.set(hint) {
+		p.tel.Alarms.WithLabelValues("no_timer").Inc()
 	}
 }
 
