@@ -8,6 +8,9 @@ read **Start Here** first.
 - **[Architecture Overview](architecture.md)** — Plain-English mental model,
   core glossary (`actor`, `turn`, `lease`, `manifest`, `generation`), data
   flow, and package map.
+- **[How an Actor's Data Works](guides/actor-data.md)** — Follow one actor from
+  its first request to its deletion: `leader.json`, leases, snapshots, recovery
+  and what is guaranteed. Needs no knowledge of `godo`.
 - **[Vision](../VISION.md)** — Core principles, non-goals, and design review
   questions.
 - **[Starter Application](guides/starter.md)** — Copy a complete service

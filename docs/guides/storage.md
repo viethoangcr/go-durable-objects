@@ -5,6 +5,8 @@ recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
 (`s3://`)**, or **Azure Blob Storage (`az://`)**. No external database or
 consensus cluster is needed; local disk is a disposable working cache.
 
+New to this? [How an Actor's Data Works](actor-data.md) explains it step by step.
+
 > **Local mode:** Running with `-local` uses an in-memory volatile store
 > ([quick start](../../README.md#quick-start)), loses all state on exit, and
 > rejects durable-only env vars.
