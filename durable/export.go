@@ -288,8 +288,8 @@ func (p *Publisher) export(ctx context.Context, key actor.Key, at Point, path st
 	defer os.RemoveAll(dir)
 	var m manifest
 	tmp := filepath.Join(dir, "db.sqlite")
-	// An actor that keeps no history may replace its objects during the export, and
-	// delete them. Its manifest then names the new ones.
+	// The owner may replace objects during the export, and delete them. Its manifest then
+	// names the new ones.
 	for attempt := 1; ; attempt++ {
 		if m, err = p.boundary(ctx, k, at, now); err != nil {
 			return actor.Head{}, err
