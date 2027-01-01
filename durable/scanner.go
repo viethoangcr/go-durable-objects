@@ -21,13 +21,20 @@ const (
 	legacyScanMax = 15 * time.Minute
 )
 
+// gcRouter spreads the deletion of old objects over the nodes.
+type gcRouter interface {
+	// OwnsAlarmShard reports whether this node follows the alarm hints and cleanup
+	// reminders of a shard.
+	OwnsAlarmShard(int) bool
+	// OwnsGC reports whether this is the node that collects what no actor owns.
+	OwnsGC() bool
+}
+
 // alarmRouter separates advisory shard placement from the actor's fenced
 // delivery. Dispatch must preserve the exact hint across the peer hop.
 type alarmRouter interface {
-	OwnsAlarmShard(int) bool
+	gcRouter
 	DispatchAlarm(context.Context, actor.Key, string) error
-	// OwnsGC reports whether this node is the one that collects garbage.
-	OwnsGC() bool
 }
 
 // RunAlarms delivers due alarms to m until ctx is canceled or the lease is lost.
@@ -39,7 +46,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 // runAlarms delivers through router, or directly to m if it is nil.
 func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router alarmRouter) {
 	if router != nil {
-		p.setGCOwner(router.OwnsGC)
+		p.setGCRouter(router)
 	}
 	names := make(map[string]string)
 	for name, def := range registry {

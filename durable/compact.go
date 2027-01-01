@@ -127,6 +127,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 			}
 		}
 	})
+	p.workers.Go(func() { p.runCleanup(ctx) })
 	p.workers.Go(func() {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -138,7 +139,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 				// Check the ownership hourly, so that a node that gains it, for example
 				// after a restart of the owner, does not wait a day for its first pass.
 				tick.Reset(time.Hour)
-				if fnPtr := p.gcOwner.Load(); fnPtr != nil && !(*fnPtr)() {
+				if r := p.gcRouter.Load(); r != nil && !(*r).OwnsGC() {
 					continue
 				}
 				tick.Reset(24 * time.Hour)
@@ -155,9 +156,6 @@ func (p *Publisher) retain(ctx context.Context, now time.Time) {
 	}
 	if err := p.sweepProbes(ctx, now); err != nil {
 		p.tel.Log().Warn("startup probes not deleted", "error", err)
-	}
-	if err := p.collect(ctx, now); err != nil {
-		p.tel.Log().Warn("retention failed", "error", err)
 	}
 }
 
@@ -333,6 +331,14 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 }
 
 func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte) error {
+	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	defer stop()
+	if due := s.p.cleanupDue(time.Now(), retention); s.reminded.Before(due) {
+		if err := s.p.remind(ctx, s.key, due); err != nil {
+			return err
+		}
+		s.reminded = due
+	}
 	key := r.key(s.key, generation)
 	cctx := telemetry.WithPurpose(ctx, "compact")
 	applied, err := s.p.data.PutSnapshot(cctx, key, out, r.Size)

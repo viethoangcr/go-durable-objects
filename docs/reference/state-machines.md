@@ -729,7 +729,8 @@ stateDiagram-v2
   during `stage()`, and re-acquires it to install. `Prepared` holds the
   verified snapshot for the next publish, or the release, to install. At the
   hard 512-delta / 240 MiB barrier, compaction installs it with its own CAS.
-  `Close` does not wait for a snapshot that is still uploading; GC deletes it.
+  `Close` does not wait for a snapshot that is still uploading; GC deletes it. Before the upload, `stage()` writes a
+  [cleanup reminder](../guides/storage.md#offline-export-and-retention), and it stops the upload after 30 minutes.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.

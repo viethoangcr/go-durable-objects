@@ -106,6 +106,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
+│   ├── cleanup/<00..0f>/<due-s>/<ns-hash>/<b64-id>  # cleanup reminders
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -114,7 +115,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, cleanup reminders,
 valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
 first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
@@ -167,15 +168,27 @@ and `_do_events`.
   to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
-- **Retention GC:** With delete permission on `data/do/`, `meta/nodes/` and `meta/probes/`, one node runs GC daily.
-  It starts within an hour of becoming the GC owner, even if the previous owner
-  has just finished a pass, but not in the first hour after boot, so processes that
-  live less than an hour never collect. GC keeps the newest verified snapshot at or
-  before the 7-day cutoff plus every delta after it. Snapshots are downloaded and
-  verified only when there is an older object to delete. Five consecutive actor
-  delete failures abort the pass (fix the cause before the next daily run). GC is
-  best-effort: orphans, `.ack` files, and external backups have no physical
-  erasure SLA.
+- **Retention GC:** No node looks at all actors. Before an actor uploads a snapshot, and
+  before it is deleted, a **reminder** is written:
+  `meta/cleanup/{00..0f}/{due-seconds}/{namespace-hash}/{encoded-id}`. It falls due at the
+  first midnight (UTC) when everything that the snapshot replaces has left the window, so an
+  actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
+  hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
+  to 32 actors at a time.
+  - Cleaning an actor keeps the newest verified snapshot at or before the 7-day cutoff plus
+    every delta after it. Snapshots are downloaded and verified only when there is an older
+    object to delete.
+  - If something is left for later, the next reminder is written before this one is deleted.
+    After a failure, which is logged, the actor is tried again the next day.
+  - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
+    snapshots that it uploaded and never used. A node has to look twice to know that an
+    owner is dead, so it looks again the next day.
+  - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,
+    `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. Without permission to write to
+    `meta/cleanup/`, snapshots, and later writes, fail. One node removes what startup probes
+    and dead nodes left behind, daily.
+  - GC is best-effort. A change that a node uploaded just before it died stays until the
+    actor is used again and makes a snapshot. External backups have no physical erasure SLA.
 - **Objects of quiet actors:** GC deletes the `.ack`, log and segment objects of a
   write only once a later snapshot is 7 days old. A write followed by an idle
   period adds one small `.ack`, so an actor with one small write every 10 minutes
