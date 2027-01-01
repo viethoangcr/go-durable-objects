@@ -166,6 +166,7 @@ func TestConfigWiring(t *testing.T) {
 			CompactionMinBytes:   2048 << 10,
 			CompactionMinObjects: 64,
 			MaxConcurrentUploads: 48,
+			PITRWindowDays:       14,
 		},
 		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
 		Eviction: config.EvictionRuntime{Policy: "adaptive", AbundantEvictAge: 5 * time.Minute, Mem: config.PctBand{Low: 55, High: 85}, FD: config.PctBand{Low: 50, High: 85}, Disk: config.PctBand{Low: 60, High: 85}, SampleK: 8},
@@ -194,8 +195,8 @@ func TestConfigWiring(t *testing.T) {
 	sc := loaded.Storage
 	if sc.Compaction.Ratio != 2 || sc.Compaction.MinBytes != 2048<<10 ||
 		sc.Compaction.MinObjects != 64 ||
-		sc.Format.IdleConfirmDelay != 1500*time.Millisecond {
-		t.Fatalf("unexpected store config: compaction=%+v format=%+v", sc.Compaction, sc.Format)
+		sc.Format.IdleConfirmDelay != 1500*time.Millisecond || sc.Retention.PITRDays != 14 {
+		t.Fatalf("unexpected store config: compaction=%+v format=%+v retention=%+v", sc.Compaction, sc.Format, sc.Retention)
 	}
 }
 

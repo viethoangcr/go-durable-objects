@@ -86,7 +86,7 @@ library reads no `OTEL_*` variables.
 > **Never do these during an incident:**
 > - Never hand-edit `leader.json`, delete `meta/nodes/*.json` or `meta/dead/*.json` heartbeats, or write `.ack` files by hand.
 > - Never delete an active pod's local cache directory while it is running.
-> - Never shorten PITR retention to unblock a writer, and never replay raw `meta/alarms/` hint keys.
+> - Never replay raw `meta/alarms/` hint keys.
 
 ### Application failures
 

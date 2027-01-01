@@ -71,8 +71,8 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		s.p.retireHint(base.Alarm)
 	}
 	s.countBatch(&pl)
-	// If warm actor goes idle (and we are not releasing), emit one debounced .ack.
-	if !release && s.p.idleConfirmDelay > 0 {
+	// If a warm actor with history goes idle (and we are not releasing), emit one debounced .ack.
+	if !release && s.p.idleConfirmDelay > 0 && s.p.keeps(m, time.Now()) > 0 {
 		snapRef := r // only a batch that starts the timer pays for the closure's copy
 		gen := m.Generation
 		s.idleAck = time.AfterFunc(s.p.idleConfirmDelay, func() {
@@ -222,6 +222,9 @@ func (s *session) countBatch(pl *placement) {
 		s.snapshotInstalled(s.m.Snapshot.Size, s.preparedLogs)
 		s.prepared, s.preparedLogs = nil, 0
 	}
+	if r := pl.entry.Ref; !pl.entry.Inline {
+		s.remember(r.Batch, r.key(s.key, s.m.Generation))
+	}
 	if pl.entry.Ref.Batch == 1 {
 		s.snapshotBytes = pl.entry.Ref.Size
 		s.objectCount = 1
@@ -233,6 +236,7 @@ func (s *session) countBatch(pl *placement) {
 	}
 	if pl.sealed {
 		s.segments = slices.Insert(s.segments, 0, *s.m.PrevSeg)
+		s.remember(s.m.PrevSeg.MaxBatch, s.m.PrevSeg.key(s.key, s.m.Generation))
 		s.objectCount++
 	}
 }

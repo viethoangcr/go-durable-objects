@@ -35,7 +35,7 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.2 to v0.1.0
 
-Actor data and the client protocol do not change.
+The client protocol does not change. Actors keep their newest version, but not their history.
 
 **Stop every replica before you start v0.1.0, and do not go back.** A rolling upgrade does
 not work: release candidates reject the heartbeats of v0.1.0, which carry each migration
@@ -50,6 +50,11 @@ digest only once.
 - GC now follows reminders in `meta/cleanup/` instead of reading every actor, so also allow
   `GET`, `PUT`, `DELETE` and `LIST` there. Actors from before the upgrade get a reminder
   with their next snapshot. Old objects of actors that are never used again stay.
+
+**History is now off by default.** Before, every actor kept 7 days. Now, only the newest
+version stays, unless you set [`PITR_WINDOW_DAYS`](storage.md#history-pitr_window_days)
+(`Config.Storage.Retention.PITRDays` in Go). History from before the upgrade can no longer
+be exported.
 
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:

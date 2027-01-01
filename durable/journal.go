@@ -394,6 +394,9 @@ func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
 		}
 		out = append(out, ']')
 	}
+	if m.History != (historyRule{}) {
+		out = appendJSONHistoryRule(append(out, `,"history":`...), m.History)
+	}
 	out = append(out, '}')
 	if trailerLen == 0 {
 		return out, nil

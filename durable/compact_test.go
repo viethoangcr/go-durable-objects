@@ -924,8 +924,9 @@ func TestSignedR2(t *testing.T) {
 		SecretAccessKey: "local-only-proof-secret",
 	}
 	cfg := Config{
-		Store:    storeCfg,
-		LeaseTTL: 20 * time.Second,
+		Store:     storeCfg,
+		LeaseTTL:  20 * time.Second,
+		Retention: RetentionConfig{PITRDays: 7},
 	}
 	p, err := Open(ctx, cfg)
 	if err != nil {

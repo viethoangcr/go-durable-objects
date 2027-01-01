@@ -102,7 +102,10 @@ auto; passing `0` fails startup validation.)*
   cold-restore chains for fewer compaction PUTs. A snapshot larger than
   `COMPACTION_MIN_OBJECTS` MiB waits for 1 stored object per MiB instead (capped
   at ~350 batches or `176 MiB`; inline manifest batches do not count as
-  objects). PITR (7-day history) is always enabled.
+  objects).
+- **History (`PITR_WINDOW_DAYS`):** `0` (default) keeps only the newest version. Set `1`–`30`
+  to [restore earlier saves](storage.md#history-pitr_window_days); this costs storage and one
+  small PUT for each pause of an actor.
 
 ### Compressing values in handlers
 

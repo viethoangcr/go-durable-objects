@@ -67,7 +67,7 @@ func (m manifest) valid() bool {
 		(m.Deleted && m.Owner != (store.ID{})) {
 		return false
 	}
-	if m.Format != manifestFormatV2 || !m.validJournal() {
+	if m.Format != manifestFormatV2 || !m.validJournal() || !m.History.valid() {
 		return false
 	}
 	if m.Latest == (reference{}) {
@@ -186,6 +186,9 @@ func (s *session) stageParallel(ctx context.Context, items []stageItem) error {
 	return errors.Join(errs...)
 }
 
+// commitProofAge is far longer than any write waits for its outcome.
+const commitProofAge = 7 * 24 * time.Hour
+
 // Never infer failure from absence. Only an exact operation reachable from
 // the authoritative generation proves success after supersession.
 func (s *session) committed(ctx context.Context, want reference) bool {
@@ -199,7 +202,7 @@ func (s *session) committed(ctx context.Context, want reference) bool {
 		}
 	}
 	segPtr := m.PrevSeg
-	horizon := time.Now().Add(-retention).UnixNano()
+	horizon := time.Now().Add(-commitProofAge).UnixNano()
 	for segPtr != nil && segPtr.MaxBatch >= want.Batch {
 		seg, err := s.p.readSegment(ctx, s.key, m.Generation, *segPtr)
 		if err != nil {

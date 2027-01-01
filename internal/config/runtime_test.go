@@ -63,7 +63,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	if rt.Alarms.Shards != 16 || rt.Alarms.RepairInterval != 24*time.Hour ||
 		!rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 0 ||
 		rt.Storage.CompactionMinBytes != 0 || rt.Storage.CompactionMinObjects != 0 ||
-		rt.Storage.MaxConcurrentUploads != 64 ||
+		rt.Storage.MaxConcurrentUploads != 64 || rt.Storage.PITRWindowDays != 0 ||
 		!rt.Actor.LeaseBoundedReads ||
 		rt.Actor.MaxActorsPerPod != 4096 || rt.Actor.MaxRequestsPerActor != 512 ||
 		rt.Actor.MaxStreamsPerPod != 1024 ||
@@ -122,6 +122,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		"MAX_PENDING_AGE_S":                "20",
 		"ACTIVATION_TIMEOUT_S":             "3600",
 		"MAX_CONCURRENT_UPLOADS":           "48",
+		"PITR_WINDOW_DAYS":                 "14",
 		"ACTOR_GROWTH_RESERVE_MIB":         "4",
 		"ACTOR_RESTORE_RESERVE_MIB":        "16",
 		"EVICTION_POLICY":                  "static",
@@ -142,7 +143,7 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 	}
 	if !rt.Storage.JournalInline || rt.Storage.JournalIdleConfirm != 1500*time.Millisecond ||
 		rt.Storage.CompactionMinBytes != 2048<<10 || rt.Storage.CompactionMinObjects != 64 ||
-		rt.Storage.MaxConcurrentUploads != 48 ||
+		rt.Storage.MaxConcurrentUploads != 48 || rt.Storage.PITRWindowDays != 14 ||
 		rt.Alarms.Shards != 4 || rt.Alarms.RepairInterval != 2*time.Minute ||
 		rt.Actor.MaxDirtyActorsPerPod != 128 || rt.Actor.MaxActorsPerPod != 8192 ||
 		rt.Actor.MaxRequestsPerActor != 256 || rt.Actor.MaxStreamsPerPod != 16384 ||
@@ -204,6 +205,8 @@ func TestLoadRuntimeDefaultsAndValidation(t *testing.T) {
 		{"COMPACTION_MIN_OBJECTS", "20000"},
 		{"MAX_CONCURRENT_UPLOADS", "0"},
 		{"MAX_CONCURRENT_UPLOADS", "1000"},
+		{"PITR_WINDOW_DAYS", "-1"},
+		{"PITR_WINDOW_DAYS", "31"},
 		{"ACTOR_GROWTH_RESERVE_MIB", "1"},
 		{"ACTOR_RESTORE_RESERVE_MIB", "2"},
 		{"EVICTION_MEM_LOW_PCT", "90"},

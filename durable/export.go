@@ -19,8 +19,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-const retention = 7 * 24 * time.Hour
-
 // Each compacted snapshot authenticates a bounded segment of the original
 // publication chain. Crossing a snapshot costs one index GET, not a replay.
 type snapshotLink struct {
@@ -53,13 +51,16 @@ type Point struct {
 }
 
 func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, now time.Time) (manifest, error) {
-	cutoff := p.recoveryCutoff(now)
-	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
-		return manifest{}, errors.New("specify one recovery point within the last seven days")
-	}
 	m, _, err := p.read(ctx, k)
 	if err != nil {
 		return manifest{}, err
+	}
+	if at != (Point{}) && p.keeps(m, now) == 0 {
+		return manifest{}, errors.New("this actor keeps no history")
+	}
+	cutoff := p.oldest(m, now)
+	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
+		return manifest{}, fmt.Errorf("specify one recovery point within the history of this actor, which starts at %s", cutoff.UTC().Format(time.RFC3339))
 	}
 	if m.Deleted || m.Latest.Batch == 0 {
 		return manifest{}, actor.ErrNotFound
@@ -155,6 +156,8 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	}
 	return m, nil
 }
+
+const exportAttempts = 3
 
 // Export uses only signed reads. It neither opens a publisher lease nor
 // invokes any actor code or migrations.
@@ -266,19 +269,29 @@ func (p *Publisher) export(ctx context.Context, key actor.Key, at Point, path st
 	if err != nil {
 		return actor.Head{}, err
 	}
-	m, err := p.boundary(ctx, k, at, now)
-	if err != nil {
-		return actor.Head{}, err
-	}
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".export-*")
 	if err != nil {
 		return actor.Head{}, err
 	}
 	defer os.RemoveAll(dir)
+	var m manifest
 	tmp := filepath.Join(dir, "db.sqlite")
-	s := session{p: p, key: k, m: m, tracker: new(ltxlog.Tracker)}
-	if err := s.restore(ctx, tmp); err != nil {
-		return actor.Head{}, err
+	// An actor that keeps no history may replace its objects during the export, and
+	// delete them. Its manifest then names the new ones.
+	for attempt := 1; ; attempt++ {
+		if m, err = p.boundary(ctx, k, at, now); err != nil {
+			return actor.Head{}, err
+		}
+		s := session{p: p, key: k, m: m, tracker: new(ltxlog.Tracker)}
+		if err = s.restore(ctx, tmp); err == nil {
+			break
+		}
+		if !errors.Is(err, store.ErrNotFound) || attempt == exportAttempts {
+			return actor.Head{}, err
+		}
+		if err := os.RemoveAll(tmp); err != nil {
+			return actor.Head{}, err
+		}
 	}
 	if err := integrity(ctx, tmp, m.Latest.Head.Schema); err != nil {
 		return actor.Head{}, err

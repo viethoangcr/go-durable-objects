@@ -9,11 +9,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
-// Neither a fast reader nor a fast collector may shorten the window.
-func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
-	return now.Add(-retention - p.clockError)
-}
-
 // probeAge is how long the objects of a startup probe stay. A probe takes seconds.
 const probeAge = 24 * time.Hour
 
@@ -45,29 +40,32 @@ const maxDeleteFailures = 5
 var errNotDeleted = errors.New("object not deleted")
 
 // collect deletes the objects of one actor that neither its newest version nor the
-// window needs. It reports whether it left any that a later pass must delete.
+// window needs. If it left any that a later pass must delete, it returns when.
 //
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
 //
 // Finding the floor costs reads and verifying it downloads a whole snapshot, so
 // each happens only when a key is there to delete. The first failure ends the pass.
-func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time) (left bool, err error) {
+func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time) (next time.Time, err error) {
 	m, v, err := p.read(ctx, k)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return time.Time{}, nil
 	}
 	if err != nil {
-		return false, err
+		return time.Time{}, err
 	}
+	fenced := false // nobody can still write the pointer that they read before now
 	// Release for an owner that is gone. Only then is an object that it has not
 	// installed certain to stay unused.
 	if m.Owner != (store.ID{}) && m.Owner != p.lease.node && p.lease.eligible(ctx, m.Owner) == nil {
 		m.Owner = store.ID{}
 		if _, err := p.transition(ctx, k, &m, v); err != nil {
-			return false, err
+			return time.Time{}, err
 		}
+		fenced = true
 	}
+	left := false
 	var floor reference
 	searched, verified := m.Deleted, false
 	err = p.data.Walk(ctx, k.AllData(), func(item store.ObjectMeta) error {
@@ -85,7 +83,14 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 			return nil
 		}
 		if !searched {
-			if floor, err = p.floor(ctx, k, m, p.recoveryCutoff(now)); err != nil {
+			// A claim may have read its clock before now and not have landed yet. It could
+			// still promise what is too old by now, so let it fail.
+			if m.Owner == (store.ID{}) && !fenced && m.hasHistory() {
+				if _, err := p.transition(ctx, k, &m, v); err != nil {
+					return err
+				}
+			}
+			if floor, err = p.floor(ctx, k, m, now); err != nil {
 				return err
 			}
 			searched = true
@@ -106,7 +111,10 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		return nil
 	})
-	return left, err
+	if left {
+		next = p.cleanupDue(now, p.keeps(m, now))
+	}
+	return next, err
 }
 
 // pending reports whether d is newer than what m uses: an upload that its owner may
@@ -138,11 +146,19 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	return retired || covered || ended && m.pending(d)
 }
 
-// floor returns the newest snapshot whose batch was confirmed by cutoff, or the
-// zero reference if none was. The caller verifies its body.
-func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cutoff time.Time) (reference, error) {
+// floor returns the newest snapshot whose batch was confirmed before the window, or the
+// zero reference if none was. Without a window it is the one in use. The caller
+// verifies its body.
+func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now time.Time) (reference, error) {
+	if p.keeps(m, now) == 0 && !m.hasHistory() {
+		return m.Snapshot, nil
+	}
+	cutoff := p.cutoff(m, now)
 	for r := m.Snapshot; r.Batch > 1; {
 		link, err := p.previous(ctx, k, m.Generation, r)
+		if errors.Is(err, store.ErrNotFound) && r != m.Snapshot {
+			return reference{}, nil // history was off until after r
+		}
 		if err != nil {
 			return reference{}, fmt.Errorf("%s: %w", indexKey(r.key(k, m.Generation)), err)
 		}

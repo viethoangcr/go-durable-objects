@@ -2,7 +2,7 @@
 
 `godo` is a Go runtime for SQLite-backed durable actors (Durable Objects). Each
 actor is a small, isolated SQLite database whose durable state, single-writer
-ownership, and 7-day point-in-time recovery (PITR) rely **only on object
+ownership, and optional point-in-time recovery (PITR) rely **only on object
 storage** (Cloudflare R2, Amazon S3, or Azure Blob). Local disk and memory are
 disposable caches.
 
@@ -118,7 +118,7 @@ All 15 runtime, storage, and cluster state machines are documented in
 | Root (`godo`) | High-level `App` lifecycle, typed `Config`, registry validation, managed/caller-owned servers, lease-loss watchdog. | `godo.go`, `config.go`, `server.go`, `cluster.go`, `registry.go` |
 | `actor/` | Registry, serialized SQLite turns, output gate, opt-in write-behind, admission/disk cache, eviction adapter, streams, alarms, HTTP/gRPC/WS server, auth hooks. | `actor.go`, `manager.go`, `turn.go`, `gate.go`, `writebehind.go`, `cache.go`, `eviction.go`, `alarm.go`, `server.go`, `auth.go` |
 | `client/` | CGO-free HTTP and WebSocket client: safe retries, unknown outcomes, resumable streams. | `client.go`, `errors.go`, `stream.go` |
-| `durable/` | Object-storage publisher: leases, discovery, manifest CAS, `.seg` seals, schema guard, compaction, 7-day retention GC, offline export. | `publisher.go`, `publish.go`, `journal_publish.go`, `journal.go`, `restore.go`, `fetch.go`, `compact.go`, `cleanup.go`, `retention.go`, `export.go`, `lease.go`, `schema_guard.go`, `scanner.go` |
+| `durable/` | Object-storage publisher: leases, discovery, manifest CAS, `.seg` seals, schema guard, compaction, optional PITR, GC, offline export. | `publisher.go`, `publish.go`, `journal_publish.go`, `journal.go`, `restore.go`, `fetch.go`, `compact.go`, `window.go`, `replaced.go`, `cleanup.go`, `retention.go`, `export.go`, `lease.go`, `schema_guard.go`, `scanner.go` |
 | `godotest/` | Public test harness: real turns over in-memory store, stream/alarm helpers, fault hooks, in-memory S3 bucket. | `godotest.go`, `store.go`, `stream.go`, `bucket.go` |
 | `internal/cluster/` | Manifest-cached peer routing (`30s` TTL, `65,536` cap), cold placement, singleflight owner lookup, mTLS forwarding, stream proxying. | `router.go`, `peer.go`, `alarm.go`, `stream.go` |
 | `internal/config/` | Runtime env var parsing, strict `0`/`1` booleans, `-local` rejection, R2/S3/Azure credential loading (`POD_IP`, `COUNTER_SCHEMA`, and `OTEL_*` are parsed by `examples/cmd/godo`). | `config.go`, `runtime.go`, `catalog.go` |
