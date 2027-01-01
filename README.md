@@ -104,7 +104,6 @@ request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
   ```sh
   CGO_ENABLED=1 go build -o doctl ./cmd/doctl
   ./doctl export counter demo -o latest.sqlite
-  ./doctl export counter demo --at-txid 2 -o first.sqlite
   ```
 - **Kubernetes:** [`deploy/single.yaml`](deploy/single.yaml) runs one pod;
   [`deploy/multi.yaml`](deploy/multi.yaml) runs three pods with mTLS peer

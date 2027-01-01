@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -22,13 +23,16 @@ type slowStore struct {
 	mu          sync.Mutex
 	delay       time.Duration
 	busy, most  int
+	opened      int
+	large       int           // opened files that are too large to read ahead
 	refuseClaim time.Duration // claims fail after this time
+	room        int           // more reads at once than this fail halfway, unless it is zero
 }
 
 func (s *slowStore) slow(delay time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.delay, s.most = delay, 0
+	s.delay, s.most, s.opened, s.large = delay, 0, 0, 0
 }
 
 func (s *slowStore) wait(ctx context.Context) error {
@@ -47,6 +51,7 @@ func (s *slowStore) count(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.busy += n
+	s.opened += max(n, 0)
 	s.most = max(s.most, s.busy)
 }
 
@@ -64,7 +69,33 @@ func (s *slowStore) Open(ctx context.Context, key string) (io.ReadCloser, string
 		s.count(-1)
 		return nil, "", err
 	}
-	return batchReader{bytes.NewReader(body), func() error { s.count(-1); return nil }}, version, nil
+	if len(body) > maxReadAheadFile {
+		s.mu.Lock()
+		s.large++
+		s.mu.Unlock()
+	}
+	return batchReader{&slowBody{s, bytes.NewReader(body), store.IsSnapshot(key)}, func() error { s.count(-1); return nil }}, version, nil
+}
+
+type slowBody struct {
+	s        *slowStore
+	body     *bytes.Reader
+	snapshot bool // it has minutes, not seconds
+}
+
+// Read takes longer the more files are read at once.
+func (b *slowBody) Read(p []byte) (int, error) {
+	b.s.mu.Lock()
+	busy, room := b.s.busy, b.s.room
+	b.s.mu.Unlock()
+	if room == 0 || b.snapshot {
+		return b.body.Read(p)
+	}
+	time.Sleep(time.Duration(busy) * time.Millisecond)
+	if busy > room {
+		return 0, context.DeadlineExceeded
+	}
+	return b.body.Read(p)
 }
 
 func (s *slowStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
@@ -156,7 +187,8 @@ func TestRestoreWaitsOnceForManySegments(t *testing.T) {
 
 // The list of earlier segments would grow forever without the cut at the snapshot.
 func TestSegmentListsOnlyWhatTheSnapshotDoesNotCover(t *testing.T) {
-	p := node(t, storetest.New(time.Now), 20*time.Second)
+	st := &slowStore{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
 	p.ratio = 1 // keep the image that compaction needs
 	m := manager(t, p, 1)
 	n := 0
@@ -173,6 +205,14 @@ func TestSegmentListsOnlyWhatTheSnapshotDoesNotCover(t *testing.T) {
 	if err := compact(t.Context(), resident(t, p)); err != nil {
 		t.Fatal(err)
 	}
+	write(1)
+	m.Close()
+	st.slow(0)
+	coldStart(t, p)
+	if st.opened != 1 {
+		t.Fatalf("read %d files, but the snapshot covers all segments", st.opened)
+	}
+	m = manager(t, p, 1)
 	write(maxJournalEntries)
 	if seg := newestSegment(t, p); seg.PrevSeg == nil || seg.MaxBatch <= 70 || len(seg.Earlier) > 1 {
 		t.Fatalf("segment up to batch %d lists %d earlier ones", seg.MaxBatch, len(seg.Earlier))
@@ -221,6 +261,70 @@ func TestRestoreReadsAreBounded(t *testing.T) {
 			t.Fatalf("%d reads at once, %v without room and %v with it", st.most, slow, fast)
 		}
 		p.readAhead.Add(-maxReadAheadBytes)
+		requireIdle(t, st, p)
+	})
+}
+
+// A slow connection can read one file in time, but not many at once. That must not keep an
+// actor from starting, even if one file is too large to read ahead.
+func TestRestoreOverSlowConnection(t *testing.T) {
+	for _, large := range []int{0, maxReadAheadFile + 1} {
+		synctest.Test(t, func(t *testing.T) {
+			st := &slowStore{Memory: storetest.New(time.Now)}
+			p := node(t, st, 20*time.Second)
+			p.enableInline = false
+			p.minCompactBytes = 1 << 30 // no snapshot of the large change
+			registry := counterRegistry(1)
+			registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+				_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE large AS SELECT randomblob(?)", large)
+				return &actor.Response{}, err
+			}}
+			m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed(t, m, testKey.ID) // the first write is the snapshot
+			if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: "large"}); err != nil {
+				t.Fatal(err)
+			}
+			const writes = 3 * maxRestoreReads
+			for i := 1; i <= writes; i++ {
+				expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
+			}
+			m.Close()
+			st.slow(0)
+			st.room = 2 // the next file opens before the last one closes
+			coldStart(t, p)
+			// Only the files that were already read ahead are read twice.
+			if st.most <= st.room || st.opened > writes+2+maxRestoreReads {
+				t.Fatalf("%d reads, %d at once", st.opened, st.most)
+			}
+			if st.large > 1 {
+				t.Fatalf("read the large file %d times", st.large)
+			}
+			requireIdle(t, st, p)
+		})
+	}
+}
+
+// Waiting for a restore slot must not delay a claim.
+func TestClaimWithoutRestoreSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, p := history(t, maxJournalEntries+1, true)
+		before, _ := current(t, p)
+		for range cap(p.restores) {
+			p.restores <- struct{}{}
+		}
+		acquired := make(chan time.Duration)
+		go func() { acquired <- coldStart(t, p) }()
+		synctest.Wait()
+		if m, _ := current(t, p); m.Epoch != before.Epoch+1 {
+			t.Errorf("epoch %d after %d", m.Epoch, before.Epoch)
+		}
+		for range cap(p.restores) {
+			<-p.restores
+		}
+		<-acquired
 		requireIdle(t, st, p)
 	})
 }

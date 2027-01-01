@@ -742,7 +742,9 @@ stateDiagram-v2
 
 - **Reads during the claim:** If a restore slot is free, `claim` starts to read the
   snapshot and the newest segment while its CAS is under way. A failed claim stops
-  these reads and gives the slot back. A failed read fails `Restoring`.
+  these reads and gives the slot back. If a read ahead fails, `restore` reads this
+  file again and then one file at a time, because reads at the same time share the
+  connection. If that fails too, `Restoring` fails.
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
   verified snapshot for the next publish, or the release, to install. At the

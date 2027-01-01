@@ -283,7 +283,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
 	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
-	link.Base, link.Changes = s.p.historyBase(ctx, s.key, frozen, logs, time.Now())
+	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
 	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
@@ -296,6 +296,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}
+	s.unneeded = reference{} // an earlier attempt may have failed
 	if link.Base != (reference{}) {
 		s.unneeded = link.Previous
 	}

@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -116,6 +117,8 @@ func (p *Publisher) readShards(ctx context.Context, owner shardOwner, read func(
 	group.Wait()
 }
 
+var errTooManyAlarms = errors.New("too many alarms are due soon; some will be late")
+
 // scanAlarms sets timers for the alarms of a list that are due before the next scan. The
 // keys sort by time, so it reads only the beginning.
 func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]string) error {
@@ -132,13 +135,15 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]
 				unhandled++
 			}
 		case !p.alarms.set(item.Key):
-			p.tel.Log().Warn("too many alarms are due soon; some will be late", "shard", shard)
-			return store.ErrStopWalk
+			return errTooManyAlarms // read again soon: there is room once some are delivered
 		}
 		return ctx.Err()
 	})
 	if unhandled > 0 {
 		p.tel.Log().Warn("due alarms belong to namespaces without an alarm handler", "shard", shard, "alarms", unhandled)
+	}
+	if errors.Is(err, errTooManyAlarms) {
+		p.tel.Log().Warn(err.Error(), "shard", shard)
 	}
 	return err
 }
