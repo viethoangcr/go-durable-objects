@@ -277,6 +277,7 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 				MaxUploads:  rt.Storage.MaxConcurrentUploads,
 				MaxRestores: maxRestores,
 			},
+			Retention: durable.RetentionConfig{PITRDays: rt.Storage.PITRWindowDays},
 		},
 		Actor: actor.Options{
 			BucketPrefix: cfg.Bucket.Prefix,

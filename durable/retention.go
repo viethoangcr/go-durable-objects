@@ -10,11 +10,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
-// Neither a fast reader nor a fast collector may shorten the window.
-func (p *Publisher) recoveryCutoff(now time.Time) time.Time {
-	return now.Add(-retention - p.clockError)
-}
-
 // probeAge is how long the objects of a startup probe stay. A probe takes seconds.
 const probeAge = 24 * time.Hour
 
@@ -61,6 +56,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 	if err != nil {
 		return time.Time{}, err
 	}
+	fenced := false // nobody can still write the pointer that they read before now
 	// Release for an owner that is gone. Only then is an object that it has not
 	// installed certain to stay unused.
 	if m.Owner != (store.ID{}) && m.Owner != p.lease.node && p.lease.eligible(ctx, m.Owner) == nil {
@@ -68,6 +64,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		if _, err := p.transition(ctx, k, &m, v); err != nil {
 			return time.Time{}, err
 		}
+		fenced = true
 	}
 	left, pending := false, false
 	var floor reference
@@ -105,7 +102,14 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 			return nil
 		}
 		if !searched {
-			if floor, err = p.floor(ctx, k, m, p.recoveryCutoff(now)); err != nil {
+			// A claim may have read its clock before now and not have landed yet. It could
+			// still promise what is too old by now, so let it fail.
+			if m.Owner == (store.ID{}) && !fenced && m.hasHistory() {
+				if _, err := p.transition(ctx, k, &m, v); err != nil {
+					return err
+				}
+			}
+			if floor, err = p.floor(ctx, k, m, now); err != nil {
 				return err
 			}
 			searched = true
@@ -129,7 +133,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		// looks twice. Do not wait for a whole window, or a restart can come between.
 		next = p.cleanupDue(now, 0)
 	case left:
-		next = p.cleanupDue(now, retention)
+		next = p.cleanupDue(now, p.keeps(m, now))
 	}
 	return next, err
 }
@@ -151,7 +155,7 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	// higher epoch. It was not retired by this manifest.
 	retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
 	// Single-object .seg files are covered atomically once their highest
-	// TXID is at or below the verified 7-day snapshot floor.
+	// TXID is at or below the verified floor.
 	tx := uint64(floor.Head.Pos.TXID)
 	covered := d.Generation == m.Generation &&
 		(d.TXID < tx || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == tx)
@@ -163,11 +167,19 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	return retired || covered || ended && m.pending(d)
 }
 
-// floor returns the newest snapshot whose batch was confirmed by cutoff, or the
-// zero reference if none was. The caller verifies its body.
-func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, cutoff time.Time) (reference, error) {
+// floor returns the newest snapshot whose batch was confirmed before the window, or the
+// zero reference if none was. Without a window it is the one in use. The caller
+// verifies its body.
+func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now time.Time) (reference, error) {
+	if p.keeps(m, now) == 0 && !m.hasHistory() {
+		return m.Snapshot, nil
+	}
+	cutoff := p.cutoff(m, now)
 	for r := m.Snapshot; r.Batch > 1; {
 		link, err := p.previous(ctx, k, m.Generation, r)
+		if errors.Is(err, store.ErrNotFound) && r != m.Snapshot {
+			return reference{}, nil // history was off until after r
+		}
 		if err != nil {
 			return reference{}, fmt.Errorf("%s: %w", indexKey(r.key(k, m.Generation)), err)
 		}

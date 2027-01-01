@@ -53,6 +53,16 @@ type ConcurrencyConfig struct {
 	MaxRestores int
 }
 
+// RetentionConfig sets how much history actors keep for point-in-time recovery.
+type RetentionConfig struct {
+	// PITRDays is how many days back an actor can be restored, 0..30. Zero keeps only
+	// the newest version. An actor takes the setting of the node that claims it, and
+	// saves stay as long as any setting promised that covered them.
+	PITRDays int
+}
+
+const maxPITRDays = 30
+
 // Config selects the object-store backend, lease/peer identity, and subsystem
 // tuning for a durable Publisher.
 type Config struct {
@@ -63,6 +73,7 @@ type Config struct {
 	Format     FormatConfig
 	Alarms     AlarmConfig
 	Limits     ConcurrencyConfig
+	Retention  RetentionConfig
 	// Observability selects the logger, metrics registerer and tracing used by
 	// the publisher. The zero value uses the process-wide defaults.
 	Observability actor.ObservabilityOptions
@@ -89,6 +100,8 @@ type Publisher struct {
 	alarmRepairInterval time.Duration
 	idleConfirmDelay    time.Duration
 	clockError          time.Duration
+	window              time.Duration // how much history new saves get, or 0
+	replaced            chan string
 	retiredHints        chan string
 	gcRouter            atomic.Pointer[gcRouter]
 	alarmNamespaces     atomic.Pointer[map[string]bool]
@@ -131,7 +144,7 @@ var errStoreRequired = errors.New("durable storage config is required")
 func (c Config) IsZero() bool {
 	return c.Store == nil && c.Peer.IsZero() && c.LeaseTTL == 0 &&
 		c.Compaction == (CompactionConfig{}) && c.Format == (FormatConfig{}) &&
-		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{})
+		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{}) && c.Retention == (RetentionConfig{})
 }
 
 // Validate checks tuning limits after applying defaults, without opening
@@ -160,6 +173,9 @@ func (c Config) Validate() error {
 	}
 	if c.Limits.MaxRestores < 0 || c.Limits.MaxRestores > 256 {
 		return errors.New("max concurrent restores must be in [1, 256]")
+	}
+	if c.Retention.PITRDays < 0 || c.Retention.PITRDays > maxPITRDays {
+		return fmt.Errorf("PITR window must be in [0, %d] days", maxPITRDays)
 	}
 	return nil
 }
@@ -209,6 +225,7 @@ func (p *Publisher) apply(cfg Config) {
 	p.minCompactObjects = cfg.Compaction.MinObjects
 	p.alarmShards = cfg.Alarms.Shards
 	p.alarmRepairInterval = cfg.Alarms.RepairInterval
+	p.window = time.Duration(cfg.Retention.PITRDays) * 24 * time.Hour
 	p.uploads = make(chan struct{}, cfg.Limits.MaxUploads)
 	p.restores = make(chan struct{}, cfg.Limits.MaxRestores)
 }
@@ -223,6 +240,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
 		retiredHints: make(chan string, 256),
+		replaced:     make(chan string, replacedQueue),
 		data:         data,
 		tel:          tel,
 		prefix:       prefix,
@@ -263,6 +281,7 @@ type manifest struct {
 	Latest     reference      `json:"latest"`
 	PrevSeg    *segRef        `json:"prev_seg,omitzero"`
 	Journal    []journalEntry `json:"journal,omitempty"`
+	History    historyRule    `json:"history,omitzero"`
 }
 
 func putJSON(ctx context.Context, st store.Store, key string, value any, version string) (string, error) {
@@ -444,6 +463,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	fetch := p.prefetch(ctx, k, m)
 	m.Owner = p.lease.node
 	m.Epoch++
+	p.promise(&m)
 	next, err := p.transition(telemetry.WithPurpose(ctx, "claim"), k, &m, v)
 	if err != nil {
 		fetch.stop()
@@ -503,6 +523,7 @@ type session struct {
 	segments                []segRef  // not covered by the snapshot, newest first
 	fetch                   *fetcher  // from claim to restore
 	reminded                time.Time // a cleanup reminder exists for this time; only stage uses it
+	objects                 []object  // in use, see remember
 	idleAck                 *time.Timer
 }
 
@@ -645,6 +666,9 @@ func (s *session) release(ctx context.Context) error {
 		}
 	}
 	_, err := s.p.transition(telemetry.WithPurpose(ctx, "release"), s.key, &m, s.version)
+	if err == nil && s.prepared != nil {
+		s.deleteOlder(m)
+	}
 	if !errors.Is(err, ErrFenced) || s.attempted == nil {
 		return err
 	}

@@ -1,7 +1,7 @@
 # Object Storage & Recovery
 
-`godo` stores all durable actor state, ownership locks, and 7-day point-in-time
-recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
+`godo` stores all durable actor state, ownership locks, and optional
+point-in-time recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
 (`s3://`)**, or **Azure Blob Storage (`az://`)**. No external database or
 consensus cluster is needed; local disk is a disposable working cache.
 
@@ -53,8 +53,8 @@ dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry r
 Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
 never sets one, so R2 and Azure use the default of the bucket or account.
 Classes for infrequent access charge about twice as much per write and bill at
-least 30 days, but `leader.json` is replaced on every commit and most history is
-deleted after about 7 days. S3 Standard-IA also bills every object as at least
+least 30 days, but `leader.json` is replaced on every commit and most other
+objects are deleted after hours or days. S3 Standard-IA also bills every object as at least
 128 KB, and most `godo` objects are smaller. Do not add lifecycle rules that
 move objects to such a class.
 
@@ -141,8 +141,6 @@ even when all pods are stopped:
 ```sh
 CGO_ENABLED=1 go build -o doctl ./cmd/doctl
 ./doctl export counter demo -o latest.sqlite
-./doctl export counter demo --at-txid 2 -o first.sqlite
-./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o prior.sqlite
 ```
 
 `doctl` verifies every hash-bound object, LTX position, SQLite `user_version`,
@@ -150,10 +148,10 @@ and `integrity_check` without running migrations, probes, or claims. Write to a
 fresh path on a filesystem supporting hard links; output includes `_do_requests`
 and `_do_events`.
 
-- **TXID & 7-day PITR window:** TXIDs are decimal, generation-scoped, and align
+- **TXIDs & history:** TXIDs are decimal, generation-scoped, and align
   to published batch ends (grouped writes cannot be split). Latest state stays
-  exportable indefinitely; historical TXIDs and `--at-time` cover the last 7
-  days.
+  exportable indefinitely; historical TXIDs and `--at-time` need
+  [history](#history-pitr_window_days).
 - **Time selection (`--at-time`) & clocks:** Selects the last batch **confirmed
   by** the given RFC3339 time (recorded by the next write, release, or debounced
   idle `.ack`). Keep host UTC clocks within **1 second** (exporters and
@@ -175,8 +173,8 @@ and `_do_events`.
   actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
   hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
   to 32 actors at a time.
-  - Cleaning an actor keeps the newest verified snapshot at or before the 7-day cutoff plus
-    every delta after it. Snapshots are downloaded and verified only when there is an older
+  - Cleaning an actor keeps the newest verified snapshot from before the window plus
+    every delta after it, and without history the snapshot in use. Snapshots are downloaded and verified only when there is an older
     object to delete.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
@@ -189,12 +187,38 @@ and `_do_events`.
     and dead nodes left behind, daily.
   - GC is best-effort. A change that a node uploaded just before it died stays until the
     actor is used again and makes a snapshot. External backups have no physical erasure SLA.
-- **Objects of quiet actors:** GC deletes the `.ack`, log and segment objects of a
-  write only once a later snapshot is 7 days old. A write followed by an idle
+- **Objects of quiet actors:** With history, GC deletes the `.ack`, log and segment objects of a
+  write only once a later snapshot has left the window. A write followed by an idle
   period adds one small `.ack`, so an actor with one small write every 10 minutes
-  keeps up to about 1,300. An actor that stops writing makes no new snapshot, and
+  keeps up to about 1,300 in 7 days. An actor that stops writing makes no new snapshot, and
   keeps those of its last writes, up to a few hundred. Its log and segment objects
   are part of its current state: never delete them by hand.
+
+### History (`PITR_WINDOW_DAYS`)
+
+By default, an actor keeps **only its newest version**. As soon as a new snapshot is in use,
+the owner deletes the one before it and the changes that it contains. To restore earlier
+saves, set `PITR_WINDOW_DAYS` to `1`–`30` on every node. In Go, set
+`Config.Storage.Retention.PITRDays`.
+
+```sh
+PITR_WINDOW_DAYS=7
+./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o monday.sqlite
+./doctl export counter demo --at-txid 2 -o second.sqlite
+```
+
+Each actor remembers its window in `leader.json` and takes the setting of a node when that
+node claims it. **A save stays as long as any setting promised that covered it:**
+
+| Change on day 20 | What happens |
+| --- | --- |
+| 7 → 10 days | Nothing more is deleted until there are 10 days, on day 23. |
+| 7 → 3 days | New saves get 3 days. Older ones keep their 7, the last one until day 27. |
+| 0 → 7 days | History starts now. |
+| 7 → 0 days | Like 7 → 3: only the newest version is left from day 27. |
+
+An actor that nobody uses keeps the window that it had. Its old files can stay longer if the
+setting of the node that cleans is longer.
 
 ### Free pages
 

@@ -51,6 +51,14 @@ func (s *session) restore(ctx context.Context, path string) error {
 	}
 
 	objs := 1 // snapshot
+	s.rememberSnapshot(m)
+	// What an earlier owner wrote is known only from here.
+	external := func(r reference) {
+		objs++
+		if r.Batch > m.Snapshot.Batch {
+			s.remember(r.Batch, r.key(s.key, m.Generation))
+		}
+	}
 	for _, e := range m.Journal {
 		var raw []byte
 		if e.Inline {
@@ -60,7 +68,7 @@ func (s *session) restore(ctx context.Context, path string) error {
 				return err
 			}
 		} else {
-			objs++
+			external(e.Ref)
 		}
 		if err := fill(e, raw); err != nil {
 			return err
@@ -75,12 +83,13 @@ func (s *session) restore(ctx context.Context, path string) error {
 		f.segmentsAhead(seg.Index.Earlier, m.Snapshot)
 		s.segments = append(s.segments, *segPtr)
 		objs++
+		s.remember(segPtr.MaxBatch, segPtr.key(s.key, m.Generation))
 		for _, e := range seg.Index.Entries {
 			if err := fill(e, seg.Payloads[e.Ref.Batch]); err != nil {
 				return err
 			}
 			if !e.Packed {
-				objs++
+				external(e.Ref)
 			}
 		}
 		segPtr = seg.Index.PrevSeg

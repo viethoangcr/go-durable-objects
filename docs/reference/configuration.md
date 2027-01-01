@@ -112,6 +112,7 @@ written; every build that reads the format reads all of it.
 | `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
 | `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
+| `PITR_WINDOW_DAYS` | `0` | `0..30` | How many days back an actor can be [restored with `doctl`](../guides/storage.md#history-pitr_window_days). `0` keeps only the newest version. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
 

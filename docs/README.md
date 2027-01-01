@@ -44,7 +44,7 @@ read **Start Here** first.
 ## Deploying & Operating
 
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon
-  S3, and Azure Blob setup, leases, journaling, compaction, 7-day PITR, and
+  S3, and Azure Blob setup, leases, journaling, compaction, optional PITR, and
   offline `doctl export`.
 - **[Running on Azure](guides/azure.md)** — Microsoft Entra ID token hooks,
   Azure hosting options, and storage account settings.

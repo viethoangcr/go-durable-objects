@@ -128,6 +128,9 @@ func (p *Publisher) runMaintenance(ratio float64) {
 		}
 	})
 	p.workers.Go(func() { p.runCleanup(ctx) })
+	for range replacedWorkers {
+		p.workers.Go(func() { p.deleteReplaced(ctx) })
+	}
 	p.workers.Go(func() {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -276,7 +279,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	r.DataHash, r.Size = hex.EncodeToString(h.Sum(nil)), size-w.left
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
-	err = s.stage(ctx, frozen.Generation, r, out, link)
+	err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
 	s.compacting = nil
@@ -314,6 +317,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 func (s *session) snapshotInstalled(size, logs int64) {
 	s.snapshotBytes, s.logBytes = size, max(s.logBytes-logs, 0)
 	s.objectCount = 1
+	s.deleteOlder(s.m)
 }
 
 type boundedWriter struct {
@@ -330,10 +334,11 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte) error {
+// stage uploads and verifies a snapshot. What it replaces is kept for the window keeps.
+func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte, keeps time.Duration) error {
 	ctx, stop := context.WithTimeout(ctx, uploadLimit)
 	defer stop()
-	if due := s.p.cleanupDue(time.Now(), retention); s.reminded.Before(due) {
+	if due := s.p.cleanupDue(time.Now(), keeps); s.reminded.Before(due) {
 		if err := s.p.remind(ctx, s.key, due); err != nil {
 			return err
 		}

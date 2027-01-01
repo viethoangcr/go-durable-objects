@@ -79,14 +79,14 @@ library reads no `OTEL_*` variables.
 | Rising `godo_pending_bytes`, `429`s, or dropped streams | `godo_streams`, RSS, open FDs, disk usage, `godo_store_requests_total{outcome="throttled"}` | Have clients back off with jitter using the same idempotency keys and resume streams from their last contiguous sequence. Check for hot actors before adding pods. |
 | Load skew across replicas | `godo_resident_actors`, `godo_local_turns_total`, `godo_eviction_band` | `Scarce`/`Critical` sheds new cold placements automatically without failing `/ready`. Add replicas or enable [sticky routing](../guides/kubernetes.md#optional-actor-sticky-routing-rest--grpc). |
 | Readiness or lease renewal failures | Network, bucket credentials, host UTC offset, peer TLS certs, CPU throttling | Restore storage/network access and let surviving pods take over normally. |
-| `doctl export --at-time` fails for a recent timestamp | Check whether an idle actor's `.ack` write failed | Reads and writes are unaffected; the batch is still committed. The next write, release, or takeover records a timestamp. |
+| `doctl export --at-time` fails for a recent timestamp | Check that `PITR_WINDOW_DAYS` is set, and whether an idle actor's `.ack` write failed | Reads and writes are unaffected; the batch is still committed. The next write, release, or takeover records a timestamp. |
 | Exact mutation retry fails during a storage outage | Check whether the actor hit the 512-delta / 240 MiB compaction barrier | Required compaction runs before idempotency lookup at that barrier. Restore storage access and retry with the **same** key. |
 | Alarm exhaustion or growing lag | `godo_alarm_events_total` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`), `alarm.scan` / `alarm.repair` errors | Verify every pod has `ALARMS_ENABLED=1` and the handler. Restore `LIST`/`GET`/`PUT` for automatic repair. For exhausted alarms, reconcile external effects and reschedule with a fresh key. |
 
 > **Never do these during an incident:**
 > - Never hand-edit `leader.json`, delete `meta/nodes/*.json` or `meta/dead/*.json` heartbeats, or write `.ack` files by hand.
 > - Never delete an active pod's local cache directory while it is running.
-> - Never shorten PITR retention to unblock a writer, and never replay raw `meta/alarms/` hint keys.
+> - Never replay raw `meta/alarms/` hint keys.
 
 ### Application failures
 

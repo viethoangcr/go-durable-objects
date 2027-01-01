@@ -648,6 +648,8 @@ stateDiagram-v2
 - Every transition stamps a fresh `Transition` nonce and uses strict
   `If-None-Match: *` or `If-Match: <etag>`. Every manifest has `Format=2`; any
   other value is rejected with an error, never treated as absent.
+- A claim also writes the setting of its node into `history`, the window of this
+  actor. Older promises stay: see [history](../guides/storage.md#history-pitr_window_days).
 - `EmptyOwned` stays empty across reads and `Warm` calls.
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets
   `Deleted=true`, clears `Owner`/`Journal`/`PrevSeg`, increments `Epoch`, and
@@ -761,7 +763,7 @@ stateDiagram-v2
 | Path | How `observed_ns` is persisted |
 | --- | --- |
 | **Next publish or release** | Stamped on the newest open journal entry in the manifest CAS (0 extra PUTs). The batch written by `PublishAndRelease` gets its time at the next takeover. |
-| **Idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). The timer is not re-armed: if the PUT still fails after the conditional-write retries (3.4), the next publish, release or takeover records the time. |
+| **Idle actor** | Only with history: debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). The timer is not re-armed: if the PUT still fails after the conditional-write retries (3.4), the next publish, release or takeover records the time. |
 | **Compaction** | Copied into `snapshotLink.Observed`. |
 | **Takeover (`claim`)** | Uses the time in an existing `.ack`; if there is none, stamps `max(Started, now)` as a conservative upper bound. Any other failure to read it fails the claim. |
 
