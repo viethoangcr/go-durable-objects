@@ -23,6 +23,7 @@ type slowStore struct {
 	delay       time.Duration
 	busy, most  int
 	refuseClaim time.Duration // claims fail after this time
+	room        int           // more reads at once than this fail, unless it is zero
 }
 
 func (s *slowStore) slow(delay time.Duration) {
@@ -50,6 +51,12 @@ func (s *slowStore) count(n int) {
 	s.most = max(s.most, s.busy)
 }
 
+func (s *slowStore) crowded() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.room != 0 && s.busy > s.room
+}
+
 func (s *slowStore) Get(ctx context.Context, key string) ([]byte, string, error) {
 	if err := s.wait(ctx); err != nil {
 		return nil, "", err
@@ -60,6 +67,9 @@ func (s *slowStore) Get(ctx context.Context, key string) ([]byte, string, error)
 func (s *slowStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	s.count(1)
 	body, version, err := s.Get(ctx, key)
+	if err == nil && s.crowded() {
+		err = context.DeadlineExceeded
+	}
 	if err != nil {
 		s.count(-1)
 		return nil, "", err
@@ -221,6 +231,42 @@ func TestRestoreReadsAreBounded(t *testing.T) {
 			t.Fatalf("%d reads at once, %v without room and %v with it", st.most, slow, fast)
 		}
 		p.readAhead.Add(-maxReadAheadBytes)
+		requireIdle(t, st, p)
+	})
+}
+
+// A slow connection can read one file in time, but not many at once.
+func TestRestoreOverSlowConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, p := history(t, 3*maxJournalEntries, false)
+		st.slow(time.Millisecond)
+		st.room = 2 // the snapshot and one more
+		coldStart(t, p)
+		if st.most <= st.room {
+			t.Fatal("nothing was read ahead")
+		}
+		requireIdle(t, st, p)
+	})
+}
+
+// Waiting for a restore slot must not delay a claim.
+func TestClaimWithoutRestoreSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, p := history(t, maxJournalEntries+1, true)
+		before, _ := current(t, p)
+		for range cap(p.restores) {
+			p.restores <- struct{}{}
+		}
+		acquired := make(chan time.Duration)
+		go func() { acquired <- coldStart(t, p) }()
+		synctest.Wait()
+		if m, _ := current(t, p); m.Epoch != before.Epoch+1 {
+			t.Errorf("epoch %d after %d", m.Epoch, before.Epoch)
+		}
+		for range cap(p.restores) {
+			<-p.restores
+		}
+		<-acquired
 		requireIdle(t, st, p)
 	})
 }
