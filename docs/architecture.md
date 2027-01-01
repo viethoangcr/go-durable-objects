@@ -104,7 +104,7 @@ stateDiagram-v2
     InlineCAS --> Committed: CAS OK -> record observed_ns in memory
     SealThenCAS --> Committed: CAS OK -> record observed_ns in memory
     ExternalThenCAS --> Committed: CAS OK -> record observed_ns in memory
-    Committed --> IdleAck: idleConfirmDelay elapsed -> 1 debounced .ack
+    Committed --> IdleAck: idleConfirmDelay elapsed, with history -> 1 debounced .ack
     Committed --> [*]
 ```
 

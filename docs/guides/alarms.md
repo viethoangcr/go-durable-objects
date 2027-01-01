@@ -103,7 +103,7 @@ next day.
   timers for what is due soon.
 
 If a node stops or crashes, the others read their lists at once, so its alarms are not
-lost. After a crash, an alarm can be late by the time that a takeover needs: up to about
+lost. After a crash, an alarm can be late by the time that a takeover needs: usually less than
 30 seconds with the default `LEASE_TTL_S`.
 
 | | |

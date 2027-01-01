@@ -1,12 +1,12 @@
 # The algorithms behind the history window, and why they are safe
 
-> **Status:** Proposed · 2027-01-01
+> **Status:** Built, in pull requests [212](https://github.com/viethoangcr/go-durable-objects/pull/212) to [219](https://github.com/viethoangcr/go-durable-objects/pull/219) · 2027-01-01
 >
 > **Belongs to:** [Choose how much history to keep, and keep none by default](pitr-window.md)
 
 ## 1. In short
 
-The [proposal](pitr-window.md) says *what* we want to build. This document says exactly *how* each step works, and *why* it cannot lose data.
+The [design](pitr-window.md) says *what* we built and why. This document says exactly *how* each step works, and *why* it cannot lose data.
 
 It has three parts:
 
@@ -15,9 +15,9 @@ It has three parts:
 3. **A check by computer** of the same facts, with a specification in TLA+, a language made for this, and why we chose it.
 
 **What the proof is worth.** It shows that the *idea* is right, if the bucket behaves as described in [section 2](#2-what-we-rely-on). It does not show that the *code* follows the
-idea. For that we have tests that run the code with a failure at every step ([proposal, section 5](pitr-window.md#5-how-we-make-sure-no-data-is-lost)).
+idea. For that we have tests that run the code with a failure at every step ([design, section 5](pitr-window.md#5-how-we-make-sure-no-data-is-lost)).
 
-The words are those of the proposal: a **save** is one successful write, a **change** is what it changed, a **snapshot** is a full copy, the **pointer** is the small file
+The words are those of the design: a **save** is one successful write, a **change** is what it changed, a **snapshot** is a full copy, the **pointer** is the small file
 `leader.json`, and a **reminder** is a tiny file that says "look at this actor at this time".
 
 ## 2. What we rely on
@@ -28,8 +28,8 @@ If one of these is wrong, the proof is worth nothing. So these are the points to
 |---|---|---|
 | **A1** | If two nodes replace the same version of the pointer, only one succeeds | The bucket (conditional write) |
 | **A2** | After a successful write or delete, every read sees it | The bucket |
-| **A3** | A stored file does not change by itself. For snapshots this is checked once, after the upload. | The bucket |
-| **A4** | A file name is never used for two different files. Names contain a random number of 128 bits. | `godo` |
+| **A3** | A stored file does not change by itself. A snapshot is checked after the upload, and again before the cleaning node deletes what came before it. | The bucket |
+| **A4** | A file name is never used for two different files. Names contain a random number of 128 bits. (Only reminders for cleaning do not, see 4.5.) | `godo` |
 | **A5** | The clocks of the nodes differ by less than a known limit | The operator |
 
 We do **not** rely on a request being fast, on requests arriving in order, or on a node noticing that it is dead. A delete can arrive a week late, or never.
@@ -40,16 +40,19 @@ We do **not** rely on a request being fast, on requests arriving in order, or on
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Free: first use
+    [*] --> Owned: first use
     Free --> Owned: a node writes its name
     Owned --> Owned: save
     Owned --> Free: the owner lets go
     Owned --> Free: the owner is dead, and a cleaning node removes its name
     Owned --> Owned: the owner is dead, and another node writes its name
+    Free --> Free: a cleaning node writes the pointer again
 ```
 
 Every arrow is **one** conditional write of the pointer. This is the most important fact of the whole design: by A1 these writes happen one after another, so there is always exactly one
 newest pointer. A node that lost the actor still knows only the old version, so its next write fails.
+
+Each take-over also adds 1 to a number in the pointer, and the names of all files that the owner uploads contain this number. So everybody can see which files came from an earlier owner.
 
 ```text
 take_over(actor):
@@ -124,10 +127,11 @@ setting of an actor can change, and it costs no extra request.
 | 21 | Back to day 13 | Back to day 14 |
 | 23 | Back to day 13: **the full 10 days** | Back to day 16 |
 | 26 | Back to day 16 | Back to day 19 |
-| 27 | Back to day 17 | Back to day 24: **3 days from now on** |
+| 27 | Back to day 17 | Back to day 20 |
+| 28 | Back to day 18 | Back to day 25: **3 days from now on** |
 
 - **Longer:** nothing more is deleted until there are 10 days, which takes 10 − 7 = **3 days**. No code waits for this. It follows from the numbers.
-- **Shorter:** save 20 was made when the setting said 7 days, so it stays until day 27. Then the short window counts. This takes **7 days**, the length of the old window.
+- **Shorter:** save 20 was made when the setting said 7 days, so it stays until the end of its 7 days, on day 27. Then the short window counts. This takes **7 days**, the length of the old window.
 
 **What if the setting becomes shorter twice?** Then `old` and `until` take the larger value of both. Some saves stay a little longer than promised, and none goes earlier. In exchange, there
 are always four numbers, never a list that grows.
@@ -149,6 +153,7 @@ stateDiagram-v2
     Hist --> Gone: older than the window
     Up --> Gone: the owner lost the actor
     Ready --> Gone: the owner lost the actor
+    Up --> Gone: the upload failed
 ```
 
 No arrow leads back to "in use". Once a snapshot is replaced, it can never be used for the newest version again.
@@ -160,7 +165,8 @@ make_snapshot():
     write a reminder, if this actor has none for that day      # before there is anything to clean
     upload the snapshot, with a note: "history before me starts at <base>"
     read it back and compare                                   # at most 30 minutes for all of this
-    it is ready: the next save puts it in use
+    it is ready: the next save puts it in use, or the release,
+    or a write of its own if there are too many changes
 
 choose_base(c):                                                # where does history start?
     if the window is 0, or c is not newer than begins(now):  return c
@@ -174,6 +180,7 @@ after the pointer write that replaced c:
     "the window" is the one at the time of the last save, so from before the write,
     minus the largest clock error
     if the reply was lost:      delete nothing
+    it deletes only files whose names it remembers; the cleaning node finds the rest
 ```
 
 So each snapshot has a **base**: the snapshot from which the saves before it can be restored. The base is either the snapshot before it, or the base of that one.
@@ -187,7 +194,8 @@ stateDiagram-v2
     Gone: deleted
     [*] --> Wait: an owner is about to upload a snapshot
     Wait --> Due: its day has come
-    Due --> Due: cleaning failed. Try again.
+    Due --> Due: the node may not write any more. Another node tries.
+    Due --> Gone: cleaning failed. First write a reminder for another day.
     Due --> Gone: something is left. First write the next reminder.
     Due --> Gone: nothing is left
 ```
@@ -196,26 +204,33 @@ stateDiagram-v2
 clean(actor):                                                  # its reminder is due
     t = now - the largest clock error                          # look at the clock first...
     p = read pointer                                           # ...then at the pointer
-    if the owner in p is dead: remove its name from the pointer
-    if p has no owner, and the actor has history: write the pointer again      # older take-overs now fail
+    if the owner in p is dead: remove its name from the pointer                # older take-overs now fail
+    else if p has no owner, the actor has history, and there is something to delete:
+        write the pointer again                                                # the same
     limit = first_needed(p, t)
+    read the snapshot at limit and compare it. If it is wrong: delete nothing before it
     for each file of the actor, from a list request:
         delete it if it is before limit
         delete a snapshot after limit, if the next one names an older base, and that is there
         delete it if it was uploaded by an earlier owner and never used
+        delete it if it is another copy of the snapshot in use
     if anything is left that the newest version does not need:
         write the next reminder
     delete this reminder
+    if a step fails: stop, write a reminder for another day, and delete this one
 
 first_needed(p, t):
     c = the snapshot in use
     if the window is 0, and no older promise is noted:  return c
     s = the newest snapshot that is not newer than begins(t)
-    if there is none:                      return the very beginning
+    if there is none, or a note is missing: return the very beginning
     if s is not c:                         return the base of the snapshot after s
-    if the actor has an owner:             return the base of c      # the owner may choose it
+    if the actor has an owner, and the base of c is there:
+                                           return the base of c      # the owner may choose it
     return c
 ```
+
+"The window" is that of the actor, or the setting of the cleaning node if that is longer.
 
 ### 3.5 Alarms
 
@@ -227,7 +242,7 @@ stateDiagram-v2
     Ring: ringing
     [*] --> Set: the actor asks for an alarm
     Set --> Saved: the pointer names it
-    Saved --> Timer: due in 5 minutes
+    Saved --> Timer: due in about 5 minutes
     Timer --> Ring: due
     Ring --> [*]: done, and the pointer does not name it any more
     Ring --> Timer: it failed. Try again.
@@ -247,7 +262,8 @@ when a reminder is due:
         else                                     -> nobody wants this alarm: delete the reminder
 ```
 
-Ringing twice is harmless, because the actor checks in its own database whether the alarm is already done.
+Two rings at the same time are harmless, because the actor checks in its own database whether the alarm is already done. After a crash the alarm can run again, so what it does outside the actor must
+be safe to repeat.
 
 ### 3.6 Opening and going back
 
@@ -256,7 +272,7 @@ open the newest version:
     take the snapshot in use, and apply the changes after it
 
 go back to save n:
-    r = the snapshot in use
+    r = the snapshot in use;  start = r
     while n is before r:
         read the note of r
         start = the base in the note;  r = the snapshot before r
@@ -276,7 +292,7 @@ go back to save n:
 | **F3** | A delete that is still on its way only names files that F1 and F2 do not need, now or later. |
 | **F4** | Every promised save is newer than `begins(now)`. |
 | **F5** | If the pointer names an alarm, its reminder is there. |
-| **F6** | If there is a file that will have to be cleaned, there is a reminder. |
+| **F6** | While a snapshot is being uploaded, or a file that it replaced is left, there is a reminder. |
 
 F1 means that no confirmed save is lost: a caller hears "saved" only after the pointer names the save. F2 is the promise of point-in-time recovery.
 
@@ -294,9 +310,10 @@ at any moment, because a crash only means that the next step does not come.
   did not get smaller.
 - *A promise can also grow.* If a save is still there and the new setting is longer, it now gets the new setting. `keep` covers this, and `from` is older than the save.
 
-**A new save** is made after the take-over that set `keep`, so it is newer than `from`, and covered by `keep`. ∎
+**A new save** is made after the take-over that set `keep`, so it is newer than `from`, and covered by `keep`. (The code counts whole seconds and rounds the time of the take-over up. The allowance for clocks covers this.) ∎
 
-**Fact F4b: `begins` never goes back.** When time passes, `t − window` only grows. When the setting gets longer, `from` holds the old value. When it gets shorter, `old` keeps the window as it was. ∎
+**Fact F4b: `begins` never goes back.** When time passes, `t − window` only grows. When the setting gets longer, `from` holds the old value. When it gets shorter, `old` keeps the window as it was. This needs times that
+only go up from one write of the pointer to the next, so the cleaning node writes the pointer too (4.4). ∎
 
 We need this fact below: **what was once too old stays too old.** It is the reason for the number `from`.
 
@@ -305,12 +322,12 @@ We need this fact below: **what was once too old stays too old.** It is the reas
 A new snapshot takes as base either the snapshot in use, or the base of that one. Both are at least as new as the base of the snapshot in use. So along the life of an actor, the base
 only moves forward. ∎
 
-One more consequence: a snapshot that is deleted because its successor has an older base **is nobody's base**. Later snapshots choose from newer ones, and earlier ones have older bases. ∎
+One more consequence: a snapshot that is deleted because its successor has an older base **is nobody's base**. Later snapshots start at that successor, at its base, or at something newer, and none of these is the deleted one. Earlier ones have older bases. ∎
 
 ### 4.4 No delete hits a file that is needed (F1, F2, F3)
 
 Names are never used twice (A4), and no replaced file comes back. So it is enough to show that a file is not needed *when the delete is decided*, and can never be needed *later*. Then it does not
-matter when the delete arrives. There are four kinds.
+matter when the delete arrives. There are five kinds.
 
 **1. The owner deletes the replaced snapshot `c`, with PITR on.** The pointer write succeeded, so `c` is not in use (F1). It is nobody's base (4.3), so no promised save starts from it (F2). All changes stay. The cleaning
 node may also delete such a snapshot, for the same reason. ∎
@@ -333,6 +350,8 @@ two. Our first version of this proof forgot the node that is already taking over
 
 **4. The cleaning node deletes files that were never used.** It does this only for files of an earlier owner, or if nobody owns the actor. The pointer write that would use them can only fail (A1). ∎
 
+**5. The cleaning node deletes another copy of the snapshot in use,** from an upload that failed, or from a node that then lost the actor. A snapshot must contain a later save than the one in use to replace it, so this copy is never used. ∎
+
 **If a reply is lost,** the owner cannot know whether `c` is still in use. It deletes nothing, so there is nothing to show. ∎
 
 ### 4.5 Nothing is forgotten (F5, F6)
@@ -340,10 +359,11 @@ two. Our first version of this proof forgot the node that is already taking over
 **Alarms.** The reminder is written before the pointer names it. It is deleted only if the pointer does not name it and cannot do so later: the pointer has changed since the reminder was written, so the
 save that wanted it can only fail (A1). ∎
 
-**Cleaning.** Before an upload starts, its reminder is written, and it is due at least an hour later. The upload ends within 30 minutes. So when the reminder is used, the file is in the list. If something is left, the
+**Cleaning.** Before the upload of a snapshot starts, its reminder is written, and it is due at least an hour later. The upload ends within 30 minutes. So when the reminder is used, the file is in the list. If something is left, the
 next reminder is written before this one is deleted. An owner never relies on a reminder that is already being used, because it only writes reminders that are due at least an hour later. ∎
 
-**One gap.** An upload that the owner has stopped can still arrive days later, from the network. Then F6 is broken for this file until the next snapshot of this actor. It costs a little space. F1 to F5 do not depend on F6.
+**Two gaps.** An upload that the owner has stopped can still arrive from the network, hours or days later, when its reminder is already used. And a change that was uploaded just before its node died, so that no pointer names it, never had a reminder. Both files
+stay until the next snapshot of this actor. They cost a little space. F1 to F5 do not depend on F6.
 
 ### 4.6 Each rule is needed
 
@@ -351,35 +371,37 @@ A proof is easier to trust if every part of it has a purpose. So we removed the 
 
 | Without this | What goes wrong | Found by |
 |---|---|---|
-| `old` and `until` | A shorter setting deletes saves that were promised for longer | Code |
+| `old` and `until` | A shorter setting deletes saves that were promised for longer | Model and code |
 | `until` = now + old window (only the difference instead) | Saves are deleted up to `new` days too early | Code |
 | The window in the pointer (each node uses its own setting) | One node with a wrong setting deletes history | Code |
 | `from` | History starts from a snapshot for which a delete is on its way | Model and code |
 | "Not newer than `begins`: take `c`" in `choose_base` | The same | Model and code |
 | "Keep the base of `c` if there is an owner" | Two correct steps delete both start snapshots | Model and code |
-| Clock first, then pointer | The new owner and the cleaning node disagree about what is old | Model |
+| The cleaning node looks at the clock first, then at the pointer | The new owner and the cleaning node disagree about what is old | Model |
+| A new owner reads the pointer first, then the clock | The same, with an owner that has just deleted old files | Model |
 | The cleaning node writes before it deletes | The same, with a node that is already taking over | Model |
 | The owner looks at the clock before its write | The same, with the owner and the next one | Model |
-| Delete nothing if the reply was lost | The newest version is lost | Code |
+| Delete nothing if the reply was lost | The newest version is lost | Model and code |
 | The reminder before the upload, and the limit of 30 minutes | A file that nobody will ever clean | Code |
 
-"Found by model" means the TLA+ specification, or the small model in Go that came before it. "Code" means the test that plays every failure.
+"Found by model" means the TLA+ specification, or the small model in Go that came before it. "Code" means the test that plays every failure. The rows with only "Model" need a pause at exactly the
+wrong moment. Three of them have a small test of their own. For the clock of the cleaning node, only the specification warns us.
 
 ## 5. What the computer has checked
 
-We wrote the rules of 3.1 to 3.4 and 3.6 down in **TLA+**, and two programs looked for a story that breaks a promise. The files are in `spec/`, and `spec/README.md` explains them.
+We wrote the rules of 3.1 to 3.4 and 3.6 down in **TLA+**, without the reminders, and two programs looked for a story that breaks a promise. The files are in `spec/`, and `spec/README.md` explains them.
 
 | Program | What it does | Result |
 |---|---|---|
-| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, up to 3 changes of the owner. Any delete may arrive late or never. | 51 million different situations, no promise broken |
+| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, 2 changes of the owner (or 1 node and 3 changes). Any delete may arrive late or never. | 6.0 million different situations, and 48 million more in the longer stories of `large`. No promise broken. |
 | **Apalache, the window** | Proves F4 and F4b for **any** times and settings, and any number of changes | Proved |
-| **Apalache, the files** | Proves F1 to F4 for stories of **any length**, with 2 nodes, 1 cleaning node, and up to 4 saves and 3 more snapshots at a time | Proved |
-| **Planted mistakes** | The same rules with one of them left out | 8 of 8 found |
+| **Apalache, the files** | Proves F1 to F4 for any number of steps, and any times and settings, with 2 nodes, 1 cleaning node, and at most 3 saves, 2 more snapshots and 2 changes of the owner in total | Proved |
+| **Planted mistakes** | The same rules with one of them left out | 11 of 11 found |
 | **The Go code of the window** | `TestHistoryRule` compares it with a plain list of all promises, for every sequence of up to 3 changes. `TestHistoryRuleInduction` checks single steps from every possible start. | 4,190,165 comparisons and 287,058 steps, no mistake |
 
-It was worth it. This check found the two orders of steps that are marked "Model" in the last rows of [section 4.6](#46-each-rule-is-needed). Our code had both mistakes, and all tests had passed.
+It was worth it. This check found two wrong orders of steps: the cleaning node deleted before it wrote the pointer, and the owner looked at the clock after its write ([section 4.6](#46-each-rule-is-needed)). Our code had both mistakes, and all tests had passed.
 
-Before this, we had a small model in Go. It went through 57.8 million situations and found neither mistake, because it treated "read the pointer, look at the clock, write the pointer" as **one** step. In TLA+ they are separate steps.
+Before this, we had a small model in Go, which is not in the repository. It went through 57.8 million situations and found neither mistake, because it treated "read the pointer, look at the clock, write the pointer" as **one** step. In TLA+ they are separate steps.
 This is the most important thing to get right in such a model.
 
 ## 6. Why TLA+
@@ -387,8 +409,8 @@ This is the most important thing to get right in such a model.
 Our risk is the **order of steps** of several nodes that share only a bucket. TLA+ was made to describe this. It is a language for the idea, not for the code.
 
 - It needs **no proofs by hand**. TLC tries all orders, and when a promise breaks, it prints the shortest story that leads there. Everybody can read this.
-- **Apalache** uses the same files and covers stories of any length.
-- It is the usual choice for this kind of system. For example, [Amazon uses it for its storage services](https://cacm.acm.org/practice/systems-correctness-practices-at-amazon-web-services).
+- **Apalache** uses the same files and covers any number of steps, for a small number of saves.
+- It is the usual choice for this kind of system. For example, [Amazon has used it for its cloud services](https://cacm.acm.org/practice/systems-correctness-practices-at-amazon-web-services).
 
 | Other option | Good at | Why not here |
 |---|---|---|
@@ -408,8 +430,11 @@ specification first, then the code.
 - **That owners with different clocks agree.** In the TLA+ specification all owners share one clock, and only the cleaning node may be behind. That a difference below the limit of A5 is harmless is shown in 4.4 by hand,
   but not checked by a computer.
 - **That the code does what section 3 says.** The tests support this, but do not prove it.
+- **That nothing is forgotten (F5, F6).** The specification does not contain reminders. 4.5 shows this by hand, and the tests look for forgotten alarms and files after every step.
+- **Deleting an actor.** All its files may go, only the pointer stays, and a new actor with the same name gets new file names. The tests cover this.
+- **Files that hold several changes.** They go only when their last change is not needed any more. The tests cover this too.
 - **That something happens in time.** We show that nothing wrong happens, not that cleaning or an alarm comes at the right time. The tests measure this.
-- **That a node with a wrong clock does no harm.** If a clock is wrong by more than A5 allows, history can be deleted too early, as today. F1 does not use clocks for deleting, so the newest version stays.
+- **That a node with a wrong clock does no harm.** If a clock is wrong by more than A5 allows, history can be deleted too early, as before. F1 does not use clocks for deleting, so the newest version stays.
 
 ## 8. Run it yourself
 
@@ -417,7 +442,7 @@ specification first, then the code.
 # the specification and the planted mistakes, about 10 minutes, needs Docker
 ./scripts/spec.sh
 
-# the sizes of section 5, about 1.5 hours
+# longer stories and a larger proof, about 1.5 hours
 ./scripts/spec.sh large
 
 # the stories without failures, and the rule of 3.2 against its definition
@@ -429,5 +454,13 @@ EVERY_FAILURE=0/16 go test ./durable -run TestEveryFailure -timeout 2h
 
 On GitHub, start the workflow **Spec** by hand.
 
-Words in the code: `keep`, `from`, `old` and `until` are `keep_s`, `from_s`, `old_keep_s` and `old_until_s` in the field `history` of `leader.json`, in seconds. The code is in `durable/window.go` (3.2), `durable/sparse.go`
-and `durable/replaced.go` (3.3), `durable/retention.go` and `durable/cleanup.go` (3.4), and `durable/alarm.go` and `durable/alarm_timers.go` (3.5).
+Words in the code: `keep`, `from`, `old` and `until` are `keep_s`, `from_s`, `old_keep_s` and `old_until_s` in the field `history` of `leader.json`, in seconds. The largest clock error is one second.
+
+| Section | Files in `durable/` |
+|---|---|
+| 3.1 | `publisher.go`, `journal_publish.go` |
+| 3.2 | `window.go` |
+| 3.3 | `compact.go`, `sparse.go`, `replaced.go` |
+| 3.4 | `retention.go`, `cleanup.go` |
+| 3.5 | `alarm.go`, `alarm_timers.go`, `scanner.go` |
+| 3.6 | `restore.go`, `export.go` |
