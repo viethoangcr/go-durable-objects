@@ -93,13 +93,7 @@ func (t *Turn) schedule(ctx context.Context, at time.Time, retries int) error {
 	if err != nil {
 		return err
 	}
-	shards := store.MaxAlarmShards
-	if s := a.m.caps.alarms; s != nil {
-		if n := s.AlarmShards(); n > 0 && n <= store.MaxAlarmShards {
-			shards = n
-		}
-	}
-	hint := k.HintSharded(uint64(at.UnixMilli()), a.generation, store.NewID(), shards)
+	hint := k.Hint(uint64(at.UnixMilli()), a.generation, store.NewID())
 	if _, err := t.SQL.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS _do_meta (
 		id INTEGER PRIMARY KEY CHECK(id=1), alarm_at_ms INTEGER NOT NULL,
 		retry_count INTEGER NOT NULL, indexed_hint_key TEXT NOT NULL)`); err != nil {
@@ -152,6 +146,7 @@ func (t *Turn) DeleteAlarm(ctx context.Context) error {
 
 var (
 	errStaleAlarm   = errors.New("superseded alarm")
+	errAlarmRunning = errors.New("alarm is already being delivered")
 	errAlarmHandler = errors.New("alarm handler failed")
 	errAlarmAbort   = errors.New("alarm handler aborted")
 )
@@ -202,6 +197,54 @@ func retryAlarm(ctx context.Context, t *Turn, _ *Request) (*Response, error) {
 	return nil, err
 }
 
+// alarmFlight is one delivery. An actor has at most one at a time.
+type alarmFlight struct {
+	hint string
+	done chan struct{}
+}
+
+// alarmTurnaround is how long a delivery waits for the previous one of the same actor.
+// When a handler sets its next alarm to now, that alarm is due before the handler's
+// own delivery has ended.
+const alarmTurnaround = time.Second
+
+// startAlarm admits a delivery. The caller must call the returned function at its end.
+func (m *Manager) startAlarm(ctx context.Context, key Key, hint string) (func(), error) {
+	timeout := time.NewTimer(alarmTurnaround)
+	defer timeout.Stop()
+	for {
+		m.mu.Lock()
+		running := m.alarms[key]
+		if running == nil {
+			defer m.mu.Unlock()
+			if m.closed || len(m.alarms) >= m.opts.Cache.MaxActors {
+				return nil, ErrOverloaded
+			}
+			flight := &alarmFlight{hint: hint, done: make(chan struct{})}
+			m.alarms[key] = flight
+			m.wg.Add(1)
+			return func() {
+				m.mu.Lock()
+				delete(m.alarms, key)
+				m.mu.Unlock()
+				close(flight.done)
+				m.wg.Done()
+			}, nil
+		}
+		m.mu.Unlock()
+		if running.hint == hint {
+			return nil, errAlarmRunning
+		}
+		select {
+		case <-running.done:
+		case <-timeout.C:
+			return nil, ErrOverloaded
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // triggerAlarm is a trusted control-plane operation. Admission pins the
 // epoch, and the final turn checks the schedule again after external I/O.
 func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hint string) (err error) {
@@ -210,24 +253,14 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	if !ok || handler == nil || h.NamespaceHash != store.NamespaceHash(key.Namespace) || h.ID != key.ID {
 		return ErrInvalid
 	}
-	m.mu.Lock()
-	if m.alarms[key] {
-		m.mu.Unlock()
+	finished, err := m.startAlarm(parent, key, hint)
+	if errors.Is(err, errAlarmRunning) {
 		return nil
 	}
-	if m.closed || len(m.alarms) >= m.opts.Cache.MaxActors {
-		m.mu.Unlock()
-		return ErrOverloaded
+	if err != nil {
+		return err
 	}
-	m.alarms[key] = true
-	m.wg.Add(1)
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		delete(m.alarms, key)
-		m.mu.Unlock()
-		m.wg.Done()
-	}()
+	defer finished()
 
 	parent, finish := m.tel.Start(parent, "alarm")
 	defer func() { finish(err) }()
@@ -259,8 +292,11 @@ func (m *Manager) triggerAlarm(parent context.Context, key Key, epoch uint64, hi
 	if errors.Is(err, errStaleAlarm) {
 		return nil
 	}
-	if err != nil || info.At.After(time.Now()) {
+	if err != nil {
 		return err
+	}
+	if info.At.After(time.Now()) {
+		return ErrUnavailable // the caller's clock is ahead, so it must try again
 	}
 	if info.At.UnixMilli() != int64(h.Millis) {
 		return ErrUnavailable

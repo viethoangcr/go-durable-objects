@@ -16,7 +16,7 @@ const maxWorkingSet = sqlite.MaxWorkingSet
 // Admission, idle selection and transitions all hold Manager.mu. SQLite
 // operations (including last-close checkpoint) stay on the turn goroutine.
 func (a *instance) idle() bool {
-	return !a.closed && !a.closing && !a.dirty.Load() && a.callers == 0 && len(a.calls) == 0 && !a.m.alarms[a.key]
+	return !a.closed && !a.closing && !a.dirty.Load() && a.callers == 0 && len(a.calls) == 0 && a.m.alarms[a.key] == nil
 }
 
 func (a *instance) evictable() bool {

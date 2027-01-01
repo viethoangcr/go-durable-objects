@@ -41,8 +41,6 @@ BASE_ENV = {
     "JOURNAL_INLINE": "1",
     "LEASE_BOUNDED_READS": "1",
     "EVICTION_POLICY": "adaptive",
-    "ALARM_SHARDS": "1",
-    "ALARM_REPAIR_INTERVAL_S": "3600",
     "ALARMS_ENABLED": "0",
     "GROUP_COMMIT_WINDOW_MS": "10",
     "LEASE_TTL_S": "20",

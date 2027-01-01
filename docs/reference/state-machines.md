@@ -37,7 +37,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Actor handle close & release handshake](#23-actor-handle-close--release-handshake) | `actor/cache.go`, `actor/gate.go`, `actor/manager.go` |
 | **2. Runtime** | [SQLite working copy & schema bootstrap](#24-sqlite-working-copy--schema-bootstrap) | `internal/sqlite/db.go`, `actor/turn.go` |
 | **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
-| **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
+| **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/alarm_timers.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `adaptive.go`, `sieve.go` |
 | **3. Storage** | [Manifest generation & journal placement](#31-manifest-generation--journal-placement) | `durable/publisher.go`, `durable/journal_publish.go`, `durable/journal.go` |
 | **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish.go`, `durable/journal_publish.go` |
@@ -504,7 +504,7 @@ One alarm per actor lives in `_do_meta` (`alarm_at_ms`, `retry_count` `0..6`,
 stateDiagram-v2
     [*] --> Unscheduled
     Unscheduled --> Scheduled: SetAlarm commits
-    Scheduled --> Scheduled: SetAlarm, repair, or no-op wake
+    Scheduled --> Scheduled: SetAlarm or no-op wake
     Scheduled --> Unscheduled: DeleteAlarm commits
     Scheduled --> Running: due hint matches epoch & SQLite
     Running --> Running: duplicate TriggerAlarm ignored
@@ -541,18 +541,36 @@ stateDiagram-v2
     Staged --> Active: manifest CAS commits hint
     Staged --> Deleted: other transition commits
     Active --> Retired: replaced or DeleteAll
-    Active --> Missing: object absent
-    Missing --> Active: repair recreates
-    Retired --> Deleted: cleanHints, due scan or repair
+    Retired --> Deleted: cleanHints, or when due
     Active --> Deleted: superseded or deleted gen
     Deleted --> [*]
 ```
 
-- Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
-  at the first future timestamp and deletes an unreferenced hint only when its
-  body no longer matches the manifest's `Transition`. It skips namespaces without
-  an alarm handler, whose outdated hints the repair deletes. The repair runs on
-  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default 24 h).
+- Each hint body stores the pre-CAS manifest transition ID. A due hint that the
+  manifest does not name is deleted only when its body no longer matches the
+  manifest's `Transition`. Until then, the save may still succeed.
+- Nothing recreates a hint, so it is always written before the CAS that needs it.
+
+#### Delivery
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listed: hint written
+    Listed --> Timer: due within 5 min 30 s
+    Timer --> [*]: alarm replaced or node stopped
+    Timer --> Queued: due
+    Queued --> Delivering: one of 64 slots is free
+    Delivering --> [*]: ran, or not wanted
+    Delivering --> Timer: failed, again in 5 s
+```
+
+- A node sets a timer when it saves an alarm or takes over an actor, and when it
+  reads the hint in a list (`scanAlarms`).
+- `readShards` reads each list that the node owns at the start, every 5 minutes and
+  when `Router.MembersChanged` reports that a node joined, drains or is gone. It
+  tries a failed read again after 5 s.
+- `scanAlarms` stops at the first hint that is due after the next read, or when the
+  node has 100,000 timers. It skips namespaces without an alarm handler.
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 

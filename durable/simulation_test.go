@@ -349,10 +349,9 @@ func Simulate(t *testing.T, seed uint64, attempts *linearizability.Recorder, rec
 		if r.ack.Alarm == "" {
 			t.Fatal("no committed schedule", r.key)
 		}
-		if random.IntN(2) == 0 {
-			if err := mem.DeleteImmutable(ctx, r.ack.Alarm); err != nil {
-				t.Fatal(err)
-			}
+		// Nothing restores a hint, so every saved alarm must have one.
+		if _, _, err := mem.Get(ctx, r.ack.Alarm); err != nil {
+			t.Fatal("committed schedule without a hint", r.key, err)
 		}
 		expected = append(expected, SimulationRoom{r.key, r.history, r.epoch})
 	}

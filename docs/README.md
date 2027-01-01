@@ -37,7 +37,7 @@ read **Start Here** first.
 - **[Resumable Streams](guides/streams.md)** — Durable event replay, ephemeral
   broadcasts, connection attachments, cursors, and reconnect rules.
 - **[Alarms](guides/alarms.md)** — Per-actor durable timers, at-least-once
-  execution, retry/repair rules, and rollout order.
+  execution, retry rules, and rollout order.
 - **[Testing Your Actors](guides/testing.md#test-your-own-actors)** — Unit and
   recovery testing with `godotest` (no cloud account required).
 

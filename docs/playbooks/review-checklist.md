@@ -39,8 +39,8 @@ conflicts with it needs a vision change first, however correct the code is.
 - [ ] Do clean reads in write-behind namespaces avoid arming the write-behind
   flush timer, and does `pending.deadline` exceed `wbState.window`
   (`actor/writebehind.go`)?
-- [ ] Are shared `Publisher` hooks (`gcRouter`, `alarmNamespaces`) accessed
-  atomically with no `-race` warnings?
+- [ ] Is the shared `Publisher` hook `gcRouter` accessed atomically with no `-race`
+  warnings?
 - [ ] Does `Router.ownerShared` (`internal/cluster/router.go`) isolate caller
   cancellation and clean up on panic?
 
@@ -58,5 +58,5 @@ conflicts with it needs a vision change first, however correct the code is.
 - [ ] Are all new env vars centralized in `internal/config` (split by subsystem,
   e.g. `actor.go`, `storage.go`, `alarms.go`) with strict `0`/`1` validation and
   `-local` rejection?
-- [ ] Do `ALARM_SHARDS < 16` writers (`HintSharded`) and scanners agree on shard
-  placement while draining legacy shards?
+- [ ] Is an alarm hint still written before the save that needs it, and deleted only
+  after `leader.json` showed that no save can need it? Nothing restores a lost hint.
