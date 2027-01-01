@@ -47,8 +47,10 @@ digest only once.
 - If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
   `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
   growing.
-- GC now follows reminders in `meta/cleanup/` instead of reading every actor, so also allow
-  `GET`, `PUT`, `DELETE` and `LIST` there. Actors from before the upgrade get a reminder
+- GC now follows reminders in `meta/cleanup/` instead of reading every actor. If your
+  credentials only allow some prefixes, allow `GET`, `PUT`, `DELETE` and `LIST` there
+  **before the upgrade**. Without `PUT`, no snapshot can be made: an actor refuses writes
+  after about 512 of them, and cannot be deleted. Actors from before the upgrade get a reminder
   with their next snapshot. Old objects of actors that are never used again stay.
 
 **History is now off by default.** Before, every actor kept 7 days. Now, only the newest

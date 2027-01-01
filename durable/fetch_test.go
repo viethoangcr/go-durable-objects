@@ -24,6 +24,7 @@ type slowStore struct {
 	delay       time.Duration
 	busy, most  int
 	opened      int
+	large       int           // opened files that are too large to read ahead
 	refuseClaim time.Duration // claims fail after this time
 	room        int           // more reads at once than this fail halfway, unless it is zero
 }
@@ -31,7 +32,7 @@ type slowStore struct {
 func (s *slowStore) slow(delay time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.delay, s.most, s.opened = delay, 0, 0
+	s.delay, s.most, s.opened, s.large = delay, 0, 0, 0
 }
 
 func (s *slowStore) wait(ctx context.Context) error {
@@ -67,6 +68,11 @@ func (s *slowStore) Open(ctx context.Context, key string) (io.ReadCloser, string
 	if err != nil {
 		s.count(-1)
 		return nil, "", err
+	}
+	if len(body) > maxReadAheadFile {
+		s.mu.Lock()
+		s.large++
+		s.mu.Unlock()
 	}
 	return batchReader{&slowBody{s, bytes.NewReader(body), store.IsSnapshot(key)}, func() error { s.count(-1); return nil }}, version, nil
 }
@@ -181,7 +187,8 @@ func TestRestoreWaitsOnceForManySegments(t *testing.T) {
 
 // The list of earlier segments would grow forever without the cut at the snapshot.
 func TestSegmentListsOnlyWhatTheSnapshotDoesNotCover(t *testing.T) {
-	p := node(t, storetest.New(time.Now), 20*time.Second)
+	st := &slowStore{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
 	p.ratio = 1 // keep the image that compaction needs
 	m := manager(t, p, 1)
 	n := 0
@@ -198,6 +205,14 @@ func TestSegmentListsOnlyWhatTheSnapshotDoesNotCover(t *testing.T) {
 	if err := compact(t.Context(), resident(t, p)); err != nil {
 		t.Fatal(err)
 	}
+	write(1)
+	m.Close()
+	st.slow(0)
+	coldStart(t, p)
+	if st.opened != 1 {
+		t.Fatalf("read %d files, but the snapshot covers all segments", st.opened)
+	}
+	m = manager(t, p, 1)
 	write(maxJournalEntries)
 	if seg := newestSegment(t, p); seg.PrevSeg == nil || seg.MaxBatch <= 70 || len(seg.Earlier) > 1 {
 		t.Fatalf("segment up to batch %d lists %d earlier ones", seg.MaxBatch, len(seg.Earlier))
@@ -283,6 +298,9 @@ func TestRestoreOverSlowConnection(t *testing.T) {
 			// Only the files that were already read ahead are read twice.
 			if st.most <= st.room || st.opened > writes+2+maxRestoreReads {
 				t.Fatalf("%d reads, %d at once", st.opened, st.most)
+			}
+			if st.large > 1 {
+				t.Fatalf("read the large file %d times", st.large)
 			}
 			requireIdle(t, st, p)
 		})
