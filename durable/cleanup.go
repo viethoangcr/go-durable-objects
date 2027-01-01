@@ -17,18 +17,23 @@ import (
 // due. A reminder goes away only once nothing is left to delete.
 const (
 	cleanupInterval = time.Hour
-	// A reminder falls due at least cleanupMargin after the window of what it covers.
-	// Within uploadLimit of writing it, the work that it announces ends.
-	cleanupMargin  = time.Hour
-	uploadLimit    = cleanupMargin / 2
-	cleanupWorkers = 32 // actors at a time
+	cleanupWorkers  = 32 // actors at a time
 )
+
+// pace is how fast history ages. Only tests change it.
+type pace struct {
+	// day is how far apart the reminders of an actor are, and the kept snapshots of a
+	// small one.
+	day time.Duration
+	// A reminder falls due at least margin after the window of what it covers. Within
+	// half of that, the work that it announces ends.
+	margin time.Duration
+}
 
 // cleanupDue is when everything that is replaced now has left the window. It is a
 // midnight, so that an actor gets at most one reminder a day.
 func (p *Publisher) cleanupDue(now time.Time, window time.Duration) time.Time {
-	const day = 24 * time.Hour
-	return now.Add(window + p.clockError + cleanupMargin).Truncate(day).Add(day)
+	return now.Add(window + p.clockError + p.pace.margin).Truncate(p.pace.day).Add(p.pace.day)
 }
 
 // remind makes sure that the actor is cleaned at due. A reminder that exists is fine.

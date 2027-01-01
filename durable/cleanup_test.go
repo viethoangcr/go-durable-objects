@@ -302,9 +302,9 @@ func TestNextReminder(t *testing.T) {
 
 // A cleanup that is due just before midnight must not come while its work still goes on.
 func TestReminderLeavesTime(t *testing.T) {
-	var p Publisher
+	p := node(t, storetest.New(time.Now), 20*time.Second)
 	now := time.Now().Truncate(24 * time.Hour).Add(-time.Second)
-	if due := p.cleanupDue(now, 0); due.Sub(now) < cleanupMargin {
+	if due := p.cleanupDue(now, 0); due.Sub(now) < time.Hour {
 		t.Fatal("due after", due.Sub(now))
 	}
 }
@@ -363,7 +363,7 @@ func TestUploadEndsBeforeReminder(t *testing.T) {
 		st.stuck = true
 		from := time.Now()
 		err := compact(t.Context(), s)
-		if took := time.Since(from); !errors.Is(err, context.DeadlineExceeded) || took >= cleanupMargin {
+		if took := time.Since(from); !errors.Is(err, context.DeadlineExceeded) || took >= p.pace.margin {
 			t.Fatal("upload ended after", took, err)
 		}
 	})

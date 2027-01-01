@@ -114,13 +114,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 					}
 					p.workers.Go(func() {
 						defer func() { <-slots }()
-						s.mu.Lock()
-						defer s.mu.Unlock()
-						if s.due() {
-							if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
-								p.tel.Log().Warn("snapshot failed", "error", err)
-							}
-						}
+						s.compactIfDue(ctx)
 					})
 					return ctx.Err() == nil
 				})
@@ -150,6 +144,21 @@ func (p *Publisher) runMaintenance(ratio float64) {
 			}
 		}
 	})
+}
+
+func (s *session) compactIfDue(ctx context.Context) {
+	if !s.waiting.CompareAndSwap(false, true) {
+		return // the last tick still waits for a save, which can take long
+	}
+	defer s.waiting.Store(false)
+	s.mu.Lock() // not TryLock: a busy actor is nearly always saving
+	defer s.mu.Unlock()
+	if !s.due() {
+		return
+	}
+	if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
+		s.p.tel.Log().Warn("snapshot failed", "error", err)
+	}
 }
 
 // retain runs one GC pass. A failed step does not stop the next one.
@@ -343,7 +352,7 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 		return r, err
 	}
 	r.ParentHash = digest(link)
-	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	ctx, stop := context.WithTimeout(ctx, s.p.pace.margin/2)
 	defer stop()
 	if due := s.p.cleanupDue(time.Now(), keeps); s.reminded.Before(due) {
 		if err := s.p.remind(ctx, s.key, due); err != nil {

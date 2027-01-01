@@ -177,6 +177,8 @@ and `_do_events`.
     the snapshot in use. With history, it is the newest one from before the window, or the
     kept one that it builds on while the actor has an owner. Snapshots are downloaded and
     verified only when there is an older object to delete.
+  - Before it deletes history of an actor without an owner, GC writes `leader.json` once. A
+    node that is just taking over the actor then fails to claim it and tries again.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
   - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
