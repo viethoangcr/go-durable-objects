@@ -454,9 +454,6 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		c.warm = false
 		<-m.warming
 	}
-	if a.closing {
-		return ErrOverloaded
-	}
 	// Publication frees a mailbox slot. Effects still pin eviction but may
 	// themselves call this actor, including with a single mailbox slot.
 	if len(a.calls) >= m.opts.Admission.MaxRequests || size > m.opts.Admission.MaxBytes-a.bytes {

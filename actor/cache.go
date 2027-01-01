@@ -195,12 +195,16 @@ func (a *instance) closedDB(path string) error {
 	a.m.mu.Lock()
 	defer a.m.mu.Unlock()
 	now := a.m.evictionNow()
-	a.m.open--
-	a.open, a.closing = false, false
-	a.evictEntry.Open = false
 	actual := a.withImage(size)
 	a.setActualDiskLocked(actual)
 	a.m.recordKnownSizeLocked(a.key, size)
+	a.closing = false
+	if len(a.calls) > 0 {
+		return nil // a call came during the close: keep the slot, the loop reopens
+	}
+	a.m.open--
+	a.open = false
+	a.evictEntry.Open = false
 	if a.admitted {
 		a.m.evictPolicy.OnDemoteT1(&a.evictEntry, now)
 	}

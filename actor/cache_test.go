@@ -163,6 +163,25 @@ func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 	}
 }
 
+func TestCallDuringIdleClose(t *testing.T) {
+	m := manager(t, fixture(), NewVolatile(8<<20), Options{})
+	for i := 1; i <= 64; i++ {
+		m.mu.Lock()
+		if a := m.actors[Key{"test", "one"}]; a != nil && a.open && a.idle() {
+			a.requestClose()
+		}
+		m.mu.Unlock()
+		if i%2 == 0 {
+			time.Sleep(50 * time.Microsecond) // let the close start
+		}
+		expect(t, m, "add", strconv.Itoa(i), strconv.Itoa(i))
+	}
+	until(t, m, func() bool { // the slot is counted once
+		a := m.actors[Key{"test", "one"}]
+		return !a.closing && a.open == (m.open == 1)
+	})
+}
+
 type slowRelease struct{ Publisher }
 
 func (p slowRelease) Acquire(ctx context.Context, key Key, path string, maxSchema uint32) (Session, Head, error) {
