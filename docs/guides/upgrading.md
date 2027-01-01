@@ -47,6 +47,9 @@ digest only once.
 - If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
   `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
   growing.
+- GC now follows reminders in `meta/cleanup/` instead of reading every actor, so also allow
+  `GET`, `PUT`, `DELETE` and `LIST` there. Actors from before the upgrade get a reminder
+  with their next snapshot. Old objects of actors that are never used again stay.
 
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:

@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // MaxAlarmShards is the number of alarm hint shards in the key layout. A
@@ -206,13 +207,15 @@ func IsSnapshot(key string) bool {
 }
 
 // Deletable reports whether key may ever be deleted: immutable actor data, an
-// alarm hint, a drain notice, a startup probe, or a node heartbeat once archived.
+// alarm hint, a cleanup reminder, a drain notice, a startup probe, or a node
+// heartbeat once archived.
 // Leader manifests and archived heartbeats may not.
 func Deletable(key string) bool {
 	_, hint := ParseHint(key)
 	_, drain := ParseDrainNotice(key)
 	_, node := ParseNodeKey(key)
-	return hint || drain || node || IsProbe(key) || strings.HasPrefix(key, "data/do/")
+	_, _, cleanup := ParseCleanup(key)
+	return hint || cleanup || drain || node || IsProbe(key) || strings.HasPrefix(key, "data/do/")
 }
 
 func actorShard(ns, actorID string) uint32 {
@@ -244,9 +247,33 @@ func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
 	return fmt.Sprintf("meta/alarms/%02x/%s/%s", s, asc(atMillis), k.path)
 }
 
+// CleanupPrefix holds the cleanup reminders of one shard in [0, MaxAlarmShards),
+// the first due first.
+func CleanupPrefix(shard int) string { return fmt.Sprintf("meta/cleanup/%02x/", shard) }
+
+// Cleanup returns the key of the reminder to clean the actor at due, in seconds.
+func (k ActorKey) Cleanup(due time.Time) string {
+	return CleanupPrefix(int(k.shard)) + asc(uint64(due.Unix())) + "/" + k.path
+}
+
+// ParseCleanup accepts only the exact form that Cleanup returns.
+func ParseCleanup(key string) (ActorKey, time.Time, bool) {
+	p := strings.Split(key, "/")
+	if len(p) != 6 || p[0] != "meta" || p[1] != "cleanup" || len(p[3]) < 3 {
+		return ActorKey{}, time.Time{}, false
+	}
+	k, ok := parseActor(p[4], p[5])
+	s, err := strconv.ParseUint(p[3][2:], 16, 63)
+	due := time.Unix(int64(s), 0)
+	return k, due, ok && err == nil && key == k.Cleanup(due)
+}
+
+// AllData returns the prefix of the immutable objects of every generation.
+func (k ActorKey) AllData() string { return "data/do/" + k.path + "/" }
+
 // DataPrefix isolates deletion and late uploads from a recreated actor.
 func (k ActorKey) DataPrefix(generation ID) string {
-	return "data/do/" + k.path + "/" + generation.String() + "/"
+	return k.AllData() + generation.String() + "/"
 }
 
 // Log returns the key of one published batch.

@@ -90,7 +90,7 @@ type Publisher struct {
 	idleConfirmDelay    time.Duration
 	clockError          time.Duration
 	retiredHints        chan string
-	gcOwner             atomic.Pointer[func() bool]
+	gcRouter            atomic.Pointer[gcRouter]
 	alarmNamespaces     atomic.Pointer[map[string]bool]
 	schemas             atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
 }
@@ -500,8 +500,9 @@ type session struct {
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
-	segments                []segRef // not covered by the snapshot, newest first
-	fetch                   *fetcher // from claim to restore
+	segments                []segRef  // not covered by the snapshot, newest first
+	fetch                   *fetcher  // from claim to restore
+	reminded                time.Time // a cleanup reminder exists for this time; only stage uses it
 	idleAck                 *time.Timer
 }
 
@@ -548,14 +549,8 @@ func (p *Publisher) AlarmShards() int {
 	return p.alarmShards
 }
 
-// setGCOwner installs the single-owner GC predicate safely from any goroutine.
-func (p *Publisher) setGCOwner(fn func() bool) {
-	if fn == nil {
-		p.gcOwner.Store(nil)
-		return
-	}
-	p.gcOwner.Store(&fn)
-}
+// setGCRouter installs what decides which node deletes what, from any goroutine.
+func (p *Publisher) setGCRouter(r gcRouter) { p.gcRouter.Store(&r) }
 
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 	s.mu.Lock()
@@ -705,6 +700,11 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 	m.Journal = nil
 	m.PrevSeg = nil
 	m.Epoch++
+	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	defer stop()
+	if err := p.remind(ctx, k, p.cleanupDue(time.Now(), 0)); err != nil {
+		return err
+	}
 	_, err = p.transition(ctx, k, &m, v)
 	if err == nil {
 		p.retireHint(m.Latest.Head.Alarm)

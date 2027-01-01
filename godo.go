@@ -248,7 +248,7 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		router = r
 		*closers = append(*closers, router.Close)
 		router.SetLocalFirstColdPlacement(a.cfg.Cluster.StickyLocalPlacement)
-		sealed.SetGCOwner(router.OwnsGC)
+		sealed.SetGCRouter(router)
 		api.Route = router.Invoke
 		api.RouteStream = router.Stream
 	}

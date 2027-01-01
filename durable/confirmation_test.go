@@ -135,7 +135,7 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	cutoff := at.Time.Add(retention)
-	if err := p.collect(ctx, cutoff); err != nil {
+	if err := collectAll(ctx, p, cutoff); err != nil {
 		t.Fatal(err)
 	}
 	checkExport(t, p, at, cutoff, 1)
@@ -143,14 +143,14 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 	confirmed := confirmedAt(t, p, second.Latest)
 	// Model distinct clocks: allow for error at the writer AND collector.
 	p.clockError = time.Second
-	if err := p.collect(ctx, confirmed.Add(retention+time.Second)); err != nil {
+	if err := collectAll(ctx, p, confirmed.Add(retention+time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	key := first.Snapshot.key(k, first.Generation)
 	if _, _, err := st.Get(ctx, key); err != nil {
 		t.Fatal("early deletion under skew", err)
 	}
-	if err := p.collect(ctx, confirmed.Add(retention+2*time.Second)); err != nil {
+	if err := collectAll(ctx, p, confirmed.Add(retention+2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
@@ -174,7 +174,7 @@ func TestFastReaderRetentionBoundary(t *testing.T) {
 	// needs the stored time of "two".
 	m.Close()
 	fast := target.Add(retention + r2ClockError - 500*time.Millisecond)
-	if err := p.collect(t.Context(), fast); err != nil {
+	if err := collectAll(t.Context(), p, fast); err != nil {
 		t.Fatal(err)
 	}
 	for name, at := range map[string]Point{"time": {Time: target}, "txid": {TXID: first.Latest.Head.Pos.TXID}} {
@@ -214,7 +214,7 @@ func TestMissingTimeProofFailsClosed(t *testing.T) {
 	for range 2 {
 		rejectExport(t, p, at, time.Now())
 		checkExport(t, p, Point{}, time.Now(), 2)
-		if err := p.collect(ctx, time.Now().Add(retention+time.Hour)); err == nil {
+		if err := collectAll(ctx, p, time.Now().Add(retention+time.Hour)); err == nil {
 			t.Fatal("collected with no evidence")
 		}
 		if _, _, err := mem.Get(ctx, first.Snapshot.key(k, first.Generation)); err != nil {

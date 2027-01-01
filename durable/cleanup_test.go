@@ -1,0 +1,354 @@
+package durable
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+)
+
+// collectStore counts the requests of a pass. It damages reads and refuses
+// deletes of the keys that the hooks select.
+type collectStore struct {
+	*storetest.Memory
+	mu                        sync.Mutex
+	links, downloads, deletes int
+	leaders                   map[string]int // reads of each leader.json
+	damage, refuse            func(key string) bool
+}
+
+func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	b, v, err := c.Memory.Get(ctx, key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if strings.HasSuffix(key, "/leader.json") {
+		c.leaders[key]++
+	}
+	if strings.HasSuffix(key, ".idx") {
+		c.links++
+	}
+	if store.IsSnapshot(key) {
+		c.downloads++
+	}
+	if err == nil && c.damage != nil && c.damage(key) {
+		b[len(b)-1] ^= 1
+	}
+	return b, v, err
+}
+
+func (c *collectStore) DeleteImmutable(ctx context.Context, key string) error {
+	c.mu.Lock()
+	c.deletes++
+	c.mu.Unlock()
+	if c.refuse != nil && c.refuse(key) {
+		return store.ErrThrottled
+	}
+	return c.Memory.DeleteImmutable(ctx, key)
+}
+
+func newCollectStore() *collectStore {
+	return &collectStore{Memory: storetest.New(time.Now), leaders: map[string]int{}}
+}
+
+func keys(t *testing.T, st store.Store, prefix string) (keys []string) {
+	t.Helper()
+	items, err := st.List(t.Context(), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		keys = append(keys, item.Key)
+	}
+	return keys
+}
+
+// A pass reads only actors that have something to clean, and a reminder stays until
+// nothing is left.
+func TestCleanupFollowsReminders(t *testing.T) {
+	ctx := t.Context()
+	st := newCollectStore()
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	m := manager(t, p, 1)
+	quiet, err := store.NewActorKey(p.prefix, testKey.Namespace, "quiet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed(t, m, "quiet")
+	seed(t, m, testKey.ID)
+	expect(t, m, "one", "1")
+	before, k := current(t, p)
+	if err := compact(ctx, resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	if left := keys(t, st, "meta/cleanup/"); len(left) != 1 {
+		t.Fatal("reminders for two actors with one snapshot:", left)
+	}
+	old := before.Snapshot.key(k, before.Generation)
+	pass := func(later time.Duration) {
+		t.Helper()
+		clear(st.leaders)
+		if err := p.cleanDue(ctx, time.Now().Add(later)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(retention)
+	if _, _, err := st.Get(ctx, old); err != nil || len(st.leaders) != 0 {
+		t.Fatal("cleaned inside the window", err, st.leaders)
+	}
+	pass(retention + 48*time.Hour)
+	if _, _, err := st.Get(ctx, old); !errors.Is(err, store.ErrNotFound) {
+		t.Fatal("superseded snapshot not deleted", err)
+	}
+	if left := keys(t, st, "meta/cleanup/"); len(left) != 0 || st.leaders[quiet.Leader()] != 0 {
+		t.Fatal("worked for an actor with nothing to clean", left, st.leaders)
+	}
+
+	// Deleting the actor is work too, and its data does not wait for the window.
+	if err := p.DeleteAll(ctx, testKey, before.Generation.String()); err != nil {
+		t.Fatal(err)
+	}
+	pass(48 * time.Hour)
+	if left := append(keys(t, st, k.AllData()), keys(t, st, "meta/cleanup/")...); len(left) != 0 {
+		t.Fatal("deleted actor left objects", left)
+	}
+}
+
+// What a node leaves behind when it dies is found, although nobody uses the actor.
+func TestCleanupAfterCrash(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		dead := node(t, mem, 20*time.Second)
+		dead.ratio = 1
+		m := seeded(t, dead, 1)
+		expect(t, m, "one", "1")
+		s := resident(t, dead)
+		s.mu.Lock()
+		err := s.compact(t.Context(), false)
+		staged := s.prepared
+		s.mu.Unlock()
+		if err != nil || staged == nil {
+			t.Fatal("no staged snapshot", err)
+		}
+		before, k := current(t, dead)
+		dead.Close()
+
+		p := node(t, mem, 20*time.Second)
+		// The first pass that sees the owner cannot know yet that it is dead, and the
+		// next one releases the actor.
+		for i := range time.Duration(3) {
+			if err := p.cleanDue(t.Context(), time.Now().Add((i+1)*(retention+48*time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Minute)
+		}
+		after, _ := current(t, p)
+		if after.Owner != (store.ID{}) || after.Latest != before.Latest {
+			t.Fatal("dead owner not released", after)
+		}
+		if _, _, err := mem.Get(t.Context(), staged.key(k, before.Generation)); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("unused snapshot of a dead owner not deleted", err)
+		}
+		if left := keys(t, mem, "meta/cleanup/"); len(left) != 0 {
+			t.Fatal("reminder left", left)
+		}
+		expect(t, manager(t, p, 1), "", "1")
+	})
+}
+
+type oneShard int
+
+func (s oneShard) OwnsAlarmShard(shard int) bool { return shard == int(s) }
+func (oneShard) OwnsGC() bool                    { return false }
+
+func TestCleanDueFailures(t *testing.T) {
+	ctx := t.Context()
+	st := newCollectStore()
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	ids := []string{"a", "b", "c"}
+	actors := map[string]store.ActorKey{}
+	m := manager(t, p, 1)
+	add := func(id string) {
+		t.Helper()
+		if _, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "add", IdempotencyKey: store.NewID().String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range ids {
+		k, err := store.NewActorKey(p.prefix, testKey.Namespace, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actors[id] = k
+		seed(t, m, id)
+		add(id)
+		s, _ := p.active.Load(k)
+		if err := compact(ctx, s.(*session)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Close()
+
+	now := time.Now()
+	// run moves to the next pass that finds all reminders due, and checks the counts.
+	run := func(name string, later time.Duration, links, downloads int, failed string) {
+		t.Helper()
+		now = now.Add(later)
+		st.links, st.downloads, st.deletes = 0, 0, 0
+		err := p.cleanDue(ctx, now)
+		if st.links != links || st.downloads != downloads || (err == nil) != (failed == "") ||
+			err != nil && !strings.Contains(err.Error(), failed) {
+			t.Fatalf("%s: %d links, %d downloads, %d deletes, %v", name, st.links, st.downloads, st.deletes, err)
+		}
+	}
+	const days = 24 * time.Hour
+	n := len(ids)
+	data := len(keys(t, st, "data/do/"))
+	kept := func() {
+		t.Helper()
+		if got := len(keys(t, st, "data/do/")); got != data {
+			t.Fatalf("%d objects, want %d", got, data)
+		}
+	}
+	run("nothing due", 0, 0, 0, "")
+	st.damage = func(key string) bool { return strings.HasSuffix(key, ".idx") }
+	run("damaged link", retention+2*days, n, 0, "leader.json")
+	st.damage = store.IsSnapshot
+	run("damaged snapshot", 2*days, n, n, "leader.json")
+	st.damage = nil
+	kept()
+	st.refuse = func(key string) bool { return strings.HasPrefix(key, "data/do/") }
+	run("deletes refused", 2*days, n, n, "object not deleted")
+	kept()
+	// An actor with an undeletable object does not hold up the others.
+	st.refuse = func(key string) bool { return strings.HasPrefix(key, actors["a"].AllData()) }
+	run("one delete refused", 2*days, n, n, "object not deleted")
+	for id, k := range actors {
+		if before := len(keys(t, st, k.AllData())); (before > 2) != (id == "a") {
+			t.Fatal(id, keys(t, st, k.AllData()))
+		}
+	}
+	st.refuse = nil
+	run("retry", 2*days, 1, 1, "")
+	run("nothing left", 100*days, 0, 0, "")
+	if left := keys(t, st, "meta/cleanup/"); st.deletes != 0 || len(left) != 0 {
+		t.Fatal("work left", st.deletes, left)
+	}
+
+	// A store that refuses every delete is not asked for each of many actors.
+	due := now.Add(-days)
+	for range 500 {
+		k, err := store.NewActorKey(p.prefix, testKey.Namespace, store.NewID().String())
+		if err == nil {
+			err = p.remind(ctx, k, due)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.setGCRouter(oneShard(3))
+	own := len(keys(t, st, store.CleanupPrefix(3)))
+	run("one shard", 0, 0, 0, "")
+	if st.deletes != own {
+		t.Fatalf("%d deletes, want the %d of this shard", st.deletes, own)
+	}
+	p.gcRouter.Store(nil)
+	st.refuse = func(string) bool { return true }
+	run("all deletes refused", 0, 0, 0, "the store refuses deletes")
+	if st.deletes >= maxDeleteFailures+2*cleanupWorkers {
+		t.Fatalf("%d attempts at a store that refuses all deletes", st.deletes)
+	}
+	m = manager(t, p, 1)
+	for _, id := range ids {
+		r, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "get"})
+		if err != nil || string(r.Payload) != "1" {
+			t.Fatal(id, r, err)
+		}
+	}
+}
+
+func TestSweepProbes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := newCollectStore()
+		for range 3 {
+			node(t, st, 20*time.Second)
+		}
+		time.Sleep(probeAge)
+		old, err := st.List(t.Context(), store.ProbePrefix)
+		if err != nil || len(old) != 9 {
+			t.Fatal("want three probes per node", old, err)
+		}
+		p := node(t, st, 20*time.Second)
+		sweep := func(refused bool, deletes, left int) {
+			t.Helper()
+			st.deletes = 0
+			if err := p.sweepProbes(t.Context(), time.Now()); errors.Is(err, store.ErrThrottled) != refused || !refused && err != nil {
+				t.Fatal(err)
+			}
+			items, err := st.List(t.Context(), store.ProbePrefix)
+			if err != nil || st.deletes != deletes || len(items) != left+3 {
+				t.Fatalf("%d deletes tried, left %v, %v", st.deletes, items, err)
+			}
+		}
+		st.refuse = func(string) bool { return true }
+		sweep(true, maxDeleteFailures, 9)
+		// Many that cannot be deleted, not all in a row, do not hold up the others.
+		st.refuse = func(key string) bool { return key != old[4].Key }
+		sweep(true, 9, 8)
+		st.refuse = nil
+		sweep(false, 8, 0) // the three probes of the new node stay
+	})
+}
+
+// A node that gains GC after its first check does not wait a day for a pass.
+func TestMaintenanceSchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		p := node(t, mem, 20*time.Second)
+		gone := store.NewID()
+		if _, _, err := mem.PutIfAbsent(t.Context(), store.NodeKey(gone), []byte("heartbeat")); err != nil {
+			t.Fatal(err)
+		}
+		k, err := store.NewActorKey(p.prefix, "gone", "gone")
+		if err == nil {
+			err = p.remind(t.Context(), k, time.Now())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		router := &latecomer{}
+		p.setGCRouter(router)
+		p.runMaintenance(1)
+		time.Sleep(90 * time.Minute)
+		if left := keys(t, mem, "meta/cleanup/"); len(left) != 0 {
+			t.Fatal("due reminder ignored", left)
+		}
+		if len(keys(t, mem, store.ProbePrefix)) == 0 {
+			t.Fatal("collected without owning it")
+		}
+		router.owned.Store(true)
+		time.Sleep(25 * time.Hour) // probes stay for a day
+		p.Close()
+		if left := keys(t, mem, store.ProbePrefix); len(left) != 0 {
+			t.Fatal("a pass left startup probes", left)
+		}
+		if _, _, err := mem.Get(t.Context(), store.DeadNodeKey(gone)); err != nil {
+			t.Fatal("a pass did not archive the heartbeat of a dead node", err)
+		}
+	})
+}
+
+type latecomer struct{ owned atomic.Bool }
+
+func (*latecomer) OwnsAlarmShard(int) bool { return true }
+func (l *latecomer) OwnsGC() bool          { return l.owned.Load() }

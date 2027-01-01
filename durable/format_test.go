@@ -49,7 +49,7 @@ func TestUnsupportedFormatIsRejectedAndUnchanged(t *testing.T) {
 				return p.DeleteAll(t.Context(), testKey, m.Generation.String())
 			},
 			"collect": func(t *testing.T, p *Publisher, _ manifest) error {
-				return p.collect(t.Context(), time.Now().Add(30*24*time.Hour))
+				return collectAll(t.Context(), p, time.Now().Add(30*24*time.Hour))
 			},
 		} {
 			t.Run(state+"/"+name, func(t *testing.T) {
