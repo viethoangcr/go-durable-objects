@@ -26,11 +26,11 @@ import (
 
 // This file plays one story of an actor again and again: writes, evictions, moves and
 // cleanups. Each time, another request to the bucket goes wrong. After every change of
-// the bucket, it restores the actor from nothing but the bucket, and checks each
-// promise:
+// the bucket, it reads nothing but the bucket, and checks each promise:
 //
-//   - the newest version is there, and is at least what a caller was told,
-//   - every save restores until the window that it was promised ends,
+//   - the newest version restores, and is at least what a caller was told,
+//   - after a delete or a new snapshot, every save restores until the window that it was
+//     promised ends,
 //   - a reminder exists while there is something to clean,
 //   - and in the end, only the newest version is left.
 //
@@ -164,6 +164,41 @@ func (b *promisedBucket) check(l *line, deleted bool) {
 			return
 		}
 	}
+}
+
+// unused lists what a start of the actor does not read. Unlike unneeded, it does not ask
+// the code that it tests. The log of a write that never ended stays until the next
+// snapshot.
+func (b *promisedBucket) unused(l *line) (unused []string, err error) {
+	st := &readKeys{Memory: b.Memory, read: map[string]bool{}}
+	r, k := bucketReader(st, l.p), testActor()
+	m, _, err := r.read(context.Background(), k)
+	if err == nil {
+		err = restoreTo(b.t.TempDir(), r, k, m)
+	}
+	items, _ := b.Memory.List(context.Background(), k.AllData())
+	for _, item := range items {
+		d, _ := store.ParseDataKey(item.Key)
+		snapshot := strings.TrimSuffix(item.Key, ".idx") + ".ltx"
+		if !st.read[item.Key] && !st.read[snapshot] && (d.Snapshot || d.TXID <= uint64(m.Snapshot.Head.Pos.TXID)) {
+			unused = append(unused, item.Key)
+		}
+	}
+	return unused, err
+}
+
+// readKeys notes what is read.
+type readKeys struct {
+	*storetest.Memory
+	mu   sync.Mutex
+	read map[string]bool
+}
+
+func (r *readKeys) Get(ctx context.Context, key string) ([]byte, string, error) {
+	r.mu.Lock()
+	r.read[key] = true
+	r.mu.Unlock()
+	return r.Memory.Get(ctx, key)
 }
 
 // unneeded lists what the newest version does not use, except the log of a write that
@@ -549,9 +584,9 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 		if b.refuseDeletes {
 			return
 		}
-		leader, _, err := bucketReader(b.Memory, l.p).read(t.Context(), testActor())
-		if unneeded, reminders := b.unneeded(leader); err != nil || len(unneeded) > 0 || reminders > 0 {
-			b.fail("in the end, %d reminders and %v are left, %v", reminders, unneeded, err)
+		unused, err := b.unused(l)
+		if reminders, _ := b.Memory.List(t.Context(), "meta/cleanup/"); err != nil || len(unused) > 0 || len(reminders) > 0 {
+			b.fail("in the end, %d reminders and %v are left, %v", len(reminders), unused, err)
 		}
 	})
 	return b
@@ -561,9 +596,6 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 // of 16 parts, which together are all of them.
 func playAll(t *testing.T, stories []story) {
 	first, step := 0, 499
-	if testing.Short() {
-		step = 997
-	}
 	if part := os.Getenv("EVERY_FAILURE"); part != "" {
 		if _, err := fmt.Sscanf(part, "%d/%d", &first, &step); err != nil || step < 1 {
 			t.Fatal("EVERY_FAILURE must be like 0/16")
@@ -625,7 +657,7 @@ func TestEveryFailure(t *testing.T) {
 			})
 		}
 	})
-	if t.Failed() {
+	if t.Failed() || testing.Short() {
 		return
 	}
 	for i, base := range bases {

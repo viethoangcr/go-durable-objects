@@ -147,9 +147,11 @@ func (p *Publisher) runMaintenance(ratio float64) {
 }
 
 func (s *session) compactIfDue(ctx context.Context) {
-	if !s.mu.TryLock() {
-		return // a save can hold it for long: look again at the next tick
+	if !s.waiting.CompareAndSwap(false, true) {
+		return // the last tick still waits for a save, which can take long
 	}
+	defer s.waiting.Store(false)
+	s.mu.Lock() // not TryLock: a busy actor is nearly always saving
 	defer s.mu.Unlock()
 	if !s.due() {
 		return

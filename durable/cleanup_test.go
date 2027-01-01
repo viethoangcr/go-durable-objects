@@ -300,7 +300,7 @@ func TestUploadEndsBeforeReminder(t *testing.T) {
 		st.stuck = true
 		from := time.Now()
 		err := compact(t.Context(), s)
-		if took := time.Since(from); !errors.Is(err, context.DeadlineExceeded) || took >= cleanupMargin {
+		if took := time.Since(from); !errors.Is(err, context.DeadlineExceeded) || took >= p.pace.margin {
 			t.Fatal("upload ended after", took, err)
 		}
 	})
