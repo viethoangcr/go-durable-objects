@@ -209,9 +209,6 @@ func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now
 			if look && there {
 				base = link.base()
 			}
-			if base.Batch == 1 {
-				return reference{}, unneeded, nil
-			}
 			return base, unneeded, nil
 		}
 		base = link.base()
