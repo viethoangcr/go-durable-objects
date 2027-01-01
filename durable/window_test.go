@@ -173,19 +173,27 @@ func TestHistoryStartsWhenTurnedOn(t *testing.T) {
 		m := seeded(t, off, 1)
 		expect(t, m, "one", "1")
 		snapshot(off)
+		at, k := current(t, off)
 		expect(t, m, "two", "2")
 		snapshot(off) // deletes the one before it
 		m.Close()
+		time.Sleep(time.Second)
+		if _, _, err := st.PutIfAbsent(t.Context(), indexKey(at.Snapshot.key(k, at.Generation)), []byte("a failed delete")); err != nil {
+			t.Fatal(err)
+		}
 		before := time.Now()
 		time.Sleep(time.Minute)
 		m = manager(t, week, 1)
 		expect(t, m, "three", "3")
 		after := time.Now()
+		// The cleanup must cope with what was deleted before the history began.
+		if err := collectAll(t.Context(), week, time.Now().Add(8*24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 		time.Sleep(time.Minute)
 		expect(t, m, "four", "4")
 		snapshot(week)
 		m.Close()
-		// The cleanup must cope with snapshots from before the history.
 		if err := collectAll(t.Context(), week, time.Now().Add(24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}

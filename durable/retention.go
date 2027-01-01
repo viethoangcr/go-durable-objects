@@ -67,7 +67,10 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		fenced = true
 	}
 	left, pending := false, false
-	var floor reference
+	var (
+		floor    reference
+		unneeded map[string]bool
+	)
 	searched, verified := m.Deleted, false
 	inUse := strings.TrimSuffix(m.Snapshot.key(k, m.Generation), ".ltx")
 	remove := func(key string) error {
@@ -109,12 +112,12 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 					return err
 				}
 			}
-			if floor, err = p.floor(ctx, k, m, now); err != nil {
+			if floor, unneeded, err = p.floor(ctx, k, m, now); err != nil {
 				return err
 			}
 			searched = true
 		}
-		if !m.collectable(d, floor) {
+		if !m.collectable(d, floor) && !unneeded[item.Key] {
 			left = true
 			return nil
 		}
@@ -167,30 +170,65 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	return retired || covered || ended && m.pending(d)
 }
 
-// floor returns the newest snapshot whose batch was confirmed before the window, or the
-// zero reference if none was. Without a window it is the one in use. The caller
-// verifies its body.
-func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now time.Time) (reference, error) {
+// floor returns the snapshot from which everything inside the window restores, or the
+// zero reference if everything stays. Without a window it is the one in use. The caller
+// verifies its body. unneeded are the keys of snapshots inside the window that no restore
+// uses. One from before the window stays until the floor has passed it.
+func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now time.Time) (_ reference, unneeded map[string]bool, _ error) {
 	if p.keeps(m, now) == 0 && !m.hasHistory() {
-		return m.Snapshot, nil
+		return m.Snapshot, nil, nil
 	}
-	cutoff := p.cutoff(m, now)
+	unneeded = map[string]bool{}
+	cutoff, base := p.cutoff(m, now), m.Snapshot
+	var checked reference // the last base that was looked up, and whether it is there
+	there := false
 	for r := m.Snapshot; r.Batch > 1; {
 		link, err := p.previous(ctx, k, m.Generation, r)
 		if errors.Is(err, store.ErrNotFound) && r != m.Snapshot {
-			return reference{}, nil // history was off until after r
+			return reference{}, unneeded, nil // history was off until after r
 		}
 		if err != nil {
-			return reference{}, fmt.Errorf("%s: %w", indexKey(r.key(k, m.Generation)), err)
+			return reference{}, nil, fmt.Errorf("%s: %w", indexKey(r.key(k, m.Generation)), err)
 		}
 		confirmed, err := p.confirmedByLink(ctx, k, m.Generation, m, link)
 		if err != nil {
-			return reference{}, fmt.Errorf("publication time of %s: %w", r.key(k, m.Generation), err)
+			return reference{}, nil, fmt.Errorf("publication time of %s: %w", r.key(k, m.Generation), err)
 		}
-		if !confirmed.After(cutoff) {
-			return r, nil
+		old := !confirmed.After(cutoff)
+		// The owner may be uploading a snapshot whose history starts at the base of the one
+		// in use. Otherwise, a base other than the previous snapshot makes that one unneeded.
+		// The base exists, unless history was off.
+		look := old && r == m.Snapshot && m.Owner != (store.ID{}) || !old && link.base() != link.Previous
+		if look && link.base() != checked {
+			if there, err = p.exists(ctx, link.base().key(k, m.Generation)); err != nil {
+				return reference{}, nil, fmt.Errorf("base of %s: %w", r.key(k, m.Generation), err)
+			}
+			checked = link.base()
+		}
+		if old {
+			if look && there {
+				base = link.base()
+			}
+			return base, unneeded, nil
+		}
+		base = link.base()
+		if look && there {
+			unneeded[link.Previous.key(k, m.Generation)] = true
 		}
 		r = link.Previous
 	}
-	return reference{}, nil
+	return reference{}, unneeded, nil
+}
+
+// exists returns an error if it cannot find out: unknown is not missing.
+func (p *Publisher) exists(ctx context.Context, key string) (bool, error) {
+	body, err := p.openBatch(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_ = body.Close() // closing early can fail, and says nothing about the object
+	return true, nil
 }

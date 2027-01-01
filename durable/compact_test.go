@@ -184,21 +184,24 @@ func checkRetentionLedger(t *testing.T, inline bool) {
 	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range superseded {
-		if _, _, err := mem.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
-			t.Fatal("superseded object not collected", key, err)
-		}
-	}
 	rejectExport(t, p, Point{Time: cutoff.Add(-1)}, now)
 	rejectExport(t, p, Point{TXID: points[0].Head.Pos.TXID}, now)
 	checkExport(t, p, Point{Time: cutoff}, now, 3)
 	for i := 3; i < len(points); i++ {
 		checkExport(t, p, Point{TXID: points[i].Head.Pos.TXID}, now, i+1)
 	}
+	m.Close() // the cleanup keeps one snapshot more for an owner
 	now = now.Add(24 * time.Hour)
 	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range superseded {
+		if _, _, err := mem.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("superseded object not collected", key, err)
+		}
+	}
+	m = manager(t, p, 2)
+	expect(t, m, "", "7")
 	checkExport(t, p, Point{Time: now.Add(-time.Hour)}, now, 7)
 	if !resident(t, p).committed(ctx, points[0]) {
 		t.Fatal("lost original commit proof")
@@ -824,6 +827,7 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, _ := current(t, p)
+	m.Close()
 	st.corrupt = true
 	rejectExport(t, p, Point{}, time.Now())
 	if err := collectAll(ctx, p, time.Now().Add(retention)); err == nil {

@@ -150,6 +150,7 @@ func TestTimeProofAcrossDelayedCAS(t *testing.T) {
 	if _, _, err := st.Get(ctx, key); err != nil {
 		t.Fatal("early deletion under skew", err)
 	}
+	m.Close() // the cleanup keeps one snapshot more for an owner
 	if err := collectAll(ctx, p, confirmed.Add(retention+2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
