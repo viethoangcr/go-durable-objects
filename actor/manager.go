@@ -294,14 +294,28 @@ func (m *Manager) invoke(ctx context.Context, key Key, req *Request, method Meth
 }
 
 func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Response, error) {
-	if !m.live() {
-		return nil, ErrUnavailable
-	}
 	ctx := c.ctx
 	c.result = make(chan result, 1)
 	c.expires = time.Now().Add(m.opts.Admission.MaxWait)
-	if err := m.enqueue(key, c, req, epoch); err != nil {
-		return nil, err
+	timeout := time.After(m.opts.Admission.MaxWait)
+	for {
+		if !m.live() {
+			return nil, ErrUnavailable
+		}
+		err := m.enqueue(key, c, req, epoch)
+		if err == nil {
+			break
+		}
+		if err != errEvicting {
+			return nil, err
+		}
+		select {
+		case <-c.actor.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timeout:
+			return nil, ErrOverloaded
+		}
 	}
 	defer func() {
 		m.mu.Lock()
@@ -314,7 +328,6 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 	}()
 	// A queue timeout is confirmed non-dispatch only if the caller wins
 	// this claim before the turn loop. Once started, wait for publication.
-	timeout := time.After(time.Until(c.expires))
 	for {
 		select {
 		case <-ctx.Done():
@@ -346,6 +359,10 @@ func (m *Manager) runCall(key Key, req *Request, c *call, epoch uint64) (*Respon
 	}
 }
 
+// errEvicting means that the call was not admitted because its actor is being
+// evicted while idle. Try again once c.actor is done.
+var errEvicting = errors.New("actor is being evicted")
+
 // Insert the loading instance before opening SQLite. Concurrent cold calls
 // share its bounded queue and exactly one acquisition, including on failure.
 func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
@@ -367,6 +384,22 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 	}
 	if size > m.opts.Admission.MaxTotalBytes-m.bytes || size > m.opts.Admission.MaxBytes {
 		return ErrOverloaded
+	}
+	if a != nil && a.closed {
+		// A failed actor rejects calls: its alarm callback may make one, and the
+		// actor waits for that callback.
+		if !a.releasing.Load() {
+			return ErrUnavailable
+		}
+		if a.callers >= m.opts.Admission.MaxRequests || size > m.opts.Admission.MaxBytes-a.bytes {
+			return ErrOverloaded
+		}
+		a.callers++
+		a.bytes += size // until finish
+		m.bytes += size
+		m.tel.Pending.Add(float64(size))
+		c.actor = a
+		return errEvicting
 	}
 	now := m.evictionNow()
 	coldAdmit := false
@@ -420,12 +453,6 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 		// Joining an existing activation consumes no new restore capacity.
 		c.warm = false
 		<-m.warming
-	}
-	if a.closed {
-		return ErrUnavailable
-	}
-	if a.closing {
-		return ErrOverloaded
 	}
 	// Publication frees a mailbox slot. Effects still pin eviction but may
 	// themselves call this actor, including with a single mailbox slot.
