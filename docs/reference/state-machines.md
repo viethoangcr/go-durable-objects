@@ -288,8 +288,8 @@ stateDiagram-v2
 ```
 
 - **Mailbox bounds:** `MaxRequests`, `MaxBytes`, and `MaxTotalBytes`. `MaxWait`
-  only bounds the wait in `Queued`; once the loop wins `claimed`, the caller
-  waits for the output gate.
+  only bounds the wait in `Queued` and, before it, for an idle eviction (2.3);
+  once the loop wins `claimed`, the caller waits for the output gate.
 - **Pre-turn rejects:** Calls past their mailbox deadline (`expires`) return
   `ErrOverloaded` before the handler runs.
 - **Post-gate effects:** Stream events dispatch in order before `Replied`.
@@ -374,14 +374,18 @@ stateDiagram-v2
 ```
 
 - **Declined close invariant:** If `case <-a.closeDB:` sees `a.dirty`, a pending
-  batch, or an in-flight publish, it **must** reset `a.closing = false` under
-  `Manager.mu`; otherwise future calls are permanently rejected as overloaded.
+  batch, an in-flight publish, or a waiting call, it **must** reset
+  `a.closing = false` under `Manager.mu`; otherwise the actor is never idle
+  again, so it is never closed or evicted.
+- **Call during a close:** It is queued. If the close has already started, the
+  actor keeps its slot and reopens the file.
 - **Warm reopen:** `HandleClosed` keeps the session and disk reservation. A
   corrupt or missing idle file fails the current call with `ErrUnavailable`; a
   subsequent call activates fresh from the manifest.
-- **Release:** `Evict` requires an idle, stream-empty actor. `Drain` closes
-  streams first, sets `releasing = true`, and lets the final dirty batch use
-  `PublishAndRelease`. `finish` deletes `m.actors[key]`, frees warm/cold
+- **Release:** `Evict` requires an idle, stream-empty actor. A call that arrives
+  during the release waits for `Finished`, then activates the actor again.
+  `Drain` closes streams first, sets `releasing = true`, and lets the final
+  dirty batch use `PublishAndRelease`. `finish` deletes `m.actors[key]`, frees warm/cold
   restore slots, notifies the eviction policy, and fails remaining queued calls.
 
 ### 2.4 SQLite working copy & schema bootstrap
