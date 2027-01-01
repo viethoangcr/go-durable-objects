@@ -23,8 +23,9 @@ cosign verify ghcr.io/viethoangcr/go-durable-objects@sha256:<digest> \
 ### Pre-flight checklist
 
 - **Exclusive prefix & least privilege:** One bucket prefix per cluster; grant
-  `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` on immutable data and
-  alarm hints only. Keep the prefix out of bucket lifecycle expiry rules.
+  `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` only on the objects listed
+  in [storage](../guides/storage.md#provider-setup). Keep the prefix out of bucket
+  lifecycle expiry rules.
 - **Network & clocks:** Keep client ports private (`NetworkPolicy` enforced),
   match `LEASE_TTL_S` across every pod, and keep host UTC clocks within **1 s**.
 - **Rollout order:**
