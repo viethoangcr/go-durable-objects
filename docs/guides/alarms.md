@@ -8,7 +8,8 @@ queue.
 Each durable actor holds **at most one scheduled alarm** at a time. To track
 multiple future tasks, store them in a SQLite table inside the actor and
 schedule the alarm for the earliest due time. Alarms require durable storage;
-`-local` and `actor.NewVolatile` reject them.
+`-local` and `actor.NewVolatile` reject them. For one-time and cron jobs, see the
+[scheduler example](../../examples/scheduler/README.md).
 
 ## Quick try (bundled counter example)
 

@@ -65,6 +65,9 @@ it running and try any of the bundled examples:
 - **ACP (agent sessions):** Run `go run ./examples/agents/cmd/acp -demo` to
   watch two agent sessions exchange a durable handoff. See the
   [ACP guide](examples/agents/README.md).
+- **Scheduler (one-time and cron jobs):** Stop the demo server, then run
+  `CGO_ENABLED=1 go run ./examples/scheduler -local`. See the
+  [scheduler guide](examples/scheduler/README.md).
 
 ## API overview
 

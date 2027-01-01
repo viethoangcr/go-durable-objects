@@ -19,6 +19,8 @@ read **Start Here** first.
   of it.
 - **[Generic State Actor](../examples/state/README.md)** — A small Go service that
   lets an application in TypeScript or any language keep its own business logic.
+- **[Scheduler](../examples/scheduler/README.md)** — One-time and cron jobs, with one
+  actor and one alarm for each job.
 
 ## Building an Application
 
