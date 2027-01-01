@@ -296,7 +296,8 @@ at any moment, because a crash only means that the next step does not come.
 
 **A new save** is made after the take-over that set `keep`, so it is newer than `from`, and covered by `keep`. ∎
 
-**Fact F4b: `begins` never goes back.** When time passes, `t − window` only grows. When the setting gets longer, `from` holds the old value. When it gets shorter, `old` keeps the window as it was. ∎
+**Fact F4b: `begins` never goes back.** When time passes, `t − window` only grows. When the setting gets longer, `from` holds the old value. When it gets shorter, `old` keeps the window as it was. This needs times that
+only go up from one write of the pointer to the next, so the cleaning node writes the pointer too (4.4). ∎
 
 We need this fact below: **what was once too old stays too old.** It is the reason for the number `from`.
 
@@ -310,7 +311,7 @@ One more consequence: a snapshot that is deleted because its successor has an ol
 ### 4.4 No delete hits a file that is needed (F1, F2, F3)
 
 Names are never used twice (A4), and no replaced file comes back. So it is enough to show that a file is not needed *when the delete is decided*, and can never be needed *later*. Then it does not
-matter when the delete arrives. There are four kinds.
+matter when the delete arrives. There are five kinds.
 
 **1. The owner deletes the replaced snapshot `c`, with PITR on.** The pointer write succeeded, so `c` is not in use (F1). It is nobody's base (4.3), so no promised save starts from it (F2). All changes stay. The cleaning
 node may also delete such a snapshot, for the same reason. ∎
@@ -332,6 +333,8 @@ The last point needs two things. The cleaning node looks at the clock **before**
 two. Our first version of this proof forgot the node that is already taking over. The TLA+ specification found it. ∎
 
 **4. The cleaning node deletes files that were never used.** It does this only for files of an earlier owner, or if nobody owns the actor. The pointer write that would use them can only fail (A1). ∎
+
+**5. The cleaning node deletes another copy of the snapshot in use,** uploaded by a node that then lost the actor. A snapshot must contain a later save than the one in use to replace it, so this copy is never used. ∎
 
 **If a reply is lost,** the owner cannot know whether `c` is still in use. It deletes nothing, so there is nothing to show. ∎
 

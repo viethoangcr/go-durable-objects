@@ -23,7 +23,10 @@ These promises are checked after every step:
 - **F2:** every save that is still promised can be restored. The promise is the longest setting that covered the save while
   it was still promised. The specification keeps it in a list of its own, so the rule is not compared with itself.
 - **F3:** both stay true when the deletes arrive that are on their way, in any order.
-- **F4:** the four numbers in the pointer cover every promise. **F4b:** what was once too old stays too old.
+- **F4:** the four numbers in the pointer cover every promise.
+
+`WindowProof.tla` also shows **F4b:** what was too old when the cleaning node wrote the pointer stays too old. It proves this
+and F4 for any number of saves.
 
 ## Run it
 

@@ -37,7 +37,7 @@ Save(at) ==
 Clean(clock) ==
     /\ clock <= now
     /\ tooOld' = Max(tooOld, Begins(window, clock))
-    /\ written' = IF Mistake = "cleaner does not write first" THEN written ELSE now
+    /\ written' = now
     /\ UNCHANGED <<now, window, taken, save>>
 
 TimePasses(t) == t > now /\ now' = t /\ UNCHANGED <<window, written, taken, save, tooOld>>
@@ -57,7 +57,7 @@ Start ==
 
 \* F4: a save that is still promised is never too old.
 PromisesAreInTheWindow == now < save.promised => save.at > Begins(window, now)
-\* F4b: what was once too old stays too old.
+\* F4b: what was too old when the cleaning node wrote the pointer stays too old.
 TooOldStaysTooOld == Begins(window, now) >= tooOld
 
 Wanted == PromisesAreInTheWindow /\ TooOldStaysTooOld

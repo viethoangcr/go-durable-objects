@@ -278,9 +278,9 @@ CleanerDeletes ==
     LET p        == cleaner.pointer
         limit    == FirstNeeded(p, IF Mistake = "cleaner reads the clock last" THEN now ELSE cleaner.clock, cleaner.wrote)
         chain    == {i \in used : SaveOf(i) <= SaveOf(p.snapshot)}
-        \* Later snapshots from which no history starts
+        \* Later snapshots from which no history starts. They can go even if nothing else can.
         skipped  == {i \in chain \ {p.snapshot} :
-                        SaveOf(i) > SaveOf(limit) /\ Base(First({j \in chain : SaveOf(j) > SaveOf(i)})) /= i}
+                        SaveOf(i) > (IF limit = None THEN 0 ELSE SaveOf(limit)) /\ Base(First({j \in chain : SaveOf(j) > SaveOf(i)})) /= i}
         \* Uploaded by an owner that lost the actor before it could use them
         ended(e) == \/ e < p.epoch \/ (e = p.epoch /\ p.owner = Nobody)
                     \/ Mistake = "cleaner deletes what the owner has not used yet"
@@ -289,9 +289,8 @@ CleanerDeletes ==
         \* Contains the same save as the snapshot in use. A snapshot must contain a later one to come into use.
         copies   == {f \in files : f.kind /= "change" /\ f.number /= p.snapshot /\ SaveOf(f.number) = SaveOf(p.snapshot)}
     IN  /\ cleaner.step = "cleaning"
-        /\ deletes' = deletes \union unused \union copies \union
-                         (IF limit = None THEN {}
-                          ELSE Before(limit) \union (files \intersect {Snapshot(i) : i \in skipped}))
+        /\ deletes' = deletes \union unused \union copies \union (files \intersect {Snapshot(i) : i \in skipped})
+                         \union (IF limit = None THEN {} ELSE Before(limit))
         /\ cleaner' = NoCleaning
         /\ UNCHANGED <<now, pointer, files, nodes, snapshots, used, saves, undecided>>
 -----------------------------------------------------------------------------
