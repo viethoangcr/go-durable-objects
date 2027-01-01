@@ -40,6 +40,10 @@ func (s *session) rememberSnapshot(m manifest) {
 // upload covers what this misses: a full queue, a failed delete, a crash, or an older
 // setting that still promises history.
 func (s *session) deleteOlder(m manifest) {
+	if s.unneeded != (reference{}) {
+		s.deleteSoon(s.unneeded.key(s.key, m.Generation))
+		s.unneeded = reference{}
+	}
 	if s.p.window != 0 {
 		return
 	}
@@ -55,13 +59,17 @@ func (s *session) deleteOlder(m manifest) {
 		if promised {
 			continue
 		}
-		select {
-		case s.p.replaced <- o.key:
-		default:
-		}
+		s.deleteSoon(o.key)
 	}
 	s.objects = kept
 	s.rememberSnapshot(m)
+}
+
+func (s *session) deleteSoon(key string) {
+	select {
+	case s.p.replaced <- key:
+	default:
+	}
 }
 
 func (p *Publisher) deleteReplaced(ctx context.Context) {

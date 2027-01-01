@@ -19,6 +19,7 @@ and offline `doctl export`.
 - `compact.go` — Folded compaction image (`s.image`), background maintenance loop, snapshot staging & CAS sharing.
 - `cleanup.go` — Cleanup reminders (`meta/cleanup/`): written before the work, followed by the owner of the shard.
 - `window.go` — `historyRule`: how much history one actor promises (`history` in `leader.json`).
+- `sparse.go` — With history, which snapshots stay: `snapshotLink.Base` names the one to restore from.
 - `replaced.go` — Without history, the owner deletes what a new snapshot replaced.
 - `retention.go`, `export.go`, `confirmation.go` — PITR cutoff, GC `collect`/`floor`, `snapshotLink`, offline `Export`.
 - `cluster.go` — `Publisher.Cluster`, the sealed operations for `internal/cluster`: placement, drain notices and routed alarms.

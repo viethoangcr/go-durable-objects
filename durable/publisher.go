@@ -524,6 +524,7 @@ type session struct {
 	fetch                   *fetcher  // from claim to restore
 	reminded                time.Time // a cleanup reminder exists for this time; only stage uses it
 	objects                 []object  // in use, see remember
+	unneeded                reference // the snapshot that history does not need, once it is replaced
 	idleAck                 *time.Timer
 }
 

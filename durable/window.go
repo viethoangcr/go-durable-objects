@@ -88,11 +88,11 @@ func (p *Publisher) cutoff(m manifest, now time.Time) time.Time {
 	return now.Add(-p.keeps(m, now) - p.clockError)
 }
 
-// oldest is the earliest time that can still be restored.
-func (p *Publisher) oldest(m manifest, now time.Time) time.Time {
-	oldest, from := p.cutoff(m, now), time.Unix(m.History.From, 0).Add(-p.clockError)
-	if from.After(oldest) {
+// starts is the time from which the history of this actor is promised.
+func (p *Publisher) starts(m manifest, now time.Time) time.Time {
+	starts, from := now.Add(-p.keeps(m, now)), time.Unix(m.History.From, 0)
+	if from.After(starts) {
 		return from
 	}
-	return oldest
+	return starts
 }

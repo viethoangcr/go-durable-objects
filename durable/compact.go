@@ -269,17 +269,15 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	if s.confirmed >= frozen.Latest.Started {
 		observed = s.confirmed
 	}
-	link, err := json.Marshal(snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed})
-	if err != nil {
-		return err
-	}
 	r := frozen.Latest
 	r.Operation, r.Epoch = store.NewID(), frozen.Epoch
-	r.SourceHash, r.ParentHash = digest(source), digest(link)
+	r.SourceHash = digest(source)
 	r.DataHash, r.Size = hex.EncodeToString(h.Sum(nil)), size-w.left
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
-	err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
+	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
+	link.Base, link.Changes = s.p.historyBase(ctx, s.key, frozen, logs, time.Now())
+	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
 	s.compacting = nil
@@ -290,6 +288,9 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	if s.closed || s.released || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
+	}
+	if link.Base != (reference{}) {
+		s.unneeded = link.Previous
 	}
 	if !install && !s.full() {
 		cp := r
@@ -335,12 +336,17 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 }
 
 // stage uploads and verifies a snapshot. What it replaces is kept for the window keeps.
-func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte, keeps time.Duration) error {
+func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, history snapshotLink, keeps time.Duration) (reference, error) {
+	link, err := json.Marshal(history)
+	if err != nil {
+		return r, err
+	}
+	r.ParentHash = digest(link)
 	ctx, stop := context.WithTimeout(ctx, uploadLimit)
 	defer stop()
 	if due := s.p.cleanupDue(time.Now(), keeps); s.reminded.Before(due) {
 		if err := s.p.remind(ctx, s.key, due); err != nil {
-			return err
+			return r, err
 		}
 		s.reminded = due
 	}
@@ -348,13 +354,13 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 	cctx := telemetry.WithPurpose(ctx, "compact")
 	applied, err := s.p.data.PutSnapshot(cctx, key, out, r.Size)
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
-		return err
+		return r, err
 	}
 	if !applied && err == nil {
-		return errors.New("snapshot already exists")
+		return r, errors.New("snapshot already exists")
 	}
 	if err := s.create(cctx, indexKey(key), link); err != nil {
-		return err
+		return r, err
 	}
 	var errPrev, errSnap error
 	var wg sync.WaitGroup
@@ -365,7 +371,7 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 		errSnap = s.p.verifySnapshot(cctx, s.key, generation, r)
 	})
 	wg.Wait()
-	return errors.Join(errPrev, errSnap)
+	return r, errors.Join(errPrev, errSnap)
 }
 
 func (p *Publisher) verifySnapshot(ctx context.Context, key store.ActorKey, gen store.ID, r reference) error {

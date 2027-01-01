@@ -25,6 +25,17 @@ type snapshotLink struct {
 	Source   reference `json:"source"`
 	Previous reference `json:"previous"`
 	Observed int64     `json:"observed_ns,omitzero"`
+	// Base is the kept snapshot from which the batches up to Source restore, if it is
+	// not Previous. Changes is how many bytes of them there are.
+	Base    reference `json:"base,omitzero"`
+	Changes int64     `json:"changes,omitzero"`
+}
+
+func (l snapshotLink) base() reference {
+	if l.Base != (reference{}) {
+		return l.Base
+	}
+	return l.Previous
 }
 
 func indexKey(key string) string { return strings.TrimSuffix(key, ".ltx") + ".idx" }
@@ -37,7 +48,8 @@ func (p *Publisher) previous(ctx context.Context, k store.ActorKey, gen store.ID
 	var link snapshotLink
 	if digest(body) != r.ParentHash || json.Unmarshal(body, &link) != nil || !r.covers(link.Source) ||
 		link.Previous.Batch >= r.Batch || !validSegment(link.Previous, link.Source, r.Epoch) ||
-		(link.Observed != 0 && link.Observed < link.Source.Started) {
+		(link.Observed != 0 && link.Observed < link.Source.Started) ||
+		link.base().Batch > link.Previous.Batch || !validSegment(link.base(), link.Source, r.Epoch) {
 		return snapshotLink{}, errors.New("invalid snapshot history")
 	}
 	return link, nil
@@ -58,7 +70,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	if at != (Point{}) && p.keeps(m, now) == 0 {
 		return manifest{}, errors.New("this actor keeps no history")
 	}
-	cutoff := p.oldest(m, now)
+	cutoff := p.starts(m, now).Add(-p.clockError)
 	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
 		return manifest{}, fmt.Errorf("specify one recovery point within the history of this actor, which starts at %s", cutoff.UTC().Format(time.RFC3339))
 	}
@@ -68,7 +80,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	if at == (Point{}) {
 		return m, nil
 	}
-	head := m.Latest
+	head, base := m.Latest, m.Snapshot
 	for m.Snapshot.Batch > 1 {
 		if at.TXID >= m.Snapshot.Head.Pos.TXID {
 			break
@@ -86,7 +98,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 				break
 			}
 		}
-		m.Latest, m.Snapshot = link.Source, link.Previous
+		m.Latest, m.Snapshot, base = link.Source, link.Previous, link.base()
 	}
 	// Walk the open journal + .seg chain to locate the target boundary.
 	entries, err := p.collectEntries(ctx, k, m)
@@ -134,7 +146,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 			return manifest{}, errors.New("TXID precedes retained history")
 		}
 	}
-	m.Latest = chosen.Ref
+	m.Latest, m.Snapshot = chosen.Ref, base
 	// Trim open journal entries after chosen so validJournal() holds.
 	if chosen.Ref.Batch <= m.Snapshot.Batch {
 		m.Journal = nil

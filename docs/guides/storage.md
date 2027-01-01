@@ -174,8 +174,8 @@ and `_do_events`.
   actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
   hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
   to 32 actors at a time.
-  - Cleaning an actor keeps the newest verified snapshot from before the window plus
-    every delta after it, and without history the snapshot in use. Snapshots are downloaded and verified only when there is an older
+  - Cleaning an actor keeps the newest verified snapshot from before the window, or the
+    earlier one that it builds on while the actor has an owner, plus every delta after it, and without history the snapshot in use. Snapshots are downloaded and verified only when there is an older
     object to delete.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
@@ -214,6 +214,11 @@ node claims it. **A save stays as long as any setting promised that covered it:*
 | 7 → 0 days | Like 7 → 3: only the newest version is left from day 27. |
 
 An actor that nobody uses keeps the window that it had.
+
+History keeps every change, but few snapshots: a new one replaces the one before it, unless
+the changes since the last kept snapshot are at least twice its size. An actor whose snapshot is below 8 MiB
+then keeps at most one a day. Restoring an earlier save replays at most 240 MiB of changes.
+This does not affect how fast an actor starts.
 
 ### Free pages
 
