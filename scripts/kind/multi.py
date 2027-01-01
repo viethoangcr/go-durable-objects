@@ -1,9 +1,7 @@
 """Host-side clients, independent acknowledgment ledger and targeted faults."""
-import base64
 import collections
 import concurrent.futures
 import contextlib
-import hashlib
 import http.client
 import json
 import os
@@ -536,31 +534,18 @@ def alarms(nodes):
                 conn.close()
 
     now = lambda: int(time.time()*1000)
-    # Force the actor and its shard onto different peers.
-    def preferred(ns, key):
-        return max(nodes, key=lambda n: hashlib.sha256(f"{ns}\0{key}\0{n}".encode()).digest())
-    for i in range(128):
-        actor = f"defer-{i}"
-        shard = 2166136261
-        ns = base64.urlsafe_b64encode(hashlib.sha256(b"go-do-ns-v1\0counter").digest()[:16]).rstrip(b"=")
-        for b in ns + actor.encode():
-            shard = (shard ^ b)*16777619 & 15
-        scanner = preferred("_do_alarms", f"{shard:02x}")
-        if preferred("counter", actor) != scanner:
-            break
+    actor = "defer"
     change(actor, "later", now()+600000)
     early = change(actor, "earlier", now(), 1)
     owner = manifest(actor)["owner"]
-    assert owner != scanner
     # An unsuccessful handler must publish a new retry, not an increment.
     wait(lambda: due(actor) != early, 25)
     assert due(actor) and invoke(service, actor) == 0
     assert invoke(service, actor, "unlock", False) == 1
     wait(lambda: not due(actor), 30)
     assert invoke(service, actor) == 2
-    data = metrics(owner)
-    assert 'godo_alarm_events_total{event="peer"}' in data and 'event="retry"' in data
-    print("remote alarm", scanner, "->", owner, "failed, retried and applied once")
+    assert 'godo_alarm_events_total{event="retry"}' in metrics(owner)
+    print("alarm failed, retried and applied once by", owner)
     past = now()+5000
     change("cancel", "arm", past)
     assert not change("cancel", "cancel")
@@ -573,17 +558,16 @@ def alarms(nodes):
     assert now() >= future and invoke(service, "later") == 1
     print("cancellation and delayed replacement verified")
     start = time.monotonic()
-    change("missing", "arm", now()+8000)
-    before = manifest("missing")
+    change("killed", "arm", now()+8000)
+    before = manifest("killed")
     victim = before["owner"]
-    assert state("drop-hint") == {"removed": True}
     kill(nodes[victim])
-    # Only inspect fixture metadata until the scanner publishes the result.
-    wait(lambda: not due("missing"), 190)
-    after = manifest("missing")
+    # Only inspect fixture metadata until a survivor publishes the result.
+    wait(lambda: not due("killed"), 60)
+    after = manifest("killed")
     assert after["owner"] not in (zero, victim) and after["epoch"] > before["epoch"]
-    assert invoke(service, "missing") == 1 and invoke(service, "cancel") == 0
-    print("missing hint, SIGKILL and idle recovery in", round(time.monotonic()-start, 2), "s")
+    assert invoke(service, "killed") == 1 and invoke(service, "cancel") == 0
+    print("SIGKILL and idle alarm recovery in", round(time.monotonic()-start, 2), "s")
     return members(exclude=victim)
 
 

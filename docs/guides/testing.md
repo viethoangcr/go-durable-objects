@@ -210,7 +210,7 @@ commit `d560705`; `chat` and `editor` need Playwright + Chrome):
   deterministic seeds (5 with `-short`) of 1,000 virtual-time steps across 3
   processes and 8 actors with native SQLite, LTX restores, storage faults (8%
   pre-apply 503, 4% lost response, 4% post-apply 503), lease pauses, router
-  failover, and 400 alarm deliveries (including deleted-hint repair).
+  failover, and 400 alarm deliveries.
 
 ### Linearizability checks
 

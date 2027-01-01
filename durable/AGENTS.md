@@ -2,12 +2,12 @@
 
 This package implements object-storage durability for `godo`: node leases, peer
 discovery, publication/restore, 64 KiB binary-framed manifests +
-`.seg` seals, background compaction, optional PITR, GC, alarm scanning,
+`.seg` seals, background compaction, optional PITR, GC, alarm delivery,
 and offline `doctl export`.
 
 ## File Map
 
-- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`, `AlarmShards`.
+- `publisher.go` — `Config`, `Publisher`, `Open`, `Acquire`/`claim`, `Validate`/`ValidateLocal`, `Close`.
 - `store_config.go` — `StoreConfig` and the R2, S3 and Azure Blob configs, with credential redaction.
 - `schema.go` — `NamespaceSchema` versions and migration-chain digests, advertised by peers and stored in `meta/schemas/`; `canonicalMigration` must never change.
 - `schema_guard.go` — `CheckSchemas` and `schemaGuard`: check at startup and claim; record after the migration ran, before the manifest CAS.
@@ -23,7 +23,9 @@ and offline `doctl export`.
 - `replaced.go` — Without history, the owner deletes what a new snapshot replaced.
 - `retention.go`, `export.go`, `confirmation.go` — PITR cutoff, GC `collect`/`floor`, `snapshotLink`, offline `Export`.
 - `cluster.go` — `Publisher.Cluster`, the sealed operations for `internal/cluster`: placement, drain notices and routed alarms.
-- `lease.go`, `alarm.go`, `scanner.go` — Node lease renewal, peer discovery, alarm hint scan/repair/cleanup.
+- `lease.go` — Node lease renewal and peer discovery.
+- `scanner.go` — `RunAlarms`; `readShards` reads the lists that this node owns, every 5 minutes and when the members change.
+- `alarm_timers.go`, `alarm.go` — Bounded timers for alarms that are due soon; delivery of one alarm and deletion of its hint.
 
 ## Invariants
 
@@ -32,7 +34,8 @@ and offline `doctl export`.
 3. **One format & hash chains:** `decodeManifest` rejects every format but 2. Never treat an unreadable manifest as a missing actor: no claim, delete, collection or hint cleanup may follow. Verify `ParentHash`, `SourceHash`, and `DataHash` across every journal entry and `.seg` boundary. `earlier` in a `.seg` only says what to read ahead; never trust it instead of `prev_seg`.
 4. **Retention GC & PITR safety:** Record `observed_ns` in `snapshotLink` on compaction; resolve timestamps via `confirmedByLink`. After GC deletes pre-snapshot `.seg` objects (`TXID <= floor`), `restore` and `Export` (latest, `--at-txid`, `--at-time`) must continue working without fetching deleted pre-snapshot segments. Whatever makes objects superfluous later must call `remind` **first**: nothing else finds them. Delete a replaced object only after the CAS that replaced it is known to have succeeded.
 5. **Takeover `.ack` preservation:** On `claim()` takeover, check `p.observation(...)` before stamping wall-clock `Observed` so existing idle `.ack` timestamps are never overwritten.
-6. **Concurrency:** `p.gcRouter` and `p.alarmNamespaces` are `atomic.Pointer` fields. `TestDistributedSimulation` runs 5 seeds under `-short` and 50 seeds in full/CI runs.
+6. **Alarm hints:** Write a hint before the save that needs it: nothing restores a lost one. A local session may show that an alarm is wanted, never that it is not. Delete an unwanted hint only if `leader.json` no longer has the transition stored in the hint.
+7. **Concurrency:** `p.gcRouter` is an `atomic.Pointer` field. `TestDistributedSimulation` runs 5 seeds under `-short` and 50 seeds in full/CI runs.
 
 ## Recipe: Adding a Field to `manifest` or `snapshotLink`
 

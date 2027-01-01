@@ -52,6 +52,7 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		if errors.Is(err, store.ErrOutcomeUnknown) {
 			att := cloneManifest(m)
 			s.attempted = &att
+			s.p.setAlarmTimer(next.Alarm) // it may be saved: its delivery finds out
 			if s.committed(ctx, r) {
 				// r is new in this CAS, so the CAS landed. With release it also
 				// cleared the owner: any owner now is a successor, not ours to clear.
@@ -68,7 +69,7 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		s.released = true
 	}
 	if base.Alarm != next.Alarm {
-		s.p.retireHint(base.Alarm)
+		s.p.alarmReplaced(base.Alarm, next.Alarm)
 	}
 	s.countBatch(&pl)
 	// If a warm actor with history goes idle (and we are not releasing), emit one debounced .ack.

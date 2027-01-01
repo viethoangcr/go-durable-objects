@@ -104,13 +104,11 @@
   "modes": [
     {
       "name": "optimized",
-      "description": "v2 binary journal + inline + open-fresh + 1 alarm shard + 3600s repair + lease-bounded reads (unbatched)",
+      "description": "v2 binary journal + inline + open-fresh + lease-bounded reads (unbatched)",
       "bucket_suffix": "optimized",
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -140,8 +138,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -162,8 +158,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -184,8 +178,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -206,8 +198,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -228,8 +218,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -257,8 +245,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -284,8 +270,6 @@
       "env": {
         "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",

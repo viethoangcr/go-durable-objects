@@ -435,10 +435,6 @@ func startMiniCluster(t *testing.T, pods int, maxStreams int, getDelay, putDelay
 				SecretAccessKey: "testsecret",
 			},
 			LeaseTTL: 20 * time.Second,
-			Alarms: durable.AlarmConfig{
-				Shards:         1,
-				RepairInterval: time.Hour,
-			},
 			Limits: durable.ConcurrencyConfig{
 				MaxUploads: 64,
 			},

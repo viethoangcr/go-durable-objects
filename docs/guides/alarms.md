@@ -56,7 +56,7 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
    calling `Turn.SetAlarm` inside `AlarmTurn` schedules the next wakeup
    atomically with your SQL writes and stream events.
 
-**Starting the scanner:**
+**Starting the delivery:**
 
 - **`godo.App`:** Set `Config.Alarms.Enabled = true` (or `ALARMS_ENABLED=1` via
   `godo.ConfigFromEnv()`). In cluster mode, `godo` spreads the shards
@@ -91,41 +91,40 @@ An alarm runs in **two phases** so external I/O never blocks SQLite turns:
   activation, under the same hint. `Publisher.DeleteAll` fences the whole
   generation, including its pending alarm.
 
-## Discovery, repair and cost
+## Delivery and cost
 
-Because cold actors are not in memory, `godo` indexes pending alarms in object
-storage so scanners can wake them on time:
+Example: at 9:00, one actor sets an alarm for 9:02, and another actor sets one for the
+next day.
 
-- **Storage & wake hints:** SQLite `_do_meta` stores the due timestamp, retry
-  count, and a unique hint. Before manifest CAS, writes stage a wake-hint key at
-  `meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}`.
-  The nonce suffix prevents delayed deletes from removing a newer schedule.
-  Replaced hints are queued for background cleanup.
-- **Shard scanning:** Active pods split the shards via rendezvous hashing and
-  scan every **5 seconds** (up to 4 concurrent deliveries per shard). The shard
-  owner routes `TriggerAlarm` to the actor's owner over peer mTLS, which
-  verifies epoch, generation, exact hint, and SQLite due time before running. A
-  standalone node scans all shards.
-- **Reducing idle `LIST` cost (`ALARM_SHARDS`):** Default is `16` active shards
-  (16 first-page `LIST`s every 5 s across the fleet). For low alarm volume, set
-  `ALARM_SHARDS=1` across all pods. Unused ("legacy") shards are still checked
-  with exponential backoff—starting at 15 s up to every 15 minutes while empty
-  (resetting to 5 s if a hint is found or a scan fails)—so rolling `ALARM_SHARDS`
-  changes do not drop alarms. If alarms are unused, leave `ALARMS_ENABLED=0` for
-  zero alarm `LIST` traffic.
-- **Periodic repair (`ALARM_REPAIR_INTERVAL_S`):** The shard-0 owner walks
-  `meta/do/` at startup and every 24 hours (default) to recreate any missing
-  hints (for example, if a bucket lifecycle rule accidentally deleted one). Each
-  repair pass costs `LIST` + one `GET` per manifest and per scheduled hint;
-  budget this linear cost before enabling alarms at very high actor
-  cardinality. A failed pass is retried, and a new owner of shard 0 starts its
-  own pass, within an hour. An actor whose manifest cannot be read fails the whole
-  pass, so repair stays hourly until that is fixed.
-- **Removing a namespace or its alarm handler:** Its alarms are kept, not
-  delivered, and cannot delay others. While another namespace handles alarms, each
-  repair pass deletes the outdated hints and logs a warning with the number of
-  alarms still due. They run if a release with the handler returns. To drop them,
-  cancel them or delete the actors first.
+- **9:02:** The node that runs the actor knows the alarm and sets a timer in memory. The
+  alarm runs on time.
+- **The next day:** The node may have forgotten the actor by then. But each alarm also
+  has a small object in the bucket, its *hint*. Hints are in 16 lists, sorted by time.
+  Every list belongs to one node, which reads its beginning **every 5 minutes** and sets
+  timers for what is due soon.
+
+If a node stops or crashes, the others read their lists at once, so its alarms are not
+lost. After a crash, an alarm can be late by the time that a takeover needs: up to about
+30 seconds with the default `LEASE_TTL_S`.
+
+| | |
+| --- | --- |
+| Name of a hint | `meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}` |
+| Requests without due alarms | 4,608 `LIST` a day for the whole cluster, however many actors exist. None with `ALARMS_ENABLED=0`. |
+| Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier: up to 5 minutes if it was just saved (counted as `no_timer`). 64 deliveries at a time, the rest waits in a queue. |
+| Failed delivery | Tried again after 5 seconds |
+
+- **Never delete hints yourself,** and exclude the prefix from lifecycle rules of the
+  bucket. `godo` writes a hint before the save that needs it, but nothing writes a
+  missing one again. Its alarm then only runs if it is due soon when a node takes over
+  the actor.
+- **Replaced alarms:** `godo` deletes their hints in the background, or at the latest
+  when they fall due. If their namespace has no alarm handler by then, they stay.
+- **Removing a namespace or its alarm handler:** Its alarms are kept, not delivered, and
+  cannot delay others. Each list read logs a warning with the number of
+  hints that are due, which can include those of replaced alarms. They
+  run if a release with the handler returns. To drop them, cancel them or delete the
+  actors first.
 
 For alerting and incident steps on alarms, see
 [Operations](../operations/operations.md#observe-and-recover). For all alarm

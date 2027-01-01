@@ -31,15 +31,13 @@ func TestNewRejectsInvalidLimits(t *testing.T) {
 		})
 	}
 	for name, set := range map[string]func(*Config){
-		"nil store":            func(c *Config) { c.Storage.Store = nil },
-		"typed nil r2":         func(c *Config) { c.Storage.Store = (*durable.R2Config)(nil) },
-		"empty r2 bucket":      func(c *Config) { c.Storage.Store = durable.R2Config{} },
-		"empty s3 bucket":      func(c *Config) { c.Storage.Store = durable.S3Config{} },
-		"empty az container":   func(c *Config) { c.Storage.Store = durable.AzureBlobConfig{} },
-		"lease TTL":            func(c *Config) { c.Storage.LeaseTTL = time.Hour },
-		"alarm shards":         func(c *Config) { c.Alarms.Shards = -1 },
-		"storage alarm shards": func(c *Config) { c.Storage.Alarms.Shards = 17 },
-		"max actors":           func(c *Config) { c.Actor.Cache.MaxActors = -1 },
+		"nil store":          func(c *Config) { c.Storage.Store = nil },
+		"typed nil r2":       func(c *Config) { c.Storage.Store = (*durable.R2Config)(nil) },
+		"empty r2 bucket":    func(c *Config) { c.Storage.Store = durable.R2Config{} },
+		"empty s3 bucket":    func(c *Config) { c.Storage.Store = durable.S3Config{} },
+		"empty az container": func(c *Config) { c.Storage.Store = durable.AzureBlobConfig{} },
+		"lease TTL":          func(c *Config) { c.Storage.LeaseTTL = time.Hour },
+		"max actors":         func(c *Config) { c.Actor.Cache.MaxActors = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := base
@@ -168,7 +166,6 @@ func TestConfigWiring(t *testing.T) {
 			MaxConcurrentUploads: 48,
 			PITRWindowDays:       14,
 		},
-		Alarms:   config.AlarmRuntime{Shards: 4, RepairInterval: 2 * time.Minute},
 		Eviction: config.EvictionRuntime{Policy: "adaptive", AbundantEvictAge: 5 * time.Minute, Mem: config.PctBand{Low: 55, High: 85}, FD: config.PctBand{Low: 50, High: 85}, Disk: config.PctBand{Low: 60, High: 85}, SampleK: 8},
 	}
 

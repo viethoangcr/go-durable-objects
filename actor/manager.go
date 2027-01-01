@@ -46,7 +46,7 @@ type Manager struct {
 	stop            chan struct{}
 	closed          bool
 	wg              sync.WaitGroup
-	alarms          map[Key]bool
+	alarms          map[Key]*alarmFlight
 	dirtyActors     atomic.Int64
 	lastBand        atomic.Int32
 	drainMu         sync.Mutex
@@ -170,7 +170,7 @@ func NewManager(registry Registry, pub Publisher, opts Options) (*Manager, error
 		evictSeed:     maphash.MakeSeed(),
 		evictPolicy:   pol,
 		warming:       make(chan struct{}, warmingCap),
-		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]bool)}
+		loading:       loading, stopLoading: cancel, stop: make(chan struct{}), streams: make(map[*streamSlot]struct{}), alarms: make(map[Key]*alarmFlight)}
 	if opts.Eviction.Policy != eviction.PolicyStatic {
 		m.evictCtrl = eviction.NewController(cap, evictCfg)
 	}
