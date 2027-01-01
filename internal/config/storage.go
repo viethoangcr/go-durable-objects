@@ -10,6 +10,7 @@ type StorageRuntime struct {
 	CompactionMinBytes   int64
 	CompactionMinObjects int
 	MaxConcurrentUploads int
+	PITRWindowDays       int
 }
 
 var (
@@ -40,10 +41,17 @@ var (
 	}
 )
 
+var storagePITRWindowDays = intSpec{
+	name: "PITR_WINDOW_DAYS", def: 0, min: 0, max: 30, durableOnly: true,
+	meaning: "How many days back an actor can be restored with doctl. 0 keeps only the newest version.",
+	tuning:  "7 covers most mistakes that are found late. History costs storage: every change of the window, and a few snapshots.",
+}
+
 func storageSettingDocs() []SettingDoc {
 	return docsFor("Storage Format & Compaction",
 		storageJournalInline, storageJournalIdleConfirmMS,
 		storageCompactionMinKiB, storageCompactionMinObjects, storageMaxConcurrentUploads,
+		storagePITRWindowDays,
 	)
 }
 
@@ -67,6 +75,9 @@ func loadStorageRuntime(getenv func(string) string) (StorageRuntime, error) {
 		return StorageRuntime{}, err
 	}
 	if s.MaxConcurrentUploads, err = storageMaxConcurrentUploads.parse(getenv); err != nil {
+		return StorageRuntime{}, err
+	}
+	if s.PITRWindowDays, err = storagePITRWindowDays.parse(getenv); err != nil {
 		return StorageRuntime{}, err
 	}
 	return s, nil

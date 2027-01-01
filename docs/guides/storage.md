@@ -1,7 +1,7 @@
 # Object Storage & Recovery
 
-`godo` stores all durable actor state, ownership locks, and 7-day point-in-time
-recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
+`godo` stores all durable actor state, ownership locks, and optional
+point-in-time recovery (PITR) history in **Cloudflare R2 (`r2://`)**, **Amazon S3
 (`s3://`)**, or **Azure Blob Storage (`az://`)**. No external database or
 consensus cluster is needed; local disk is a disposable working cache.
 
@@ -21,7 +21,10 @@ consensus cluster is needed; local disk is a disposable working cache.
    single immutable `.seg` object. Background compaction periodically folds
    deltas into a fresh full snapshot so cold starts stay fast.
 4. **Recover:** Any pod (or offline `doctl`) restores the actor by following
-   hash-verified references from `leader.json`—never `LIST` order.
+   hash-verified references from `leader.json`—never `LIST` order. Each `.seg`
+   also lists the earlier ones that the snapshot does not cover, so a restore
+   reads them at the same time. A pod starts to read the snapshot and the newest
+   `.seg` during its claim, and throws them away if the claim fails.
 
 Key terms: a **generation** is a random 128-bit ID isolating one lifetime of an
 actor (reset by `DeleteAll`); an **epoch** increments on every claim/tombstone
@@ -50,8 +53,8 @@ dead nodes). Keep **both metadata and history** out of bucket lifecycle expiry r
 Use the standard storage class: S3 Standard, R2 Standard or Azure Hot. `godo`
 never sets one, so R2 and Azure use the default of the bucket or account.
 Classes for infrequent access charge about twice as much per write and bill at
-least 30 days, but `leader.json` is replaced on every commit and most history is
-deleted after about 7 days. S3 Standard-IA also bills every object as at least
+least 30 days, but `leader.json` is replaced on every commit and most other
+objects are deleted after hours or days. S3 Standard-IA also bills every object as at least
 128 KB, and most `godo` objects are smaller. Do not add lifecycle rules that
 move objects to such a class.
 
@@ -103,6 +106,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
+│   ├── cleanup/<00..0f>/<due-s>/<ns-hash>/<b64-id>  # cleanup reminders
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -111,7 +115,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, cleanup reminders,
 valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
 first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
@@ -137,8 +141,6 @@ even when all pods are stopped:
 ```sh
 CGO_ENABLED=1 go build -o doctl ./cmd/doctl
 ./doctl export counter demo -o latest.sqlite
-./doctl export counter demo --at-txid 2 -o first.sqlite
-./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o prior.sqlite
 ```
 
 `doctl` verifies every hash-bound object, LTX position, SQLite `user_version`,
@@ -146,10 +148,10 @@ and `integrity_check` without running migrations, probes, or claims. Write to a
 fresh path on a filesystem supporting hard links; output includes `_do_requests`
 and `_do_events`.
 
-- **TXID & 7-day PITR window:** TXIDs are decimal, generation-scoped, and align
+- **TXIDs & history:** TXIDs are decimal, generation-scoped, and align
   to published batch ends (grouped writes cannot be split). Latest state stays
-  exportable indefinitely; historical TXIDs and `--at-time` cover the last 7
-  days.
+  exportable indefinitely; historical TXIDs and `--at-time` need
+  [history](#history-pitr_window_days).
 - **Time selection (`--at-time`) & clocks:** Selects the last batch **confirmed
   by** the given RFC3339 time (recorded by the next write, release, or debounced
   idle `.ack`). Keep host UTC clocks within **1 second** (exporters and
@@ -164,21 +166,65 @@ and `_do_events`.
   to be installed by the manifest CAS of the **next write** or release (saving 1 PUT). A
   standalone manifest CAS runs only at the hard compaction barrier (`512` deltas
   or `240 MiB`).
-- **Retention GC:** With delete permission on `data/do/`, `meta/nodes/` and `meta/probes/`, one node runs GC daily.
-  It starts within an hour of becoming the GC owner, even if the previous owner
-  has just finished a pass, but not in the first hour after boot, so processes that
-  live less than an hour never collect. GC keeps the newest verified snapshot at or
-  before the 7-day cutoff plus every delta after it. Snapshots are downloaded and
-  verified only when there is an older object to delete. Five consecutive actor
-  delete failures abort the pass (fix the cause before the next daily run). GC is
-  best-effort: orphans, `.ack` files, and external backups have no physical
-  erasure SLA.
-- **Objects of quiet actors:** GC deletes the `.ack`, log and segment objects of a
-  write only once a later snapshot is 7 days old. A write followed by an idle
+- **Retention GC:** No node looks at all actors. Before an actor uploads a snapshot, and
+  before it is deleted, a **reminder** is written:
+  `meta/cleanup/{00..0f}/{due-seconds}/{namespace-hash}/{encoded-id}`. It falls due at the
+  first midnight (UTC) when everything that the snapshot replaces has left the window, so an
+  actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
+  hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
+  to 32 actors at a time.
+  - Cleaning an actor keeps one snapshot and every delta after it. Without history, it is
+    the snapshot in use. With history, it is the newest one from before the window, or the
+    kept one that it builds on while the actor has an owner. Snapshots are downloaded and
+    verified only when there is an older object to delete.
+  - If something is left for later, the next reminder is written before this one is deleted.
+    After a failure, which is logged, the actor is tried again the next day.
+  - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
+    snapshots that it uploaded and never used. A node has to look twice to know that an
+    owner is dead, so it looks again the next day.
+  - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,
+    `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. Without permission to write to
+    `meta/cleanup/`, snapshots, and later writes, fail. One node removes what startup probes
+    and dead nodes left behind, daily.
+  - GC is best-effort. A change that a node uploaded just before it died stays until the
+    actor is used again and makes a snapshot. External backups have no physical erasure SLA.
+- **Objects of quiet actors:** With history, GC deletes the `.ack`, log and segment objects of a
+  write only once a later snapshot has left the window. A write followed by an idle
   period adds one small `.ack`, so an actor with one small write every 10 minutes
-  keeps up to about 1,300. An actor that stops writing makes no new snapshot, and
+  keeps up to about 1,300 in 7 days. An actor that stops writing makes no new snapshot, and
   keeps those of its last writes, up to a few hundred. Its log and segment objects
   are part of its current state: never delete them by hand.
+
+### History (`PITR_WINDOW_DAYS`)
+
+By default, an actor keeps **only its newest version**. As soon as a new snapshot is in use,
+the owner deletes the one before it and the changes that it contains. To restore earlier
+saves, set `PITR_WINDOW_DAYS` to `1`–`30` on every node. In Go, set
+`Config.Storage.Retention.PITRDays`.
+
+```sh
+PITR_WINDOW_DAYS=7
+./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o monday.sqlite
+./doctl export counter demo --at-txid 2 -o second.sqlite
+```
+
+Each actor remembers its window in `leader.json` and takes the setting of a node when that
+node claims it. **A save stays as long as any setting promised that covered it:**
+
+| Change on day 20 | What happens |
+| --- | --- |
+| 7 → 10 days | Nothing more is deleted until there are 10 days, on day 23. |
+| 7 → 3 days | New saves get 3 days. Older ones keep their 7, the last one until day 27. |
+| 0 → 7 days | History starts now. |
+| 7 → 0 days | Like 7 → 3: only the newest version is left from day 27. |
+
+An actor that nobody uses keeps the window that it had. Its old files can stay longer if the
+setting of the node that cleans is longer.
+
+History keeps every change, but few snapshots: a new one replaces the one before it, unless
+the changes up to the old one, since the last kept snapshot, are at least twice the size of
+the old one. An actor whose snapshot is below 8 MiB then keeps at most one a day, or one for
+every 16 MiB of changes. Restoring an earlier save replays at most 240 MiB of changes. This does not affect how fast an actor starts.
 
 ### Free pages
 
@@ -210,6 +256,7 @@ returns up to 1 MiB of it, until less than that is free.
 | Mailbox wait / pending batch age | `5s` / `30s` | `MAX_WAIT_MS`, `MAX_PENDING_AGE_S` |
 | Cold activation timeout | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore & maintenance |
 | Concurrent uploads / restores | `64` / `32` | `MAX_CONCURRENT_UPLOADS`, `EVICTION_MAX_CONCURRENT_RESTORES` |
+| Files read at once per restore | `16` | Read ahead in memory up to `4 MiB` per file and `256 MiB` per pod; other files stream one by one |
 | Hard object & DB ceilings | `16 MiB` batch · `1,152 MiB` snapshot · `1 GiB` SQLite | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
 
 At **512 deltas or 240 MiB** of uncompacted tail, `godo` drains the in-flight

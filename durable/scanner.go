@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -12,22 +13,36 @@ import (
 )
 
 const (
-	alarmScanInterval     = 5 * time.Second
-	defaultRepairInterval = 24 * time.Hour
-	maxRepairCheck        = time.Hour
-	// An empty legacy shard is polled after legacyScanMin, then half as
-	// often after each empty scan, up to once per legacyScanMax.
-	legacyScanMin = 15 * time.Second
-	legacyScanMax = 15 * time.Minute
+	alarmScanInterval = 5 * time.Minute
+	// alarmHorizon is how far ahead timers are set. It exceeds the interval, to cover a
+	// slow LIST and the clocks of two nodes.
+	alarmHorizon = alarmScanInterval + 30*time.Second
+	// shardRetryDelay is the wait after a failed read, and between ownership checks.
+	shardRetryDelay = 5 * time.Second
 )
+
+// gcRouter spreads the deletion of old objects over the nodes.
+type gcRouter interface {
+	// OwnsAlarmShard reports whether this node follows the alarm hints and cleanup
+	// reminders of a shard.
+	OwnsAlarmShard(int) bool
+	// OwnsGC reports whether this is the node that collects what no actor owns.
+	OwnsGC() bool
+}
+
+// shardOwner spreads the work on the 16 lists over the nodes.
+type shardOwner interface {
+	OwnsAlarmShard(int) bool
+	// MembersChanged returns a channel that closes when a node joins, drains or is gone.
+	MembersChanged() <-chan struct{}
+}
 
 // alarmRouter separates advisory shard placement from the actor's fenced
 // delivery. Dispatch must preserve the exact hint across the peer hop.
 type alarmRouter interface {
-	OwnsAlarmShard(int) bool
+	gcRouter
+	shardOwner
 	DispatchAlarm(context.Context, actor.Key, string) error
-	// OwnsGC reports whether this node is the one that collects garbage.
-	OwnsGC() bool
 }
 
 // RunAlarms delivers due alarms to m until ctx is canceled or the lease is lost.
@@ -39,7 +54,7 @@ func (p *Publisher) RunAlarms(ctx context.Context, m *actor.Manager, registry ac
 // runAlarms delivers through router, or directly to m if it is nil.
 func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router alarmRouter) {
 	if router != nil {
-		p.setGCOwner(router.OwnsGC)
+		p.setGCRouter(router)
 	}
 	names := make(map[string]string)
 	for name, def := range registry {
@@ -50,11 +65,6 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if len(names) == 0 {
 		return
 	}
-	nsMap := make(map[string]bool, len(names))
-	for nsHash := range names {
-		nsMap[nsHash] = true
-	}
-	p.alarmNamespaces.Store(&nsMap)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -70,70 +80,36 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if router != nil {
 		dispatch = router.DispatchAlarm
 	}
-	// run works at once and then every interval, however long the work takes, or at every
-	// check if interval is 0. A failed run, or a shard gained when one is overdue, waits
-	// only for the next check.
-	run := func(shard int, check, interval time.Duration, name string, work func(context.Context) error) {
-		ticker := time.NewTicker(check)
-		defer ticker.Stop()
-		var next time.Time
-		for {
-			if now := time.Now(); !now.Before(next) && p.Ready() && (router == nil || router.OwnsAlarmShard(shard)) {
-				call, done := p.tel.Start(ctx, name)
-				err := work(call)
-				done(err)
-				if err == nil {
-					next = now.Add(interval - check/2) // the nearest check
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	}
-	shards := p.AlarmShards()
-	repairInterval := p.alarmRepairInterval
-	if repairInterval <= 0 {
-		repairInterval = defaultRepairInterval
-	}
+	p.alarms.start(names, func(hint string) error { return p.deliverAlarm(ctx, names, hint, dispatch) })
+	defer p.alarms.stop()
+	p.readShards(ctx, router, func(ctx context.Context, shard int) error {
+		ctx, done := p.tel.Start(ctx, "alarm.scan")
+		err := p.scanAlarms(ctx, shard, names)
+		done(err)
+		return err
+	})
+}
+
+// readShards reads each list that this node owns now, every alarmScanInterval, and when
+// the members change: a node that is gone took its timers with it, and its lists have a
+// new owner. A nil owner means that there is only one node. It returns when ctx ends.
+func (p *Publisher) readShards(ctx context.Context, owner shardOwner, read func(ctx context.Context, shard int) error) {
 	var group sync.WaitGroup
-	// Split the interval evenly into checks at most maxRepairCheck apart.
-	repairCheck := repairInterval / ((repairInterval-1)/maxRepairCheck + 1)
-	group.Go(func() { run(0, repairCheck, repairInterval, "alarm.repair", p.repairAlarms) })
-	for shard := range shards {
+	for shard := range store.AlarmShards {
 		group.Go(func() {
-			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
-			run(shard, alarmScanInterval, 0, "alarm.scan", s.scan)
-			s.calls.Wait()
-		})
-	}
-	// Older writers, and pods with more active shards, can still add hints
-	// to a legacy shard. Back off while it stays empty.
-	for shard := shards; shard < store.MaxAlarmShards; shard++ {
-		group.Go(func() {
-			s := alarmScanner{pub: p, shard: shard, names: names, slots: make(chan struct{}, 4), dispatch: dispatch}
-			// The ticker stays fast so that gaining the shard is noticed at once.
-			ticker := time.NewTicker(alarmScanInterval)
-			defer ticker.Stop()
-			var backoff, wait time.Duration
-			for {
-				if !p.Ready() || (router != nil && !router.OwnsAlarmShard(shard)) {
-					backoff, wait = 0, 0
-				} else if wait -= alarmScanInterval; wait <= 0 {
-					if empty, _ := s.scanLegacy(ctx); empty {
-						backoff = min(max(2*backoff, legacyScanMin), legacyScanMax)
-					} else {
-						backoff = 0
-					}
-					wait = backoff
+			for ctx.Err() == nil {
+				var changed <-chan struct{}
+				if owner != nil {
+					changed = owner.MembersChanged() // before the check, to miss no change
+				}
+				wait := shardRetryDelay
+				if p.Ready() && (owner == nil || owner.OwnsAlarmShard(shard)) && read(ctx, shard) == nil {
+					wait = alarmScanInterval
 				}
 				select {
 				case <-ctx.Done():
-					s.calls.Wait()
-					return
-				case <-ticker.C:
+				case <-changed:
+				case <-time.After(wait):
 				}
 			}
 		})
@@ -141,42 +117,33 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	group.Wait()
 }
 
-type alarmScanner struct {
-	pub      *Publisher
-	shard    int
-	names    map[string]string
-	slots    chan struct{}
-	calls    sync.WaitGroup
-	dispatch func(context.Context, actor.Key, string) error
-}
+var errTooManyAlarms = errors.New("too many alarms are due soon; some will be late")
 
-func (s *alarmScanner) scan(ctx context.Context) error {
-	return s.pub.scanAlarms(ctx, s.shard, time.Now(), true, func(h store.AlarmHint, hint string) error {
-		key := actor.Key{Namespace: s.names[h.NamespaceHash], ID: h.ID}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case s.slots <- struct{}{}:
+// scanAlarms sets timers for the alarms of a list that are due before the next scan. The
+// keys sort by time, so it reads only the beginning.
+func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]string) error {
+	now := time.Now()
+	unhandled := 0
+	err := p.data.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(shard), func(item store.ObjectMeta) error {
+		h, ok := store.ParseHint(item.Key)
+		switch {
+		case !ok:
+		case h.Due().After(now.Add(alarmHorizon)):
+			return store.ErrStopWalk
+		case names[h.NamespaceHash] == "":
+			if !h.Due().After(now) {
+				unhandled++
+			}
+		case !p.alarms.set(item.Key):
+			return errTooManyAlarms // read again soon: there is room once some are delivered
 		}
-		s.calls.Go(func() {
-			defer func() { <-s.slots }()
-			call, cancel := context.WithTimeout(ctx, 16*time.Minute)
-			defer cancel()
-			call, done := s.pub.tel.Start(call, "alarm.dispatch")
-			done(s.dispatch(call, key, hint))
-		})
-		return nil
+		return ctx.Err()
 	})
-}
-
-func (s *alarmScanner) scanLegacy(ctx context.Context) (empty bool, err error) {
-	hasAny := false
-	err = s.pub.data.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(s.shard), func(store.ObjectMeta) error {
-		hasAny = true
-		return store.ErrStopWalk
-	})
-	if err != nil || !hasAny {
-		return err == nil && !hasAny, err
+	if unhandled > 0 {
+		p.tel.Log().Warn("due alarms belong to namespaces without an alarm handler", "shard", shard, "alarms", unhandled)
 	}
-	return false, s.scan(ctx)
+	if errors.Is(err, errTooManyAlarms) {
+		p.tel.Log().Warn(err.Error(), "shard", shard)
+	}
+	return err
 }

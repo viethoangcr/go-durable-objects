@@ -112,16 +112,15 @@ written; every build that reads the format reads all of it.
 | `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
 | `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
+| `PITR_WINDOW_DAYS` | `0` | `0..30` | How many days back an actor can be [restored with `doctl`](../guides/storage.md#history-pitr_window_days). `0` keeps only the newest version. |
 
 ## 6. Alarms (`config.Runtime.Alarms`)
 
-All alarm settings are durable-only.
+This setting is durable-only.
 
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
-| `ALARMS_ENABLED` | `0` | `0 \| 1` | Enable actor alarm handlers and background shard scanners. |
-| `ALARM_SHARDS` | `16` | `1..16` | Number of active `meta/alarms/{00..0f}/` shards. Empty legacy shards are [rechecked with backoff](../guides/alarms.md#discovery-repair-and-cost), after 15 seconds up to every 15 minutes. |
-| `ALARM_REPAIR_INTERVAL_S` | `86400` | `>= 1` | Seconds between shard-0 passes that repair missing alarm hints. Each pass reads every actor in alarm namespaces. |
+| `ALARMS_ENABLED` | `0` | `0 \| 1` | Deliver alarms to the actors that set them. |
 
 ## 7. Diagnostics, Cluster & Examples
 

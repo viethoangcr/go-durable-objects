@@ -102,7 +102,10 @@ auto; passing `0` fails startup validation.)*
   cold-restore chains for fewer compaction PUTs. A snapshot larger than
   `COMPACTION_MIN_OBJECTS` MiB waits for 1 stored object per MiB instead (capped
   at ~350 batches or `176 MiB`; inline manifest batches do not count as
-  objects). PITR (7-day history) is always enabled.
+  objects).
+- **History (`PITR_WINDOW_DAYS`):** `0` (default) keeps only the newest version. Set `1`–`30`
+  to [restore earlier saves](storage.md#history-pitr_window_days); this costs storage and one
+  small PUT for each pause of an actor.
 
 ### Compressing values in handlers
 
@@ -157,7 +160,7 @@ Measured peaks are from 3 × `1 CPU / 2 GiB` pods on `gos3mock` (`s3_same_region
 
 | Preset | Workload | Overrides from defaults | Measured reference |
 | --- | --- | --- | --- |
-| **A / B** | Read-heavy (90/10) / Mixed SaaS (70/30) | *(Defaults; benchmarks also used `MAX_CONCURRENT_UPLOADS=128`, `ACTOR_GROWTH_RESERVE_MIB=2`, `ALARM_SHARDS=1`)* | `5.8k–15.7k RPS` (`$0.53–$1.58/1M`) |
+| **A / B** | Read-heavy (90/10) / Mixed SaaS (70/30) | *(Defaults; benchmarks also used `MAX_CONCURRENT_UPLOADS=128`, `ACTOR_GROWTH_RESERVE_MIB=2`)* | `5.8k–15.7k RPS` (`$0.53–$1.58/1M`) |
 | **C** | Write-heavy durable (20/80) | `GROUP_COMMIT_WINDOW_MS=15`, `MAX_CONCURRENT_UPLOADS=128` | `3,454 RPS`, `0.03%` err (`$2.80/1M`) |
 | **D** | Write-heavy buffered (20/80) | `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`, `MAX_DIRTY_ACTORS_PER_POD=2048` | `5,805 RPS`, `0.67 ms` p50 (`$0.99/1M`) |
 | **E** | High-cardinality / tight cap | `MAX_ACTORS_PER_POD=512`, `MAX_OPEN_DBS_PER_POD=500` | `5,602 RPS` (`$1.86/1M`) |
@@ -193,7 +196,7 @@ Measured peaks are from 3 × `1 CPU / 2 GiB` pods on `gos3mock` (`s3_same_region
 | `429`s under write-behind traffic | Dirty actors pinning open DB handles | Use `EVICTION_POLICY=adaptive` (auto early-flush) and set `MAX_DIRTY_ACTORS_PER_POD` (e.g. `1024–2048`). |
 | High S3 `GET` bill on reads | `LEASE_BOUNDED_READS=0` or cold-restore thrashing | Ensure `LEASE_BOUNDED_READS=1` and `EVICTION_POLICY=adaptive`. |
 | High S3 `PUT` bill on small writes | `JOURNAL_INLINE=0` | Leave `JOURNAL_INLINE=1` (default). |
-| High S3 `LIST` bill while idle | Alarm shards polling unnecessarily | If alarms are unused, keep `ALARMS_ENABLED=0` (default). If low-volume, set `ALARM_SHARDS=1` across the fleet (repair already runs only once a day by default). |
+| `LIST` requests while idle | Each node lists the heartbeats every `LEASE_TTL_S / 6`; alarms add 4,608 a day per cluster | Run fewer nodes. Keep `ALARMS_ENABLED=0` (default) if no actor sets alarms. |
 | Cyclic batch actors hit `0%` cache | `EVICTION_POLICY=static` | Switch to `EVICTION_POLICY=adaptive`. |
 | One-shot floods evict hot actors | `EVICTION_POLICY=static` | Switch to `EVICTION_POLICY=adaptive`. |
 | High write `p99` under hot-actor skew | Per-actor serialization behind S3 PUT RTT | Set `GROUP_COMMIT_WINDOW_MS=10–15`, consider `WRITE_BEHIND_WINDOWS`, or shard the hot actor. |

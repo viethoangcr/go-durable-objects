@@ -134,7 +134,6 @@ func TestConfigValidationAndRedaction(t *testing.T) {
 		"credentials":      func(c *Config) { c.Storage.Store = durable.S3Config{SessionToken: "test-token"} },
 		"lease":            func(c *Config) { c.Storage.LeaseTTL = time.Second },
 		"compaction":       func(c *Config) { c.Storage.Compaction.MinObjects = 1 },
-		"alarm shards":     func(c *Config) { c.Alarms.Shards = 2 },
 		"actor durability": func(c *Config) { c.Actor.Durability.MaxDirtyActors = -1 },
 		"bucket prefix":    func(c *Config) { c.Actor.BucketPrefix = "prefix/" },
 	} {

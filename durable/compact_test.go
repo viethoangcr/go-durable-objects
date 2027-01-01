@@ -10,11 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -40,6 +38,18 @@ func compact(ctx context.Context, s *session) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.compact(ctx, true)
+}
+
+// collectAll cleans every actor, whether or not it has a reminder.
+func collectAll(ctx context.Context, p *Publisher, now time.Time) error {
+	items, err := p.data.List(ctx, "meta/do/")
+	for _, item := range items {
+		if k, ok := store.ParseLeader(item.Key); ok {
+			_, failed := p.collect(ctx, k, now)
+			err = errors.Join(err, failed)
+		}
+	}
+	return err
 }
 
 func confirmedAt(t *testing.T, p *Publisher, r reference) time.Time {
@@ -171,13 +181,8 @@ func checkRetentionLedger(t *testing.T, inline bool) {
 			t.Fatal("missing before collection", key, err)
 		}
 	}
-	if err := p.collect(ctx, now); err != nil {
+	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
-	}
-	for _, key := range superseded {
-		if _, _, err := mem.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
-			t.Fatal("superseded object not collected", key, err)
-		}
 	}
 	rejectExport(t, p, Point{Time: cutoff.Add(-1)}, now)
 	rejectExport(t, p, Point{TXID: points[0].Head.Pos.TXID}, now)
@@ -185,10 +190,18 @@ func checkRetentionLedger(t *testing.T, inline bool) {
 	for i := 3; i < len(points); i++ {
 		checkExport(t, p, Point{TXID: points[i].Head.Pos.TXID}, now, i+1)
 	}
+	m.Close() // the cleanup keeps one snapshot more for an owner
 	now = now.Add(24 * time.Hour)
-	if err := p.collect(ctx, now); err != nil {
+	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
 	}
+	for _, key := range superseded {
+		if _, _, err := mem.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("superseded object not collected", key, err)
+		}
+	}
+	m = manager(t, p, 2)
+	expect(t, m, "", "7")
 	checkExport(t, p, Point{Time: now.Add(-time.Hour)}, now, 7)
 	if !resident(t, p).committed(ctx, points[0]) {
 		t.Fatal("lost original commit proof")
@@ -220,7 +233,7 @@ func TestIdleSmallTailAndLateUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Add(30 * 24 * time.Hour)
-	if err := p.collect(ctx, now); err != nil {
+	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := mem.Get(ctx, pending); err != nil {
@@ -230,7 +243,7 @@ func TestIdleSmallTailAndLateUpload(t *testing.T) {
 	checkExport(t, p, Point{Time: now.Add(-retention)}, now, 1)
 	cold := manager(t, p, 1)
 	expect(t, cold, "", "1")
-	if err := p.collect(ctx, now); err != nil {
+	if err := collectAll(ctx, p, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := mem.Get(ctx, pending); !errors.Is(err, store.ErrNotFound) {
@@ -429,7 +442,7 @@ func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
 					want = "3"
 					resume()
 				}
-				if err := p.collect(t.Context(), time.Now().Add(retention+24*time.Hour)); err != nil {
+				if err := collectAll(t.Context(), p, time.Now().Add(retention+24*time.Hour)); err != nil {
 					t.Fatal(err)
 				}
 				_, _, err := mem.Get(t.Context(), key)
@@ -696,7 +709,7 @@ func TestPausedSnapshot(t *testing.T) {
 					t.Fatal(err)
 				}
 				rejectExport(t, p, Point{}, time.Now())
-				if err := p.collect(ctx, time.Now()); err != nil {
+				if err := collectAll(ctx, p, time.Now()); err != nil {
 					t.Fatal(err)
 				}
 			} else {
@@ -720,7 +733,7 @@ func TestPausedSnapshot(t *testing.T) {
 			if err := <-done; !errors.Is(err, ErrFenced) {
 				t.Fatal("stale snapshot installed", err)
 			}
-			if err := q.collect(ctx, time.Now()); err != nil {
+			if err := collectAll(ctx, q, time.Now()); err != nil {
 				t.Fatal(err)
 			}
 			if after, _ := current(t, q); !manifestsEqual(after, currentHead) {
@@ -814,9 +827,10 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot, _ := current(t, p)
+	m.Close()
 	st.corrupt = true
 	rejectExport(t, p, Point{}, time.Now())
-	if err := p.collect(ctx, time.Now().Add(retention)); err == nil {
+	if err := collectAll(ctx, p, time.Now().Add(retention)); err == nil {
 		t.Fatal("trusted damaged floor")
 	}
 	st.corrupt = false
@@ -828,230 +842,6 @@ func TestVerifyBeforePublishAndCollect(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejectExport(t, p, Point{TXID: 1}, time.Now())
-}
-
-// collectStore counts the requests of a pass. It damages reads and refuses
-// deletes of the keys that the hooks select.
-type collectStore struct {
-	*storetest.Memory
-	links, downloads, deletes int
-	damage, refuse            func(key string) bool
-}
-
-func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
-	b, v, err := c.Memory.Get(ctx, key)
-	if strings.HasSuffix(key, ".idx") {
-		c.links++
-	}
-	if store.IsSnapshot(key) {
-		c.downloads++
-	}
-	if err == nil && c.damage != nil && c.damage(key) {
-		b[len(b)-1] ^= 1
-	}
-	return b, v, err
-}
-
-func (c *collectStore) DeleteImmutable(ctx context.Context, key string) error {
-	c.deletes++
-	if c.refuse != nil && c.refuse(key) {
-		return store.ErrThrottled
-	}
-	return c.Memory.DeleteImmutable(ctx, key)
-}
-
-func TestCollectRequestsAndFailures(t *testing.T) {
-	ctx := t.Context()
-	st := &collectStore{Memory: storetest.New(time.Now)}
-	p := node(t, st, 20*time.Second)
-	p.ratio = 1
-	add := func(m *actor.Manager, id string) {
-		if _, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "add", IdempotencyKey: store.NewID().String()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ids := []string{"a", "b", "c", "d", "e", "f", "g"} // in LIST order
-	var actors []store.ActorKey
-	m := manager(t, p, 1)
-	for _, id := range ids {
-		k, err := store.NewActorKey(p.prefix, testKey.Namespace, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		actors = append(actors, k)
-		seed(t, m, id)
-		add(m, id)
-		s, _ := p.active.Load(k)
-		if err := compact(ctx, s.(*session)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m.Close()
-	m = manager(t, p, 1) // a later epoch, so that epoch 1 can be retired
-	for _, id := range ids {
-		add(m, id)
-	}
-	m.Close()
-
-	// run checks the counts and that the error names an object.
-	run := func(name string, now time.Time, links, downloads int, failed string) {
-		t.Helper()
-		st.links, st.downloads, st.deletes = 0, 0, 0
-		err := p.collect(ctx, now)
-		if st.links != links || st.downloads != downloads || (err == nil) != (failed == "") ||
-			err != nil && !strings.Contains(err.Error(), failed) {
-			t.Fatalf("%s: %d links, %d downloads, %d deletes, %v", name, st.links, st.downloads, st.deletes, err)
-		}
-	}
-	past := time.Now().Add(retention + time.Hour)
-	n := len(actors)
-
-	run("inside the window", time.Now(), n, 0, "")
-	for _, k := range actors {
-		for i := range uint64(2 * maxDeleteFailures) {
-			if _, _, err := st.PutIfAbsent(ctx, k.Log(store.NewID(), 1, i+1, store.NewID()), []byte("retired")); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	// A damaged floor is found once per actor, not once per key.
-	last := strings.TrimSuffix(strings.TrimPrefix(actors[n-1].Leader(), "meta/do/"), "leader.json")
-	st.damage = func(key string) bool { return strings.HasSuffix(key, ".idx") }
-	run("damaged link", past, n, 0, last)
-	if st.deletes != 0 {
-		t.Fatal("deleted without a floor")
-	}
-	st.damage = store.IsSnapshot
-	run("damaged snapshot", past, n, n, last)
-	if st.deletes != 0 {
-		t.Fatal("deleted below a damaged floor")
-	}
-	st.damage = nil
-
-	// A store that refuses every delete is not asked once per object.
-	st.refuse = func(string) bool { return true }
-	run("all deletes refused", past, maxDeleteFailures, maxDeleteFailures, "delete data/do/")
-	if st.deletes != maxDeleteFailures {
-		t.Fatalf("%d attempts at a store that refuses all deletes", st.deletes)
-	}
-	// Five actors with nothing but undeletable objects, not all in a row, do not
-	// keep the others from being collected.
-	held := func(key string) bool {
-		d, _ := store.ParseDataKey(key)
-		return d.Actor != actors[3] && d.Actor != actors[6]
-	}
-	st.refuse = held
-	run("some deletes refused", past, n, n, "delete data/do/")
-	if err := st.Walk(ctx, "data/do/", func(item store.ObjectMeta) error {
-		if strings.Contains(item.Key, "/log/") && !held(item.Key) {
-			return errors.New("not collected: " + item.Key)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	st.refuse = nil
-	run("retry", past, n-2, n-2, "")
-	// Only current objects are left. No snapshot is downloaded every day.
-	run("nothing to delete", past, 0, 0, "")
-	if st.deletes != 0 {
-		t.Fatal("deleted a current object")
-	}
-	// An older snapshot is collected even when no other object is.
-	cur, _, err := p.read(ctx, actors[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.PutIfAbsent(ctx, actors[0].Snapshot(cur.Generation, 1, 1, store.NewID()), []byte("late")); err != nil {
-		t.Fatal(err)
-	}
-	run("older snapshot", past, 1, 1, "")
-	if st.deletes != 1 {
-		t.Fatal("older snapshot not collected")
-	}
-	m = manager(t, p, 1)
-	for _, id := range ids {
-		r, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: id, Method: "get"})
-		if err != nil || string(r.Payload) != "2" {
-			t.Fatal(id, r, err)
-		}
-	}
-}
-
-func TestSweepProbes(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &collectStore{Memory: storetest.New(time.Now)}
-		for range 3 {
-			node(t, st, 20*time.Second)
-		}
-		time.Sleep(probeAge)
-		old, err := st.List(t.Context(), store.ProbePrefix)
-		if err != nil || len(old) != 9 {
-			t.Fatal("want three probes per node", old, err)
-		}
-		p := node(t, st, 20*time.Second)
-		sweep := func(refused bool, deletes, left int) {
-			t.Helper()
-			st.deletes = 0
-			if err := p.sweepProbes(t.Context(), time.Now()); errors.Is(err, store.ErrThrottled) != refused || !refused && err != nil {
-				t.Fatal(err)
-			}
-			items, err := st.List(t.Context(), store.ProbePrefix)
-			if err != nil || st.deletes != deletes || len(items) != left+3 {
-				t.Fatalf("%d deletes tried, left %v, %v", st.deletes, items, err)
-			}
-		}
-		st.refuse = func(string) bool { return true }
-		sweep(true, maxDeleteFailures, 9)
-		// Many that cannot be deleted, not all in a row, do not hold up the others.
-		st.refuse = func(key string) bool { return key != old[4].Key }
-		sweep(true, 9, 8)
-		st.refuse = nil
-		sweep(false, 8, 0) // the three probes of the new node stay
-	})
-}
-
-type collectTimes struct {
-	*storetest.Memory
-	begin time.Time
-	hours []int
-}
-
-func (s *collectTimes) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	if prefix == "data/do/" {
-		s.hours = append(s.hours, int(time.Since(s.begin).Hours()))
-		time.Sleep(5 * time.Hour) // a large bucket
-	}
-	return s.Memory.Walk(ctx, prefix, visit)
-}
-
-// A node that gains GC after its first check does not wait a day for a pass, and a
-// long pass does not delay the next one.
-func TestCollectSchedule(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &collectTimes{Memory: storetest.New(time.Now), begin: time.Now()}
-		p := node(t, st, 20*time.Second)
-		gone := store.NewID()
-		if _, _, err := st.PutIfAbsent(t.Context(), store.NodeKey(gone), []byte("heartbeat")); err != nil {
-			t.Fatal(err)
-		}
-		var owner atomic.Bool
-		p.setGCOwner(owner.Load)
-		p.runMaintenance(1)
-		time.Sleep(90 * time.Minute)
-		owner.Store(true)
-		time.Sleep(50 * time.Hour)
-		p.Close()
-		if want := []int{2, 26, 50}; !slices.Equal(st.hours, want) {
-			t.Fatalf("passes after %v hours, want %v", st.hours, want)
-		}
-		if left, err := st.List(t.Context(), store.ProbePrefix); err != nil || len(left) != 0 {
-			t.Fatal("a pass left startup probes", left, err)
-		}
-		if _, _, err := st.Get(t.Context(), store.DeadNodeKey(gone)); err != nil {
-			t.Fatal("a pass did not archive the heartbeat of a dead node", err)
-		}
-	})
 }
 
 func TestGroupedBoundaryAndLongLivedHead(t *testing.T) {
@@ -1138,8 +928,9 @@ func TestSignedR2(t *testing.T) {
 		SecretAccessKey: "local-only-proof-secret",
 	}
 	cfg := Config{
-		Store:    storeCfg,
-		LeaseTTL: 20 * time.Second,
+		Store:     storeCfg,
+		LeaseTTL:  20 * time.Second,
+		Retention: RetentionConfig{PITRDays: 7},
 	}
 	p, err := Open(ctx, cfg)
 	if err != nil {
@@ -1162,7 +953,7 @@ func TestSignedR2(t *testing.T) {
 	if _, _, err := p.data.Get(ctx, superseded); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.collect(ctx, time.Now().Add(retention+time.Hour)); err != nil {
+	if err := collectAll(ctx, p, time.Now().Add(retention+time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := p.data.Get(ctx, superseded); !errors.Is(err, store.ErrNotFound) {

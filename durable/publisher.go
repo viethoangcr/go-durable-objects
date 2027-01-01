@@ -37,14 +37,6 @@ type FormatConfig struct {
 	IdleConfirmDelay time.Duration
 }
 
-// AlarmConfig configures distributed alarm sharding and repair intervals.
-type AlarmConfig struct {
-	Shards int // 1..16 (default 16)
-	// RepairInterval is how often the owner of shard 0 recreates missing
-	// alarm hints. Zero means 24 hours.
-	RepairInterval time.Duration
-}
-
 // ConcurrencyConfig bounds simultaneous object-store uploads and restores.
 type ConcurrencyConfig struct {
 	// MaxUploads bounds concurrent publications (0 defaults to 64, range 1..512).
@@ -52,6 +44,16 @@ type ConcurrencyConfig struct {
 	// MaxRestores bounds concurrent restores (0 defaults to 32, range 1..256).
 	MaxRestores int
 }
+
+// RetentionConfig sets how much history actors keep for point-in-time recovery.
+type RetentionConfig struct {
+	// PITRDays is how many days back an actor can be restored, 0..30. Zero keeps only
+	// the newest version. An actor takes the setting of the node that claims it, and
+	// saves stay as long as any setting promised that covered them.
+	PITRDays int
+}
+
+const maxPITRDays = 30
 
 // Config selects the object-store backend, lease/peer identity, and subsystem
 // tuning for a durable Publisher.
@@ -61,8 +63,8 @@ type Config struct {
 	LeaseTTL   time.Duration // 15–60s (default 20s)
 	Compaction CompactionConfig
 	Format     FormatConfig
-	Alarms     AlarmConfig
 	Limits     ConcurrencyConfig
+	Retention  RetentionConfig
 	// Observability selects the logger, metrics registerer and tracing used by
 	// the publisher. The zero value uses the process-wide defaults.
 	Observability actor.ObservabilityOptions
@@ -70,28 +72,29 @@ type Config struct {
 
 // Publisher owns actor claims, publications, recovery, compaction and retention.
 type Publisher struct {
-	data                store.Store
-	tel                 *telemetry.Telemetry
-	prefix              string
-	lease               lease
-	active              sync.Map // one local activation per actor, including during restore
-	restores, uploads   chan struct{}
-	releases            chan struct{}
-	ratio               float64
-	minCompactBytes     int64
-	minCompactObjects   int
-	maintenance         context.CancelFunc
-	workers             sync.WaitGroup
-	budget              stagingBudget
-	enableInline        bool
-	alarmShards         int
-	alarmRepairInterval time.Duration
-	idleConfirmDelay    time.Duration
-	clockError          time.Duration
-	retiredHints        chan string
-	gcOwner             atomic.Pointer[func() bool]
-	alarmNamespaces     atomic.Pointer[map[string]bool]
-	schemas             atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
+	data              store.Store
+	tel               *telemetry.Telemetry
+	prefix            string
+	lease             lease
+	active            sync.Map // one local activation per actor, including during restore
+	restores, uploads chan struct{}
+	releases          chan struct{}
+	ratio             float64
+	minCompactBytes   int64
+	minCompactObjects int
+	maintenance       context.CancelFunc
+	workers           sync.WaitGroup
+	budget            stagingBudget
+	readAhead         atomic.Int64 // bytes, see maxReadAheadBytes
+	enableInline      bool
+	idleConfirmDelay  time.Duration
+	clockError        time.Duration
+	window            time.Duration // how much history new saves get, or 0
+	replaced          chan string
+	retiredHints      chan string
+	gcRouter          atomic.Pointer[gcRouter]
+	alarms            alarmTimers
+	schemas           atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
 }
 
 func (c *Config) defaults() {
@@ -106,12 +109,6 @@ func (c *Config) defaults() {
 	}
 	if c.Compaction.MinObjects == 0 {
 		c.Compaction.MinObjects = 32
-	}
-	if c.Alarms.Shards == 0 {
-		c.Alarms.Shards = store.MaxAlarmShards
-	}
-	if c.Alarms.RepairInterval == 0 {
-		c.Alarms.RepairInterval = defaultRepairInterval
 	}
 	if c.Format.IdleConfirmDelay == 0 {
 		c.Format.IdleConfirmDelay = 2 * time.Second
@@ -130,7 +127,7 @@ var errStoreRequired = errors.New("durable storage config is required")
 func (c Config) IsZero() bool {
 	return c.Store == nil && c.Peer.IsZero() && c.LeaseTTL == 0 &&
 		c.Compaction == (CompactionConfig{}) && c.Format == (FormatConfig{}) &&
-		c.Alarms == (AlarmConfig{}) && c.Limits == (ConcurrencyConfig{})
+		c.Limits == (ConcurrencyConfig{}) && c.Retention == (RetentionConfig{})
 }
 
 // Validate checks tuning limits after applying defaults, without opening
@@ -151,14 +148,14 @@ func (c Config) Validate() error {
 	if !(c.Compaction.Ratio >= 1 && c.Compaction.Ratio <= 4) {
 		return errors.New("compaction ratio must be in [1, 4]")
 	}
-	if c.Alarms.Shards < 1 || c.Alarms.Shards > store.MaxAlarmShards {
-		return errors.New("alarm shards must be in [1, 16]")
-	}
 	if c.Limits.MaxUploads < 0 || c.Limits.MaxUploads > 512 {
 		return errors.New("max concurrent uploads must be in [1, 512]")
 	}
 	if c.Limits.MaxRestores < 0 || c.Limits.MaxRestores > 256 {
 		return errors.New("max concurrent restores must be in [1, 256]")
+	}
+	if c.Retention.PITRDays < 0 || c.Retention.PITRDays > maxPITRDays {
+		return fmt.Errorf("PITR window must be in [0, %d] days", maxPITRDays)
 	}
 	return nil
 }
@@ -206,8 +203,7 @@ func (p *Publisher) apply(cfg Config) {
 	p.idleConfirmDelay = cfg.Format.IdleConfirmDelay
 	p.minCompactBytes = cfg.Compaction.MinBytes
 	p.minCompactObjects = cfg.Compaction.MinObjects
-	p.alarmShards = cfg.Alarms.Shards
-	p.alarmRepairInterval = cfg.Alarms.RepairInterval
+	p.window = time.Duration(cfg.Retention.PITRDays) * 24 * time.Hour
 	p.uploads = make(chan struct{}, cfg.Limits.MaxUploads)
 	p.restores = make(chan struct{}, cfg.Limits.MaxRestores)
 }
@@ -222,6 +218,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
 		retiredHints: make(chan string, 256),
+		replaced:     make(chan string, replacedQueue),
 		data:         data,
 		tel:          tel,
 		prefix:       prefix,
@@ -262,6 +259,7 @@ type manifest struct {
 	Latest     reference      `json:"latest"`
 	PrevSeg    *segRef        `json:"prev_seg,omitzero"`
 	Journal    []journalEntry `json:"journal,omitempty"`
+	History    historyRule    `json:"history,omitzero"`
 }
 
 func putJSON(ctx context.Context, st store.Store, key string, value any, version string) (string, error) {
@@ -399,6 +397,9 @@ func (p *Publisher) acquire(ctx context.Context, key actor.Key, path string, max
 		return nil, actor.Head{}, classify(err)
 	}
 	p.active.Store(k, s)
+	if head.Alarm != hint { // otherwise the caller delivers it now
+		p.setAlarmTimer(head.Alarm)
+	}
 	return s, head, nil
 }
 
@@ -440,9 +441,14 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if err := p.lease.eligible(telemetry.WithPurpose(ctx, "claim"), m.Owner); err != nil {
 		return nil, err
 	}
+	fetch := p.prefetch(ctx, k, m)
 	m.Owner = p.lease.node
 	m.Epoch++
+	p.promise(&m)
 	next, err := p.transition(telemetry.WithPurpose(ctx, "claim"), k, &m, v)
+	if err != nil {
+		fetch.stop()
+	}
 	if errors.Is(err, store.ErrOutcomeUnknown) {
 		// Fence a delayed claim on its original guard. Keep any previous
 		// history (including a tombstone), or reserve the empty generation.
@@ -456,7 +462,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if err != nil {
 		return nil, err
 	}
-	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}
+	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
 	if len(m.Journal) > 0 {
 		last := m.Journal[len(m.Journal)-1]
 		if last.Observed != 0 {
@@ -495,6 +501,11 @@ type session struct {
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
+	segments                []segRef  // not covered by the snapshot, newest first
+	fetch                   *fetcher  // from claim to restore
+	reminded                time.Time // a cleanup reminder exists for this time; only stage uses it
+	objects                 []object  // in use, see remember
+	unneeded                reference // the snapshot that history does not need, once it is replaced
 	idleAck                 *time.Timer
 }
 
@@ -533,22 +544,8 @@ func (p *Publisher) observe(ctx context.Context, id NodeID) (Peer, bool, error) 
 	return peer, err == nil, classify(err)
 }
 
-// AlarmShards returns the configured alarm shard count in [1, 16].
-func (p *Publisher) AlarmShards() int {
-	if p.alarmShards <= 0 || p.alarmShards > store.MaxAlarmShards {
-		return store.MaxAlarmShards
-	}
-	return p.alarmShards
-}
-
-// setGCOwner installs the single-owner GC predicate safely from any goroutine.
-func (p *Publisher) setGCOwner(fn func() bool) {
-	if fn == nil {
-		p.gcOwner.Store(nil)
-		return
-	}
-	p.gcOwner.Store(&fn)
-}
+// setGCRouter installs what decides which node deletes what, from any goroutine.
+func (p *Publisher) setGCRouter(r gcRouter) { p.gcRouter.Store(&r) }
 
 func (s *session) Validate(ctx context.Context, expected actor.Head) error {
 	s.mu.Lock()
@@ -643,6 +640,9 @@ func (s *session) release(ctx context.Context) error {
 		}
 	}
 	_, err := s.p.transition(telemetry.WithPurpose(ctx, "release"), s.key, &m, s.version)
+	if err == nil && s.prepared != nil {
+		s.deleteOlder(m)
+	}
 	if !errors.Is(err, ErrFenced) || s.attempted == nil {
 		return err
 	}
@@ -698,9 +698,14 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 	m.Journal = nil
 	m.PrevSeg = nil
 	m.Epoch++
+	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	defer stop()
+	if err := p.remind(ctx, k, p.cleanupDue(time.Now(), 0)); err != nil {
+		return err
+	}
 	_, err = p.transition(ctx, k, &m, v)
 	if err == nil {
-		p.retireHint(m.Latest.Head.Alarm)
+		p.alarmReplaced(m.Latest.Head.Alarm, "")
 	}
 	return err
 }

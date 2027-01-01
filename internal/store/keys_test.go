@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestActorKeys(t *testing.T) {
@@ -96,24 +97,36 @@ func TestParseDrainNotice(t *testing.T) {
 	}
 }
 
-func TestHintShardedAndParseHint(t *testing.T) {
+func TestHintAndParseHint(t *testing.T) {
 	k, err := NewActorKey("v1/", "counter", "actor-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	gen, nonce := NewID(), NewID()
-	for _, shards := range []int{1, 4, 8, 16} {
-		hint := k.HintSharded(12345, gen, nonce, shards)
-		h, ok := ParseHint(hint)
-		if !ok {
-			t.Fatalf("ParseHint failed for shards=%d key=%s", shards, hint)
-		}
-		if h.Actor != k || h.Generation != gen || h.Millis != 12345 {
-			t.Fatalf("unexpected parsed hint for shards=%d: %+v", shards, h)
-		}
+	hint := k.Hint(12345, gen, nonce)
+	if h, ok := ParseHint(hint); !ok || h.Actor != k || h.Generation != gen || h.Millis != 12345 {
+		t.Fatalf("unexpected parsed hint for key=%s: %+v", hint, h)
 	}
 	if _, ok := ParseHint("meta/alarms/ff/0000000000003039/ns/id/" + gen.String() + "-" + nonce.String()); ok {
 		t.Fatal("expected invalid shard ff to fail ParseHint")
+	}
+}
+
+func TestCleanupKeys(t *testing.T) {
+	k, _ := NewActorKey("v1/", "ns", "a")
+	var last string
+	// LIST returns the first due first.
+	for _, due := range []time.Time{time.Unix(0, 0), time.Unix(255, 0), time.Unix(256, 0), time.Unix(1<<33, 0)} {
+		key := k.Cleanup(due)
+		if got, at, ok := ParseCleanup(key); !ok || got != k || !at.Equal(due) || key <= last {
+			t.Fatal(key, got, at, ok)
+		}
+		last = key
+	}
+	for _, bad := range []string{last + "/", strings.Replace(last, "cleanup", "alarms", 1), strings.Replace(last, "/09", "/0a", 1), k.Leader()} {
+		if _, _, ok := ParseCleanup(bad); ok {
+			t.Fatal("accepted", bad)
+		}
 	}
 }
 
@@ -133,6 +146,8 @@ func TestKeyRules(t *testing.T) {
 		{strings.TrimSuffix(log, "ltx") + "ack", true, false, 16 << 10},
 		{strings.TrimSuffix(snapshot, "ltx") + "idx", true, false, 16 << 10},
 		{k.Hint(1, g, op), true, false, 16 << 10},
+		{k.Cleanup(time.Unix(1, 0)), true, false, 16 << 10},
+		{k.Cleanup(time.Unix(1, 0)) + "/x", false, false, 16 << 10},
 		{node + ".draining", true, false, 16 << 10},
 		{node + ".cordoned", true, false, 16 << 10},
 		{ProbePrefix + g.String() + "/" + op.String(), true, false, 16 << 10},

@@ -196,6 +196,9 @@ if [[ $mode == multi || $mode == rolling ]]; then
   # keep one segment, without a staged snapshot that its release would install.
   objects=$([[ $mode == rolling ]] && echo 3 || echo 1)
   sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: COMPACTION_MIN_OBJECTS, value: "'"$objects"'"}' "$tmp/patch.yaml"
+  if [[ $mode == multi ]]; then # exports an earlier TXID
+    sed -i '/{name: LEASE_BOUNDED_READS,/a\            - {name: PITR_WINDOW_DAYS, value: "1"}' "$tmp/patch.yaml"
+  fi
 fi
 if [[ $mode == mixed ]]; then
   sed -i 's/replicas: 3/replicas: 2/' "$tmp/base.yaml"

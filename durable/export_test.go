@@ -52,7 +52,7 @@ func TestExportTimeBeforeWindow(t *testing.T) {
 					rejectExport(t, p, Point{TXID: two.Latest.Head.Pos.TXID}, now)
 				}
 				check()
-				if err := p.collect(t.Context(), now); err != nil {
+				if err := collectAll(t.Context(), p, now); err != nil {
 					t.Fatal(err)
 				}
 				check()

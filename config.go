@@ -14,7 +14,6 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/config"
-	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
@@ -69,16 +68,11 @@ func (c ClusterOptions) isZero() bool {
 		c.DrainCordonDelay == 0 && c.HandoffTimeout == 0 && c.DiscoveryTimeout == 0
 }
 
-// AlarmOptions configures distributed alarm workers for durable applications.
+// AlarmOptions configures alarm delivery for durable applications.
 type AlarmOptions struct {
-	// Enabled starts background alarm shard scanners for registered namespaces
-	// that define an Alarm handler.
+	// Enabled delivers the alarms of registered namespaces that define an Alarm
+	// handler.
 	Enabled bool
-	// Shards selects the number of active alarm shards (1..16; 0 uses default 16).
-	Shards int
-	// RepairInterval controls how often shard 0 scans for missing alarm hints.
-	// Zero uses the storage setting, which defaults to 24 hours.
-	RepairInterval time.Duration
 }
 
 // ServerOptions configures managed or caller-supplied network listeners and
@@ -179,7 +173,7 @@ type Config struct {
 	Storage durable.Config
 	// Actor configures admission, caching, durability, and eviction options.
 	Actor actor.Options
-	// Alarms configures alarm scanning for durable mode.
+	// Alarms configures alarm delivery for durable mode.
 	Alarms AlarmOptions
 	// Cluster configures optional multi-replica clustering for durable mode.
 	Cluster ClusterOptions
@@ -269,14 +263,11 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 				DisableInline:    !rt.Storage.JournalInline,
 				IdleConfirmDelay: rt.Storage.JournalIdleConfirm,
 			},
-			Alarms: durable.AlarmConfig{
-				Shards:         rt.Alarms.Shards,
-				RepairInterval: rt.Alarms.RepairInterval,
-			},
 			Limits: durable.ConcurrencyConfig{
 				MaxUploads:  rt.Storage.MaxConcurrentUploads,
 				MaxRestores: maxRestores,
 			},
+			Retention: durable.RetentionConfig{PITRDays: rt.Storage.PITRWindowDays},
 		},
 		Actor: actor.Options{
 			BucketPrefix: cfg.Bucket.Prefix,
@@ -316,11 +307,7 @@ func fromRuntime(cfg config.Config, rt config.Runtime) (Config, error) {
 				AbundantEvictAge:      rt.Eviction.AbundantEvictAge,
 			},
 		},
-		Alarms: AlarmOptions{
-			Enabled:        rt.Alarms.Enabled,
-			Shards:         rt.Alarms.Shards,
-			RepairInterval: rt.Alarms.RepairInterval,
-		},
+		Alarms: AlarmOptions{Enabled: rt.Alarms.Enabled},
 		Cluster: ClusterOptions{
 			StickyLocalPlacement: rt.Cluster.StickyLocalPlacement,
 		},
@@ -393,9 +380,6 @@ func (c Config) Validate() error {
 	if t := c.Server.ClientTLS; t != nil && len(t.Certificates) == 0 && t.GetCertificate == nil && t.GetConfigForClient == nil {
 		return errors.New("Server.ClientTLS requires a certificate")
 	}
-	if c.Alarms.Shards < 0 || c.Alarms.Shards > store.MaxAlarmShards {
-		return errors.New("alarm shards must be in [1, 16]")
-	}
 	if c.Server.ReadTimeout < 0 || c.Server.WriteTimeout < 0 || c.Server.ShutdownTimeout < 0 ||
 		c.Server.StreamDrainWindow < 0 || c.Server.RequestTimeout < 0 || c.Server.StartupTimeout < 0 {
 		return errors.New("server timeouts cannot be negative")
@@ -411,9 +395,6 @@ func (c Config) Validate() error {
 		if c.Cluster.PeerTLSDir == "" {
 			return errors.New("cluster mode requires Cluster.PeerTLSDir")
 		}
-	}
-	if c.Alarms.RepairInterval < 0 {
-		return errors.New("alarm repair interval cannot be negative")
 	}
 	for ns, d := range c.WriteBehindWindows {
 		if ns == "" {
@@ -448,12 +429,6 @@ func (c *Config) applyDefaults() {
 	c.Server.ClientTLS = c.Server.ClientTLS.Clone()
 	c.Actor.Observability = c.Diagnostics.observability()
 	c.Storage.Observability = c.Diagnostics.observability()
-	if c.Alarms.Shards > 0 {
-		c.Storage.Alarms.Shards = c.Alarms.Shards
-	}
-	if c.Alarms.RepairInterval > 0 {
-		c.Storage.Alarms.RepairInterval = c.Alarms.RepairInterval
-	}
 	if c.Cluster.Enabled {
 		if c.Cluster.PeerListener == nil && c.Cluster.PeerAddr == "" {
 			c.Cluster.PeerAddr = defaultPeerAddr

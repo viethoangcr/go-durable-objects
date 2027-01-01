@@ -104,12 +104,11 @@
   "modes": [
     {
       "name": "optimized",
-      "description": "v2 binary journal + inline + open-fresh + 1 alarm shard + 3600s repair + lease-bounded reads (unbatched)",
+      "description": "v2 binary journal + inline + open-fresh + lease-bounded reads (unbatched)",
       "bucket_suffix": "optimized",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -137,9 +136,8 @@
       "description": "v2 optimized (batched GROUP_COMMIT_WINDOW_MS=10)",
       "bucket_suffix": "optimized-batched",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -158,9 +156,8 @@
       "description": "v2 optimized + write-behind counter window 2s",
       "bucket_suffix": "writebehind",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -179,9 +176,8 @@
       "description": "v2 optimized under randomized 503/drop-after-apply brownouts and short/extended storage blackouts",
       "bucket_suffix": "resilience",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": null,
@@ -200,9 +196,8 @@
       "description": "High-RPS mixed 70/30 read/write stress test (v2 optimized, Zipf across 5000 actors, batched 10ms) with live pprof",
       "bucket_suffix": "stress",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -221,9 +216,8 @@
       "description": "High-RPS 100% warm-read stress test (256 pre-warmed actors, lease-bounded, near-zero store GETs) with live pprof",
       "bucket_suffix": "stress-reads",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -249,9 +243,8 @@
       "description": "High-RPS 100% write stress test (v2 optimized + write-behind counter 2s, Zipf across 5000 actors) with live pprof",
       "bucket_suffix": "stress-wb",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",
@@ -275,9 +268,8 @@
       "description": "Unthrottled closed-loop saturation test (v2 optimized 70/30 R/W, Zipf across 5000 actors, 512 workers) with live pprof",
       "bucket_suffix": "stress-sat",
       "env": {
+        "PITR_WINDOW_DAYS": "1",
         "JOURNAL_INLINE": "1",
-        "ALARM_SHARDS": "1",
-        "ALARM_REPAIR_INTERVAL_S": "3600",
         "LEASE_BOUNDED_READS": "1",
         "EVICTION_POLICY": "static",
         "MAX_ACTORS_PER_POD": "16384",

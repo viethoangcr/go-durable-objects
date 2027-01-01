@@ -37,7 +37,7 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 | **2. Runtime** | [Actor handle close & release handshake](#23-actor-handle-close--release-handshake) | `actor/cache.go`, `actor/gate.go`, `actor/manager.go` |
 | **2. Runtime** | [SQLite working copy & schema bootstrap](#24-sqlite-working-copy--schema-bootstrap) | `internal/sqlite/db.go`, `actor/turn.go` |
 | **2. Runtime** | [Stream subscription](#25-stream-subscription) | `actor/stream.go`, `actor/hub.go`, `actor/events.go`, `actor/auth.go` |
-| **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/scanner.go` |
+| **2. Runtime** | [Alarm & wake-hint index](#26-alarm--wake-hint-index) | `actor/alarm.go`, `durable/alarm.go`, `durable/alarm_timers.go`, `durable/scanner.go` |
 | **2. Runtime** | [Eviction pressure hysteresis & policy queues](#27-eviction-pressure-hysteresis--policy-queues) | `internal/eviction/pressure.go`, `adaptive.go`, `sieve.go` |
 | **3. Storage** | [Manifest generation & journal placement](#31-manifest-generation--journal-placement) | `durable/publisher.go`, `durable/journal_publish.go`, `durable/journal.go` |
 | **3. Storage** | [Durable session, compaction & release](#32-durable-session-compaction--release) | `durable/publisher.go`, `durable/compact.go`, `durable/publish.go`, `durable/journal_publish.go` |
@@ -504,7 +504,7 @@ One alarm per actor lives in `_do_meta` (`alarm_at_ms`, `retry_count` `0..6`,
 stateDiagram-v2
     [*] --> Unscheduled
     Unscheduled --> Scheduled: SetAlarm commits
-    Scheduled --> Scheduled: SetAlarm, repair, or no-op wake
+    Scheduled --> Scheduled: SetAlarm or no-op wake
     Scheduled --> Unscheduled: DeleteAlarm commits
     Scheduled --> Running: due hint matches epoch & SQLite
     Running --> Running: duplicate TriggerAlarm ignored
@@ -541,18 +541,36 @@ stateDiagram-v2
     Staged --> Active: manifest CAS commits hint
     Staged --> Deleted: other transition commits
     Active --> Retired: replaced or DeleteAll
-    Active --> Missing: object absent
-    Missing --> Active: repair recreates
-    Retired --> Deleted: cleanHints, due scan or repair
+    Retired --> Deleted: cleanHints, or when due
     Active --> Deleted: superseded or deleted gen
     Deleted --> [*]
 ```
 
-- Each hint body stores the pre-CAS manifest transition ID. `scanAlarms` stops
-  at the first future timestamp and deletes an unreferenced hint only when its
-  body no longer matches the manifest's `Transition`. It skips namespaces without
-  an alarm handler, whose outdated hints the repair deletes. The repair runs on
-  shard 0 at startup and every `ALARM_REPAIR_INTERVAL_S` (default 24 h).
+- Each hint body stores the pre-CAS manifest transition ID. A due hint that the
+  manifest does not name is deleted only when its body no longer matches the
+  manifest's `Transition`. Until then, the save may still succeed.
+- Nothing recreates a hint, so it is always written before the CAS that needs it.
+
+#### Delivery
+
+```mermaid
+stateDiagram-v2
+    [*] --> Listed: hint written
+    Listed --> Timer: due within 5 min 30 s
+    Timer --> [*]: alarm replaced or node stopped
+    Timer --> Queued: due
+    Queued --> Delivering: one of 64 slots is free
+    Delivering --> [*]: ran, or not wanted
+    Delivering --> Timer: failed, again in 5 s
+```
+
+- A node sets a timer when it saves an alarm or takes over an actor, and when it
+  reads the hint in a list (`scanAlarms`).
+- `readShards` reads each list that the node owns at the start, every 5 minutes and
+  when `Router.MembersChanged` reports that a node joined, drains or is gone. It
+  tries a failed read again after 5 s.
+- `scanAlarms` stops at the first hint that is due after the next read, or when the
+  node has 100,000 timers. It skips namespaces without an alarm handler.
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -648,6 +666,8 @@ stateDiagram-v2
 - Every transition stamps a fresh `Transition` nonce and uses strict
   `If-None-Match: *` or `If-Match: <etag>`. Every manifest has `Format=2`; any
   other value is rejected with an error, never treated as absent.
+- A claim also writes the setting of its node into `history`, the window of this
+  actor. Older promises stay: see [history](../guides/storage.md#history-pitr_window_days).
 - `EmptyOwned` stays empty across reads and `Warm` calls.
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets
   `Deleted=true`, clears `Owner`/`Journal`/`PrevSeg`, increments `Epoch`, and
@@ -680,6 +700,9 @@ stateDiagram-v2
     appends the new batch into a fresh open journal.
 - Sealing packs inline payloads into the `.seg` (`Packed=true`) while external
   entries remain in `.ltx` objects and are indexed in the `.seg` header.
+- The header links to the previous segment (`prev_seg`) and lists all segments
+  that the snapshot in use does not cover (`earlier`, newest first). A restore
+  follows and verifies `prev_seg`; `earlier` only tells it what to read ahead.
 
 ### 3.2 Durable session, compaction & release
 
@@ -717,11 +740,17 @@ stateDiagram-v2
     Done --> [*]
 ```
 
+- **Reads during the claim:** If a restore slot is free, `claim` starts to read the
+  snapshot and the newest segment while its CAS is under way. A failed claim stops
+  these reads and gives the slot back. If a read ahead fails, `restore` reads this
+  file again and then one file at a time, because reads at the same time share the
+  connection. If that fails too, `Restoring` fails.
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
   verified snapshot for the next publish, or the release, to install. At the
   hard 512-delta / 240 MiB barrier, compaction installs it with its own CAS.
-  `Close` does not wait for a snapshot that is still uploading; GC deletes it.
+  `Close` does not wait for a snapshot that is still uploading; GC deletes it. Before the upload, `stage()` writes a
+  [cleanup reminder](../guides/storage.md#offline-export-and-retention), and it stops the upload after 30 minutes.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.
@@ -752,7 +781,7 @@ stateDiagram-v2
 | Path | How `observed_ns` is persisted |
 | --- | --- |
 | **Next publish or release** | Stamped on the newest open journal entry in the manifest CAS (0 extra PUTs). The batch written by `PublishAndRelease` gets its time at the next takeover. |
-| **Idle actor** | Debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). The timer is not re-armed: if the PUT still fails after the conditional-write retries (3.4), the next publish, release or takeover records the time. |
+| **Idle actor** | Only with history: debounced `.ack` PUT after `IdleConfirmDelay` (stopped by the next publish or `Close`). The timer is not re-armed: if the PUT still fails after the conditional-write retries (3.4), the next publish, release or takeover records the time. |
 | **Compaction** | Copied into `snapshotLink.Observed`. |
 | **Takeover (`claim`)** | Uses the time in an existing `.ack`; if there is none, stamps `max(Started, now)` as a conservative upper bound. Any other failure to read it fails the claim. |
 

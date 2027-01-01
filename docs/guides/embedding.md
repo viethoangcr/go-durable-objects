@@ -319,7 +319,7 @@ methods unless forwarded):
 | Interface | On | Without it |
 | --- | --- | --- |
 | `LeaseWatcher` | publisher | Ownership never expires. |
-| `AlarmPublisher` | publisher | Alarm hints fail as unavailable; uses 16 shards. |
+| `AlarmPublisher` | publisher | Alarm hints fail as unavailable. |
 | `ImageCacher` | publisher | Disk reserves space for one copy of each DB. |
 | `OwnedSession` | session | No local epoch; actors cannot schedule alarms. |
 | `LocalValidator` | session | Lease-bounded reads fall back to `Validate`. |

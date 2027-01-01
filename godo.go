@@ -248,7 +248,7 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		router = r
 		*closers = append(*closers, router.Close)
 		router.SetLocalFirstColdPlacement(a.cfg.Cluster.StickyLocalPlacement)
-		sealed.SetGCOwner(router.OwnsGC)
+		sealed.SetGCRouter(router)
 		api.Route = router.Invoke
 		api.RouteStream = router.Stream
 	}
@@ -633,14 +633,10 @@ func (a *App) shutdown(ctx context.Context, startDone <-chan struct{}) {
 			}
 		}
 	}
-	if a.alarms != nil {
-		a.alarms.cancel()
-	}
 	a.manager.DrainStreams(ctx, a.cfg.Server.StreamDrainWindow)
 	serverErr := a.shutdownServers(ctx)
-	if a.alarms != nil {
-		<-a.alarms.done
-	}
+	// Not before: the other nodes take the alarms over only when Drain tells them.
+	a.alarms.stop()
 	// This goroutine owns cleanup even if a waiter times out. Closing the
 	// publisher before Drain returns can interrupt admitted publications.
 	var drainErr error

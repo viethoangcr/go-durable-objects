@@ -35,7 +35,7 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.2 to v0.1.0
 
-Actor data and the client protocol do not change.
+The client protocol does not change. Actors keep their newest version, but not their history.
 
 **Stop every replica before you start v0.1.0, and do not go back.** A rolling upgrade does
 not work: release candidates reject the heartbeats of v0.1.0, which carry each migration
@@ -47,6 +47,16 @@ digest only once.
 - If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
   `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
   growing.
+- GC now follows reminders in `meta/cleanup/` instead of reading every actor. If your
+  credentials only allow some prefixes, allow `GET`, `PUT`, `DELETE` and `LIST` there
+  **before the upgrade**. Without `PUT`, no snapshot can be made: an actor refuses writes
+  after about 512 of them, and cannot be deleted. Actors from before the upgrade get a reminder
+  with their next snapshot. Old objects of actors that are never used again stay.
+
+**History is now off by default.** Before, every actor kept 7 days. Now, only the newest
+version stays, unless you set [`PITR_WINDOW_DAYS`](storage.md#history-pitr_window_days)
+(`Config.Storage.Retention.PITRDays` in Go). History from before the upgrade can no longer
+be exported.
 
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:
@@ -82,11 +92,23 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 
 - `ACTIVATION_TIMEOUT_S` defaults to 15 minutes instead of 6 hours. Raise it if a cold
   restore from very slow storage needs longer.
-- `ALARM_REPAIR_INTERVAL_S` (`Alarms.RepairInterval`) defaults to 24 hours instead of
-  one. Only hints deleted by something other than `godo` need repair. Set `3600` to
-  restore them within an hour, at one `GET` per actor in alarm namespaces each time.
 - A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
   clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
+
+**Alarms run on time, and need far fewer requests.** Nodes use timers instead of listing
+the bucket every few seconds, and the daily pass that read every actor is gone. See
+[delivery and cost](alarms.md#delivery-and-cost).
+
+| Removed | Use instead |
+| --- | --- |
+| `ALARM_SHARDS`, `godo.AlarmOptions.Shards` | nothing, there are always 16 lists; the variable is ignored |
+| `ALARM_REPAIR_INTERVAL_S`, `godo.AlarmOptions.RepairInterval` | nothing; the variable is ignored |
+| `durable.Config.Alarms`, `durable.AlarmConfig` | nothing |
+| `AlarmShards` of `actor.AlarmPublisher`, `durable.Publisher` and `godotest.Store` | nothing |
+| `alarm.repair` in `godo_operation_seconds`, `repaired` in `godo_alarm_events_total` | nothing |
+
+If a lifecycle rule of your bucket deletes objects under `meta/alarms/`, remove it:
+nothing writes them again.
 
 **Types from internal packages now have public names.** Handlers that use
 `turn.SQL.ExecContext`, `QueryContext` and `QueryRowContext` do not change.
@@ -112,7 +134,7 @@ calls them for you.
   `actor.Server.Stream`, which maps its own errors; in tests, deliver alarms with
   `godotest.Harness.DeliverAlarm`.
 - `durable.Publisher`: `Discover`, `Owner`, `Observe`, `AnnounceDrain`, `AnnounceCordon`,
-  `SetGCOwner` and `RepairAlarms`. `RunAlarms` still repairs missing hints.
+  `SetGCOwner` and `RepairAlarms`.
 - `durable.AlarmRouter`: custom alarm routers are not supported anymore. Drop the last
   argument of `RunAlarms`:
 
@@ -142,9 +164,8 @@ Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
 compatible in both directions, and so is stored data, except in the v1 format.
 
 **The v1 storage format is gone.** Actors that `v0.1.0-rc.1` wrote in v1 are rejected,
-and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` and
-the `retention failed` log line give the reason, `unsupported manifest format 0`. There
-is no conversion.
+and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` gives
+the reason, `unsupported manifest format 0`. There is no conversion.
 
 - You have v1 actors if you built `durable.Config` yourself without
   `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the
@@ -201,14 +222,6 @@ a namespace's migrations differ from the
 - In a cluster, a server now fits about 400 migrations in total across its namespaces,
   down from about 800. Above that it fails to start with `heartbeat metadata exceeds 16
   KiB limit`. Without a cluster, the limit is about 800 per namespace.
-
-**Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
-`godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
-the server; before, it was every minute. A missing hint, which publishing does not
-normally leave, can delay its alarm by about an hour, or longer if the owner of shard 0
-changes or a pass fails. Set `RepairInterval: time.Minute` to keep the old interval. Empty legacy shards (with fewer than 16 active shards) are
-now rechecked [with backoff](alarms.md#discovery-repair-and-cost),
-up to every 15 minutes.
 
 **Library defaults now match the server's.** This changes behavior only if you build
 `durable.Config` or `actor.Options` yourself:
