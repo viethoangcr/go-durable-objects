@@ -377,14 +377,15 @@ A proof is easier to trust if every part of it has a purpose. So we removed the 
 | `from` | History starts from a snapshot for which a delete is on its way | Model and code |
 | "Not newer than `begins`: take `c`" in `choose_base` | The same | Model and code |
 | "Keep the base of `c` if there is an owner" | Two correct steps delete both start snapshots | Model and code |
-| Clock first, then pointer | The new owner and the cleaning node disagree about what is old | Model |
+| The cleaning node looks at the clock first, then at the pointer | The new owner and the cleaning node disagree about what is old | Model |
+| A new owner reads the pointer first, then the clock | The same, with an owner that has just deleted old files | Model |
 | The cleaning node writes before it deletes | The same, with a node that is already taking over | Model |
 | The owner looks at the clock before its write | The same, with the owner and the next one | Model |
 | Delete nothing if the reply was lost | The newest version is lost | Model and code |
 | The reminder before the upload, and the limit of 30 minutes | A file that nobody will ever clean | Code |
 
-"Found by model" means the TLA+ specification, or the small model in Go that came before it. "Code" means the test that plays every failure. For the order "clock first, then pointer", only the specification
-warns us: with that mistake in the code, our tests still passed.
+"Found by model" means the TLA+ specification, or the small model in Go that came before it. "Code" means the test that plays every failure. The rows with only "Model" need a pause at exactly the
+wrong moment. Three of them have a small test of their own. For the clock of the cleaning node, only the specification warns us.
 
 ## 5. What the computer has checked
 
@@ -392,10 +393,10 @@ We wrote the rules of 3.1 to 3.4 and 3.6 down in **TLA+**, without the reminders
 
 | Program | What it does | Result |
 |---|---|---|
-| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, up to 3 changes of the owner. Any delete may arrive late or never. | 6.0 million different situations, no promise broken |
+| **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, 2 changes of the owner (or 1 node and 3 changes). Any delete may arrive late or never. | 6.0 million different situations, and 48 million more in the longer stories of `large`. No promise broken. |
 | **Apalache, the window** | Proves F4 and F4b for **any** times and settings, and any number of changes | Proved |
 | **Apalache, the files** | Proves F1 to F4 for any number of steps, and any times and settings, with 2 nodes, 1 cleaning node, and at most 3 saves, 2 more snapshots and 2 changes of the owner in total | Proved |
-| **Planted mistakes** | The same rules with one of them left out | 10 of 10 found |
+| **Planted mistakes** | The same rules with one of them left out | 11 of 11 found |
 | **The Go code of the window** | `TestHistoryRule` compares it with a plain list of all promises, for every sequence of up to 3 changes. `TestHistoryRuleInduction` checks single steps from every possible start. | 4,190,165 comparisons and 287,058 steps, no mistake |
 
 It was worth it. This check found two wrong orders of steps: the cleaning node deleted before it wrote the pointer, and the owner looked at the clock after its write ([section 4.6](#46-each-rule-is-needed)). Our code had both mistakes, and all tests had passed.

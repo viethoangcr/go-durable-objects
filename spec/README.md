@@ -116,6 +116,7 @@ In five places the code is more careful than the specification. It deletes less,
 | While somebody can still choose the base of the snapshot in use, the cleaning node keeps it | `cleaner-forgets-base` |
 | History before a new snapshot never starts at the base of one that is older than the window | `owner-chooses-old-base` |
 | The cleaning node looks at the clock first, and then at the pointer | `cleaner-clock-last` |
+| A new owner looks at the pointer first, and then at the clock | `new-owner-clock-first` |
 | The cleaning node writes the pointer before it deletes that base | `cleaner-does-not-write-first` |
 | The owner looks at the clock before it writes the pointer, and not after it | `owner-clock-after-write` |
 | The pointer remembers where history begins (`from`) | `forget-from` |

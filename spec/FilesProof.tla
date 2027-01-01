@@ -160,7 +160,7 @@ AnyStep ==
     \/ \E t \in Int :
          /\ t > now /\ now' = t
          /\ UNCHANGED <<pointer, files, deletes, nodes, cleaner, snapshots, used, saves, undecided>>
-    \/ \E n \in Nodes : ReadPointer(n)
+    \/ \E n \in Nodes : ReadPointer(n, now)
     \/ \E n \in Nodes, setting \in Int : setting >= 0 /\ TakeOver(n, setting)
     \/ \E n \in Nodes : UploadChange(n)
     \/ \E n \in Nodes : Save(n)

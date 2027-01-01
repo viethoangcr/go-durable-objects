@@ -164,10 +164,11 @@ Write(n, new) ==
            THEN Replaced(old, new.snapshot, new.window)
            ELSE UNCHANGED <<deletes, undecided>>
 
-\* It reads the clock after the pointer. If it does so later than here, this step can just as well come later: if the
-\* pointer changes in between, the write will fail anyway.
-ReadPointer(n) ==
-    /\ nodes' = [nodes EXCEPT ![n] = [Stopped EXCEPT !.step = "taking over", !.pointer = pointer, !.clock = now]]
+\* It reads the clock, t, after the pointer. If it does so later than here, this step can just as well come later: if
+\* the pointer changes in between, the write will fail anyway.
+ReadPointer(n, t) ==
+    /\ t = now \/ (Mistake = "new owner reads the clock first" /\ saves[pointer.latest].at <= t /\ t <= now)
+    /\ nodes' = [nodes EXCEPT ![n] = [Stopped EXCEPT !.step = "taking over", !.pointer = pointer, !.clock = t]]
     /\ UNCHANGED <<now, pointer, files, deletes, cleaner, snapshots, used, saves, undecided>>
 
 \* One write for the new owner and its setting. Saves that are still promised get the new setting, if it is longer.
@@ -324,7 +325,7 @@ TimePasses ==
 \* Every step except that a delete arrives.
 Steps ==
     \/ TimePasses
-    \/ \E n \in Nodes : ReadPointer(n)
+    \/ \E n \in Nodes, t \in 1..MaxTime : ReadPointer(n, t)
     \/ \E n \in Nodes, setting \in Settings : TakeOver(n, setting)
     \/ \E n \in Nodes : UploadChange(n)
     \/ \E n \in Nodes : Save(n)
