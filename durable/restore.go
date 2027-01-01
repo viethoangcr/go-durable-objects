@@ -5,23 +5,21 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-
-	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+// resolved is one batch of a restore.
+type resolved struct {
+	ref reference
+	raw []byte // non-nil when inline or unpacked from .seg
+}
+
 func (s *session) restore(ctx context.Context, path string) error {
-	ctx = telemetry.WithPurpose(ctx, "restore")
-	select {
-	case s.p.restores <- struct{}{}:
-		defer func() { <-s.p.restores }()
-	case <-ctx.Done():
-		return ctx.Err()
+	f, err := s.takeFetch(ctx)
+	if err != nil {
+		return err
 	}
+	defer f.stop()
 	m := s.m
-	type resolved struct {
-		ref reference
-		raw []byte // non-nil when inline or unpacked from .seg
-	}
 	need := m.Latest.Batch - m.Snapshot.Batch + 1
 	items := make([]resolved, need)
 	seen := make([]bool, need)
@@ -70,10 +68,12 @@ func (s *session) restore(ctx context.Context, path string) error {
 	}
 	segPtr := m.PrevSeg
 	for missingTail > 0 && segPtr != nil && segPtr.MaxBatch > m.Snapshot.Batch {
-		seg, err := s.p.readSegment(ctx, s.key, m.Generation, *segPtr)
+		seg, err := f.segment(*segPtr)
 		if err != nil {
 			return err
 		}
+		f.segmentsAhead(seg.Index.Earlier, m.Snapshot)
+		s.segments = append(s.segments, *segPtr)
 		objs++
 		for _, e := range seg.Index.Entries {
 			if err := fill(e, seg.Payloads[e.Ref.Batch]); err != nil {
@@ -123,8 +123,9 @@ func (s *session) restore(ctx context.Context, path string) error {
 		if len(items) == 0 {
 			return nil, io.EOF
 		}
+		f.batchesAhead(items)
 		it := items[0]
 		items = items[1:]
-		return s.entryReader(ctx, it.ref, it.raw)
+		return s.entryReader(f, it.ref, it.raw)
 	})
 }

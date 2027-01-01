@@ -83,6 +83,7 @@ type Publisher struct {
 	maintenance         context.CancelFunc
 	workers             sync.WaitGroup
 	budget              stagingBudget
+	readAhead           atomic.Int64 // bytes, see maxReadAheadBytes
 	enableInline        bool
 	alarmShards         int
 	alarmRepairInterval time.Duration
@@ -440,9 +441,13 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if err := p.lease.eligible(telemetry.WithPurpose(ctx, "claim"), m.Owner); err != nil {
 		return nil, err
 	}
+	fetch := p.prefetch(ctx, k, m)
 	m.Owner = p.lease.node
 	m.Epoch++
 	next, err := p.transition(telemetry.WithPurpose(ctx, "claim"), k, &m, v)
+	if err != nil {
+		fetch.stop()
+	}
 	if errors.Is(err, store.ErrOutcomeUnknown) {
 		// Fence a delayed claim on its original guard. Keep any previous
 		// history (including a tombstone), or reserve the empty generation.
@@ -456,7 +461,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	if err != nil {
 		return nil, err
 	}
-	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker)}
+	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
 	if len(m.Journal) > 0 {
 		last := m.Journal[len(m.Journal)-1]
 		if last.Observed != 0 {
@@ -495,6 +500,8 @@ type session struct {
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
+	segments                []segRef // not covered by the snapshot, newest first
+	fetch                   *fetcher // from claim to restore
 	idleAck                 *time.Timer
 }
 

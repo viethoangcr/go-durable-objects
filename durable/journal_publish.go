@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -231,6 +232,7 @@ func (s *session) countBatch(pl *placement) {
 		s.objectCount++
 	}
 	if pl.sealed {
+		s.segments = slices.Insert(s.segments, 0, *s.m.PrevSeg)
 		s.objectCount++
 	}
 }
