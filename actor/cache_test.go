@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -162,6 +163,35 @@ func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 	}
 }
 
+type slowRelease struct{ Publisher }
+
+func (p slowRelease) Acquire(ctx context.Context, key Key, path string, maxSchema uint32) (Session, Head, error) {
+	s, head, err := p.Publisher.Acquire(ctx, key, path, maxSchema)
+	return slowSession{s}, head, err
+}
+
+type slowSession struct{ Session }
+
+func (s slowSession) Close(ctx context.Context) error {
+	time.Sleep(time.Second)
+	return s.Session.Close(ctx)
+}
+
+func TestCallWaitsForIdleEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := manager(t, fixture(), slowRelease{NewVolatile(1 << 20)}, Options{})
+		expect(t, m, "add", "first", "1")
+		go m.Evict(Key{"test", "one"})
+		synctest.Wait() // the release is in progress
+		expect(t, m, "add", "second", "2")
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.bytes != 0 {
+			t.Fatal("the waiting call is still charged", m.bytes)
+		}
+	})
+}
+
 func TestRaceEvictionWithInvocation(t *testing.T) {
 	m := manager(t, fixture(), NewVolatile(8<<20), Options{Cache: CacheOptions{MaxActors: 1}})
 	for i := 1; i <= 32; i++ {
@@ -169,12 +199,9 @@ func TestRaceEvictionWithInvocation(t *testing.T) {
 		done := make(chan bool, 1)
 		go func() { done <- m.Evict(Key{"test", "one"}) }()
 		r, err := m.Invoke(t.Context(), request("add", key))
-		evicted := await(t, done)
-		if err != nil && !(evicted && errors.Is(err, ErrUnavailable)) {
-			t.Fatal(err)
-		}
-		if err == nil && string(r.Payload) != key {
-			t.Fatal("lost or repeated mutation", i, r)
+		await(t, done)
+		if err != nil || string(r.Payload) != key {
+			t.Fatal("failed, lost or repeated mutation", i, r, err)
 		}
 		expect(t, m, "add", key, key)
 	}
