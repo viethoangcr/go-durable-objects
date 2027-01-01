@@ -401,7 +401,7 @@ times, and **wrong data 0 times**. `TestDamagedObjects` repeats a part of this o
 | Failure | How it was played |
 |---|---|
 | A node dies | Before and after every request that changes the bucket |
-| The bucket answers with an error | Every request, reads too. This includes reminders. |
+| The bucket answers with an error | Every request, reads and lists of files too. This includes reminders. |
 | A request or its reply is lost | Every request |
 | A request arrives late | After another node has taken over: at once, 5 saves later and 15 saves later |
 | The bucket cannot be reached for a while | From every step on, for 9 s. The node is still the owner afterwards. |
@@ -411,9 +411,9 @@ times, and **wrong data 0 times**. `TestDamagedObjects` repeats a part of this o
 | A snapshot is slow to upload | New saves, moves and cleanups happen during the upload |
 | The cleaning node has a wrong clock | Prototype only: from 1 day slow to 60 days fast. The newest version is safe. History can be deleted too early, as today. |
 | The setting is switched on and off, or changes its length | At every move, together with every failure above |
+| The actor is deleted and used again | In one story, together with every failure above |
 
-**Not played here:** an actor that is deleted and created again (existing tests cover it, without the new deletes), a node that runs out of memory, and wrong clocks on the
-owner.
+**Not played here:** a node that runs out of memory, and wrong clocks on the owner.
 
 ### 5.5 The mistakes that these checks found
 

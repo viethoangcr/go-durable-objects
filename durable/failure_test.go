@@ -353,16 +353,17 @@ func (l *line) Get(ctx context.Context, key string) ([]byte, string, error) {
 	if l.gone() {
 		return nil, "", errCut
 	}
-	if belongs(key) {
-		l.mu.Lock()
-		l.reads++
-		fails := l.reads == -l.story.at || isLeader(key) && time.Now().UnixNano() < l.blocked.Load()
-		l.mu.Unlock()
-		if fails {
-			return nil, "", errors.New("503")
-		}
+	if belongs(key) && (l.readFails() || isLeader(key) && time.Now().UnixNano() < l.blocked.Load()) {
+		return nil, "", errors.New("503")
 	}
 	return l.Memory.Get(ctx, key)
+}
+
+func (l *line) readFails() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads++
+	return l.reads == -l.story.at
 }
 
 func (l *line) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
@@ -373,8 +374,12 @@ func (l *line) List(ctx context.Context, prefix string) ([]store.ObjectMeta, err
 }
 
 func (l *line) Walk(ctx context.Context, prefix string, f func(store.ObjectMeta) error) error {
+	time.Sleep(latency)
 	if l.gone() {
 		return errCut
+	}
+	if strings.HasPrefix(prefix, "data/do/") && l.readFails() { // not for each list of reminders
+		return errors.New("503")
 	}
 	return l.Memory.Walk(ctx, prefix, f)
 }
@@ -553,9 +558,10 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 		}
 		if st.cleanup > 0 {
 			cleaner, _ := open()
-			stop := make(chan struct{})
-			defer close(stop)
+			stop, stopped := make(chan struct{}), make(chan struct{})
+			defer func() { close(stop); <-stopped }()
 			go func() {
+				defer close(stopped)
 				for {
 					select {
 					case <-stop:
@@ -671,8 +677,8 @@ func TestEveryFailure(t *testing.T) {
 	bases := []story{
 		{windows: []time.Duration{0}, uploads: instant, pause: 5 * s},
 		{windows: []time.Duration{0}, uploads: slow, pause: 5 * s, external: true},
-		// An upload takes longer than the reminder that was written for it allows.
-		{windows: []time.Duration{0}, uploads: []time.Duration{170 * s}, pause: 40 * s, cleanup: 31 * s},
+		// Some uploads take longer than the reminder that was written for them allows.
+		{windows: []time.Duration{0}, uploads: []time.Duration{170 * s, 12 * s}, pause: 40 * s, cleanup: 31 * s},
 		{windows: []time.Duration{10 * m}, uploads: instant, pause: 5 * s},
 		{windows: []time.Duration{10 * m}, uploads: slow, pause: 5 * s, external: true},
 		// History ends while the actor is used.
