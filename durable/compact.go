@@ -147,9 +147,11 @@ func (p *Publisher) runMaintenance(ratio float64) {
 }
 
 func (s *session) compactIfDue(ctx context.Context) {
-	if !s.mu.TryLock() {
-		return // a save can hold it for long: look again at the next tick
+	if !s.waiting.CompareAndSwap(false, true) {
+		return // the last tick still waits for a save, which can take long
 	}
+	defer s.waiting.Store(false)
+	s.mu.Lock() // not TryLock: a busy actor is nearly always saving
 	defer s.mu.Unlock()
 	if !s.due() {
 		return
@@ -283,7 +285,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
 	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
-	link.Base, link.Changes = s.p.historyBase(ctx, s.key, frozen, logs, time.Now())
+	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
 	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
@@ -296,6 +298,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
 	}
+	s.unneeded = reference{} // an earlier attempt may have failed
 	if link.Base != (reference{}) {
 		s.unneeded = link.Previous
 	}

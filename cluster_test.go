@@ -490,12 +490,20 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	}
 }
 
-// Without a router, the app must deliver alarms to its own manager.
+// Without a router, the app must deliver alarms to its own manager, also while open requests
+// hold up its shutdown.
 func TestAppDeliversAlarmsWithoutCluster(t *testing.T) {
 	cfg := clusterTestConfig(t, newFakeAzureServer(t), "", "")
 	cfg.Cluster = ClusterOptions{}
 	cfg.Alarms = AlarmOptions{Enabled: true}
 	cfg.Diagnostics.MetricsRegisterer = prometheus.NewRegistry()
+	entered, release := make(chan struct{}), make(chan struct{})
+	cfg.Server.HTTPWrap = func(http.Handler) http.Handler {
+		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			close(entered)
+			<-release
+		})
+	}
 	app, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -508,18 +516,34 @@ func TestAppDeliversAlarmsWithoutCluster(t *testing.T) {
 	}
 	defer app.Shutdown(context.Background())
 	call := func(method, key string) string {
-		resp, err := app.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "one", Method: method, IdempotencyKey: key})
+		resp, err := app.manager.Invoke(t.Context(), &actor.Request{Namespace: "orders", ActorId: "one", Method: method, IdempotencyKey: key})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return string(resp.GetPayload())
 	}
-	call("schedule", "k")
-	for deadline := time.Now().Add(15 * time.Second); call("get", "") != "10"; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("alarm not delivered")
+	delivered := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); call("get", "") != want; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("alarm not delivered")
+			}
 		}
 	}
+	call("schedule", "k")
+	delivered("10")
+
+	go func() {
+		if res, err := http.Get("http://" + app.HTTPAddr() + "/"); err == nil {
+			res.Body.Close()
+		}
+	}()
+	<-entered
+	defer close(release)
+	go app.Shutdown(context.Background())
+	time.Sleep(200 * time.Millisecond) // the shutdown waits for the request now
+	call("schedule", "k2")
+	delivered("20")
 }
 
 func TestClusterLeaseLossCallbackWithoutExit(t *testing.T) {

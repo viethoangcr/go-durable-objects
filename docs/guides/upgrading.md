@@ -47,8 +47,10 @@ digest only once.
 - If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
   `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
   growing.
-- GC now follows reminders in `meta/cleanup/` instead of reading every actor, so also allow
-  `GET`, `PUT`, `DELETE` and `LIST` there. Actors from before the upgrade get a reminder
+- GC now follows reminders in `meta/cleanup/` instead of reading every actor. If your
+  credentials only allow some prefixes, allow `GET`, `PUT`, `DELETE` and `LIST` there
+  **before the upgrade**. Without `PUT`, no snapshot can be made: an actor refuses writes
+  after about 512 of them, and cannot be deleted. Actors from before the upgrade get a reminder
   with their next snapshot. Old objects of actors that are never used again stay.
 
 **History is now off by default.** Before, every actor kept 7 days. Now, only the newest
@@ -162,9 +164,8 @@ Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
 compatible in both directions, and so is stored data, except in the v1 format.
 
 **The v1 storage format is gone.** Actors that `v0.1.0-rc.1` wrote in v1 are rejected,
-and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` and
-the `retention failed` log line give the reason, `unsupported manifest format 0`. There
-is no conversion.
+and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` gives
+the reason, `unsupported manifest format 0`. There is no conversion.
 
 - You have v1 actors if you built `durable.Config` yourself without
   `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the
