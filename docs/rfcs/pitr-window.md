@@ -383,7 +383,7 @@ switched on and off, and any delete may arrive late or never. The [second docume
 
 | Check | Runs of the story | Times the bucket was checked | Saves or alarms lost |
 |---|---:|---:|---:|
-| The code: one failure at every step, for nine kinds of settings and actors | 29,336 | 10,146,349 | **0** |
+| The code: one failure at every step, for ten kinds of settings and actors | 30,389 | 11,038,139 | **0** |
 | The prototype before it: the same, and two failures in one story, slow uploads, and cleaning with a wrong clock | 70,274 | 19,174,314 | **0** |
 
 In 708 more stories, one in five writes got no answer. Nothing was lost there either.
