@@ -282,11 +282,14 @@ CleanerDeletes ==
         skipped  == {i \in chain \ {p.snapshot} :
                         SaveOf(i) > SaveOf(limit) /\ Base(First({j \in chain : SaveOf(j) > SaveOf(i)})) /= i}
         \* Uploaded by an owner that lost the actor before it could use them
-        ended(e) == e < p.epoch \/ (e = p.epoch /\ p.owner = Nobody)
+        ended(e) == \/ e < p.epoch \/ (e = p.epoch /\ p.owner = Nobody)
+                    \/ Mistake = "cleaner deletes what the owner has not used yet"
         unused   == {f \in files : IF f.kind = "change" THEN f.number > p.latest /\ ended(f.epoch)
                                    ELSE SaveOf(f.number) > SaveOf(p.snapshot) /\ ended(snapshots[f.number].epoch)}
+        \* Contains the same save as the snapshot in use. A snapshot must contain a later one to come into use.
+        copies   == {f \in files : f.kind /= "change" /\ f.number /= p.snapshot /\ SaveOf(f.number) = SaveOf(p.snapshot)}
     IN  /\ cleaner.step = "cleaning"
-        /\ deletes' = deletes \union unused \union
+        /\ deletes' = deletes \union unused \union copies \union
                          (IF limit = None THEN {}
                           ELSE Before(limit) \union (files \intersect {Snapshot(i) : i \in skipped}))
         /\ cleaner' = NoCleaning

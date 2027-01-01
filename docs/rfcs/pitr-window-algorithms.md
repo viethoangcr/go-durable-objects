@@ -374,7 +374,7 @@ We wrote the rules of 3.1 to 3.4 and 3.6 down in **TLA+**, and two programs look
 | **TLC** | Tries **every order** of all steps, in short stories: 2 nodes, 1 cleaning node, 4 saves, 2 more snapshots, up to 3 changes of the owner. Any delete may arrive late or never. | 51 million different situations, no promise broken |
 | **Apalache, the window** | Proves F4 and F4b for **any** times and settings, and any number of changes | Proved |
 | **Apalache, the files** | Proves F1 to F4 for stories of **any length**, with 2 nodes, 1 cleaning node, and up to 4 saves and 3 more snapshots at a time | Proved |
-| **Planted mistakes** | The same rules with one of them left out | 8 of 8 found |
+| **Planted mistakes** | The same rules with one of them left out | 9 of 9 found |
 | **The Go code of the window** | `TestHistoryRule` compares it with a plain list of all promises, for every sequence of up to 3 changes. `TestHistoryRuleInduction` checks single steps from every possible start. | 4,190,165 comparisons and 287,058 steps, no mistake |
 
 It was worth it. This check found the two orders of steps that are marked "Model" in the last rows of [section 4.6](#46-each-rule-is-needed). Our code had both mistakes, and all tests had passed.

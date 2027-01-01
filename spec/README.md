@@ -89,7 +89,7 @@ Nothing connects the specification to the code. This table does, so keep it up t
 | `FinishSnapshot` | `stage` in `compact.go` |
 | `Replaced` | `deleteOlder` in `replaced.go`: what the owner deletes after one of these writes |
 | `CleanerReads`, `CleanerWrites`, `CleanerDeletes` | `collect` in `retention.go`. It writes to remove a dead owner, or, if nobody owns an actor with history, before it deletes. |
-| `FirstNeeded` | `floor` in `retention.go`. What is before it, or was never used, is in `collectable`. |
+| `FirstNeeded` | `floor` in `retention.go`. What is before it, or was never used, is in `collectable`. `collect` also deletes other copies of the snapshot in use. |
 | `DeleteArrives` | A delete request reaches the bucket |
 | `ChangeSetting`, `Window`, `Begins` | `apply`, `window` and `starts` in `window.go`: the window in `leader.json` |
 
@@ -106,6 +106,7 @@ In three places the code is more careful than the specification. It deletes less
 |---|---|
 | Delete a snapshot only after the next one is in use | `delete-before-use` |
 | If the answer to a write is lost, delete nothing | `delete-after-lost-reply` |
+| The cleaning node keeps what the owner has uploaded and not used yet | `cleaner-deletes-unused` |
 | While somebody can still choose the base of the snapshot in use, the cleaning node keeps it | `cleaner-forgets-base` |
 | The cleaning node looks at the clock first, and then at the pointer | `cleaner-clock-last` |
 | The cleaning node writes the pointer before it deletes that base | `cleaner-does-not-write-first` |
