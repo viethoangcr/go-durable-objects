@@ -3,6 +3,7 @@ package durable
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,7 @@ type collectStore struct {
 	mu                        sync.Mutex
 	links, downloads, deletes int
 	leaders                   map[string]int // reads of each leader.json
-	damage, refuse            func(key string) bool
+	damage, refuse, refusePut func(key string) bool
 }
 
 func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
@@ -52,6 +53,13 @@ func (c *collectStore) DeleteImmutable(ctx context.Context, key string) error {
 		return store.ErrThrottled
 	}
 	return c.Memory.DeleteImmutable(ctx, key)
+}
+
+func (c *collectStore) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
+	if c.refusePut != nil && c.refusePut(key) {
+		return "", false, store.ErrThrottled
+	}
+	return c.Memory.PutIfAbsent(ctx, key, body)
 }
 
 func newCollectStore() *collectStore {
@@ -163,6 +171,84 @@ func TestCleanupAfterCrash(t *testing.T) {
 		}
 		expect(t, manager(t, p, 1), "", "1")
 	})
+}
+
+// A node that looks for the first time cannot know whether an owner is alive. It looks again
+// the next day, not after a whole window, and leaves an owner alone that is alive.
+func TestCleanupOfUnusedSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		owner := node(t, mem, 20*time.Second)
+		owner.ratio = 1
+		m := seeded(t, owner, 1)
+		expect(t, m, "one", "1")
+		s := resident(t, owner)
+		s.mu.Lock()
+		err := s.compact(t.Context(), false)
+		s.mu.Unlock()
+		if err != nil || s.prepared == nil {
+			t.Fatal("no staged snapshot", err)
+		}
+		unused := s.prepared.key(s.key, s.m.Generation)
+		now := time.Now().Add(retention + 48*time.Hour)
+		clean := func(p *Publisher) {
+			t.Helper()
+			for range 2 {
+				if err := p.cleanDue(t.Context(), now); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				now = now.Add(48 * time.Hour)
+			}
+		}
+		clean(node(t, mem, 20*time.Second))
+		if _, _, err := mem.Get(t.Context(), unused); err != nil || len(keys(t, mem, "meta/cleanup/")) != 1 {
+			t.Fatal("touched the snapshot of a live owner", err)
+		}
+		expect(t, m, "two", "2")
+		s.mu.Lock()
+		err = s.compact(t.Context(), false)
+		s.mu.Unlock()
+		if err != nil || s.prepared == nil {
+			t.Fatal("no staged snapshot", err)
+		}
+		unused = s.prepared.key(s.key, s.m.Generation)
+		owner.Close()
+		clean(node(t, mem, 20*time.Second))
+		if _, _, err := mem.Get(t.Context(), unused); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("unused snapshot of a dead owner not deleted", err)
+		}
+	})
+}
+
+// Nobody finds a snapshot without its reminder. So the reminder comes before the snapshot,
+// and a node that has lost its lease leaves it to others.
+func TestReminderComesFirstAndStays(t *testing.T) {
+	st := newCollectStore()
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	m := seeded(t, p, 1)
+	expect(t, m, "one", "1")
+	before := keys(t, st, "data/do/")
+	st.refusePut = func(key string) bool { return strings.HasPrefix(key, "meta/cleanup/") }
+	if err := compact(t.Context(), resident(t, p)); !errors.Is(err, store.ErrThrottled) {
+		t.Fatal("compacted without a reminder", err)
+	}
+	if after := keys(t, st, "data/do/"); !slices.Equal(after, before) {
+		t.Fatal("uploaded without a reminder", after)
+	}
+	st.refusePut = nil
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	m.Close()
+	reminder := keys(t, st, "meta/cleanup/")
+	p.Close()
+	st.damage = store.IsSnapshot
+	err := p.cleanDue(t.Context(), time.Now().Add(retention+48*time.Hour))
+	if left := keys(t, st, "meta/cleanup/"); err == nil || len(left) != 1 || !slices.Equal(left, reminder) {
+		t.Fatal("a node without a lease moved the reminder", err, left)
+	}
 }
 
 type oneShard int

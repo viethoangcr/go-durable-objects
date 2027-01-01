@@ -112,16 +112,15 @@ func (p *Publisher) cleanDue(ctx context.Context, now time.Time) error {
 // cleanActor cleans one actor and then deletes its reminder. If anything is left, it
 // writes the next reminder before.
 func (p *Publisher) cleanActor(ctx context.Context, k store.ActorKey, reminder string, now time.Time) error {
-	left, failed := p.collect(ctx, k, now)
-	if failed != nil && !p.lease.live() {
-		return failed // leave the reminder to a node that can use it
-	}
-	if left || failed != nil {
-		window := retention
-		if failed != nil {
-			window = 0 // try again tomorrow
+	next, failed := p.collect(ctx, k, now)
+	if failed != nil {
+		if !p.lease.live() {
+			return failed // leave the reminder to a node that can use it
 		}
-		if err := p.remind(ctx, k, p.cleanupDue(now, window)); err != nil {
+		next = p.cleanupDue(now, 0) // try again tomorrow
+	}
+	if !next.IsZero() {
+		if err := p.remind(ctx, k, next); err != nil {
 			return errors.Join(failed, err)
 		}
 	}

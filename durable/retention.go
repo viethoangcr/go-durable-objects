@@ -45,29 +45,30 @@ const maxDeleteFailures = 5
 var errNotDeleted = errors.New("object not deleted")
 
 // collect deletes the objects of one actor that neither its newest version nor the
-// window needs. It reports whether it left any that a later pass must delete.
+// window needs. It returns when to look again for what it left, if anything.
 //
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
 //
 // Finding the floor costs reads and verifying it downloads a whole snapshot, so
 // each happens only when a key is there to delete. The first failure ends the pass.
-func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time) (left bool, err error) {
+func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time) (next time.Time, err error) {
 	m, v, err := p.read(ctx, k)
 	if errors.Is(err, store.ErrNotFound) {
-		return false, nil
+		return time.Time{}, nil
 	}
 	if err != nil {
-		return false, err
+		return time.Time{}, err
 	}
 	// Release for an owner that is gone. Only then is an object that it has not
 	// installed certain to stay unused.
 	if m.Owner != (store.ID{}) && m.Owner != p.lease.node && p.lease.eligible(ctx, m.Owner) == nil {
 		m.Owner = store.ID{}
 		if _, err := p.transition(ctx, k, &m, v); err != nil {
-			return false, err
+			return time.Time{}, err
 		}
 	}
+	left, pending := false, false
 	var floor reference
 	searched, verified := m.Deleted, false
 	err = p.data.Walk(ctx, k.AllData(), func(item store.ObjectMeta) error {
@@ -81,7 +82,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		// No floor is above the installed snapshot, so a key that this
 		// one would keep is kept by every floor.
 		if !m.collectable(d, m.Snapshot) {
-			left = left || m.pending(d)
+			pending = pending || m.pending(d)
 			return nil
 		}
 		if !searched {
@@ -106,7 +107,15 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		return nil
 	})
-	return left, err
+	switch {
+	case pending:
+		// Its owner installs it soon, or is gone, which a node can tell only when it
+		// looks twice. Do not wait for a whole window, or a restart can come between.
+		next = p.cleanupDue(now, 0)
+	case left:
+		next = p.cleanupDue(now, retention)
+	}
+	return next, err
 }
 
 // pending reports whether d is newer than what m uses: an upload that its owner may

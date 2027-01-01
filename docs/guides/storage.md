@@ -106,6 +106,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
+│   ├── cleanup/<00..0f>/<due-s>/<ns-hash>/<b64-id>  # cleanup reminders
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -114,7 +115,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, cleanup reminders,
 valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
 first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
@@ -179,6 +180,9 @@ and `_do_events`.
     object to delete.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
+  - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
+    snapshots that it uploaded and never used. A node has to look twice to know that an
+    owner is dead, so it looks again the next day.
   - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,
     `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. One node removes what startup probes
     and dead nodes left behind, daily.
