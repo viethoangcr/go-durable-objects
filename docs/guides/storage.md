@@ -173,10 +173,10 @@ and `_do_events`.
   actor adds at most one a day. Each of the 16 shards belongs to one node, which lists it
   hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
   to 32 actors at a time.
-  - Cleaning an actor keeps the newest verified snapshot from before the window, or the
-    earlier one that it builds on while the actor has an owner, plus every delta after it.
-    Without history it keeps the snapshot in use. Snapshots are downloaded and verified only
-    when there is an older object to delete.
+  - Cleaning an actor keeps one snapshot and every delta after it. Without history, it is
+    the snapshot in use. With history, it is the newest one from before the window, or the
+    kept one that it builds on while the actor has an owner. Snapshots are downloaded and
+    verified only when there is an older object to delete.
   - Before it deletes history of an actor without an owner, GC writes `leader.json` once. A
     node that is just taking over the actor then fails to claim it and tries again.
   - If something is left for later, the next reminder is written before this one is deleted.
@@ -224,9 +224,9 @@ An actor that nobody uses keeps the window that it had. Its old files can stay l
 setting of the node that cleans is longer.
 
 History keeps every change, but few snapshots: a new one replaces the one before it, unless
-the changes since the last kept snapshot are at least twice its size. An actor whose snapshot
-is below 8 MiB then keeps at most one a day, or one for every 16 MiB of changes. Restoring an earlier save replays at most 240 MiB of changes.
-This does not affect how fast an actor starts.
+the changes up to the old one, since the last kept snapshot, are at least twice the size of
+the old one. An actor whose snapshot is below 8 MiB then keeps at most one a day, or one for
+every 16 MiB of changes. Restoring an earlier save replays at most 240 MiB of changes. This does not affect how fast an actor starts.
 
 ### Free pages
 

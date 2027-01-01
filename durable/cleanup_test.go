@@ -25,6 +25,21 @@ type collectStore struct {
 	links, downloads, deletes int
 	leaders                   map[string]int // reads of each leader.json
 	damage, refuse, refusePut func(key string) bool
+	reminders                 int    // that the lists returned
+	beforeData                func() // called once, before the objects of an actor are listed
+}
+
+func (c *collectStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	if f := c.beforeData; f != nil && strings.HasPrefix(prefix, "data/do/") {
+		c.beforeData = nil
+		f()
+	}
+	return c.Memory.Walk(ctx, prefix, func(item store.ObjectMeta) error {
+		if strings.HasPrefix(item.Key, "meta/cleanup/") {
+			c.reminders++
+		}
+		return visit(item)
+	})
 }
 
 func (c *collectStore) Get(ctx context.Context, key string) ([]byte, string, error) {
@@ -145,7 +160,7 @@ func TestCleanupFollowsReminders(t *testing.T) {
 // of the first one is never used.
 func TestCleanupAfterCrash(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		mem := storetest.New(time.Now)
+		mem := newCollectStore()
 		dead, p := node(t, mem, 20*time.Second), node(t, mem, 20*time.Second)
 		dead.ratio, p.ratio = 1, 1
 		m := seeded(t, dead, 1)
@@ -170,7 +185,12 @@ func TestCleanupAfterCrash(t *testing.T) {
 		if at, _ := current(t, p); at.Snapshot.Head.Pos != s.prepared.Head.Pos {
 			t.Fatal("not the same batch")
 		}
-		if err := p.cleanDue(t.Context(), time.Now().Add(retention+48*time.Hour)); err != nil {
+		mem.damage = func(key string) bool { return store.IsSnapshot(key) && key != unused }
+		if err := p.cleanDue(t.Context(), time.Now().Add(retention+48*time.Hour)); err == nil || !slices.Contains(keys(t, mem, s.key.AllData()), unused) {
+			t.Fatal("deleted the only good copy", err)
+		}
+		mem.damage = nil
+		if err := p.cleanDue(t.Context(), time.Now().Add(retention+96*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range keys(t, mem, s.key.AllData()) {
@@ -241,10 +261,12 @@ func TestNextReminder(t *testing.T) {
 		st := newCollectStore()
 		p := node(t, st, 20*time.Second)
 		p.ratio = 1
-		m := seeded(t, p, 1)
+		m := managerWithOptions(t, p, 1, actor.Options{Cache: actor.CacheOptions{IdleEvict: 30 * 24 * time.Hour}, Eviction: actor.EvictionConfig{Policy: "static"}})
+		seed(t, m, testKey.ID)
+		s := resident(t, p) // stays loaded, and needs a reminder for each day
 		for _, n := range []string{"1", "2"} {
 			expect(t, m, n, n)
-			if err := compact(t.Context(), resident(t, p)); err != nil {
+			if err := compact(t.Context(), s); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(3 * 24 * time.Hour)
@@ -253,6 +275,10 @@ func TestNextReminder(t *testing.T) {
 		both := keys(t, st, "meta/cleanup/")
 		if len(both) != 2 {
 			t.Fatal(both)
+		}
+		st.reminders = 0
+		if err := p.cleanDue(t.Context(), time.Now()); err != nil || st.reminders != 1 {
+			t.Fatal("read more than the first reminder", st.reminders, err)
 		}
 		_, k := current(t, p)
 		if err := p.data.DeleteImmutable(t.Context(), both[1]); err != nil { // as if it got lost
@@ -270,6 +296,43 @@ func TestNextReminder(t *testing.T) {
 		left := keys(t, st, "meta/cleanup/")
 		if len(left) != 1 || left[0] == both[0] {
 			t.Fatal("no next reminder", left, len(keys(t, st, k.AllData())))
+		}
+	})
+}
+
+// A cleanup that is due just before midnight must not come while its work still goes on.
+func TestReminderLeavesTime(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	now := time.Now().Truncate(24 * time.Hour).Add(-time.Second)
+	if due := p.cleanupDue(now, 0); due.Sub(now) < time.Hour {
+		t.Fatal("due after", due.Sub(now))
+	}
+}
+
+// Between the reads of a cleanup, the actor can be deleted and created again. The first
+// snapshot of the new one has the same TXID as the one in use before.
+func TestCleanupDuringRecreation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := newCollectStore()
+		p := node(t, st, 20*time.Second)
+		m := seeded(t, p, 1)
+		before, k := current(t, p)
+		m.Close()
+		st.beforeData = func() {
+			if err := p.DeleteAll(t.Context(), testKey, before.Generation.String()); err != nil {
+				t.Fatal(err)
+			}
+			seeded(t, p, 1)
+		}
+		if err := collectAll(t.Context(), p, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		after, _ := current(t, p)
+		if after.Generation == before.Generation || after.Snapshot.Head.Pos.TXID != before.Snapshot.Head.Pos.TXID {
+			t.Fatal("not created again with the same TXID")
+		}
+		if !slices.Contains(keys(t, st, k.AllData()), after.Snapshot.key(k, after.Generation)) {
+			t.Fatal("deleted the snapshot of the new actor")
 		}
 	})
 }

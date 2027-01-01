@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -56,6 +58,67 @@ func TestHistoryKeepsFewSnapshots(t *testing.T) {
 			checkExport(t, p, Point{Time: saved[i]}, time.Now(), i)
 		}
 	})
+}
+
+// These limits keep history short enough to restore, and a snapshot possible at all: one
+// that is too far from its base is refused.
+func TestHistoryBaseLimits(t *testing.T) {
+	const mib = 1 << 20
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	k, err := store.NewActorKey("v1/", "test", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	ref := func(batch uint64, started time.Time) reference {
+		r := reference{Operation: store.NewID(), Epoch: 1, Batch: batch, Started: started.UnixNano(), Size: mib, DataHash: digest(nil)}
+		r.Head.Pos = ltx.Pos{TXID: ltx.TXID(batch), PostApplyChecksum: ltx.ChecksumFlag}
+		if batch > 1 {
+			r.ParentHash = digest(nil)
+		}
+		return r
+	}
+	for name, tc := range map[string]struct {
+		size, changes, logs int64
+		age                 time.Duration
+		batches             uint64
+		keep                bool
+	}{
+		"few changes":             {size: mib, changes: mib},
+		"16 MiB, almost":          {size: mib, changes: keepBytes - 1},
+		"16 MiB":                  {size: mib, changes: keepBytes, keep: true},
+		"a day, few changes":      {size: mib, changes: 2*mib - 1, age: p.pace.day},
+		"a day":                   {size: mib, changes: 2 * mib, age: p.pace.day, keep: true},
+		"240 MiB":                 {size: 150 * mib, changes: 200 * mib, logs: 40 * mib},
+		"more than 240 MiB":       {size: 150 * mib, changes: 200 * mib, logs: 40*mib + 1, keep: true},
+		"as far as possible":      {size: mib, batches: maxSegment / 2},
+		"too far for the segment": {size: mib, batches: maxSegment/2 + 1, keep: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, source := ref(1, now.Add(-time.Hour-tc.age)), ref(100, now.Add(-time.Hour))
+			r := source
+			encoded, err := json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SourceHash, r.Size = digest(encoded), tc.size
+			link, err := json.Marshal(snapshotLink{Source: source, Previous: base, Changes: tc.changes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.ParentHash = digest(link)
+			m := manifest{Generation: store.NewID(), Snapshot: r, Latest: ref(1+max(tc.batches, 100), now)}
+			if _, _, err := p.data.PutIfAbsent(t.Context(), indexKey(r.key(k, m.Generation)), link); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := p.previous(t.Context(), k, m.Generation, r); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := p.historyBase(t.Context(), k, m, tc.logs, now); (got == reference{}) != tc.keep {
+				t.Fatalf("keeps the snapshot: %v", got == reference{})
+			}
+		})
+	}
 }
 
 // A snapshot is only unneeded if the one that was installed says so, not one that failed.
