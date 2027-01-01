@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A push must not replace a waiting nightly or manual run: only those run the package job.
+  # A push must not replace a waiting nightly or manual run: only those run the package and every-failure jobs.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -81,7 +81,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       CGO_ENABLED: '1'
     steps:
@@ -130,6 +130,23 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: ./scripts/test-consumer.sh
       - run: ./scripts/test-starter.sh
+
+  # One of 16 parts each night. Each part takes minutes on all cores.
+  every-failure:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+      - run: EVERY_FAILURE=$(($(date +%s) / 86400 % 16))/16 go test ./durable -run 'TestEveryFailure$' -v -timeout 40m
 
   library:
     needs: changes

@@ -31,6 +31,7 @@ import (
 //   - the newest version restores, and is at least what a caller was told,
 //   - after a delete or a new snapshot, every save restores until the window that it was
 //     promised ends,
+//   - a deleted actor stays deleted until it is used again,
 //   - a reminder exists while there is something to clean,
 //   - and in the end, only the newest version is left.
 //
@@ -48,6 +49,7 @@ type story struct {
 	uploads  []time.Duration // how long each snapshot takes, in turn
 	pause    time.Duration   // after each write
 	cleanup  time.Duration   // how often another node cleans
+	deletion int             // the actor is deleted after this write, and then used again
 	fault    string
 	at       int // the request that it hits: a change, or if negative, a read
 	late     int // a late request arrives after this many more writes
@@ -55,7 +57,7 @@ type story struct {
 }
 
 func (s story) String() string {
-	return fmt.Sprintf("windows=%v external=%v uploads=%v pause=%v, request %d %s, late=%d", s.windows, s.external, s.uploads, s.pause, s.at, s.fault, s.late)
+	return fmt.Sprintf("windows=%v external=%v uploads=%v pause=%v deletion=%d, request %d %s, late=%d", s.windows, s.external, s.uploads, s.pause, s.deletion, s.at, s.fault, s.late)
 }
 
 // promisedBucket applies one change at a time and checks the bucket after it.
@@ -66,12 +68,13 @@ type promisedBucket struct {
 	mu            sync.Mutex
 	told          uint64 // the newest TXID that a caller was told about
 	saves         map[uint64]save
+	deleting      bool // the actor may be deleted
 	snapshot      reference
 	changes       int
+	keys          []string // of the changes
 	reads         int
 	checks        int
-	unsettled     atomic.Int64 // when a request last got no answer
-	uploaded      int          // snapshots
+	uploaded      int // snapshots
 	broken        string
 	late          func() // a request that is still on its way
 	missed        bool   // it arrived after its reminder was used
@@ -114,6 +117,16 @@ func (b *promisedBucket) check(l *line, deleted bool) {
 		b.fail("leader.json: %v", err)
 		return
 	}
+	if m.Deleted {
+		if !b.deleting {
+			b.fail("the actor is deleted")
+		}
+		b.told, b.saves, b.snapshot = 0, map[uint64]save{}, reference{}
+		if unneeded, reminders := b.unneeded(m); len(unneeded) > 0 && reminders == 0 && !b.missed {
+			b.fail("no reminder will clean the deleted %v", unneeded)
+		}
+		return
+	}
 	now, newest := time.Now(), uint64(m.Latest.Head.Pos.TXID)
 	if newest < b.told {
 		b.fail("newest is save %d, but %d was confirmed", newest, b.told)
@@ -154,7 +167,7 @@ func (b *promisedBucket) check(l *line, deleted bool) {
 		}
 		old, err := r.boundary(ctx, k, Point{TXID: ltx.TXID(n)}, now)
 		if err == nil && old.Latest.Head.Pos != s.head.Pos {
-			err = errors.New("wrong data")
+			err = errWrongData
 		}
 		if err == nil {
 			err = restoreTo(b.t.TempDir(), r, k, old)
@@ -217,12 +230,21 @@ func (b *promisedBucket) unneeded(m manifest) (unneeded []string, reminders int)
 	return unneeded, reminders
 }
 
-// restoreTo succeeds only if the checksum of the whole file is the one of the save.
+var errWrongData = errors.New("wrong data")
+
+// restoreTo succeeds only if the checksum of the whole file is the one of the save. It
+// does not rely on the checks of the restore.
 func restoreTo(dir string, r *Publisher, k store.ActorKey, m manifest) error {
 	path := filepath.Join(dir, "db")
 	defer os.Remove(path)
 	s := session{p: r, key: k, m: m, tracker: new(ltxlog.Tracker)}
-	return s.restore(context.Background(), path)
+	if err := s.restore(context.Background(), path); err != nil {
+		return err
+	}
+	if _, err := ltxlog.Open(path, m.Latest.Head.Pos); err != nil {
+		return fmt.Errorf("%w: %w", errWrongData, err)
+	}
+	return nil
 }
 
 // line is the connection of one node to the bucket.
@@ -233,6 +255,9 @@ type line struct {
 	down, blocked atomic.Int64 // until this time
 }
 
+// latency keeps the requests of a story in the same order each time.
+const latency = time.Millisecond
+
 var errCut = errors.New("the node is gone")
 
 func (l *line) gone() bool { return l.cut.Load() || time.Now().UnixNano() < l.down.Load() }
@@ -242,13 +267,19 @@ func (l *line) outage() { l.down.Store(time.Now().Add(9 * time.Second).UnixNano(
 
 func isLeader(key string) bool { return strings.HasSuffix(key, "/leader.json") }
 
+// readBack reports whether a node reads this object back before it uses it.
+func readBack(key string) bool {
+	return store.IsSnapshot(key) || strings.HasSuffix(key, ".idx") || strings.HasSuffix(key, ".seg")
+}
+
 // belongs reports whether key is an object of the actor, and not of a node.
 func belongs(key string) bool {
 	return strings.HasPrefix(key, "data/do/") || isLeader(key) ||
 		strings.HasPrefix(key, "meta/cleanup/") || strings.HasPrefix(key, "meta/alarms/")
 }
 
-func (l *line) change(key string, deletes bool, apply func() (string, bool, error)) (_ string, _ bool, err error) {
+func (l *line) change(key string, deletes bool, apply func() (string, bool, error)) (string, bool, error) {
+	time.Sleep(latency)
 	b := l.promisedBucket
 	if !belongs(key) {
 		if l.gone() {
@@ -261,11 +292,6 @@ func (l *line) change(key string, deletes bool, apply func() (string, bool, erro
 	if l.gone() {
 		return "", false, errCut
 	}
-	defer func() {
-		if errors.Is(err, store.ErrOutcomeUnknown) {
-			b.unsettled.Store(time.Now().UnixNano())
-		}
-	}()
 	do := func() (string, bool, error) {
 		v, ok, err := apply()
 		if ok && err == nil {
@@ -277,6 +303,7 @@ func (l *line) change(key string, deletes bool, apply func() (string, bool, erro
 		return "", false, store.ErrOutcomeUnknown
 	}
 	b.changes++
+	b.keys = append(b.keys, key)
 	if b.changes == b.story.at {
 		switch b.story.fault {
 		case "fails":
@@ -299,14 +326,12 @@ func (l *line) change(key string, deletes bool, apply func() (string, bool, erro
 			l.outage()
 			return "", false, store.ErrOutcomeUnknown
 		case "leader blocked": // the bucket refuses one busy object and serves the others
-			if isLeader(key) {
-				l.blocked.Store(time.Now().Add(40 * time.Second).UnixNano())
-			}
+			l.blocked.Store(time.Now().Add(40 * time.Second).UnixNano())
 			return "", false, store.ErrOutcomeUnknown
 		case "deletes refused":
 			b.refuseDeletes = true
-		case "stored damaged": // only what is read back before its use
-			b.damageNext = !deletes && b.told > 0 && (store.IsSnapshot(key) || strings.HasSuffix(key, ".idx") || strings.HasSuffix(key, ".seg"))
+		case "stored damaged":
+			b.damageNext = !deletes && b.told > 0
 		case "arrives late":
 			l.cut.Store(true)
 			sent := time.Now()
@@ -323,34 +348,22 @@ func (l *line) change(key string, deletes bool, apply func() (string, bool, erro
 	return do()
 }
 
-// calm ends a request that can be the last one for a new snapshot. After it, the upload
-// needs the lock of its actor. A save can hold that lock while it waits to ask again, and
-// virtual time stands still while anyone waits for a lock. So let such a save end first.
-func (l *line) calm(key string) {
-	if !store.IsSnapshot(key) && !strings.HasSuffix(key, ".idx") && !strings.Contains(key, "/cleanup/") {
-		return
-	}
-	time.Sleep(time.Millisecond)
-	for time.Since(time.Unix(0, l.unsettled.Load())) < time.Second {
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
 func (l *line) Get(ctx context.Context, key string) ([]byte, string, error) {
-	defer l.calm(key)
+	time.Sleep(latency)
 	if l.gone() {
 		return nil, "", errCut
 	}
-	if belongs(key) {
-		l.mu.Lock()
-		l.reads++
-		fails := l.reads == -l.story.at || isLeader(key) && time.Now().UnixNano() < l.blocked.Load()
-		l.mu.Unlock()
-		if fails {
-			return nil, "", errors.New("503")
-		}
+	if belongs(key) && (l.readFails() || isLeader(key) && time.Now().UnixNano() < l.blocked.Load()) {
+		return nil, "", errors.New("503")
 	}
 	return l.Memory.Get(ctx, key)
+}
+
+func (l *line) readFails() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.reads++
+	return l.reads == -l.story.at
 }
 
 func (l *line) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
@@ -361,14 +374,17 @@ func (l *line) List(ctx context.Context, prefix string) ([]store.ObjectMeta, err
 }
 
 func (l *line) Walk(ctx context.Context, prefix string, f func(store.ObjectMeta) error) error {
+	time.Sleep(latency)
 	if l.gone() {
 		return errCut
+	}
+	if strings.HasPrefix(prefix, "data/do/") && l.readFails() { // not for each list of reminders
+		return errors.New("503")
 	}
 	return l.Memory.Walk(ctx, prefix, f)
 }
 
 func (l *line) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
-	defer l.calm(key)
 	return l.change(key, false, func() (string, bool, error) {
 		if l.damageNext {
 			l.damageNext = false
@@ -400,7 +416,6 @@ func (l *line) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, 
 	select {
 	case <-time.After(wait): // writes, moves and cleanups happen meanwhile
 	case <-ctx.Done():
-		l.calm(key)
 		return false, ctx.Err()
 	}
 	_, ok, err := l.PutIfAbsent(ctx, key, raw)
@@ -478,7 +493,9 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 			l.p.clockError = r2ClockError
 			l.p.minCompactObjects, l.p.minCompactBytes, l.p.enableInline = 4, 1, !st.external
 			l.p.window = st.windows[move%len(st.windows)]
-			l.p.pace = pace{day: 2 * time.Minute, margin: time.Minute}
+			// Half the margin ends an upload. That must not be when maintenance looks, every
+			// two seconds, or the order would vary.
+			l.p.pace = pace{day: 2 * time.Minute, margin: 61 * time.Second}
 			l.p.setGCRouter(nobody{})
 			l.p.runMaintenance(1)
 			m, err := actor.NewManager(storyRegistry(), l.p, actor.Options{
@@ -517,11 +534,34 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 		}
 		call("touch", baselineKey, "0")
 		b.told = 1
+		remove := func() {
+			b.mu.Lock()
+			b.deleting = true
+			old, _, err := bucketReader(b.Memory, l.p).read(t.Context(), testActor())
+			b.mu.Unlock()
+			for try := 0; err == nil && !broken(); try++ {
+				m.Evict(testKey)
+				if err := l.p.DeleteAll(t.Context(), testKey, old.Generation.String()); err == nil {
+					break
+				} else if try > 120 {
+					t.Fatal(err)
+				}
+				if l.cut.Load() || !l.p.Live() {
+					l, m = open()
+				}
+				time.Sleep(time.Second)
+			}
+			call("touch", baselineKey, "0")
+			b.mu.Lock()
+			b.deleting = false
+			b.mu.Unlock()
+		}
 		if st.cleanup > 0 {
 			cleaner, _ := open()
-			stop := make(chan struct{})
-			defer close(stop)
+			stop, stopped := make(chan struct{}), make(chan struct{})
+			defer func() { close(stop); <-stopped }()
 			go func() {
+				defer close(stopped)
 				for {
 					select {
 					case <-stop:
@@ -532,11 +572,11 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 				}
 			}()
 		}
-		arrives := 0
+		arrives, first := 0, 0
 		for i := 1; i <= writes && !broken(); i++ {
-			call("add", "k"+strconv.Itoa(i), strconv.Itoa(i))
+			call("add", "k"+strconv.Itoa(i), strconv.Itoa(i-first))
 			b.mu.Lock()
-			b.told = max(b.told, uint64(i+1))
+			b.told = max(b.told, uint64(i-first+1))
 			b.mu.Unlock()
 			time.Sleep(st.pause)
 			switch {
@@ -550,6 +590,10 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 			case i%11 == 0:
 				l.clean()
 			}
+			if i == st.deletion {
+				remove()
+				first = i
+			}
 			b.mu.Lock()
 			if b.late != nil {
 				arrives = cmp.Or(arrives, i+st.late)
@@ -560,8 +604,8 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 			}
 			b.mu.Unlock()
 		}
-		call("get", "", strconv.Itoa(writes))
-		call("add", "k3", "3") // a repeated request
+		call("get", "", strconv.Itoa(writes-first))
+		call("add", "k"+strconv.Itoa(first+3), "3") // a repeated request
 		if st.examine != nil {
 			st.examine(b)
 			return
@@ -592,14 +636,12 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 	return b
 }
 
-// playAll plays a part of the stories, chosen evenly. EVERY_FAILURE=2/16 plays the third
-// of 16 parts, which together are all of them.
-func playAll(t *testing.T, stories []story) {
-	first, step := 0, 499
-	if part := os.Getenv("EVERY_FAILURE"); part != "" {
-		if _, err := fmt.Sscanf(part, "%d/%d", &first, &step); err != nil || step < 1 {
-			t.Fatal("EVERY_FAILURE must be like 0/16")
-		}
+// playAll plays a part of the stories, chosen evenly: 2/16 is the third of 16 parts, which
+// together are all of them.
+func playAll(t *testing.T, stories []story, part string) {
+	var first, step int
+	if _, err := fmt.Sscanf(part, "%d/%d", &first, &step); err != nil || step < 1 {
+		t.Fatal("EVERY_FAILURE must be like 0/16")
 	}
 	var played, checks atomic.Int64
 	var group sync.WaitGroup
@@ -626,7 +668,8 @@ func playAll(t *testing.T, stories []story) {
 	t.Logf("%d of %d stories, %d states checked", played.Load(), len(stories), checks.Load())
 }
 
-// TestEveryFailure lets each request of each story go wrong in each way.
+// TestEveryFailure plays each story without a failure. With EVERY_FAILURE, it also lets
+// each request of each story go wrong in each way.
 func TestEveryFailure(t *testing.T) {
 	const m, s = time.Minute, time.Second
 	var stories []story
@@ -634,8 +677,8 @@ func TestEveryFailure(t *testing.T) {
 	bases := []story{
 		{windows: []time.Duration{0}, uploads: instant, pause: 5 * s},
 		{windows: []time.Duration{0}, uploads: slow, pause: 5 * s, external: true},
-		// An upload takes longer than the reminder that was written for it allows.
-		{windows: []time.Duration{0}, uploads: []time.Duration{170 * s}, pause: 40 * s, cleanup: 31 * s},
+		// Some uploads take longer than the reminder that was written for them allows.
+		{windows: []time.Duration{0}, uploads: []time.Duration{170 * s, 12 * s}, pause: 40 * s, cleanup: 31 * s},
 		{windows: []time.Duration{10 * m}, uploads: instant, pause: 5 * s},
 		{windows: []time.Duration{10 * m}, uploads: slow, pause: 5 * s, external: true},
 		// History ends while the actor is used.
@@ -644,6 +687,8 @@ func TestEveryFailure(t *testing.T) {
 		{windows: []time.Duration{10 * m}, uploads: instant, pause: 290 * s, cleanup: 31 * s},
 		{windows: []time.Duration{10 * m, 3 * m, 0, 7 * m}, uploads: instant, pause: 130 * s, cleanup: 70 * s},
 		{windows: []time.Duration{0, 10 * m, 3 * m}, uploads: slow, pause: 130 * s, cleanup: 70 * s, external: true},
+		// Deleted when no older reminder is left, and used again before the cleanup.
+		{windows: []time.Duration{0, 10 * m}, uploads: slow, pause: 130 * s, cleanup: 31 * s, deletion: 4},
 	}
 	played := make([]*promisedBucket, len(bases))
 	t.Run("without failures", func(t *testing.T) {
@@ -657,13 +702,18 @@ func TestEveryFailure(t *testing.T) {
 			})
 		}
 	})
-	if t.Failed() || testing.Short() {
+	part := os.Getenv("EVERY_FAILURE")
+	if t.Failed() || part == "" {
 		return
 	}
 	for i, base := range bases {
 		b := played[i]
 		for at := 1; at <= b.changes; at++ {
+			key := b.keys[at-1]
 			for _, fault := range faults {
+				if fault == "leader blocked" && !isLeader(key) || fault == "stored damaged" && !readBack(key) {
+					continue
+				}
 				st := base
 				st.at, st.fault = at, fault
 				stories = append(stories, st)
@@ -681,7 +731,7 @@ func TestEveryFailure(t *testing.T) {
 			stories = append(stories, st)
 		}
 	}
-	playAll(t, stories)
+	playAll(t, stories, part)
 }
 
 // TestDamagedObjects changes, cuts or removes every object in turn. A restore must give
@@ -723,10 +773,10 @@ func TestDamagedObjects(t *testing.T) {
 							err = restoreTo(b.t.TempDir(), r, k, m)
 						}
 						switch {
+						case errors.Is(err, errWrongData) || err == nil && m.Latest.Head.Pos != want.head.Pos:
+							t.Fatalf("wrong data for save %d from a damaged %s", n, item.Key)
 						case err != nil:
 							refused++
-						case m.Latest.Head.Pos != want.head.Pos:
-							t.Fatalf("wrong data for save %d from a damaged %s", n, item.Key)
 						default:
 							restored++
 						}

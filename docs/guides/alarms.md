@@ -110,7 +110,7 @@ lost. After a crash, an alarm can be late by the time that a takeover needs: up 
 | --- | --- |
 | Name of a hint | `meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}` |
 | Requests without due alarms | 4,608 `LIST` a day for the whole cluster, however many actors exist. None with `ALARMS_ENABLED=0`. |
-| Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier. 64 deliveries at a time, the rest waits in a queue. |
+| Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier: up to 5 minutes if it was just saved (counted as `no_timer`). 64 deliveries at a time, the rest waits in a queue. |
 | Failed delivery | Tried again after 5 seconds |
 
 - **Never delete hints yourself,** and exclude the prefix from lifecycle rules of the

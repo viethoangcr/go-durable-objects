@@ -763,6 +763,84 @@ func TestAlarmOfUnconfirmedSave(t *testing.T) {
 	})
 }
 
+// With too many alarms, the lists are read again soon, not only after five minutes.
+func TestAlarmListedWhileTimersAreFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, nil)
+		hint := func(wait time.Duration) string {
+			return f.k.Hint(uint64(time.Now().Add(wait).UnixMilli()), store.NewID(), store.NewID())
+		}
+		listed := hint(20 * time.Second)
+		if _, _, err := f.data.PutIfAbsent(t.Context(), listed, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		var delivered atomic.Bool
+		names := map[string]string{f.k.NamespaceHash(): f.key.Namespace}
+		f.p.alarms.start(names, func(h string) error {
+			if h == listed {
+				delivered.Store(true)
+			}
+			return nil
+		})
+		defer f.p.alarms.stop()
+		for range maxAlarmTimers {
+			f.p.alarms.set(hint(10 * time.Second))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.p.readShards(ctx, nil, func(ctx context.Context, shard int) error { return f.p.scanAlarms(ctx, shard, names) })
+		}()
+		defer func() { cancel(); <-done }()
+		time.Sleep(21 * time.Second)
+		if !delivered.Load() {
+			t.Fatal("late")
+		}
+	})
+}
+
+// The hint of a save that a crash cut off may still be needed, so it stays. But it must not
+// cost requests every few seconds for ever.
+func TestAlarmOfCutOffSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler, _ := signal()
+		f := newAlarmFixture(t, handler)
+		f.call("cancel", "one")
+		m, _, err := f.p.read(t.Context(), f.k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hint := f.k.Hint(uint64(time.Now().UnixMilli()), m.Generation, store.NewID())
+		if _, _, err := f.data.PutIfAbsent(t.Context(), hint, []byte(m.Transition.String())); err != nil {
+			t.Fatal(err)
+		}
+		defer f.run(handler)()
+		time.Sleep(10 * time.Minute)
+		reads := f.data.leaderReads.Load()
+		time.Sleep(30 * time.Minute)
+		if reads = f.data.leaderReads.Load() - reads; reads > 7 {
+			t.Fatalf("%d reads in half an hour", reads)
+		}
+		if _, _, err := f.data.Get(t.Context(), hint); err != nil {
+			t.Fatal("hint deleted", err)
+		}
+	})
+}
+
+func TestHintOfReplacedAlarmIsDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		f.p.runMaintenance(1) // deletes them
+		f.call("set", "one")
+		f.call("cancel", "two")
+		time.Sleep(time.Second)
+		if left := keys(t, f.data, "meta/alarms/"); len(left) != 0 {
+			t.Fatal(left)
+		}
+	})
+}
+
 // Another node may have set the alarm after this one read the lists.
 func TestAlarmAfterTakeover(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

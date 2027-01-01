@@ -420,7 +420,7 @@ specification first, then the code.
 # the sizes of section 5, about 1.5 hours
 ./scripts/spec.sh large
 
-# some stories with failures, and the rule of 3.2 against its definition
+# the stories without failures, and the rule of 3.2 against its definition
 go test ./durable -run 'TestEveryFailure|TestHistoryRule'
 
 # one of 16 parts of all stories

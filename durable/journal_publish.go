@@ -52,7 +52,7 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		if errors.Is(err, store.ErrOutcomeUnknown) {
 			att := cloneManifest(m)
 			s.attempted = &att
-			s.p.alarms.set(next.Alarm) // it may be saved: its delivery finds out
+			s.p.setAlarmTimer(next.Alarm) // it may be saved: its delivery finds out
 			if s.committed(ctx, r) {
 				// r is new in this CAS, so the CAS landed. With release it also
 				// cleared the owner: any owner now is a successor, not ours to clear.

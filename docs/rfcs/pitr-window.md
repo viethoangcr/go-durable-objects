@@ -383,7 +383,7 @@ switched on and off, and any delete may arrive late or never. The [second docume
 
 | Check | Runs of the story | Times the bucket was checked | Saves or alarms lost |
 |---|---:|---:|---:|
-| The code: one failure at every step, for nine kinds of settings and actors | 29,336 | 10,146,349 | **0** |
+| The code: one failure at every step, for ten kinds of settings and actors | 30,389 | 11,038,139 | **0** |
 | The prototype before it: the same, and two failures in one story, slow uploads, and cleaning with a wrong clock | 70,274 | 19,174,314 | **0** |
 
 In 708 more stories, one in five writes got no answer. Nothing was lost there either.
@@ -401,7 +401,7 @@ times, and **wrong data 0 times**. `TestDamagedObjects` repeats a part of this o
 | Failure | How it was played |
 |---|---|
 | A node dies | Before and after every request that changes the bucket |
-| The bucket answers with an error | Every request, reads too. This includes reminders. |
+| The bucket answers with an error | Every request, reads and lists of files too. This includes reminders. |
 | A request or its reply is lost | Every request |
 | A request arrives late | After another node has taken over: at once, 5 saves later and 15 saves later |
 | The bucket cannot be reached for a while | From every step on, for 9 s. The node is still the owner afterwards. |
@@ -411,9 +411,9 @@ times, and **wrong data 0 times**. `TestDamagedObjects` repeats a part of this o
 | A snapshot is slow to upload | New saves, moves and cleanups happen during the upload |
 | The cleaning node has a wrong clock | Prototype only: from 1 day slow to 60 days fast. The newest version is safe. History can be deleted too early, as today. |
 | The setting is switched on and off, or changes its length | At every move, together with every failure above |
+| The actor is deleted and used again | In one story, together with every failure above |
 
-**Not played here:** an actor that is deleted and created again (existing tests cover it, without the new deletes), a node that runs out of memory, and wrong clocks on the
-owner.
+**Not played here:** a node that runs out of memory, and wrong clocks on the owner.
 
 ### 5.5 The mistakes that these checks found
 
@@ -488,7 +488,8 @@ back. It happened again while we built the final code: a faster setup of the tes
 
 | When | What runs | Time |
 |---|---|---|
-| Every pull request | About 60 stories of `TestEveryFailure`, chosen evenly; damaged files; the two checks of the window rule | One or two minutes |
+| Every pull request | The ten stories of `TestEveryFailure` without failures; damaged files; the two checks of the window rule | Less than a minute |
+| Every night | One of 16 parts of all stories with failures | Minutes |
 | By hand, after every change of a rule | All stories (`EVERY_FAILURE=0/1`), the specification in TLA+ (a workflow in GitHub Actions, or Docker), and the planted bugs | About 30 minutes on 16 cores |
 | Before a release | On real S3, R2 and Azure buckets: 24 hours of saves while nodes are killed. At the end, **every** actor is opened and compared with what its callers were told. | About 2 days |
 | After a release | Every day, open at least 100 random actors from the bucket with `doctl export`, and raise an alarm for each one that is damaged or incomplete | Always |

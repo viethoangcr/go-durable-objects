@@ -986,13 +986,20 @@ func TestMaintenanceWaitsForSave(t *testing.T) {
 			returned <- struct{}{}
 		}()
 	}
-	<-returned
-	select {
-	case <-returned:
-		t.Error("nobody waits")
-	case <-time.After(50 * time.Millisecond):
+	waiting := 2
+	for waiting > 0 {
+		select {
+		case <-returned:
+			waiting--
+			continue
+		case <-time.After(50 * time.Millisecond):
+		}
+		break
 	}
 	s.mu.Unlock()
+	if waiting != 1 {
+		t.Fatalf("%d wait for the save, want 1", waiting)
+	}
 	<-returned
 	s.mu.Lock()
 	defer s.mu.Unlock()
