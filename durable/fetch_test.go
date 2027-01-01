@@ -1,0 +1,228 @@
+package durable
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strconv"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
+)
+
+// slowStore delays every request once delay is set, and counts the data files that
+// are requested or not closed yet.
+type slowStore struct {
+	*storetest.Memory
+	mu          sync.Mutex
+	delay       time.Duration
+	busy, most  int
+	refuseClaim time.Duration // claims fail after this time
+}
+
+func (s *slowStore) slow(delay time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay, s.most = delay, 0
+}
+
+func (s *slowStore) wait(ctx context.Context) error {
+	s.mu.Lock()
+	delay := s.delay
+	s.mu.Unlock()
+	select {
+	case <-time.After(delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *slowStore) count(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.busy += n
+	s.most = max(s.most, s.busy)
+}
+
+func (s *slowStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, "", err
+	}
+	return s.Memory.Get(ctx, key)
+}
+
+func (s *slowStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	s.count(1)
+	body, version, err := s.Get(ctx, key)
+	if err != nil {
+		s.count(-1)
+		return nil, "", err
+	}
+	return batchReader{bytes.NewReader(body), func() error { s.count(-1); return nil }}, version, nil
+}
+
+func (s *slowStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
+	if m, ok := leaderManifest(key, body); ok && s.refuseClaim != 0 && m.Owner != (store.ID{}) {
+		time.Sleep(s.refuseClaim)
+		return "", false, nil
+	}
+	if err := s.wait(ctx); err != nil {
+		return "", false, err
+	}
+	return s.Memory.PutIfMatch(ctx, key, body, version)
+}
+
+// history writes count batches, with a new owner halfway, and returns the store.
+func history(t *testing.T, count int, inline bool) (*slowStore, *Publisher) {
+	t.Helper()
+	st := &slowStore{Memory: storetest.New(time.Now)}
+	p := node(t, st, 20*time.Second)
+	p.enableInline = inline
+	m := manager(t, p, 1)
+	for i := 1; i <= count; i++ {
+		if i == count/2 {
+			m.Close()
+			m = manager(t, p, 1)
+		}
+		expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
+	}
+	m.Close()
+	return st, p
+}
+
+// coldStart returns how long it takes to acquire the actor.
+func coldStart(t *testing.T, p *Publisher) time.Duration {
+	t.Helper()
+	from := time.Now()
+	s, _, err := p.Acquire(t.Context(), testKey, dbPath(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(from)
+	if err := s.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return took
+}
+
+// requireIdle fails if a restore kept a slot, memory or an open file.
+func requireIdle(t *testing.T, st *slowStore, p *Publisher) {
+	t.Helper()
+	synctest.Wait()
+	if len(p.restores) != 0 || p.readAhead.Load() != 0 || st.busy != 0 {
+		t.Fatalf("left %d slots, %d bytes, %d files", len(p.restores), p.readAhead.Load(), st.busy)
+	}
+}
+
+// newestSegment returns the newest segment of the actor.
+func newestSegment(t *testing.T, p *Publisher) segmentIndex {
+	t.Helper()
+	m, k := current(t, p)
+	seg, err := p.readSegment(t.Context(), k, m.Generation, *m.PrevSeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seg.Index
+}
+
+// A chain that is read one by one makes a cold start slower with each segment.
+func TestRestoreWaitsOnceForManySegments(t *testing.T) {
+	const delay = 25 * time.Millisecond
+	// Besides the snapshot and the file in use.
+	const atOnce = maxRestoreReads - 2
+	for _, tc := range []struct{ writes, minEarlier int }{{70, 1}, {170, 5}, {380, atOnce + 1}} {
+		synctest.Test(t, func(t *testing.T) {
+			st, p := history(t, tc.writes, true)
+			earlier := len(newestSegment(t, p).Earlier)
+			if earlier < tc.minEarlier {
+				t.Fatalf("%d writes: only %d earlier segments", tc.writes, earlier)
+			}
+			st.slow(delay)
+			// Leader, claim with the first files, earlier segments, leader.
+			want := time.Duration(3+(earlier+atOnce-1)/atOnce) * delay
+			if took := coldStart(t, p); took != want {
+				t.Errorf("%d earlier segments: cold start took %v, want %v", earlier, took, want)
+			}
+			requireIdle(t, st, p)
+		})
+	}
+}
+
+// The list of earlier segments would grow forever without the cut at the snapshot.
+func TestSegmentListsOnlyWhatTheSnapshotDoesNotCover(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio = 1 // keep the image that compaction needs
+	m := manager(t, p, 1)
+	n := 0
+	write := func(count int) {
+		for range count {
+			n++
+			expect(t, m, strconv.Itoa(n), strconv.Itoa(n))
+		}
+	}
+	write(70)
+	if len(newestSegment(t, p).Earlier) == 0 {
+		t.Fatal("expected an earlier segment")
+	}
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	write(maxJournalEntries)
+	if seg := newestSegment(t, p); seg.PrevSeg == nil || seg.MaxBatch <= 70 || len(seg.Earlier) > 1 {
+		t.Fatalf("segment up to batch %d lists %d earlier ones", seg.MaxBatch, len(seg.Earlier))
+	}
+	m.Close()
+	expect(t, manager(t, p, 1), "", strconv.Itoa(n))
+}
+
+func TestFailedClaimStopsReads(t *testing.T) {
+	for name, refuseAfter := range map[string]time.Duration{"during the reads": time.Second, "after the reads": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st, p := history(t, maxJournalEntries+1, true)
+				st.slow(2 * time.Second)
+				st.refuseClaim = refuseAfter
+				from := time.Now()
+				if _, _, err := p.Acquire(t.Context(), testKey, dbPath(t), 1); !errors.Is(err, ErrFenced) {
+					t.Fatal(err)
+				}
+				if st.most != 2 || time.Since(from) != 2*time.Second+refuseAfter {
+					t.Fatalf("%d reads, %v", st.most, time.Since(from))
+				}
+				requireIdle(t, st, p)
+				st.refuseClaim = 0
+				coldStart(t, p)
+			})
+		})
+	}
+}
+
+func TestRestoreReadsAreBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, p := history(t, 3*maxJournalEntries, false)
+		st.slow(time.Millisecond)
+		fast := coldStart(t, p)
+		if st.most > maxRestoreReads || st.most < maxRestoreReads/2 {
+			t.Fatalf("%d reads at once", st.most)
+		}
+		requireIdle(t, st, p)
+
+		// Without room on the node, files stream one after another.
+		p.readAhead.Add(maxReadAheadBytes)
+		st.slow(time.Millisecond)
+		slow := coldStart(t, p)
+		if st.most != 2 || slow < 3*maxJournalEntries*time.Millisecond || fast > slow/5 {
+			t.Fatalf("%d reads at once, %v without room and %v with it", st.most, slow, fast)
+		}
+		p.readAhead.Add(-maxReadAheadBytes)
+		requireIdle(t, st, p)
+	})
+}
+
+var _ store.Opener = (*slowStore)(nil)

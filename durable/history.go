@@ -115,6 +115,11 @@ func (s *session) reader(ctx context.Context, r reference) (io.ReadCloser, error
 	if err != nil {
 		return nil, err
 	}
+	return s.checked(body, r), nil
+}
+
+// checked compares body with r while it is read and when it closes.
+func (s *session) checked(body io.ReadCloser, r reference) io.ReadCloser {
 	h := sha256.New()
 	limited := &io.LimitedReader{R: body, N: r.limit() + 1}
 	return batchReader{io.TeeReader(limited, h), func() error {
@@ -129,7 +134,7 @@ func (s *session) reader(ctx context.Context, r reference) (io.ReadCloser, error
 			s.logBytes += size
 		}
 		return err
-	}}, nil
+	}}
 }
 
 func (s *session) create(ctx context.Context, key string, data []byte) error {

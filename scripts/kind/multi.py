@@ -464,13 +464,13 @@ def mid_restore(nodes):
         def restoring():
             observed = state()
             assert not job.done(), (job.result(), observed["restore"], observed["actors"][actor])
-            if observed["restore"].get("pending"):
+            if observed["restore"].get("pending") and observed["restore"].get("claim"):
                 return observed
 
         observed = wait(restoring, 50)
         during = check_claim(observed, first, second, 2)
         barrier = observed["restore"]
-        assert barrier["claim"] == during and barrier["published"] <= barrier["started"], barrier
+        assert barrier["claim"] == during, barrier
         assert barrier["source"]+":7000" == observed["nodes"][second]["address"], barrier
         assert barrier["requests"] == 1, barrier
         armed = state("kill-restore")

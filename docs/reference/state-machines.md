@@ -680,6 +680,9 @@ stateDiagram-v2
     appends the new batch into a fresh open journal.
 - Sealing packs inline payloads into the `.seg` (`Packed=true`) while external
   entries remain in `.ltx` objects and are indexed in the `.seg` header.
+- The header links to the previous segment (`prev_seg`) and lists all segments
+  that the snapshot in use does not cover (`earlier`, newest first). A restore
+  follows and verifies `prev_seg`; `earlier` only tells it what to read ahead.
 
 ### 3.2 Durable session, compaction & release
 
@@ -717,6 +720,9 @@ stateDiagram-v2
     Done --> [*]
 ```
 
+- **Reads during the claim:** If a restore slot is free, `claim` starts to read the
+  snapshot and the newest segment while its CAS is under way. A failed claim stops
+  these reads and gives the slot back. A failed read fails `Restoring`.
 - **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the
   verified snapshot for the next publish, or the release, to install. At the

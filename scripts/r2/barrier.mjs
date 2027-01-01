@@ -188,7 +188,6 @@ export function serveFixture(port, bucket) {
           if (id === "takeover" && restore?.epoch === value.epoch && !restore.claim &&
               headers["if-match"] && headers.authorization?.startsWith("AWS4-HMAC-SHA256 ")) {
             restore.claim = value;
-            restore.published = performance.now();
           }
           if (/^0+$/.test(value.owner)) releases[id] = value.epoch;
           // ACP: the recipient's new head is durable, but its owner cannot
@@ -205,17 +204,18 @@ export function serveFixture(port, bucket) {
           }
         }
       }
-      // Hold the claimant inside an actual snapshot read, after the signed
-      // conditional claim succeeded. Never unblock a retry in the same epoch.
-      const claim = restore?.claim;
-      if (claim && actors.takeover.epoch === claim.epoch && method === "GET" &&
-          key.includes(`/dGFrZW92ZXI/${claim.generation}/snapshot/`) &&
-          key.endsWith(`-${claim.snapshot.operation}.ltx`) && reply.statusCode === 200 &&
+      // Hold the claimant inside an actual snapshot read, which it starts just
+      // before its signed conditional claim. Never unblock a retry, and never
+      // hold the next claimant.
+      const current = actors.takeover;
+      const source = req.socket.remoteAddress.replace(/^::ffff:/, "");
+      if (restore && current.epoch <= restore.epoch && (restore.source ?? source) === source && method === "GET" &&
+          key.includes(`/dGFrZW92ZXI/${current.generation}/snapshot/`) &&
+          key.endsWith(`-${current.snapshot.operation}.ltx`) && reply.statusCode === 200 &&
           headers.authorization?.startsWith("AWS4-HMAC-SHA256 ")) {
         restore.requests++;
-        restore.source = req.socket.remoteAddress.replace(/^::ffff:/, "");
+        restore.source = source;
         restore.key = key;
-        restore.started = start;
         res.writeHead(reply.statusCode, reply.headers);
         reply.once("data", chunk => {
           res.write(chunk.subarray(0, 1));

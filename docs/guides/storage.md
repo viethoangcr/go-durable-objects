@@ -21,7 +21,10 @@ consensus cluster is needed; local disk is a disposable working cache.
    single immutable `.seg` object. Background compaction periodically folds
    deltas into a fresh full snapshot so cold starts stay fast.
 4. **Recover:** Any pod (or offline `doctl`) restores the actor by following
-   hash-verified references from `leader.json`—never `LIST` order.
+   hash-verified references from `leader.json`—never `LIST` order. Each `.seg`
+   also lists the earlier ones that the snapshot does not cover, so a restore
+   reads them at the same time. A pod starts to read the snapshot and the newest
+   `.seg` during its claim, and throws them away if the claim fails.
 
 Key terms: a **generation** is a random 128-bit ID isolating one lifetime of an
 actor (reset by `DeleteAll`); an **epoch** increments on every claim/tombstone
@@ -210,6 +213,7 @@ returns up to 1 MiB of it, until less than that is free.
 | Mailbox wait / pending batch age | `5s` / `30s` | `MAX_WAIT_MS`, `MAX_PENDING_AGE_S` |
 | Cold activation timeout | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore & maintenance |
 | Concurrent uploads / restores | `64` / `32` | `MAX_CONCURRENT_UPLOADS`, `EVICTION_MAX_CONCURRENT_RESTORES` |
+| Files read at once per restore | `16` | Read ahead in memory up to `4 MiB` per file and `256 MiB` per pod; other files stream one by one |
 | Hard object & DB ceilings | `16 MiB` batch · `1,152 MiB` snapshot · `1 GiB` SQLite | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
 
 At **512 deltas or 240 MiB** of uncompacted tail, `godo` drains the in-flight

@@ -222,7 +222,10 @@ func (m *manifest) warmRefHashes() error {
 }
 
 type segmentIndex struct {
-	PrevSeg  *segRef        `json:"prev_seg,omitzero"`
+	PrevSeg *segRef `json:"prev_seg,omitzero"`
+	// Earlier lists the segments, newest first, that the snapshot in use did not
+	// cover. It only tells a restore what to read ahead: PrevSeg is the chain.
+	Earlier  []segRef       `json:"earlier,omitempty"`
 	MinBatch uint64         `json:"min_batch"`
 	MaxBatch uint64         `json:"max_batch"`
 	MinTXID  uint64         `json:"min_txid"`
@@ -575,8 +578,9 @@ func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 	if err := json.Unmarshal(body[8:8+hlen], &idx); err != nil {
 		return decodedSegment{}, fmt.Errorf("decode segment header: %w", err)
 	}
-	if len(idx.Entries) == 0 || (idx.PrevSeg != nil && !idx.PrevSeg.valid()) {
-		return decodedSegment{}, errors.New("invalid segment entries or prev_seg")
+	if len(idx.Entries) == 0 || (idx.PrevSeg != nil && !idx.PrevSeg.valid()) ||
+		slices.ContainsFunc(idx.Earlier, func(sr segRef) bool { return !sr.valid() }) {
+		return decodedSegment{}, errors.New("invalid segment entries or references")
 	}
 	payloadArea := body[8+hlen:]
 	payloads := make(map[uint64][]byte, len(idx.Entries))
@@ -621,6 +625,10 @@ func (p *Publisher) readSegment(ctx context.Context, k store.ActorKey, gen store
 	if err != nil {
 		return decodedSegment{}, err
 	}
+	return sr.decode(body)
+}
+
+func (sr segRef) decode(body []byte) (decodedSegment, error) {
 	if sr.Size != 0 && int64(len(body)) != sr.Size {
 		return decodedSegment{}, errors.New("segment size mismatch")
 	}
@@ -629,7 +637,8 @@ func (p *Publisher) readSegment(ctx context.Context, k store.ActorKey, gen store
 
 func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, error) {
 	entries := m.Journal
-	idx := segmentIndex{PrevSeg: m.PrevSeg}
+	s.segments = slices.DeleteFunc(s.segments, func(sr segRef) bool { return sr.MaxBatch <= m.Snapshot.Batch })
+	idx := segmentIndex{PrevSeg: m.PrevSeg, Earlier: s.segments}
 	data, err := encodeSegment(idx, entries)
 	if err != nil {
 		return segRef{}, err
@@ -670,7 +679,7 @@ func manifestEncodedSize(m manifest) (int, error) {
 }
 
 // entryReader returns a streaming ReadCloser for a resolved journalEntry.
-func (s *session) entryReader(ctx context.Context, r reference, raw []byte) (io.ReadCloser, error) {
+func (s *session) entryReader(f *fetcher, r reference, raw []byte) (io.ReadCloser, error) {
 	if raw != nil {
 		if int64(len(raw)) != r.Size || digest(raw) != r.DataHash {
 			return nil, ltx.ErrChecksumMismatch
@@ -687,5 +696,9 @@ func (s *session) entryReader(ctx context.Context, r reference, raw []byte) (io.
 			return nil
 		}}, nil
 	}
-	return s.reader(ctx, r)
+	body, err := f.open(r.key(s.key, s.m.Generation))
+	if err != nil {
+		return nil, err
+	}
+	return s.checked(body, r), nil
 }
