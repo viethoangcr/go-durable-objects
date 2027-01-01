@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -71,6 +72,13 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		unneeded map[string]bool
 	)
 	searched, verified := m.Deleted, false
+	inUse := strings.TrimSuffix(m.Snapshot.key(k, m.Generation), ".ltx")
+	remove := func(key string) error {
+		if err := p.data.DeleteImmutable(ctx, key); err != nil {
+			return fmt.Errorf("%w: %s: %w", errNotDeleted, key, err)
+		}
+		return nil
+	}
 	err = p.data.Walk(ctx, k.AllData(), func(item store.ObjectMeta) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -78,6 +86,12 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		d, ok := store.ParseDataKey(item.Key)
 		if !ok {
 			return nil
+		}
+		// A snapshot must cover a later batch than the one in use. So another copy of
+		// that one, from a failed upload or an owner that is gone, is never used.
+		if !m.Deleted && d.Snapshot && d.Generation == m.Generation &&
+			d.TXID == uint64(m.Snapshot.Head.Pos.TXID) && !strings.HasPrefix(item.Key, inUse) {
+			return remove(item.Key)
 		}
 		// No floor is above the installed snapshot, so a key that this
 		// one would keep is kept by every floor.
@@ -109,10 +123,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 			}
 			verified = true
 		}
-		if err := p.data.DeleteImmutable(ctx, item.Key); err != nil {
-			return fmt.Errorf("%w: %s: %w", errNotDeleted, item.Key, err)
-		}
-		return nil
+		return remove(item.Key)
 	})
 	switch {
 	case pending:

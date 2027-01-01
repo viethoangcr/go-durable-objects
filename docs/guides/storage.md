@@ -182,9 +182,10 @@ and `_do_events`.
     snapshots that it uploaded and never used. A node has to look twice to know that an
     owner is dead, so it looks again the next day.
   - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,
-    `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. One node removes what startup probes
+    `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. Without permission to write to
+    `meta/cleanup/`, snapshots, and later writes, fail. One node removes what startup probes
     and dead nodes left behind, daily.
-  - GC is best-effort. An object that a node uploaded just before it died stays until the
+  - GC is best-effort. A change that a node uploaded just before it died stays until the
     actor is used again and makes a snapshot. External backups have no physical erasure SLA.
 - **Objects of quiet actors:** With history, GC deletes the `.ack`, log and segment objects of a
   write only once a later snapshot has left the window. A write followed by an idle
