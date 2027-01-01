@@ -110,8 +110,11 @@ func (f *fetcher) ahead(key string, size int64) bool {
 	if f.oneByOne {
 		return false
 	}
-	if f.started[key] != nil || size == 0 || size > maxReadAheadFile {
+	if f.started[key] != nil || size == 0 {
 		return true
+	}
+	if size > maxReadAheadFile {
+		return false // it needs the whole connection when its turn comes
 	}
 	// The file in use is not in started.
 	if len(f.started) >= maxRestoreReads-1 {
@@ -156,8 +159,12 @@ func (f *fetcher) open(key string) (io.ReadCloser, error) {
 	if d.err == nil || f.ctx.Err() != nil {
 		return d.body, d.err
 	}
-	// Reads at the same time share the connection, and each has a time limit.
+	// Reads at the same time share the connection, and each has a time limit. So read this
+	// one alone.
 	f.oneByOne = true
+	for _, other := range f.started {
+		<-other.done
+	}
 	return f.p.openBatch(f.ctx, key)
 }
 
