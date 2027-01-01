@@ -144,7 +144,7 @@ Preserve this strict lock hierarchy to prevent deadlocks under `-race`:
    - `compact()` releases `s.mu` while staging snapshot objects (`s.stage`), then re-acquires it to install the snapshot pointer or `s.prepared`.
 3. **`durable.Publisher` shared state:**
    - `p.active` (`sync.Map`) prevents concurrent local activations of the same actor; `session.Close` must always delete its entry even after `PublishAndRelease` (`s.released = true`).
-   - `p.gcOwner` and `p.alarmNamespaces` are `atomic.Pointer` fields read concurrently by maintenance and alarm workers.
+   - `p.gcRouter` and `p.alarmNamespaces` are `atomic.Pointer` fields read concurrently by maintenance and alarm workers.
 4. **`cluster.Router.mu` (`r.mu`)** guards membership, saturation backoff, routes, owner lookups, and connection pools. Never hold it across RPCs or `pub.Owner` calls (`ownerShared` uses a detached bounded context).
 
 For historical design rationale (`v1 → v2 → v3`), Litestream/`superfly/ltx`

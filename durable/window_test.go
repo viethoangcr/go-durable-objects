@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strconv"
@@ -33,6 +34,7 @@ func TestNoHistoryKeepsOnlyNewestVersion(t *testing.T) {
 				start := func() *Publisher {
 					p := keepNode(t, st, 0)
 					p.enableInline = inline
+					p.idleConfirmDelay = time.Millisecond // must not write an .ack
 					return p
 				}
 				var p *Publisher
@@ -62,18 +64,23 @@ func TestNoHistoryKeepsOnlyNewestVersion(t *testing.T) {
 					t.Fatal(err)
 				}
 				left(0)
-				write(m, 2)
-				s := resident(t, p)
-				s.mu.Lock()
-				err := s.compact(t.Context(), false)
-				s.mu.Unlock()
-				if err != nil {
-					t.Fatal(err)
+				stage := func() {
+					t.Helper()
+					s := resident(t, p)
+					s.mu.Lock()
+					defer s.mu.Unlock()
+					if err := s.compact(t.Context(), false); err != nil {
+						t.Fatal(err)
+					}
 				}
+				write(m, 2)
+				stage()
 				write(m, 3) // the first one installs the snapshot
 				left(3)
 				write(m, 35)
-				m.Close()
+				stage()
+				m.Close() // the release installs it
+				left(0)
 				p.Close()
 
 				p = start()
@@ -157,19 +164,81 @@ func TestHistoryStartsWhenTurnedOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		st := storetest.New(time.Now)
 		off, week := keepNode(t, st, 0), keepNode(t, st, 7)
+		snapshot := func(p *Publisher) {
+			t.Helper()
+			if err := compact(t.Context(), resident(t, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		m := seeded(t, off, 1)
 		expect(t, m, "one", "1")
+		snapshot(off)
+		expect(t, m, "two", "2")
+		snapshot(off) // deletes the one before it
 		m.Close()
 		before := time.Now()
 		time.Sleep(time.Minute)
 		m = manager(t, week, 1)
-		expect(t, m, "two", "2")
+		expect(t, m, "three", "3")
 		after := time.Now()
 		time.Sleep(time.Minute)
-		expect(t, m, "three", "3")
+		expect(t, m, "four", "4")
+		snapshot(week)
 		m.Close()
+		// The cleanup must cope with snapshots from before the history.
+		if err := collectAll(t.Context(), week, time.Now().Add(24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 		rejectExport(t, week, Point{Time: before}, time.Now())
-		checkExport(t, week, Point{Time: after}, time.Now(), 2)
+		checkExport(t, week, Point{Time: after}, time.Now(), 3)
+	})
+}
+
+// The clock of a new owner may be behind. Its history must still begin after the last save,
+// because the owner before it may have deleted everything older.
+func TestHistoryStartsAfterLastSave(t *testing.T) {
+	p := Publisher{window: 24 * time.Hour}
+	saved := time.Now().Add(time.Second)
+	m := manifest{Latest: reference{Batch: 5, Started: saved.UnixNano()}}
+	p.promise(&m)
+	if time.Unix(m.History.From, 0).Before(saved) {
+		t.Fatalf("history from %d, but the last save was at %v", m.History.From, saved)
+	}
+}
+
+// onRead calls its function once, before the first read of a snapshot.
+type onRead struct {
+	*storetest.Memory
+	first func()
+}
+
+func (s *onRead) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if first := s.first; first != nil && store.IsSnapshot(key) {
+		s.first = nil
+		first()
+	}
+	return s.Memory.Get(ctx, key)
+}
+
+// Without history, the owner may replace and delete what an export is about to read.
+func TestExportOfBusyActorWithoutHistory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mem := storetest.New(time.Now)
+		p := keepNode(t, mem, 0)
+		m := seeded(t, p, 1)
+		expect(t, m, "one", "1")
+		st := &onRead{Memory: mem, first: func() {
+			expect(t, m, "two", "2")
+			if err := compact(t.Context(), resident(t, p)); err != nil {
+				t.Error(err)
+			}
+			time.Sleep(time.Second) // for the workers
+		}}
+		reader := Publisher{data: st, prefix: p.prefix, tel: p.tel, restores: make(chan struct{}, 1)}
+		checkExport(t, &reader, Point{}, time.Now(), 2)
+		if st.first != nil {
+			t.Fatal("no snapshot was read")
+		}
 	})
 }
 

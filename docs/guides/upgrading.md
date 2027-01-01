@@ -150,9 +150,8 @@ Services that use `godo.ConfigFromEnv` need no source changes. The protocol is
 compatible in both directions, and so is stored data, except in the v1 format.
 
 **The v1 storage format is gone.** Actors that `v0.1.0-rc.1` wrote in v1 are rejected,
-and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` and
-the `retention failed` log line give the reason, `unsupported manifest format 0`. There
-is no conversion.
+and their objects stay unchanged. Requests to them answer 503 / `Aborted`; `doctl` gives
+the reason, `unsupported manifest format 0`. There is no conversion.
 
 - You have v1 actors if you built `durable.Config` yourself without
   `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the

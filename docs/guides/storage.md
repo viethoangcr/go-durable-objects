@@ -106,6 +106,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
 │   ├── schemas/<ns-hash>.json                 # append-only migration history (never deleted)
 │   ├── alarms/<00..0f>/<asc-ms>/<ns-hash>/<b64-id>/<gen>-<nonce>
 │   │                                          # sharded wake-hint index
+│   ├── cleanup/<00..0f>/<due-s>/<ns-hash>/<b64-id>  # cleanup reminders
 │   └── do/<ns-hash>/<b64-id>/leader.json      # CAS-fenced actor manifest (binary-framed)
 └── data/
     └── do/<ns-hash>/<b64-id>/<generation>/
@@ -114,7 +115,7 @@ Every object sits under `<cluster-prefix>/v1/` (`internal/store/keys.go`):
         └── seg/<desc-epoch>/<asc-end-txid>-<op>.seg    # single-object sealed journal segment
 ```
 
-`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints,
+`DeleteImmutable` permits deleting **only** `data/do/`, valid alarm hints, cleanup reminders,
 valid `.cordoned` / `.draining` notices, startup probes, and node heartbeats, which GC
 first copies to `meta/dead/`—never `leader.json`, `meta/schemas/`, or `meta/dead/`.
 
@@ -140,8 +141,6 @@ even when all pods are stopped:
 ```sh
 CGO_ENABLED=1 go build -o doctl ./cmd/doctl
 ./doctl export counter demo -o latest.sqlite
-./doctl export counter demo --at-txid 2 -o first.sqlite
-./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o prior.sqlite
 ```
 
 `doctl` verifies every hash-bound object, LTX position, SQLite `user_version`,
@@ -179,6 +178,9 @@ and `_do_events`.
     object to delete.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
+  - If the owner is dead, cleaning removes it from `leader.json`, and then deletes the
+    snapshots that it uploaded and never used. A node has to look twice to know that an
+    owner is dead, so it looks again the next day.
   - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,
     `meta/cleanup/`, `meta/nodes/` and `meta/probes/`. One node removes what startup probes
     and dead nodes left behind, daily.
@@ -200,7 +202,8 @@ saves, set `PITR_WINDOW_DAYS` to `1`–`30` on every node. In Go, set
 
 ```sh
 PITR_WINDOW_DAYS=7
-./doctl export counter demo --at-time 2026-12-14T02:05:06Z -o monday.sqlite
+./doctl export counter demo --at-time 2026-12-14T02:05:06.123Z -o monday.sqlite
+./doctl export counter demo --at-txid 2 -o second.sqlite
 ```
 
 Each actor remembers its window in `leader.json` and takes the setting of a node when that
@@ -213,7 +216,8 @@ node claims it. **A save stays as long as any setting promised that covered it:*
 | 0 → 7 days | History starts now. |
 | 7 → 0 days | Like 7 → 3: only the newest version is left from day 27. |
 
-An actor that nobody uses keeps the window that it had.
+An actor that nobody uses keeps the window that it had. Its old files can stay longer if the
+setting of the node that cleans is longer.
 
 ### Free pages
 

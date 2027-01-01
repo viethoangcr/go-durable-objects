@@ -39,7 +39,7 @@ conflicts with it needs a vision change first, however correct the code is.
 - [ ] Do clean reads in write-behind namespaces avoid arming the write-behind
   flush timer, and does `pending.deadline` exceed `wbState.window`
   (`actor/writebehind.go`)?
-- [ ] Are shared `Publisher` hooks (`gcOwner`, `alarmNamespaces`) accessed
+- [ ] Are shared `Publisher` hooks (`gcRouter`, `alarmNamespaces`) accessed
   atomically with no `-race` warnings?
 - [ ] Does `Router.ownerShared` (`internal/cluster/router.go`) isolate caller
   cancellation and clean up on panic?

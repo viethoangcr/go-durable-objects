@@ -40,7 +40,7 @@ const maxDeleteFailures = 5
 var errNotDeleted = errors.New("object not deleted")
 
 // collect deletes the objects of one actor that neither its newest version nor the
-// window needs. If it left any that a later pass must delete, it returns when.
+// window needs. It returns when to look again for what it left, if anything.
 //
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
@@ -65,7 +65,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		fenced = true
 	}
-	left := false
+	left, pending := false, false
 	var floor reference
 	searched, verified := m.Deleted, false
 	err = p.data.Walk(ctx, k.AllData(), func(item store.ObjectMeta) error {
@@ -79,7 +79,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		// No floor is above the installed snapshot, so a key that this
 		// one would keep is kept by every floor.
 		if !m.collectable(d, m.Snapshot) {
-			left = left || m.pending(d)
+			pending = pending || m.pending(d)
 			return nil
 		}
 		if !searched {
@@ -111,7 +111,12 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		return nil
 	})
-	if left {
+	switch {
+	case pending:
+		// Its owner installs it soon, or is gone, which a node can tell only when it
+		// looks twice. Do not wait for a whole window, or a restart can come between.
+		next = p.cleanupDue(now, 0)
+	case left:
 		next = p.cleanupDue(now, p.keeps(m, now))
 	}
 	return next, err
@@ -134,7 +139,7 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	// higher epoch. It was not retired by this manifest.
 	retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
 	// Single-object .seg files are covered atomically once their highest
-	// TXID is at or below the verified 7-day snapshot floor.
+	// TXID is at or below the verified floor.
 	tx := uint64(floor.Head.Pos.TXID)
 	covered := d.Generation == m.Generation &&
 		(d.TXID < tx || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == tx)

@@ -56,7 +56,8 @@ take_over(actor):
     p = read pointer
     stop if the owner in p is alive
     p.owner = me
-    p.history = change_setting(p.history, my setting, now)     # section 3.2
+    t = the later of now and the time of the newest save       # my clock may be behind
+    p.history = change_setting(p.history, my setting, t)       # section 3.2
     write p, only if nobody changed the pointer                # one write for all of it
 
 save(change):
@@ -162,7 +163,7 @@ make_snapshot():
     it is ready: the next save puts it in use
 
 choose_base(c):                                                # where does history start?
-    if the window is 0, or c is older than begins(now):  return c
+    if the window is 0, or c is not newer than begins(now):  return c
     b = the base in the note of c
     if there are enough changes since b: return c              # c becomes a kept snapshot
     return b                                                   # c is not needed after this
@@ -170,7 +171,8 @@ choose_base(c):                                                # where does hist
 after the pointer write that replaced c:
     if the window is 0:         delete c and everything before the new snapshot
     else if base is not c:      delete c (its note stays)
-    "the window" is the one at the time of the last save, so from before the write
+    "the window" is the one at the time of the last save, so from before the write,
+    minus the largest clock error
     if the reply was lost:      delete nothing
 ```
 
@@ -314,8 +316,9 @@ matter when the delete arrives. There are four kinds.
 node may also delete such a snapshot, for the same reason. ∎
 
 **2. The owner deletes everything before the new snapshot, with a window of 0.** Then no save but the newest is promised, by F4. If a later setting turns history on, `from` is set to that moment, so older saves are not
-promised again, and `choose_base` starts from the snapshot in use. This needs one more thing: the owner looks at the clock **before** its write. The next owner can only read the pointer after that
-write, so it sees a later time, and F4b holds between the two. ∎
+promised again, and `choose_base` starts from the snapshot in use. This needs one more thing: both owners must agree that the time of the second one is later, although
+their clocks differ. So the owner does not use its clock, but the time of its last save, which is in the pointer, minus the largest clock error. The next owner reads the pointer after
+that write, and uses at least the time of that save, even if its own clock is behind. So F4b holds between the two. ∎
 
 **3. The cleaning node deletes everything before `first_needed`.** Let `s` be the newest snapshot that is not newer than `begins`. By F4, every promised save is newer than `s`, and by F4b this stays so.
 
@@ -402,6 +405,8 @@ specification first, then the code.
 ## 7. What this does not prove
 
 - **That the bucket behaves as in section 2.** Only tests with real services can show this.
+- **That owners with different clocks agree.** In the TLA+ specification all owners share one clock, and only the cleaning node may be behind. That a difference below the limit of A5 is harmless is shown in 4.4 by hand,
+  but not checked by a computer.
 - **That the code does what section 3 says.** The tests support this, but do not prove it.
 - **That something happens in time.** We show that nothing wrong happens, not that cleaning or an alarm comes at the right time. The tests measure this.
 - **That a node with a wrong clock does no harm.** If a clock is wrong by more than A5 allows, history can be deleted too early, as today. F1 does not use clocks for deleting, so the newest version stays.
@@ -411,6 +416,9 @@ specification first, then the code.
 ```sh
 # the specification and the planted mistakes, about 10 minutes, needs Docker
 ./scripts/spec.sh
+
+# the sizes of section 5, about 1.5 hours
+./scripts/spec.sh large
 
 # some stories with failures, and the rule of 3.2 against its definition
 go test ./durable -run 'TestEveryFailure|TestHistoryRule'
