@@ -17,7 +17,7 @@ expect 'lint test integration' docs/guides/starter.md
 expect 'lint test integration' examples/starter/template/README.md
 expect 'lint kind-smoke kind-failover' Dockerfile docs/README.md
 expect 'lint test integration kind-smoke kind-failover' examples/demo/demo.go examples/internal/actors/counter/actor.go
-expect 'lint test' examples/state/state.ts
+expect 'lint test' examples/state/state.ts examples/booking/main.go
 expect 'lint test library integration' client/client.go
 expect 'lint test library' actor/actor_test.go
 expect 'lint test integration kind-smoke kind-failover' deploy/single.yaml examples/inventory/Dockerfile

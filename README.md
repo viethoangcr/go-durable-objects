@@ -65,6 +65,10 @@ it running and try any of the bundled examples:
 - **ACP (agent sessions):** Run `go run ./examples/agents/cmd/acp -demo` to
   watch two agent sessions exchange a durable handoff. See the
   [ACP guide](examples/agents/README.md).
+- **Matinee (seat booking with alarms):** Stop the demo server, then run
+  `CGO_ENABLED=1 go run ./examples/booking -local` and open
+  [http://127.0.0.1:8080](http://127.0.0.1:8080) in two tabs. See the
+  [booking guide](examples/booking/README.md).
 
 ## API overview
 
