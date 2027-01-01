@@ -175,8 +175,11 @@ and `_do_events`.
   hourly, first one hour after boot, up to the first reminder that is not due, and cleans up
   to 32 actors at a time.
   - Cleaning an actor keeps the newest verified snapshot from before the window, or the
-    earlier one that it builds on while the actor has an owner, plus every delta after it, and without history the snapshot in use. Snapshots are downloaded and verified only when there is an older
-    object to delete.
+    earlier one that it builds on while the actor has an owner, plus every delta after it.
+    Without history it keeps the snapshot in use. Snapshots are downloaded and verified only
+    when there is an older object to delete.
+  - Before it deletes history of an actor without an owner, GC writes `leader.json` once. A
+    node that is just taking over the actor then fails to claim it and tries again.
   - If something is left for later, the next reminder is written before this one is deleted.
     After a failure, which is logged, the actor is tried again the next day.
   - Five failed deletes in a row stop the pass. GC needs delete permission on `data/do/`,

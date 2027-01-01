@@ -16,7 +16,7 @@ profile=$(mktemp)
 filtered=$(mktemp)
 trap 'rm -f "$profile" "$filtered"' EXIT
 
-go test -race -count=1 -covermode=atomic -coverprofile="$profile" "${packages[@]}"
+go test -race -count=1 -timeout=15m -covermode=atomic -coverprofile="$profile" "${packages[@]}"
 # Count only service runtime packages: root, actor, client, cmd, durable,
 # internal.
 # Tests in examples (including the server), godotest, scripts and generated proto still

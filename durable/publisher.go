@@ -91,6 +91,7 @@ type Publisher struct {
 	clockError        time.Duration
 	window            time.Duration // how much history new saves get, or 0
 	replaced          chan string
+	pace              pace
 	retiredHints      chan string
 	gcRouter          atomic.Pointer[gcRouter]
 	alarms            alarmTimers
@@ -219,6 +220,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	p := &Publisher{
 		retiredHints: make(chan string, 256),
 		replaced:     make(chan string, replacedQueue),
+		pace:         pace{day: 24 * time.Hour, margin: time.Hour},
 		data:         data,
 		tel:          tel,
 		prefix:       prefix,
@@ -698,7 +700,7 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 	m.Journal = nil
 	m.PrevSeg = nil
 	m.Epoch++
-	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	ctx, stop := context.WithTimeout(ctx, p.pace.margin/2)
 	defer stop()
 	if err := p.remind(ctx, k, p.cleanupDue(time.Now(), 0)); err != nil {
 		return err

@@ -211,6 +211,11 @@ commit `d560705`; `chat` and `editor` need Playwright + Chrome):
   processes and 8 actors with native SQLite, LTX restores, storage faults (8%
   pre-apply 503, 4% lost response, 4% post-apply 503), lease pauses, router
   failover, and 400 alarm deliveries.
+- **Every failure (`go test ./durable -run TestEveryFailure`):** Plays one story of an
+  actor again and again, and lets another request to the bucket go wrong each time. After
+  every change of the bucket it restores all promised saves. A normal run plays about 60
+  stories. After a change to saving, snapshots or cleanup, play all of them, in parts that
+  can run side by side: `EVERY_FAILURE=0/16` to `EVERY_FAILURE=15/16`, with `-timeout 2h`.
 
 ### Linearizability checks
 
