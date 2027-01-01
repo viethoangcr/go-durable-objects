@@ -362,7 +362,7 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 	startNode := func(name, binary string, ordersVer, billingVer int, withAlarm bool, onLeaseLoss func()) *App {
 		t.Helper()
 		cfg := clusterTestConfig(t, fake, tlsDir, binary)
-		cfg.Alarms = AlarmOptions{Enabled: withAlarm, Shards: 2}
+		cfg.Alarms = AlarmOptions{Enabled: withAlarm}
 		cfg.Server.OnLeaseLoss = onLeaseLoss
 		cfg.Auth = auth
 		cfg.Diagnostics.MetricsRegisterer = prometheus.NewRegistry()
@@ -494,7 +494,7 @@ func TestClusterCustomNamespacesEndToEnd(t *testing.T) {
 func TestAppDeliversAlarmsWithoutCluster(t *testing.T) {
 	cfg := clusterTestConfig(t, newFakeAzureServer(t), "", "")
 	cfg.Cluster = ClusterOptions{}
-	cfg.Alarms = AlarmOptions{Enabled: true, Shards: 1}
+	cfg.Alarms = AlarmOptions{Enabled: true}
 	cfg.Diagnostics.MetricsRegisterer = prometheus.NewRegistry()
 	app, err := New(cfg)
 	if err != nil {

@@ -3,7 +3,6 @@ package durable
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -11,13 +10,16 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-func (p *Publisher) retireHint(key string) {
-	if key == "" {
+// alarmReplaced follows a saved change of an actor's alarm. Either hint may be empty.
+func (p *Publisher) alarmReplaced(old, hint string) {
+	p.alarms.set(hint)
+	if old == "" {
 		return
 	}
+	p.alarms.drop(old)
 	select {
-	case p.retiredHints <- key:
-	default: // The due scan also collects abandoned and superseded hints.
+	case p.retiredHints <- old:
+	default: // It is deleted when it falls due.
 	}
 }
 
@@ -34,111 +36,63 @@ func (p *Publisher) cleanHints(ctx context.Context) {
 	}
 }
 
-// scanAlarms streams pages, retaining no fleet-sized list. A hint may
-// precede its manifest CAS. Its body names the one guard under which that
-// CAS can still succeed; wait for a different transition before deleting.
-// It reads only hints of namespaces with an alarm handler here, or, if
-// registered is false, only the others.
-func (p *Publisher) scanAlarms(ctx context.Context, shard int, now time.Time, registered bool, visit func(store.AlarmHint, string) error) error {
-	if shard < 0 || shard >= store.MaxAlarmShards {
-		return actor.ErrInvalid
-	}
-	var failure error
-	err := p.data.Walk(telemetry.WithPurpose(ctx, "alarm"), fmt.Sprintf("meta/alarms/%02x/", shard), func(item store.ObjectMeta) error {
-		h, ok := store.ParseHint(item.Key)
-		if !ok {
-			return nil
-		}
-		// asc(atMillis) is pure lowercase ASCII hex (verified by startup probe),
-		// so the first future hint terminates the scan cleanly.
-		if int64(h.Millis) > now.UnixMilli() {
-			return store.ErrStopWalk
-		}
-		if ns := p.alarmNamespaces.Load(); ns != nil && (*ns)[h.NamespaceHash] != registered {
-			return nil
-		}
-		m, _, err := p.read(telemetry.WithPurpose(ctx, "alarm"), h.Actor)
-		switch {
-		case err != nil:
-			failure = err
-		case !m.Deleted && m.Generation == h.Generation && m.Latest.Head.Alarm == item.Key:
-			if err := visit(h, item.Key); err != nil {
-				failure = err
-			}
-		default:
-			guard, _, err := p.data.Get(telemetry.WithPurpose(ctx, "alarm"), item.Key)
-			if err == nil && string(guard) != m.Transition.String() {
-				err = p.data.DeleteImmutable(telemetry.WithPurpose(ctx, "alarm"), item.Key)
-			}
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
-				failure = err
-			}
-		}
-		return ctx.Err()
-	})
-	return errors.Join(err, failure)
-}
+var errAlarmUnsettled = errors.New("the save that sets this alarm may still succeed")
 
-// repairAlarms walks the authoritative directory independently of the
-// wake index. When alarmNamespaces is populated it scans only those namespace
-// prefixes rather than every actor in the bucket.
-func (p *Publisher) repairAlarms(ctx context.Context) error {
-	prefixes := []string{"meta/do/"}
-	if nsPtr := p.alarmNamespaces.Load(); nsPtr != nil && len(*nsPtr) > 0 {
-		prefixes = prefixes[:0]
-		for nsHash := range *nsPtr {
-			prefixes = append(prefixes, "meta/do/"+nsHash+"/")
-		}
-	}
-	var failure error
-	actx := telemetry.WithPurpose(ctx, "alarm")
-	for _, prefix := range prefixes {
-		err := p.data.Walk(actx, prefix, func(item store.ObjectMeta) error {
-			if k, ok := store.ParseLeader(item.Key); ok {
-				if err := p.repairAlarm(actx, k); err != nil {
-					failure = err
-				}
-			}
-			return ctx.Err()
-		})
-		failure = errors.Join(failure, err)
-	}
-	return errors.Join(failure, p.sweepUnregistered(ctx))
-}
-
-// sweepUnregistered deletes outdated hints of namespaces without an alarm handler
-// here. The 5 s scan skips them, so that they cannot delay the alarms it delivers.
-// Due ones stay, since another release may still handle them.
-func (p *Publisher) sweepUnregistered(ctx context.Context) error {
-	if p.alarmNamespaces.Load() == nil {
+// deliverAlarm runs a due alarm, or deletes its hint if the actor does not want it. An
+// error asks for another try soon.
+func (p *Publisher) deliverAlarm(ctx context.Context, names map[string]string, hint string, dispatch func(context.Context, actor.Key, string) error) error {
+	h, ok := store.ParseHint(hint)
+	if !ok {
 		return nil
 	}
-	due := 0
-	var failure error
-	for shard := range store.MaxAlarmShards {
-		failure = errors.Join(failure, p.scanAlarms(ctx, shard, time.Now(), false, func(store.AlarmHint, string) error {
-			due++
-			return nil
-		}))
+	if !p.hasAlarm(h.Actor, hint) {
+		if wanted, err := p.settleHint(telemetry.WithPurpose(ctx, "alarm"), h, hint); !wanted {
+			return err
+		}
 	}
-	if due > 0 {
-		p.tel.Log().Warn("due alarms belong to namespaces without an alarm handler", "alarms", due)
-	}
-	return failure
+	call, cancel := context.WithTimeout(ctx, 16*time.Minute)
+	defer cancel()
+	call, done := p.tel.Start(call, "alarm.dispatch")
+	err := dispatch(call, actor.Key{Namespace: names[h.NamespaceHash], ID: h.ID}, hint)
+	done(err)
+	return err
 }
 
-func (p *Publisher) repairAlarm(ctx context.Context, k store.ActorKey) error {
-	m, _, err := p.read(ctx, k)
-	key := m.Latest.Head.Alarm
-	if err != nil || m.Deleted || key == "" {
-		return err
+// hasAlarm reports whether a session of this node has the alarm. Another node may have
+// taken over unnoticed, so false does not mean that the alarm is not wanted.
+func (p *Publisher) hasAlarm(k store.ActorKey, hint string) bool {
+	v, _ := p.active.Load(k)
+	s, ok := v.(*session)
+	if !ok || !s.mu.TryLock() { // a save or compaction can hold the lock for long
+		return false
 	}
-	if _, _, err := p.data.Get(ctx, key); !errors.Is(err, store.ErrNotFound) {
-		return err
+	defer s.mu.Unlock()
+	return !s.closed && !s.released && s.m.Latest.Head.Alarm == hint
+}
+
+// settleHint reads from the bucket whether the actor wants the alarm, and deletes the
+// hint if it never will. A hint is written before its save, and holds the one transition
+// that this save can replace. While the manifest still has it, the save may succeed.
+func (p *Publisher) settleHint(ctx context.Context, h store.AlarmHint, hint string) (wanted bool, err error) {
+	m, _, err := p.read(ctx, h.Actor)
+	if err != nil {
+		return false, err
 	}
-	_, created, err := store.PutIfSettled(ctx, p.data, key, []byte(m.Transition.String()), "")
-	if created {
-		p.tel.Alarms.WithLabelValues("repaired").Inc()
+	if !m.Deleted && m.Generation == h.Generation && m.Latest.Head.Alarm == hint {
+		return true, nil
 	}
-	return err
+	guard, _, err := p.data.Get(ctx, hint)
+	if err == nil && string(guard) == m.Transition.String() {
+		if time.Since(h.Due()) > alarmScanInterval {
+			return false, nil // probably left by a crash: each list read looks again
+		}
+		return false, errAlarmUnsettled
+	}
+	if err == nil {
+		err = p.data.DeleteImmutable(ctx, hint)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		err = nil
+	}
+	return false, err
 }

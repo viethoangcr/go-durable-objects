@@ -90,11 +90,23 @@ durable.Config{Limits: durable.ConcurrencyConfig{MaxUploads: 16, MaxRestores: 4}
 
 - `ACTIVATION_TIMEOUT_S` defaults to 15 minutes instead of 6 hours. Raise it if a cold
   restore from very slow storage needs longer.
-- `ALARM_REPAIR_INTERVAL_S` (`Alarms.RepairInterval`) defaults to 24 hours instead of
-  one. Only hints deleted by something other than `godo` need repair. Set `3600` to
-  restore them within an hour, at one `GET` per actor in alarm namespaces each time.
 - A custom `actor.Publisher` whose sessions do not implement `ValidateLocal` answers
   clean reads only after the group commit window. Implement it, or set `GroupWindow: -1`.
+
+**Alarms run on time, and need far fewer requests.** Nodes use timers instead of listing
+the bucket every few seconds, and the daily pass that read every actor is gone. See
+[delivery and cost](alarms.md#delivery-and-cost).
+
+| Removed | Use instead |
+| --- | --- |
+| `ALARM_SHARDS`, `godo.AlarmOptions.Shards` | nothing, there are always 16 lists; the variable is ignored |
+| `ALARM_REPAIR_INTERVAL_S`, `godo.AlarmOptions.RepairInterval` | nothing; the variable is ignored |
+| `durable.Config.Alarms`, `durable.AlarmConfig` | nothing |
+| `AlarmShards` of `actor.AlarmPublisher`, `durable.Publisher` and `godotest.Store` | nothing |
+| `alarm.repair` in `godo_operation_seconds`, `repaired` in `godo_alarm_events_total` | nothing |
+
+If a lifecycle rule of your bucket deletes objects under `meta/alarms/`, remove it:
+nothing writes them again.
 
 **Types from internal packages now have public names.** Handlers that use
 `turn.SQL.ExecContext`, `QueryContext` and `QueryRowContext` do not change.
@@ -120,7 +132,7 @@ calls them for you.
   `actor.Server.Stream`, which maps its own errors; in tests, deliver alarms with
   `godotest.Harness.DeliverAlarm`.
 - `durable.Publisher`: `Discover`, `Owner`, `Observe`, `AnnounceDrain`, `AnnounceCordon`,
-  `SetGCOwner` and `RepairAlarms`. `RunAlarms` still repairs missing hints.
+  `SetGCOwner` and `RepairAlarms`.
 - `durable.AlarmRouter`: custom alarm routers are not supported anymore. Drop the last
   argument of `RunAlarms`:
 
@@ -209,14 +221,6 @@ a namespace's migrations differ from the
 - In a cluster, a server now fits about 400 migrations in total across its namespaces,
   down from about 800. Above that it fails to start with `heartbeat metadata exceeds 16
   KiB limit`. Without a cluster, the limit is about 800 per namespace.
-
-**Alarms list storage less often.** A zero `durable.AlarmConfig.RepairInterval` (and
-`godo.AlarmOptions.RepairInterval`) now repairs missing alarm hints every hour, like
-the server; before, it was every minute. A missing hint, which publishing does not
-normally leave, can delay its alarm by about an hour, or longer if the owner of shard 0
-changes or a pass fails. Set `RepairInterval: time.Minute` to keep the old interval. Empty legacy shards (with fewer than 16 active shards) are
-now rechecked [with backoff](alarms.md#discovery-repair-and-cost),
-up to every 15 minutes.
 
 **Library defaults now match the server's.** This changes behavior only if you build
 `durable.Config` or `actor.Options` yourself:

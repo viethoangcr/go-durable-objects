@@ -32,7 +32,7 @@ export function parseManifest(raw) {
   }
 }
 
-export function serveFixture(port, bucket) {
+export function serveFixture(port) {
   const netem = new NetemController();
   let waiter;
   let held;
@@ -71,14 +71,6 @@ export function serveFixture(port, bucket) {
     } else if (req.url === "/netem/reset" && req.method === "POST") {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify(netem.reset()));
-    } else if (req.url === "/drop-hint") {
-      const key = actors.missing.latest.head.alarm;
-      const path = new URL(process.env.BUCKET_URL).pathname.slice(1) + "/v1/" + key;
-      (async () => {
-        if (!await bucket.head(path)) throw new Error("no hint");
-        await bucket.delete(path);
-        res.end(JSON.stringify({removed: !await bucket.head(path)}));
-      })().catch(err => res.writeHead(500).end(JSON.stringify({error: String(err)})));
     } else if (req.url === "/arm-restore" && !restore) {
       restore = { epoch: actors.takeover.epoch + 1, requests: 0 };
       res.end(JSON.stringify(restore));

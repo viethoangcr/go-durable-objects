@@ -270,8 +270,8 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 Shared baseline for **all** scenarios (most are now built-in defaults; see
 [tuning guide](../guides/tuning.md)):
 `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `EVICTION_POLICY=adaptive`,
-`ALARM_SHARDS=1` *(low alarm volume; leave `ALARMS_ENABLED=0` if unused)*,
-`ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
+`ALARMS_ENABLED=0` *(unless actors set alarms)*,
+`ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
 `ACTOR_RESTORE_RESERVE_MIB` unset *(auto `16 MiB` in `adaptive`)*.
 
 | Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`R3`, `gos3mock`) |

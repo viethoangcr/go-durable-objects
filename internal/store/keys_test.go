@@ -97,21 +97,15 @@ func TestParseDrainNotice(t *testing.T) {
 	}
 }
 
-func TestHintShardedAndParseHint(t *testing.T) {
+func TestHintAndParseHint(t *testing.T) {
 	k, err := NewActorKey("v1/", "counter", "actor-1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	gen, nonce := NewID(), NewID()
-	for _, shards := range []int{1, 4, 8, 16} {
-		hint := k.HintSharded(12345, gen, nonce, shards)
-		h, ok := ParseHint(hint)
-		if !ok {
-			t.Fatalf("ParseHint failed for shards=%d key=%s", shards, hint)
-		}
-		if h.Actor != k || h.Generation != gen || h.Millis != 12345 {
-			t.Fatalf("unexpected parsed hint for shards=%d: %+v", shards, h)
-		}
+	hint := k.Hint(12345, gen, nonce)
+	if h, ok := ParseHint(hint); !ok || h.Actor != k || h.Generation != gen || h.Millis != 12345 {
+		t.Fatalf("unexpected parsed hint for key=%s: %+v", hint, h)
 	}
 	if _, ok := ParseHint("meta/alarms/ff/0000000000003039/ns/id/" + gen.String() + "-" + nonce.String()); ok {
 		t.Fatal("expected invalid shard ff to fail ParseHint")

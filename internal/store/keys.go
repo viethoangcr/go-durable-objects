@@ -13,9 +13,8 @@ import (
 	"time"
 )
 
-// MaxAlarmShards is the number of alarm hint shards in the key layout. A
-// deployment may use fewer.
-const MaxAlarmShards = 16
+// AlarmShards is the number of lists that the alarm hints are spread over.
+const AlarmShards = 16
 
 // ID is a boot, generation or operation nonce, never a pod address.
 type ID [16]byte
@@ -99,14 +98,9 @@ func ParseLeader(key string) (ActorKey, bool) {
 	return parseActor(p[2], p[3])
 }
 
-// Hint returns the alarm hint key using all MaxAlarmShards shards.
+// Hint returns the alarm hint key.
 func (k ActorKey) Hint(atMillis uint64, generation, nonce ID) string {
-	return k.HintSharded(atMillis, generation, nonce, MaxAlarmShards)
-}
-
-// HintSharded returns the alarm hint key mapped into shards in [1, MaxAlarmShards].
-func (k ActorKey) HintSharded(atMillis uint64, generation, nonce ID, shards int) string {
-	return k.AlarmSharded(atMillis, shards) + "/" + generation.String() + "-" + nonce.String()
+	return k.Alarm(atMillis) + "/" + generation.String() + "-" + nonce.String()
 }
 
 // AlarmHint is a parsed alarm hint key.
@@ -116,6 +110,9 @@ type AlarmHint struct {
 	Generation        ID
 	Millis            uint64
 }
+
+// Due returns when the alarm is due.
+func (h AlarmHint) Due() time.Time { return time.UnixMilli(int64(h.Millis)) }
 
 // ParseNodeKey returns the boot whose heartbeat has this key.
 func ParseNodeKey(key string) (ID, bool) {
@@ -167,14 +164,14 @@ func ParseDrainNotice(key string) (ID, bool) {
 	return id, true
 }
 
-// ParseHint accepts only the exact form that HintSharded returns.
+// ParseHint accepts only the exact form that Hint returns.
 func ParseHint(key string) (AlarmHint, bool) {
 	p := strings.Split(key, "/")
 	if len(p) != 7 || p[0] != "meta" || p[1] != "alarms" || len(p[2]) != 2 || len(p[3]) < 3 {
 		return AlarmHint{}, false
 	}
 	shard, err := strconv.ParseUint(p[2], 16, 8)
-	if err != nil || shard >= MaxAlarmShards || fmt.Sprintf("%02x", shard) != p[2] {
+	if err != nil || shard >= AlarmShards || fmt.Sprintf("%02x", shard) != p[2] {
 		return AlarmHint{}, false
 	}
 	k, ok := parseActor(p[4], p[5])
@@ -221,33 +218,23 @@ func Deletable(key string) bool {
 func actorShard(ns, actorID string) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(ns + actorID))
-	return h.Sum32() % MaxAlarmShards
+	return h.Sum32() % AlarmShards
 }
 
 // Leader returns the key of the actor manifest.
 func (k ActorKey) Leader() string { return "meta/do/" + k.path + "/leader.json" }
 
-// Alarm returns the prefix of the alarm hints due at atMillis, using all
-// MaxAlarmShards shards.
+// Alarm returns the prefix of the actor's alarm hints due at atMillis.
 func (k ActorKey) Alarm(atMillis uint64) string {
-	return k.AlarmSharded(atMillis, MaxAlarmShards)
+	return fmt.Sprintf("%s%s/%s", AlarmShardPrefix(int(k.shard)), asc(atMillis), k.path)
 }
 
-// AlarmShardPrefix returns the LIST prefix for one alarm shard in [0, MaxAlarmShards).
+// AlarmShardPrefix returns the LIST prefix for one alarm shard in [0, AlarmShards).
 func AlarmShardPrefix(shard int) string {
 	return fmt.Sprintf("meta/alarms/%02x/", shard)
 }
 
-// AlarmSharded is Alarm mapped into shards in [1, MaxAlarmShards].
-func (k ActorKey) AlarmSharded(atMillis uint64, shards int) string {
-	s := k.shard
-	if shards > 0 && shards < MaxAlarmShards {
-		s = k.shard % uint32(shards)
-	}
-	return fmt.Sprintf("meta/alarms/%02x/%s/%s", s, asc(atMillis), k.path)
-}
-
-// CleanupPrefix holds the cleanup reminders of one shard in [0, MaxAlarmShards),
+// CleanupPrefix holds the cleanup reminders of one shard in [0, AlarmShards),
 // the first due first.
 func CleanupPrefix(shard int) string { return fmt.Sprintf("meta/cleanup/%02x/", shard) }
 

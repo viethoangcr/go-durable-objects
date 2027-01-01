@@ -76,7 +76,7 @@ func (p *Publisher) cleanDue(ctx context.Context, now time.Time) error {
 		failure = fmt.Errorf("%s: %w", k.Leader(), err)
 	}
 	var walks error
-	for shard := range store.MaxAlarmShards {
+	for shard := range store.AlarmShards {
 		if r := p.gcRouter.Load(); r != nil && !(*r).OwnsAlarmShard(shard) {
 			continue
 		}
