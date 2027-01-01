@@ -98,6 +98,9 @@ read **Start Here** first.
 - **[Testing & Verification (Contributors)](guides/testing.md#verifying-godo)** —
   Fast offline loop, DST, fuzzing, R2/S3/Azure integration, `kind` failure, and
   soak suites.
+- **[Specification of the File Rules (TLA+)](../spec/README.md)** — Which files are
+  kept and deleted, checked by a computer in every order of steps. Change it
+  before you change these rules.
 - **[Benchmarking & Baselines](playbooks/benchmarking.md)** — Running latency,
   chaos, and stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).

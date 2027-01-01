@@ -89,6 +89,7 @@ updates:
       - "/examples/starter/template"
       - "/scripts/bench/gos3mock"
       - "/scripts/r2"
+      - "/spec"
     schedule:
       interval: monthly
     cooldown:
