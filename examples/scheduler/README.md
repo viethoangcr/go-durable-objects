@@ -80,11 +80,12 @@ that were missed meanwhile, or during an outage, are skipped.
 
 - **Protect the API.** Anyone who can reach the port can schedule jobs: see
   [authorization](../../docs/guides/transports-and-auth.md).
-- **Runs can start late,** by some seconds normally and longer after a server crash.
+- **Runs can start late.** Normally they start on time. After a server crash, they can be
+  up to about 30 seconds late.
 - **Clock changes.** In a time zone with summer time, a cron time that the clock skips does
   not run that day, and one that happens twice runs twice. UTC avoids both.
-- **Spread the load.** If many jobs are due at midnight, they wait for each other. Give them
-  different minutes.
+- **Spread the load.** Each server handles 64 alarms at a time. If many jobs are due at
+  midnight, the rest wait. Give them different minutes.
 - **Start long work, do not wait for it.** A run that takes more than a minute counts as
   failed.
 - **There is no list of all jobs.** An actor knows only itself. Keep the names in your
