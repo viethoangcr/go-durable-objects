@@ -75,6 +75,9 @@ read **Start Here** first.
 
 ## Design, Benchmarks & History
 
+- **[History Window, Off by Default (RFC)](rfcs/pitr-window.md)** — How much history to
+  keep, what is deleted and when, and how we check that no data is lost. The
+  [algorithms](rfcs/pitr-window-algorithms.md) come with a proof.
 - **[Idle-Actor Eviction Policies (RFC)](rfcs/eviction-policies-comparison.md)** —
   The 8-scenario simulation of eight policies that led to `adaptive`. Only
   `adaptive` and `static` remain.
