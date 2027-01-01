@@ -607,7 +607,8 @@ All numbers come from a simulation or a calculation, not from a real bucket. Mor
 
 Before v0.1, `godo` does not promise that a new version can read what an old one stored. So there is no code for the change:
 
-- **Stop all nodes, then start the new version.** An old node refuses a pointer that a new one has written. It reports an error and deletes nothing.
+- **Stop all nodes, then start the new version.** This is necessary: an old node refuses only the pointers of actors with history.
+  With the default setting it can still take over an actor, and then no reminder for cleaning is written.
 - **Actors keep their newest version,** but not the history made so far. To have history from now on, set `PITR_WINDOW_DAYS`.
 - **An actor that is never used again has no reminder for cleaning,** so its old files stay. They only cost space.
 
@@ -683,6 +684,7 @@ Before v0.1, `godo` does not promise that a new version can read what an old one
 ### Vision check
 
 - **No weaker promise** about confirmed saves, and no new service.
+- **One conflict:** principle 8 asks for upgrades without a stop, and for a way to keep old data. We leave both out on purpose, because nothing is promised before v0.1 ([section 8](#8-upgrading)).
 - **Cost:** one tiny write for each actor and day with a new snapshot, in place of a daily pass over all actors. With PITR on, two or three more reads for each snapshot.
 - **Smallest design:** one new setting and two fewer old ones, one queue with a limit, one new kind of tiny file. An earlier setting `PITR_ENABLED` was removed when history was always on;
   this brings a choice back.

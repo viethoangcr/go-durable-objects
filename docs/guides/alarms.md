@@ -110,7 +110,7 @@ lost. After a crash, an alarm can be late by the time that a takeover needs: up 
 | --- | --- |
 | Name of a hint | `meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}` |
 | Requests without due alarms | 4,608 `LIST` a day for the whole cluster, however many actors exist. None with `ALARMS_ENABLED=0`. |
-| Limits of each node | 100,000 timers, the rest waits for a later list read. 64 deliveries at a time, the rest waits in a queue. |
+| Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier. 64 deliveries at a time, the rest waits in a queue. |
 | Failed delivery | Tried again after 5 seconds |
 
 - **Never delete hints yourself,** and exclude the prefix from lifecycle rules of the
@@ -118,9 +118,10 @@ lost. After a crash, an alarm can be late by the time that a takeover needs: up 
   missing one again. Its alarm then only runs if it is due soon when a node takes over
   the actor.
 - **Replaced alarms:** `godo` deletes their hints in the background, or at the latest
-  when they fall due.
+  when they fall due. If their namespace has no alarm handler by then, they stay.
 - **Removing a namespace or its alarm handler:** Its alarms are kept, not delivered, and
-  cannot delay others. Each list read logs a warning with the number that is due. They
+  cannot delay others. Each list read logs a warning with the number of
+  hints that are due, which can include those of replaced alarms. They
   run if a release with the handler returns. To drop them, cancel them or delete the
   actors first.
 

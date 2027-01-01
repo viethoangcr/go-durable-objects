@@ -26,6 +26,7 @@ type fetcher struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	started    map[string]*download // until their use
+	oneByOne   bool                 // reading ahead failed once
 }
 
 type download struct {
@@ -106,8 +107,14 @@ func (f *fetcher) batchesAhead(batches []resolved) {
 // ahead starts to read a file into memory. Call it in the order of use: it returns
 // false if this file and the later ones have to wait for room.
 func (f *fetcher) ahead(key string, size int64) bool {
-	if f.started[key] != nil || size == 0 || size > maxReadAheadFile {
+	if f.oneByOne {
+		return false
+	}
+	if f.started[key] != nil || size == 0 {
 		return true
+	}
+	if size > maxReadAheadFile {
+		return false // it needs the whole connection when its turn comes
 	}
 	// The file in use is not in started.
 	if len(f.started) >= maxRestoreReads-1 {
@@ -149,7 +156,16 @@ func (f *fetcher) open(key string) (io.ReadCloser, error) {
 	}
 	delete(f.started, key)
 	<-d.done
-	return d.body, d.err
+	if d.err == nil || f.ctx.Err() != nil {
+		return d.body, d.err
+	}
+	// Reads at the same time share the connection, and each has a time limit. So read this
+	// one alone.
+	f.oneByOne = true
+	for _, other := range f.started {
+		<-other.done
+	}
+	return f.p.openBatch(f.ctx, key)
 }
 
 func (f *fetcher) segment(sr segRef) (decodedSegment, error) {

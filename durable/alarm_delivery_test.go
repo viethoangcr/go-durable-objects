@@ -25,7 +25,10 @@ import (
 type alarmWire struct {
 	*storetest.Memory
 	lists, actorReads *atomic.Int64
+	hints             *atomic.Int64 // that the lists returned
 	cut               atomic.Bool
+	failed            sync.Map    // lists that were read
+	failLists         atomic.Bool // the first read of each fails
 }
 
 var errCut = errors.New("the node is gone")
@@ -36,8 +39,16 @@ func (w *alarmWire) Walk(ctx context.Context, prefix string, visit func(store.Ob
 	}
 	if strings.HasPrefix(prefix, "meta/alarms/") || strings.HasPrefix(prefix, "meta/do/") {
 		w.lists.Add(1)
+		if _, again := w.failed.LoadOrStore(prefix, true); !again && w.failLists.Load() {
+			return errors.New("the store is busy")
+		}
 	}
-	return w.Memory.Walk(ctx, prefix, visit)
+	return w.Memory.Walk(ctx, prefix, func(item store.ObjectMeta) error {
+		if strings.HasPrefix(prefix, "meta/alarms/") {
+			w.hints.Add(1)
+		}
+		return visit(item)
+	})
 }
 
 func (w *alarmWire) List(ctx context.Context, prefix string) ([]store.ObjectMeta, error) {
@@ -83,6 +94,7 @@ type alarmFleet struct {
 	t                 *testing.T
 	bucket            *storetest.Memory
 	lists, actorReads atomic.Int64
+	hints             atomic.Int64
 	net               *hpaNetwork
 	nodes             []*alarmNode
 
@@ -138,7 +150,7 @@ func (f *alarmFleet) registry() actor.Registry {
 func (f *alarmFleet) boot() *alarmNode {
 	f.t.Helper()
 	ctx, reg := f.t.Context(), f.registry()
-	wire := &alarmWire{Memory: f.bucket, lists: &f.lists, actorReads: &f.actorReads}
+	wire := &alarmWire{Memory: f.bucket, lists: &f.lists, actorReads: &f.actorReads, hints: &f.hints}
 	name := fmt.Sprintf("node-%d", len(f.nodes))
 	pub, err := durable.StartTestPeer(ctx, wire, wire, "v1/", alarmTTL, durable.Peer{Address: name, MaxSchema: 1})
 	if err != nil {
@@ -169,13 +181,15 @@ func (f *alarmFleet) boot() *alarmNode {
 	return n
 }
 
-// stop shuts the node down in the order of godo.App.
+// stop shuts the node down in the order of godo.App. The handoff of its actors takes longer
+// than an alarm may be late.
 func (n *alarmNode) stop(t *testing.T) {
 	n.cancel()
 	<-n.done
 	if err := n.router.Drain(t.Context()); err != nil {
 		t.Error(err)
 	}
+	time.Sleep(alarmTTL)
 	if err := n.pub.Cluster(seal.Token{}).AnnounceDrain(t.Context(), true); err != nil {
 		t.Error(err)
 	}
@@ -230,6 +244,12 @@ func TestAlarmDelivery(t *testing.T) {
 	}{
 		{"steady", func(*testing.T, *alarmFleet) {}, 0},
 		{"join", func(_ *testing.T, f *alarmFleet) { f.boot() }, 0},
+		{"failed lists", func(_ *testing.T, f *alarmFleet) {
+			for _, n := range f.nodes {
+				n.wire.failed.Clear()
+				n.wire.failLists.Store(true)
+			}
+		}, 0},
 		{"stop", func(t *testing.T, f *alarmFleet) { f.nodes[1].stop(t) }, notice + retry},
 		{"crash", func(_ *testing.T, f *alarmFleet) { f.nodes[1].crash() }, takeover},
 	} {
@@ -286,10 +306,13 @@ func TestAlarmCostOfQuietDay(t *testing.T) {
 		defer f.close()
 		f.set(rand.New(rand.NewPCG(1, 2)), f.nodes[0], 20, 48*time.Hour, time.Hour)
 		time.Sleep(time.Minute + time.Second) // past the reads that the boots caused
-		lists, reads := f.lists.Load(), f.actorReads.Load()
+		lists, reads, hints := f.lists.Load(), f.actorReads.Load(), f.hints.Load()
 		time.Sleep(24 * time.Hour)
 		lists, reads = f.lists.Load()-lists, f.actorReads.Load()-reads
 		t.Logf("%d LIST, %d reads of actors", lists, reads)
+		if hints = f.hints.Load() - hints; hints > lists {
+			t.Errorf("%d lists returned %d hints, want at most the first of each", lists, hints)
+		}
 		if lists != 16*24*12 || reads != 0 {
 			t.Errorf("a quiet day took %d LIST and %d reads of actors, want %d and 0", lists, reads, 16*24*12)
 		}
