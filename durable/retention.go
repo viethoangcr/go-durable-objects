@@ -40,7 +40,7 @@ const maxDeleteFailures = 5
 var errNotDeleted = errors.New("object not deleted")
 
 // collect deletes the objects of one actor that neither its newest version nor the
-// window needs. If it left any that a later pass must delete, it returns when.
+// window needs. It returns when to look again for what it left, if anything.
 //
 // LIST discovers candidates only. The floor can only advance: every future
 // snapshot must cover a later batch, and a generation is never resurrected.
@@ -65,7 +65,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		fenced = true
 	}
-	left := false
+	left, pending := false, false
 	var (
 		floor    reference
 		unneeded map[string]bool
@@ -82,7 +82,7 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		// No floor is above the installed snapshot, so a key that this
 		// one would keep is kept by every floor.
 		if !m.collectable(d, m.Snapshot) {
-			left = left || m.pending(d)
+			pending = pending || m.pending(d)
 			return nil
 		}
 		if !searched {
@@ -114,7 +114,12 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		}
 		return nil
 	})
-	if left {
+	switch {
+	case pending:
+		// Its owner installs it soon, or is gone, which a node can tell only when it
+		// looks twice. Do not wait for a whole window, or a restart can come between.
+		next = p.cleanupDue(now, 0)
+	case left:
 		next = p.cleanupDue(now, p.keeps(m, now))
 	}
 	return next, err
@@ -137,7 +142,7 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 	// higher epoch. It was not retired by this manifest.
 	retired := d.Epoch < m.Epoch && (d.Generation != m.Generation || m.Deleted)
 	// Single-object .seg files are covered atomically once their highest
-	// TXID is at or below the verified 7-day snapshot floor.
+	// TXID is at or below the verified floor.
 	tx := uint64(floor.Head.Pos.TXID)
 	covered := d.Generation == m.Generation &&
 		(d.TXID < tx || (d.Extension == "ltx" || d.Segment) && !d.Snapshot && d.TXID == tx)
@@ -151,13 +156,16 @@ func (m manifest) collectable(d store.DataKey, floor reference) bool {
 
 // floor returns the snapshot from which everything inside the window restores, or the
 // zero reference if everything stays. Without a window it is the one in use. The caller
-// verifies its body. unneeded are the keys of later snapshots that no restore uses.
+// verifies its body. unneeded are the keys of snapshots inside the window that no restore
+// uses. One from before the window stays until the floor has passed it.
 func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now time.Time) (_ reference, unneeded map[string]bool, _ error) {
 	if p.keeps(m, now) == 0 && !m.hasHistory() {
 		return m.Snapshot, nil, nil
 	}
 	unneeded = map[string]bool{}
 	cutoff, base := p.cutoff(m, now), m.Snapshot
+	var checked reference // the last base that was looked up, and whether it is there
+	there := false
 	for r := m.Snapshot; r.Batch > 1; {
 		link, err := p.previous(ctx, k, m.Generation, r)
 		if errors.Is(err, store.ErrNotFound) && r != m.Snapshot {
@@ -174,14 +182,15 @@ func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now
 		// The owner may be uploading a snapshot whose history starts at the base of the one
 		// in use. Otherwise, a base other than the previous snapshot makes that one unneeded.
 		// The base exists, unless history was off.
-		there := false
-		if old && r == m.Snapshot && m.Owner != (store.ID{}) || !old && link.base() != link.Previous {
+		look := old && r == m.Snapshot && m.Owner != (store.ID{}) || !old && link.base() != link.Previous
+		if look && link.base() != checked {
 			if there, err = p.exists(ctx, link.base().key(k, m.Generation)); err != nil {
 				return reference{}, nil, fmt.Errorf("base of %s: %w", r.key(k, m.Generation), err)
 			}
+			checked = link.base()
 		}
 		if old {
-			if there {
+			if look && there {
 				base = link.base()
 			}
 			if base.Batch == 1 {
@@ -190,7 +199,7 @@ func (p *Publisher) floor(ctx context.Context, k store.ActorKey, m manifest, now
 			return base, unneeded, nil
 		}
 		base = link.base()
-		if there {
+		if look && there {
 			unneeded[link.Previous.key(k, m.Generation)] = true
 		}
 		r = link.Previous
