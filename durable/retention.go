@@ -91,6 +91,11 @@ func (p *Publisher) collect(ctx context.Context, k store.ActorKey, now time.Time
 		// that one, from a failed upload or an owner that is gone, is never used.
 		if !m.Deleted && d.Snapshot && d.Generation == m.Generation &&
 			d.TXID == uint64(m.Snapshot.Head.Pos.TXID) && !strings.HasPrefix(item.Key, inUse) {
+			if m.Snapshot.Batch > 1 {
+				if err := p.verifySnapshot(ctx, k, m.Generation, m.Snapshot); err != nil {
+					return fmt.Errorf("%s: %w", m.Snapshot.key(k, m.Generation), err)
+				}
+			}
 			return remove(item.Key)
 		}
 		// No floor is above the installed snapshot, so a key that this
