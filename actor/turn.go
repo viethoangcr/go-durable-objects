@@ -281,7 +281,9 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 		r.err = storageFull(r.err)
 		return r, nil, base
 	}
+	var checkedPrune, pruned bool
 	pos, err := db.Turn(ctx, &out, func(tx sqlite.Tx) error {
+		checkedPrune, pruned = false, false
 		if c.method.alarmHint != "" {
 			// Completing this exact schedule is its own idempotency check.
 			if base.Alarm != c.method.alarmHint {
@@ -300,12 +302,12 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 			return nil
 		}
 		if a.def.IdempotencyWindow > 0 {
-			if err := ensureRequestMeta(ctx, tx); err != nil {
-				return err
+			var perr error
+			pruned, perr = a.maybePruneRequests(ctx, tx)
+			if perr != nil {
+				return perr
 			}
-			if err := pruneRequests(ctx, tx, time.Now().Add(-a.def.IdempotencyWindow).UnixNano()); err != nil {
-				return err
-			}
+			checkedPrune = true
 		}
 		if err := a.mutate(ctx, tx, base, &next, deadline, invoke); err != nil {
 			return err
@@ -315,9 +317,29 @@ func (a *instance) execute(db *sqlite.DB, c *call, base Head, deadline time.Time
 	if err != nil {
 		return result{err: storageFull(err)}, nil, base
 	}
+	a.recordPrune(checkedPrune, pruned)
 	next.Pos = pos
 	r.events = turn.events
 	return r, out.Bytes(), next
+}
+
+func (a *instance) maybePruneRequests(ctx context.Context, tx sqlite.Tx) (bool, error) {
+	if err := ensureRequestMeta(ctx, tx); err != nil {
+		return false, err
+	}
+	cutoff := time.Now().Add(-a.def.IdempotencyWindow).UnixNano()
+	return pruneRequests(ctx, tx, cutoff, a.def.IdempotencyWindow, a.writesSincePrune)
+}
+
+func (a *instance) recordPrune(checked, pruned bool) {
+	if !checked {
+		return
+	}
+	if pruned {
+		a.writesSincePrune = 0
+		return
+	}
+	a.writesSincePrune++
 }
 
 // storageFull names an error that only says SQLite ran out of space.
@@ -434,42 +456,52 @@ func ensureRequestMeta(ctx context.Context, tx sqlite.Tx) error {
 	return err
 }
 
-func pruneRequests(ctx context.Context, tx sqlite.Tx, cutoffNS int64) error {
+const (
+	pruneWriteStride = 32
+	pruneBatchLimit  = 64
+)
+
+func pruneRequests(ctx context.Context, tx sqlite.Tx, cutoffNS int64, window time.Duration, writesSincePrune int) (bool, error) {
 	var prev int64
-	if err := tx.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+	err := tx.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&prev)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	stride := max(time.Millisecond, min(time.Minute, window/60))
+	if err == nil && cutoffNS < prev+stride.Nanoseconds() && writesSincePrune < pruneWriteStride {
+		return false, nil
 	}
 	if cutoffNS < prev {
 		cutoffNS = prev
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_watermark(id, cutoff_ns) VALUES(1,?)", cutoffNS); err != nil {
-		return err
+		return false, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT key FROM _do_request_meta WHERE created_ns < ? LIMIT 16", cutoffNS)
+	rows, err := tx.QueryContext(ctx, "SELECT key FROM _do_request_meta WHERE created_ns < ? LIMIT ?", cutoffNS, pruneBatchLimit)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var expired []string
 	for rows.Next() {
 		var k string
 		if err := rows.Scan(&k); err != nil {
 			rows.Close()
-			return err
+			return false, err
 		}
 		expired = append(expired, k)
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return false, err
 	}
 	for _, k := range expired {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM _do_requests WHERE key=?", k); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM _do_request_meta WHERE key=?", k); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
 func (a *instance) acquire(ctx context.Context, path string, schema uint32) (Session, Head, error) {

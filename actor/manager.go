@@ -84,8 +84,9 @@ type instance struct {
 	dirtySince  atomic.Int64
 	dbBytes     atomic.Int64 // database size at the last local commit
 
-	migrationLogged bool // turn loop only
-	loggedSize      int  // sizeLevel already logged; run and turn loop only
+	migrationLogged  bool // turn loop only
+	writesSincePrune int  // turn loop only; commits since last idempotency prune
+	loggedSize       int  // sizeLevel already logged; run and turn loop only
 }
 
 type call struct {
