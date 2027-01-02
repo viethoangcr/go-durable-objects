@@ -134,7 +134,9 @@ Within `v1`, for HTTP, WebSocket and gRPC:
   know.
 - An idempotency key and its bytes stay valid across a server upgrade, and so does
   a stream cursor. Both are scoped to one actor generation (one lifetime of an
-  actor; `DeleteAll` ends it and the next claim starts a fresh generation).
+  actor; `DeleteAll` ends it and the next claim starts a fresh generation). A key can
+  also expire after its [window](../guides/embedding.md#how-long-to-keep-keys), 24 hours
+  by default.
 - A breaking change would get a new path and protobuf package, served next to `v1`
   for at least the deprecation window.
 

@@ -81,9 +81,9 @@ restarts.
   know, as in [rules for JSON fields](../../docs/guides/schema-design.md#rules-for-json-fields).
 - **Rules can run again** after their own change was saved. One that can refuse must look
   for that change first, as `cart.ts` does.
-- **Keys and events are kept** for the life of the actor. Only
-  [keys can be pruned](../../docs/guides/embedding.md#idempotency-and-errors), so leave out
-  `event` if nobody follows the actor.
+- **Events are kept** for the life of the actor, so leave out `event` if nobody follows
+  the actor. Keys are kept for [at least 24 hours](../../docs/guides/embedding.md#how-long-to-keep-keys),
+  and a later retry can run again.
 - **No authentication.** Keep the service private and check the caller and actor ID in
   your application, as in the [Node upstream](../inventory-upstream/README.md).
 

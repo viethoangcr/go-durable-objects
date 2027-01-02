@@ -90,7 +90,7 @@ Snapshots, cold restores, and disk reservations all scale with an actor's SQLite
 
 Plan to shrink or split an actor before it reaches 100 MiB:
 
-1. Set [`IdempotencyWindow`](../guides/embedding.md#idempotency-and-errors) so new idempotency receipts prune automatically (keys written while the window was `0` are never pruned). A receipt takes about 86 bytes with a UUID key and an empty response, plus at least one 4 KiB page once the response reaches about 1 KiB. Without a window, 1 GiB holds about 12 million writes with empty responses, or 230,000 with responses of 1 to 4 KiB.
+1. Check [`IdempotencyWindow`](../guides/embedding.md#how-long-to-keep-keys). By default, later writes delete idempotency receipts older than 24 hours. A negative window keeps them all, and receipts stored without a window are never pruned. A receipt takes about 86 bytes with a UUID key and an empty response, plus at least one 4 KiB page once the response reaches about 1 KiB. Without pruning, 1 GiB holds about 12 million writes with empty responses, or 230,000 with responses of 1 to 4 KiB.
 2. Delete or archive old rows. Later writes [shrink the file](../guides/storage.md#free-pages). Never delete from `_do_events`, because deleting events [breaks resumable streams](../guides/streams.md#embedding-streams-in-handlers). If events use most of the space, split the actor instead.
 3. Split the actor along a finer key, such as by month or by user.
 

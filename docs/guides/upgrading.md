@@ -62,6 +62,26 @@ version stays, unless you set [`PITR_WINDOW_DAYS`](storage.md#history-pitr_windo
 (`Config.Storage.Retention.PITRDays` in Go). History from before the upgrade can no longer
 be exported.
 
+**Idempotency keys are now kept for 24 hours by default.** Before, they were kept until the
+actor was deleted. A retry that comes later than that can apply the write again. This
+affects every actor type that does not set `Definition.IdempotencyWindow`.
+
+- If callers can retry later, set a longer window. To keep the old behavior, use a
+  negative one:
+
+  ```go
+  // Before: zero kept keys forever
+  actor.Definition{Methods: methods}
+  // After
+  actor.Definition{Methods: methods, IdempotencyWindow: -1}
+  ```
+
+- For payments and other operations that must never happen twice, also
+  [check a business ID](embedding.md#how-long-to-keep-keys) in the handler.
+- Keys stored before the upgrade without a window have no date and are never deleted.
+- Each save gets larger and can need more `PUT` requests, because it also stores the date
+  of the key. See [what to expect](embedding.md#how-long-to-keep-keys).
+
 **The Go zero values now mean the server's defaults.** This only affects services that
 build `actor.Options` or `durable.Config` themselves, or start from `godo.LocalConfig`:
 

@@ -76,6 +76,9 @@ func (s SQL) QueryRowContext(ctx context.Context, query string, args ...any) *sq
 // DefaultMaxBytes counts the complete serialized message, not just payload.
 const DefaultMaxBytes = 8 << 20
 
+// DefaultIdempotencyWindow is the default Definition.IdempotencyWindow.
+const DefaultIdempotencyWindow = 24 * time.Hour
+
 // DefaultDiskHigh is the default CacheOptions.DiskHigh.
 const DefaultDiskHigh = 7 << 30
 
@@ -98,9 +101,11 @@ type Definition struct {
 	// WriteBehindWindow enables opt-in provisional replies for mutations in this
 	// namespace. Zero (default) keeps every reply behind the durable CAS gate.
 	WriteBehindWindow time.Duration
-	// IdempotencyWindow optionally prunes _do_requests entries older than this
-	// duration using a monotonic cutoff watermark. Expired keys are no longer
-	// retained for replay; zero retains keys for the entire generation.
+	// IdempotencyWindow is how long a write's idempotency key is kept at least.
+	// Later keyed writes prune older keys, and a retry with a pruned key runs the
+	// write again. Zero means DefaultIdempotencyWindow (24 hours); a negative
+	// value keeps keys for the entire generation. Set it above the longest retry
+	// of your callers, including queued ones.
 	IdempotencyWindow time.Duration
 }
 

@@ -351,9 +351,9 @@ the same transaction as the change. Both are saved, or neither is.
 Since the keys are part of the data, they move to the next node too. A client that lost
 the reply of node B gets the same reply from node C after the takeover.
 
-Keys stay for the whole generation, unless you set an `IdempotencyWindow` to delete old
-ones. A retry after that window can run the write again. See
-[retry rules](operation-contract.md#retries).
+Keys are kept for at least 24 hours. Later writes delete older ones, so a retry after that
+can run the write again. To keep keys longer or forever, set `IdempotencyWindow`. See
+[how long to keep keys](embedding.md#how-long-to-keep-keys).
 
 ## Going back in time
 

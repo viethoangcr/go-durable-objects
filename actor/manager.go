@@ -422,7 +422,11 @@ func (m *Manager) enqueue(key Key, c *call, req *Request, epoch uint64) error {
 				return ErrOverloaded
 			}
 		}
-		a = &instance{m: m, key: key, def: m.registry[key.Namespace], done: make(chan struct{}), coldHint: c.method.alarmHint,
+		def := m.registry[key.Namespace]
+		if def.IdempotencyWindow == 0 {
+			def.IdempotencyWindow = DefaultIdempotencyWindow
+		}
+		a = &instance{m: m, key: key, def: def, done: make(chan struct{}), coldHint: c.method.alarmHint,
 			closeDB: make(chan struct{}, 1), flushWB: make(chan struct{}, 1),
 			inbox: make(chan *call, m.opts.Admission.MaxRequests), calls: make(map[*call]int)}
 		if !a.claimSlot() {

@@ -87,6 +87,8 @@ builds cannot open an actor once a newer migration has been committed to it.
 - **Replay:** keys are scoped to one actor generation. The same key and
   identical request returns the stored response without running the handler. A
   different request under that key fails with `actor.ErrConflict` (HTTP 409).
+  Keys are kept for at least 24 hours, so a later retry can reserve twice. See
+  [how long to keep keys](../../docs/guides/embedding.md#how-long-to-keep-keys).
 - **Expected rejections:** return them as a result, not an error. Running out of
   stock commits `"outcome":"out_of_stock"`, so a retry replays that answer.
 - **After commit:** `turn.AfterCommit` is best effort: it can be lost in a crash

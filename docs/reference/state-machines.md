@@ -331,8 +331,9 @@ stateDiagram-v2
 ```
 
 - Replays never re-run the handler, `AfterCommit`, or `EmitBroadcast`.
-- When `IdempotencyWindow > 0`, each new-key mutation advances a monotonic
-  cutoff watermark (`now - window`) and deletes at most 16 expired rows.
+- Unless `IdempotencyWindow` is negative (`0` means 24 hours), each new-key mutation
+  advances a monotonic cutoff watermark (`now - window`) and deletes at most 16
+  expired rows.
 - Provisional write-behind keys are lost together with the provisional write if
   the pod crashes before the batch CAS lands.
 

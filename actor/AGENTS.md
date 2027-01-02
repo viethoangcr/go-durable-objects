@@ -10,7 +10,7 @@ disk cache, resumable streams, and alarms.
 - `publisher.go` — `Publisher`, `Session` and their optional capabilities, resolved once per manager or activation.
 - `manager.go` — Admission, activation, `Invoke`, `Evict`, `Drain`, provisional byte accounting.
 - `cluster.go` — `Manager.Cluster`, the sealed operations for `internal/cluster`. Never add a public method that only the router needs.
-- `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning, preview of absent actors.
+- `turn.go` — Serialized SQLite turn execution, `_do_requests` idempotency table, `_do_request_meta` pruning (24 hours by default), preview of absent actors.
 - `gate.go` — `turnLoop`: `run` owns the one `select`; `admission`, `startPublish`, `closeDB`, `handleCall` and `finishFlight` are its steps. Group-commit batching, vacuum before publication, output gate, lease-bounded reads (`fastRead`), checkpointing, `PublishAndRelease` handoff. A step's error ends the loop; only the loop goroutine touches its fields.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
