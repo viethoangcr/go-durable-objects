@@ -285,3 +285,83 @@ func TestIdempotencyWindowIndexAndMonotonicWatermark(t *testing.T) {
 		t.Fatalf("check failed: resp=%v err=%v", resp, err)
 	}
 }
+
+func TestAmortizedIdempotencyPruning(t *testing.T) {
+	sess := &localCheckSession{}
+	reg := Registry{
+		"iw": {
+			IdempotencyWindow: time.Hour,
+			Migrations:        []string{"CREATE TABLE IF NOT EXISTS c(v INTEGER NOT NULL)"},
+			Methods: map[string]Method{
+				"inc": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					_, err := tx.SQL.ExecContext(ctx, "INSERT INTO c VALUES(1)")
+					return &Response{Payload: []byte("1")}, err
+				}},
+				"seed_expired": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					// Insert an artificially expired key into _do_requests and _do_request_meta.
+					if _, err := tx.SQL.ExecContext(ctx, "INSERT OR REPLACE INTO _do_requests VALUES('exp', X'00', X'01')"); err != nil {
+						return nil, err
+					}
+					_, err := tx.SQL.ExecContext(ctx, "INSERT OR REPLACE INTO _do_request_meta VALUES('exp', 1)")
+					return &Response{Payload: []byte("ok")}, err
+				}},
+				"state": {ReadOnly: true, Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+					var wm int64
+					if err := tx.SQL.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&wm); err != nil {
+						return nil, err
+					}
+					var expCount int
+					if err := tx.SQL.QueryRowContext(ctx, "SELECT COUNT(*) FROM _do_requests WHERE key='exp'").Scan(&expCount); err != nil {
+						return nil, err
+					}
+					return &Response{Payload: []byte(fmt.Sprintf("%d:%d", wm, expCount))}, nil
+				}},
+			},
+		},
+	}
+	m, err := NewManager(reg, localCheckPub{sess: sess}, Options{Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	// Commit 1 initializes the watermark row.
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "inc", IdempotencyKey: "k0"}); err != nil {
+		t.Fatal(err)
+	}
+	readState := func() (wm int64, exp int) {
+		t.Helper()
+		resp, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "state"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Sscanf(string(resp.Payload), "%d:%d", &wm, &exp); err != nil {
+			t.Fatalf("parse state %q: %v", resp.Payload, err)
+		}
+		return wm, exp
+	}
+	wm0, _ := readState()
+	if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "seed_expired", IdempotencyKey: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	// Rapid writes below pruneWriteStride (32) and below stride (1m) skip watermark updates and deletes.
+	for i := 1; i <= 5; i++ {
+		if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "inc", IdempotencyKey: fmt.Sprintf("k%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wm1, exp1 := readState()
+	if wm1 != wm0 || exp1 != 1 {
+		t.Fatalf("expected amortized skip: wm %d->%d, exp=%d (want unchanged wm and exp=1)", wm0, wm1, exp1)
+	}
+	// Reaching pruneWriteStride triggers pruning and advances the watermark.
+	for i := 6; i <= 35; i++ {
+		if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "inc", IdempotencyKey: fmt.Sprintf("k%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wm2, exp2 := readState()
+	if wm2 <= wm0 || exp2 != 0 {
+		t.Fatalf("expected prune at stride: wm %d->%d, exp=%d (want wm advanced and exp=0)", wm0, wm2, exp2)
+	}
+}
