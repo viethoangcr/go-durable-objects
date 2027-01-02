@@ -64,7 +64,8 @@ func appendJSONHistoryRule(out []byte, h historyRule) []byte {
 func (m manifest) hasHistory() bool { return m.History.Keep != 0 || m.History.Old != 0 }
 
 // promise gives m the setting of this node. Only the claim calls it: every save of an
-// earlier owner came before that CAS, and every save of this one comes after it.
+// earlier owner came before that CAS, and every save of this one comes after it. It must
+// look at the clock after m was read: an earlier owner may have deleted until then.
 func (p *Publisher) promise(m *manifest) {
 	keep := int64(p.window / time.Second)
 	if m.Latest.Batch == 0 {

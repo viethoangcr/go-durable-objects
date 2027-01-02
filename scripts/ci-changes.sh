@@ -24,7 +24,9 @@ while IFS= read -r path; do
   case $path in
     # test-starter.sh runs the commands in the guide and checks every template file.
     docs/guides/starter.md | examples/starter/*) need lint test integration ;;
-    *.md | docs/* | LICENSE) ;;
+    # The specifications are checked by hand with spec.yml, not in a pull request.
+    *.md | docs/* | spec/* | LICENSE) ;;
+    scripts/spec.sh | .github/workflows/spec.yml) need lint ;;
     Dockerfile | deploy/*) need lint kind-smoke kind-failover ;;
     # The server is built from the examples module.
     examples/cmd/* | examples/go.mod | examples/go.sum) need "${jobs[@]}" ;;

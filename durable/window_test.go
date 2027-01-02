@@ -214,6 +214,37 @@ func TestHistoryStartsAfterLastSave(t *testing.T) {
 	}
 }
 
+// slowPointer takes a minute to answer a read of leader.json.
+type slowPointer struct{ *storetest.Memory }
+
+func (s slowPointer) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if isLeader(key) {
+		defer time.Sleep(time.Minute)
+	}
+	return s.Memory.Get(ctx, key)
+}
+
+// An owner without history may delete until the next one reads the pointer. So the history
+// of the next one must not begin before that.
+func TestNewOwnerReadsClockAfterPointer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := storetest.New(time.Now)
+		m := seeded(t, keepNode(t, st, 0), 1)
+		expect(t, m, "1", "1")
+		m.Close()
+		week := keepNode(t, slowPointer{st}, 7)
+		_, k := current(t, week)
+		start := time.Now()
+		s, err := week.claim(t.Context(), k, 1, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if from := time.Unix(s.m.History.From, 0); from.Before(start.Add(time.Minute)) {
+			t.Fatalf("history begins %v after the start of the read", from.Sub(start))
+		}
+	})
+}
+
 // onRead calls its function once, before the first read of a snapshot.
 type onRead struct {
 	*storetest.Memory

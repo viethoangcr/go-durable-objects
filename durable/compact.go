@@ -18,6 +18,18 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+// These bound the tail, which is what a cold start replays on top of the snapshot.
+// A snapshot starts in the background while there is still room for earlyBatches and
+// earlyBytes. At the maximum, writes wait for it.
+const (
+	maxTailBatches = 2048
+	maxTailBytes   = 240 << 20
+	earlyBatches   = 512
+	earlyBytes     = 64 << 20
+	// objectsPerMiB of snapshot can be in the tail before they cause the next one.
+	objectsPerMiB = 5
+)
+
 // The manager budgets the folded LTX image with the working copy. Bound
 // concurrent encoder outputs separately, including ones outliving eviction.
 type stagingBudget struct {
@@ -114,13 +126,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 					}
 					p.workers.Go(func() {
 						defer func() { <-slots }()
-						s.mu.Lock()
-						defer s.mu.Unlock()
-						if s.due() {
-							if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
-								p.tel.Log().Warn("snapshot failed", "error", err)
-							}
-						}
+						s.compactIfDue(ctx)
 					})
 					return ctx.Err() == nil
 				})
@@ -152,6 +158,21 @@ func (p *Publisher) runMaintenance(ratio float64) {
 	})
 }
 
+func (s *session) compactIfDue(ctx context.Context) {
+	if !s.waiting.CompareAndSwap(false, true) {
+		return // the last tick still waits for a save, which can take long
+	}
+	defer s.waiting.Store(false)
+	s.mu.Lock() // not TryLock: a busy actor is nearly always saving
+	defer s.mu.Unlock()
+	if !s.due() {
+		return
+	}
+	if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
+		s.p.tel.Log().Warn("snapshot failed", "error", err)
+	}
+}
+
 // retain runs one GC pass. A failed step does not stop the next one.
 func (p *Publisher) retain(ctx context.Context, now time.Time) {
 	if err := p.archiveHeartbeats(ctx); err != nil {
@@ -176,7 +197,7 @@ func (s *session) WriteBarrier() bool {
 
 func (s *session) atLimit(batches uint64, bytes int64) bool {
 	return s.prepared == nil &&
-		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= 512 || s.logBytes+bytes >= 240<<20)
+		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= maxTailBatches || s.logBytes+bytes >= maxTailBytes)
 }
 
 func (s *session) due() bool {
@@ -188,13 +209,13 @@ func (s *session) due() bool {
 	}
 	// Start before the hard bounds, where writes wait for the snapshot. This much
 	// room lets an upload finish in the background.
-	if s.atLimit(160, 64<<20) {
+	if s.atLimit(earlyBatches, earlyBytes) {
 		return true
 	}
 	// Each object costs a cold restore one GET, but a snapshot costs its whole
-	// size in upload, verification and retention. Allow one object per MiB, so a
-	// large database is not rewritten for a few small batches.
-	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), s.snapshotBytes>>20) {
+	// size in upload, verification and retention. Allow more objects for a larger
+	// snapshot, so that it is not rewritten for a few small batches.
+	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), objectsPerMiB*(s.snapshotBytes>>20)) {
 		return true
 	}
 	return float64(s.logBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))
@@ -343,7 +364,7 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 		return r, err
 	}
 	r.ParentHash = digest(link)
-	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	ctx, stop := context.WithTimeout(ctx, s.p.pace.margin/2)
 	defer stop()
 	if due := s.p.cleanupDue(time.Now(), keeps); s.reminded.Before(due) {
 		if err := s.p.remind(ctx, s.key, due); err != nil {

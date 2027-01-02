@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -263,7 +264,7 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 	}
 	var tr ltxlog.Tracker
 	page := make([]byte, ltxlog.PageSize)
-	for i := range 514 {
+	for i := range maxTailBatches + 2 {
 		page[0] = byte(i)
 		var b bytes.Buffer
 		if err := tr.Encode(&b, 1, map[uint32][]byte{1: page}); err != nil {
@@ -279,7 +280,7 @@ func TestTailBoundForcesSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, k := current(t, p)
-	if m.Snapshot.Batch != 513 || m.Latest.Batch != 514 {
+	if m.Snapshot.Batch != maxTailBatches+1 || m.Latest.Batch != maxTailBatches+2 {
 		t.Fatal(m)
 	}
 	if _, err := p.previous(ctx, k, m.Generation, m.Snapshot); err != nil {
@@ -322,15 +323,15 @@ func TestCompactionDue(t *testing.T) {
 	}{
 		{"below every limit", 1, 1, 31, 0, mib - 1, false},
 		{"objects", 1, 1, 32, 0, 0, true},
-		{"below one object per MiB", 1, 1, 99, 100 * mib, 0, false},
-		{"one object per MiB", 1, 1, 100, 100 * mib, 0, true},
+		{"below the objects per MiB", 1, 1, 499, 100 * mib, 0, false},
+		{"objects per MiB", 1, 1, 500, 100 * mib, 0, true},
 		{"minimum bytes", 1, 1, 1, 0, mib, true},
 		{"below the snapshot size", 1, 1, 1, 4 * mib, 4*mib - 1, false},
 		{"snapshot size", 1, 1, 1, 4 * mib, 4 * mib, true},
 		{"below the ratio", 2, 1, 1, 4 * mib, 8*mib - 1, false},
 		{"ratio", 2, 1, 1, 4 * mib, 8 * mib, true},
-		{"room before the hard limits", 1, 351, 1, 1024 * mib, 176*mib - 1, false},
-		{"batches", 1, 352, 1, 1024 * mib, 0, true},
+		{"room before the hard limits", 1, 1535, 1, 1024 * mib, 176*mib - 1, false},
+		{"batches", 1, 1536, 1, 1024 * mib, 0, true},
 		{"log bytes", 1, 1, 1, 1024 * mib, 176 * mib, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -352,6 +353,17 @@ func TestCompactionDue(t *testing.T) {
 			}
 			s.prepared, s.m.Latest = nil, latest
 		})
+	}
+}
+
+// The literals pin maxTailBatches: a longer tail makes every cold start slower.
+func TestCompactionDueHardBatchLimit(t *testing.T) {
+	for tail, want := range map[uint64]bool{2047: false, 2048: true} {
+		var s session
+		s.m.Snapshot.Batch, s.m.Latest.Batch = 1, 1+tail
+		if got := s.atLimit(0, 0); got != want {
+			t.Errorf("at limit with %d batches = %t, want %t", tail, got, want)
+		}
 	}
 }
 
@@ -468,7 +480,7 @@ func TestLargeActorSnapshotsBeforeBatchLimit(t *testing.T) {
 		s.mu.Lock()
 		s.snapshotBytes = 900 << 20
 		s.mu.Unlock()
-		for i := 2; i <= 520; i++ {
+		for i := 2; i <= maxTailBatches+8; i++ {
 			start := time.Now()
 			expect(t, m, strconv.Itoa(i), strconv.Itoa(i))
 			if took := time.Since(start); took > time.Second {
@@ -477,9 +489,55 @@ func TestLargeActorSnapshotsBeforeBatchLimit(t *testing.T) {
 			time.Sleep(time.Second)
 		}
 		if len(st.started) == 0 {
-			t.Fatal("no snapshot in 520 batches")
+			t.Fatal("no snapshot before the batch limit")
 		}
 	})
+}
+
+// Many small writes are cheaper to replay than a snapshot of a large database is to
+// upload, and a cold start must still read all of them back.
+func TestSmallWritesDoNotSnapshotLargeActor(t *testing.T) {
+	ctx := t.Context()
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio = 1
+	ss, base, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := ss.(*session)
+	random := rand.NewChaCha8([32]byte{})
+	var tr ltxlog.Tracker
+	for i := range 1501 {
+		pages := make(map[uint32][]byte)
+		for n := range uint32(3) { // about 7 KiB that do not compress
+			pages[n+1] = make([]byte, ltxlog.PageSize)
+			random.Read(pages[n+1][:2330])
+		}
+		var b bytes.Buffer
+		if err := tr.Encode(&b, 3, pages); err != nil {
+			t.Fatal(err)
+		}
+		next := actor.Head{Pos: tr.Pos()}
+		if err := ss.Publish(ctx, base, next, b.Bytes()); err != nil {
+			t.Fatal(i, err)
+		}
+		base = next
+		s.snapshotBytes = 40 << 20
+		if s.due() {
+			t.Fatalf("snapshot after %d writes, %d objects, %d bytes", i, s.objectCount, s.logBytes)
+		}
+	}
+	if s.objectCount < 100 {
+		t.Fatal("expected a long tail", s.objectCount)
+	}
+	if err := ss.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cold, head, err := p.Acquire(ctx, testKey, dbPath(t), 0)
+	if err != nil || head != base {
+		t.Fatal(head, err)
+	}
+	cold.Close(ctx)
 }
 
 type slowSnapshot struct {
@@ -524,13 +582,13 @@ func TestReadLeadingFullTail(t *testing.T) {
 	}
 	p := node(t, st, 20*time.Second)
 	first := seeded(t, p, 1)
-	for i := 1; i <= 512; i++ {
+	for i := 1; i <= maxTailBatches; i++ {
 		n := strconv.Itoa(i)
 		expect(t, first, n, n)
 	}
 	first.Close()
 	before, _ := current(t, p)
-	if before.Latest.Batch != 513 || before.Snapshot.Batch != 1 {
+	if before.Latest.Batch != maxTailBatches+1 || before.Snapshot.Batch != 1 {
 		t.Fatal("expected full tail", before)
 	}
 	q := node(t, st, 20*time.Second)
@@ -562,13 +620,13 @@ func TestReadLeadingFullTail(t *testing.T) {
 	case <-result:
 		t.Fatal("read not executed")
 	}
-	expect(t, m, "next", "513")
-	if got := <-result; got != "512" {
+	expect(t, m, "next", strconv.Itoa(maxTailBatches+1))
+	if got := <-result; got != strconv.Itoa(maxTailBatches) {
 		t.Fatal("leading read", got)
 	}
-	expect(t, m, "next", "513")
+	expect(t, m, "next", strconv.Itoa(maxTailBatches+1))
 	after, _ := current(t, q)
-	if after.Epoch != before.Epoch+1 || !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || len(st.started) != 1 {
+	if after.Epoch != before.Epoch+1 || !after.Snapshot.covers(before.Latest) || after.Latest.Batch != maxTailBatches+2 || len(st.started) != 1 {
 		t.Fatal("expected one snapshot of the full tail", after)
 	}
 }
@@ -588,13 +646,13 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	p.ratio = 1
 	opts := actor.Options{Admission: actor.AdmissionOptions{MaxPendingAge: pendingAge}}
 	first := seeded(t, p, 1)
-	for i := 1; i <= 512; i++ {
+	for i := 1; i <= maxTailBatches; i++ {
 		n := strconv.Itoa(i)
 		expect(t, first, n, n)
 	}
 	first.Close()
 	before, _ := current(t, p)
-	if before.Latest.Batch != 513 || before.Snapshot.Batch != 1 {
+	if before.Latest.Batch != maxTailBatches+1 || before.Snapshot.Batch != 1 {
 		t.Fatal("unexpected hot tail", before)
 	}
 	q := node(t, st, 20*time.Second)
@@ -611,7 +669,7 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 		t.Fatal("snapshot never started", err)
 	}
 	// Sustained retries must not cancel the shared activation. No turn
-	// advances the tail beyond 512 while required maintenance is pending.
+	// advances the tail beyond the limit while required maintenance is pending.
 	for range 6 {
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 		_, err := m.Invoke(ctx, &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "add", IdempotencyKey: "next"})
@@ -627,17 +685,17 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	expect(t, m, "next", "513")
-	expect(t, m, "", "513")
+	expect(t, m, "next", strconv.Itoa(maxTailBatches+1))
+	expect(t, m, "", strconv.Itoa(maxTailBatches+1))
 	after, _ := current(t, q)
-	if !after.Snapshot.covers(before.Latest) || after.Latest.Batch != 514 || after.Epoch != before.Epoch+1 {
+	if !after.Snapshot.covers(before.Latest) || after.Latest.Batch != maxTailBatches+2 || after.Epoch != before.Epoch+1 {
 		t.Fatal("required compaction did not progress", after)
 	}
 	// Exercise the same limit on the hot path with a snapshot already
 	// uploading when the next request arrives.
 	hot := resident(t, q)
 	hot.mu.Lock()
-	hot.logBytes = 240 << 20
+	hot.logBytes = maxTailBytes
 	hot.mu.Unlock()
 	go func() { done <- compact(t.Context(), hot) }()
 	select {
@@ -645,11 +703,11 @@ func TestFullTailSurvivesPendingDeadlines(t *testing.T) {
 	case err := <-done:
 		t.Fatal(err)
 	}
-	expect(t, m, "hot", "514")
+	expect(t, m, "hot", strconv.Itoa(maxTailBatches+2))
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	expect(t, m, "hot", "514")
+	expect(t, m, "hot", strconv.Itoa(maxTailBatches+2))
 }
 
 type pauseSnapshot struct {
@@ -968,4 +1026,42 @@ func TestSignedR2(t *testing.T) {
 		t.Fatal(head, err)
 	}
 	t.Log("signed snapshot + tail: TXID 4, 3 increments, historical export and physical collection")
+}
+
+// Maintenance waits for a save that is under way, or a busy actor would never get a
+// snapshot before the hard limit. But only one waits for each actor.
+func TestMaintenanceWaitsForSave(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio, p.minCompactObjects = 1, 1
+	m := seeded(t, p, 1)
+	expect(t, m, "one", "1")
+	s := resident(t, p)
+	s.mu.Lock() // a save
+	returned := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			s.compactIfDue(t.Context())
+			returned <- struct{}{}
+		}()
+	}
+	waiting := 2
+	for waiting > 0 {
+		select {
+		case <-returned:
+			waiting--
+			continue
+		case <-time.After(50 * time.Millisecond):
+		}
+		break
+	}
+	s.mu.Unlock()
+	if waiting != 1 {
+		t.Fatalf("%d wait for the save, want 1", waiting)
+	}
+	<-returned
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prepared == nil {
+		t.Fatal("no snapshot")
+	}
 }

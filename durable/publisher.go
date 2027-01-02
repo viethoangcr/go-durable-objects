@@ -24,7 +24,7 @@ import (
 type CompactionConfig struct {
 	Ratio      float64 // batch bytes per snapshot byte, 1..4 (default 1)
 	MinBytes   int64   // batch bytes below which Ratio does not apply (default 1 MiB)
-	MinObjects int     // batch and segment objects, or one per snapshot MiB if more (default 32)
+	MinObjects int     // batch and segment objects, or 5 per snapshot MiB if more (default 32)
 }
 
 // FormatConfig tunes how batches are stored. The zero value matches the godo
@@ -86,11 +86,13 @@ type Publisher struct {
 	workers           sync.WaitGroup
 	budget            stagingBudget
 	readAhead         atomic.Int64 // bytes, see maxReadAheadBytes
+	aheadReads        atomic.Int64 // see maxAheadReads
 	enableInline      bool
 	idleConfirmDelay  time.Duration
 	clockError        time.Duration
 	window            time.Duration // how much history new saves get, or 0
 	replaced          chan string
+	pace              pace
 	retiredHints      chan string
 	gcRouter          atomic.Pointer[gcRouter]
 	alarms            alarmTimers
@@ -219,6 +221,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	p := &Publisher{
 		retiredHints: make(chan string, 256),
 		replaced:     make(chan string, replacedQueue),
+		pace:         pace{day: 24 * time.Hour, margin: time.Hour},
 		data:         data,
 		tel:          tel,
 		prefix:       prefix,
@@ -457,12 +460,12 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 		}
 		prior.Epoch = m.Epoch
 		att := cloneManifest(m)
-		return &session{p: p, key: k, m: prior, version: v, attempted: &att}, err
+		return &session{mu: newMutex(), p: p, key: k, m: prior, version: v, attempted: &att}, err
 	}
 	if err != nil {
 		return nil, err
 	}
-	s := &session{p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
+	s := &session{mu: newMutex(), p: p, key: k, m: cloneManifest(m), version: next, maxSchema: maxSchema, tracker: new(ltxlog.Tracker), fetch: fetch}
 	if len(m.Journal) > 0 {
 		last := m.Journal[len(m.Journal)-1]
 		if last.Observed != 0 {
@@ -482,9 +485,27 @@ var (
 	_ actor.WritePreparer  = (*session)(nil)
 )
 
+// mutex is a lock whose holder can sleep in a test with virtual time: that clock stands
+// still while anyone waits for a sync.Mutex.
+type mutex chan struct{}
+
+func newMutex() mutex { return make(mutex, 1) }
+
+func (m mutex) Lock()   { m <- struct{}{} }
+func (m mutex) Unlock() { <-m }
+
+func (m mutex) TryLock() bool {
+	select {
+	case m <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
 // The publication lane and snapshot installation share the same CAS guard.
 type session struct {
-	mu                      sync.Mutex
+	mu                      mutex
 	p                       *Publisher
 	key                     store.ActorKey
 	m                       manifest
@@ -501,11 +522,12 @@ type session struct {
 	preparedLogs            int64
 	confirmed               int64
 	objectCount             int
-	segments                []segRef  // not covered by the snapshot, newest first
-	fetch                   *fetcher  // from claim to restore
-	reminded                time.Time // a cleanup reminder exists for this time; only stage uses it
-	objects                 []object  // in use, see remember
-	unneeded                reference // the snapshot that history does not need, once it is replaced
+	segments                []segRef    // not covered by the snapshot, newest first
+	fetch                   *fetcher    // from claim to restore
+	reminded                time.Time   // a cleanup reminder exists for this time; only stage uses it
+	objects                 []object    // in use, see remember
+	unneeded                reference   // the snapshot that history does not need, once it is replaced
+	waiting                 atomic.Bool // maintenance waits for mu or makes a snapshot
 	idleAck                 *time.Timer
 }
 
@@ -698,7 +720,7 @@ func (p *Publisher) DeleteAll(ctx context.Context, key actor.Key, generation str
 	m.Journal = nil
 	m.PrevSeg = nil
 	m.Epoch++
-	ctx, stop := context.WithTimeout(ctx, uploadLimit)
+	ctx, stop := context.WithTimeout(ctx, p.pace.margin/2)
 	defer stop()
 	if err := p.remind(ctx, k, p.cleanupDue(time.Now(), 0)); err != nil {
 		return err

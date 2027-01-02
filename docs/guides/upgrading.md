@@ -37,21 +37,25 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 The client protocol does not change. Actors keep their newest version, but not their history.
 
-**Stop every replica before you start v0.1.0, and do not go back.** A rolling upgrade does
-not work: release candidates reject the heartbeats of v0.1.0, which carry each migration
-digest only once.
+**Stop every replica of `v0.1.0-rc.2` or older before you start the new version, and do
+not go back.** A rolling upgrade from them does not work: they reject the new heartbeats,
+which carry each migration digest only once.
 
 - Daily GC now moves the heartbeats of nodes that stopped more than 24 hours ago from
-  `meta/nodes/` to `meta/dead/`. Release candidates do not look there, so on them the
-  actors that such a node owned are unavailable.
-- If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/`, and
-  `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and `meta/nodes/` keeps
-  growing.
+  `meta/nodes/` to `meta/dead/`. `v0.1.0-rc.2` and older do not look there, so on them
+  the actors that such a node owned are unavailable.
+- Daily GC also deletes the objects that startup probes left in `meta/probes/`.
+- If your credentials only allow some prefixes, also allow `DELETE` in `meta/nodes/` and
+  `meta/probes/`, and `GET` and `PUT` in `meta/dead/`. Otherwise GC logs a warning and
+  those objects keep growing in number.
 - GC now follows reminders in `meta/cleanup/` instead of reading every actor. If your
   credentials only allow some prefixes, allow `GET`, `PUT`, `DELETE` and `LIST` there
   **before the upgrade**. Without `PUT`, no snapshot can be made: an actor refuses writes
-  after about 512 of them, and cannot be deleted. Actors from before the upgrade get a reminder
+  after about 2,048 of them, and cannot be deleted. Actors from before the upgrade get a reminder
   with their next snapshot. Old objects of actors that are never used again stay.
+- The 2,048-batch limit does not prevent a rollback to a build newer than `v0.1.0-rc.2` that
+  still has the 512-batch limit: it opens longer tails cleanly, and its first write to an
+  actor with more than 512 batches waits for a snapshot.
 
 **History is now off by default.** Before, every actor kept 7 days. Now, only the newest
 version stays, unless you set [`PITR_WINDOW_DAYS`](storage.md#history-pitr_window_days)
@@ -149,6 +153,10 @@ calls them for you.
 default. A server that sets `EVICTION_POLICY`, or `EvictionConfig.Policy`, to another name
 now fails at startup. Replace `cost_wtinylfu`, which is the same policy, and `cost_s3fifo`,
 `s3fifo`, `wtinylfu`, `sieve`, `gdsf` and `hyperbolic` with `adaptive`.
+
+**Alarms whose turn cannot be saved now give up.** A turn that fails at commit, writes too
+much or finds the disk full uses up a [retry](alarms.md), and the alarm is dropped after
+its seventh failed attempt. Before, such an alarm was delivered again forever.
 
 **Failures in application code are now logged** at error level; see
 [application failures](../operations/operations.md#application-failures). Keep credentials

@@ -39,16 +39,17 @@ module that does not depend on the root.
 | `/integration` | testcontainers suites |
 | `/tools` | Linters, `govulncheck` and protobuf plugins |
 
-`examples` and `integration` use local `replace` directives for the root, so
+`examples` is a separate unpublished module, and its local `replace` for the
+root does not apply to `go install ...@version`, so
 `go install .../examples/cmd/godo@version` does not work. Use the image or build
 from a checkout. To start a service, copy the
 [starter application](../guides/starter.md).
 
 ## Versions
 
-- **v0 patch** (`v0.1.0` → `v0.1.1`): no breaking Go API changes. The release
+- **v0 patch** (`v0.1.0` to `v0.1.1`): no breaking Go API changes. The release
   workflow compares the API with the previous version and rejects them.
-- **v0 minor** (`v0.1.x` → `v0.2.0`): may break APIs. The release notes say what
+- **v0 minor** (`v0.1.x` to `v0.2.0`): may break APIs. The release notes say what
   changed.
 - **Release candidates** (`v0.2.0-rc.1`): for testing. `go get` skips them
   unless you ask for one or no stable version exists. APIs may still change before
@@ -74,7 +75,7 @@ changes, so run your own tests too.
 | --- | --- | --- | --- |
 | `godo`, `actor`, `durable`, `godotest` | 1.27 or newer | `CGO_ENABLED=1` and a C compiler | `linux/amd64` |
 | `client`, `proto/actor/v1` | 1.27 or newer | Not needed | `linux/amd64` |
-| Published image | – | – | `linux/amd64` only |
+| Published image | n/a | n/a | `linux/amd64` only |
 
 Other platforms may work but are untested.
 
@@ -105,7 +106,7 @@ predates this rule and is not lowered.
   minimum catches up.
 - CI tests the root module on both the minimum and the latest stable Go. CI and
   release builds use the latest stable patch, set by `toolchain` in `go.work`
-  and by the `Dockerfile`.
+  and by the Dockerfiles.
 - The module uses `encoding/json/v2`, so it does not build with
   `GOEXPERIMENT=nojsonv2`.
 
@@ -119,8 +120,8 @@ and its own rule for mixing old and new:
 | Go API | Module version | One version per binary |
 | HTTP, WebSocket, gRPC | `/v1/` path, `actor.v1` protobuf package | Callers and servers upgrade in either order |
 | Your operations and events | Your contract's `version` | [Your contract's rules](../guides/operation-contract.md#changing-the-contract) |
-| SQLite schema | Length of each namespace's `Migrations` | Newer builds open older actors, never the reverse |
-| Peers in a cluster | `max_schema_version` and per-namespace migration digests in heartbeats | A peer gets only actors whose schema it supports |
+| SQLite schema | Each namespace's `Migrations` list | Newer builds open older actors; older builds answer `503` for actors that use newer migrations |
+| Peers in a cluster | `max_schema_version` and per-namespace migration history and digests in heartbeats | A peer gets only actors whose schema and migration history it supports |
 | Object storage | Manifest `format`: `2` is the only one | Builds refuse a format they do not know and leave the actor unchanged |
 
 ### Protocol
@@ -142,31 +143,35 @@ Deploy the service before the callers that need a new method; until then they
 get 404 / `NotFound`.
 
 **Write-behind changes what a reply means.** Enabling it for a namespace lets a
-unary 200 be provisional, marked by `X-Actor-Provisional: true` or
-`metadata["provisional"]`. Callers written before that ignore the marker and treat
-the reply as durable. Stream frames cannot carry the marker, so stream `invoke`
-calls always wait for durable publication. Update unary callers first, or set
-`RequireDurable` on operations that must not be lost. Replies that change the
-schema are always durable. See
+successful unary reply be provisional, marked by `X-Actor-Provisional: true` or
+`metadata["provisional"] == "true"`. Callers written before that ignore the
+marker and treat the reply as durable. Stream frames cannot carry the marker, so
+stream `invoke` calls always wait for durable publication. Update unary callers
+first, or set `RequireDurable` on operations that must not be lost. Replies that
+change the schema are always durable. See
 [provisional results](../guides/operation-contract.md#provisional-results).
 
 ### SQLite migrations
 
 - Append migrations; never edit, reorder or remove a deployed one. The bucket records
   each namespace's [migration history](../guides/storage.md#migration-history), and an
-  app that differs from it fails to start with `durable.ErrSchemaConflict`. Older builds
-  and appended migrations start normally.
+  app that differs from it fails to start with `durable.ErrSchemaConflict`. Appended
+  migrations start normally. An older build with fewer migrations also starts, but
+  actors that saved the newer schema are unavailable to it.
 - At startup, each namespace's migrations run on a temporary empty database. If one
-  fails, `Start` returns `actor.ErrMigration` before it opens storage. This cannot find
-  failures that depend on an actor's data or the 8 MiB pending limit.
+  fails, `Start` returns an error wrapping `actor.ErrMigration` before it opens
+  storage. This cannot find failures that depend on an actor's data or the 8 MiB
+  pending limit.
 - Exclude deployed migrations from SQL formatters, and pin their line endings in
-  `.gitattributes`. Only this may change: comments, line endings, trailing semicolons, how
-  much space separates words, and space next to `(`, `)`, `,` and `;`. Anything else is a
-  conflict, including keyword case and space around operators (`n=1` and `n = 1`). A
-  comment counts as a space. A migration that contains `SELECT`, `VIRTUAL` or one of
-  `$ @ : #` must stay exactly the same, because SQLite can keep its text. So must one
-  with a comment that contains `INT`, `CHAR`, `CLOB`, `TEXT`, `BLOB`, `REAL`, `FLOA` or
-  `DOUB`, even inside a word: SQLite reads comments inside a column type.
+  `.gitattributes`. Only this may change: comments, line endings, a leading UTF-8
+  BOM, trailing semicolons, how much space separates words, and space next to
+  `(`, `)`, `,` and `;`. Anything else is a conflict, including keyword case and
+  space around operators (`n=1` and `n = 1`). A comment counts as a space. A
+  migration that contains `SELECT`, `VIRTUAL`, one of `$ @ : #`, NUL (`\x00`),
+  or a vertical tab (`\v`) must stay exactly the same, because SQLite can keep
+  its text. So must one with a comment that contains `INT`, `CHAR`, `CLOB`,
+  `TEXT`, `BLOB`, `REAL`, `FLOA` or `DOUB`, even inside a word: SQLite reads
+  comments inside a column type.
 - Design schemas that rarely need one: see [schema design](../guides/schema-design.md).
 - An actor migrates in its first committed write, not at deployment. Until then,
   reads run its pending migrations without saving them.
@@ -176,14 +181,21 @@ schema are always durable. See
   actor and leave it unchanged. Other actors keep working.
 - A new namespace starts at schema zero and does not affect existing ones. Older
   builds answer 404 for it, and its data waits in storage.
-- In a cluster, peers whose migration history differs from an actor's are never
-  given that actor. Peers from before per-namespace digests advertise one
-  number for all namespaces, so finish that rollout before adding a migration.
+- In a cluster, peers exchange per-namespace schema versions and migration-chain
+  hashes in heartbeats. Peers from before per-namespace `Namespaces` advertise
+  one `max_schema_version` for all namespaces, so finish that rollout before
+  adding a migration. Release candidates reject `v0.1.0` heartbeats, so stop
+  every replica before moving from a release candidate to `v0.1.0` (see
+  [upgrading](../guides/upgrading.md#v010-rc2-to-v010)).
 
 ### Storage formats
 
-- There is one format, `"format":2` in each actor's `leader.json`. All releases
-  read it, including `v0.1.0-rc.1`.
+- There is one format, `"format":2` in each actor's `leader.json`. Builds from
+  `v0.1.0-rc.1` onward read a manifest without the `history` field.
+- Once an actor keeps history (`PITR_WINDOW_DAYS` > 0), `leader.json` also
+  carries the actor's `history` promise. Builds before `v0.1.0` refuse that
+  manifest and leave the actor unchanged. Without history, the manifest and
+  snapshot index look as before.
 - `v0.1.0-rc.1` could also write a format without that field, called v1. Later
   releases reject those actors and leave their objects unchanged. See
   [upgrading](../guides/upgrading.md#v010-rc1-to-v010-rc2).
@@ -192,7 +204,9 @@ schema are always durable. See
 - [`doctl export`](../guides/storage.md#offline-export-and-retention) reads state
   from older releases without running migrations, so an export has the schema the
   actor had. Use a `doctl` at least as new as the servers, except for v1 actors:
-  only the one from `v0.1.0-rc.1` reads them.
+  only the one from `v0.1.0-rc.1` reads them. Exports selected by `--at-time`
+  or `--at-txid` need history for the selected actor; the newest state stays
+  exportable.
 
 Changes to these formats follow
 [storage format changes](../playbooks/storage-format-changes.md).
@@ -205,6 +219,7 @@ Changes to these formats follow
 | Added a migration | Only actors not written since; the others return 503 |
 | Added a namespace | Yes; it returns 404 until you roll forward |
 | Enabled alarms | Only to a build that reads them |
+| Enabled history (`PITR_WINDOW_DAYS` > 0) | Only to a build that reads the `history` field; release candidates refuse affected actors' `leader.json` |
 | Enabled write-behind | Yes, after a clean shutdown; a crash can lose provisional replies |
 
 To undo a migration, append one that reverses it. Keep every deployed migration in the

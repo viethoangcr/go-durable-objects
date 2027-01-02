@@ -10,6 +10,9 @@ any ACP client and `godo`:
 ACP client (stdio JSON-RPC)  <-->  godo-acp bridge  <-->  godo server (1 actor/session)
 ```
 
+The bridge is in [`cmd/acp`](cmd/acp/main.go). The session actor is in
+[`../internal/actors/agent`](../internal/actors/agent/actor.go).
+
 Requires **Go 1.27+** and a C compiler (no API key, model download, or cloud
 account needed). From the repository root, start the volatile server:
 
@@ -49,9 +52,9 @@ stays active: send the cancellation after `Working…`.
 {"jsonrpc":"2.0","id":4,"method":"session/load","params":{"sessionId":"ID","cwd":"/","mcpServers":[]}}
 ```
 
-### Session lifecycle, retries & limits
+### Session lifecycle, retries, and limits
 
-- **Cancellation & replay:** `session/cancel` has no response of its own;
+- **Cancellation and replay:** `session/cancel` has no response of its own;
   request 3 returns `cancelled`. `session/load` emits ordered `session/update`
   notifications before its response (re-initialize with the original absolute
   `cwd` on a new connection).
@@ -64,7 +67,7 @@ stays active: send the cancellation after `Working…`.
   definite `429`. Once a prompt body starts reading, the bridge allows up to
   `80s` total to settle a lost reply with the original key and bytes. Unknown
   sessions return JSON-RPC error `-32002` with `data.sessionId`.
-- **Limits & metadata:** Ordinary prompts echo text and resource-link URIs
+- **Limits and metadata:** Ordinary prompts echo text and resource-link URIs
   without fetching them. Each session allows 1 active prompt, up to **128**
   transcript chunks, and a **4 KiB** JSON prompt array. `_meta` carries
   `godo.dev/seq` (1-based) and `godo.dev/messageId` to correlate handoffs.
@@ -108,20 +111,21 @@ write fence, not an access control.
 
 ## Prove recovery on three workers
 
-With Linux, Docker, kind at the version in `scripts/kind/version`, kubectl, Python 3 and OpenSSL:
+With Linux, Docker, Go 1.27+, kind at the version in `scripts/kind/version`,
+kubectl, Python 3 and OpenSSL:
 
 ```sh
 ./scripts/test-kind.sh agents
 ```
 
-The harness creates a temporary cluster and signed Miniflare bucket. It
-prints the two actual owner pods and verifies distinct workers via the
-committed manifests. It holds the successful recipient manifest PUT
-response, kills the sender owner with `SIGKILL` and stops the ACP process.
-Without another prompt, a new owner must drain the pending outbox. After
-replacing every application pod, the test compares the complete ordered
-ACP histories, checks for a single recipient effect and tests interruption
-of an unrelated `/wait` without rerunning it.
+The test creates a temporary cluster and signed Miniflare bucket. It prints the
+two actual owner pods and verifies that they run on distinct workers using the
+committed manifests. It holds the successful recipient manifest PUT response,
+kills the sender owner with `SIGKILL`, and stops the ACP process. Without
+another prompt, a new owner must drain the pending outbox. After replacing every
+application pod, the test compares the complete ordered ACP histories, checks
+for a single recipient effect, and tests interruption of an unrelated `/wait`
+without rerunning it.
 
 For a [durable deployment](../../docs/guides/alarms.md), set
 `ALARMS_ENABLED=1` on every pod before using `-server`. The sender stores

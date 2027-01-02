@@ -38,8 +38,8 @@ clustering still needs its peer listener.
   times out may still commit; retry it with the same key and bytes. It cannot
   interrupt a stalled HTTP body, so also set `ReadTimeout` on an `http.Server`
   you own. Open streams themselves have no overall cap, but the first frame and
-  its `Authorize` calls share a fixed 10s limit. A hook that exceeds it ends the
-  stream with `Unavailable` or close 1012.
+  its `Authorize` calls share a fixed 10s server limit. A hook that exceeds it
+  ends the stream with `Unavailable` or close 1012.
 - On shutdown, call `app.Shutdown` first to drain turns and streams, then stop
   the servers you own.
 - `actor.Server` offers the same handlers, `Auth` and `RequestTimeout` to code
@@ -74,25 +74,25 @@ network and never expose it through the client ingress.
 
 ```go
 cfg.Auth = actor.AuthOptions{
-    Authenticate: func(ctx context.Context, c actor.Credentials) (actor.Identity, error) {
-        claims, err := verifier.Verify(ctx, c.Header.Get("Authorization"))
-        if err != nil {
-            return actor.Identity{}, err // 401
-        }
-        return actor.Identity{Service: claims.Subject, Tenant: claims.Tenant, ExpiresAt: claims.Expiry}, nil
-    },
-    Authorize: func(ctx context.Context, id actor.Identity, op actor.Operation) error {
-        if op.Namespace != "orders" || !strings.HasPrefix(op.ActorID, id.Tenant+":") {
-            return actor.ErrForbidden
-        }
-        if op.Action == actor.ActionInvoke && !allowed[id.Service][op.Method] {
-            return actor.ErrForbidden
-        }
-        if !limiter(id).Allow() {
-            return actor.ErrOverloaded
-        }
-        return nil
-    },
+	Authenticate: func(ctx context.Context, c actor.Credentials) (actor.Identity, error) {
+		claims, err := verifier.Verify(ctx, c.Header.Get("Authorization"))
+		if err != nil {
+			return actor.Identity{}, err // 401
+		}
+		return actor.Identity{Service: claims.Subject, Tenant: claims.Tenant, ExpiresAt: claims.Expiry}, nil
+	},
+	Authorize: func(ctx context.Context, id actor.Identity, op actor.Operation) error {
+		if op.Namespace != "orders" || !strings.HasPrefix(op.ActorID, id.Tenant+":") {
+			return actor.ErrForbidden
+		}
+		if op.Action == actor.ActionInvoke && !allowed[id.Service][op.Method] {
+			return actor.ErrForbidden
+		}
+		if !limiter(id).Allow() {
+			return actor.ErrOverloaded
+		}
+		return nil
+	},
 }
 ```
 
@@ -136,11 +136,11 @@ state, return it as a [committed result](operation-contract.md#domain-rejections
 
 ### Identity sources
 
-- **Bearer JWT with JWKS:** verify signature, issuer, audience and expiry with
+- **Bearer JWT with JWKS:** verify signature, issuer, audience, and expiry with
   your library, and let it refresh the key set in the background. Set `ExpiresAt`
   so open streams disconnect when the token expires (idle expiry closes with
-  `Unavailable` / `1012`; a frame sent after expiry closes with
-  `Unauthenticated` / `1008`).
+  `Unavailable` or close `1012`; a frame sent after expiry closes with
+  `Unauthenticated` or close `1008`).
 - **Rotating shared secrets:** keep the accepted secrets in an `atomic.Pointer`
   and compare them in constant time. Accept old and new during rotation, then
   store the new one alone. No restart is needed. An open stream keeps its
@@ -165,11 +165,11 @@ state, return it as a [committed result](operation-contract.md#domain-rejections
 - A handler that must record the actor of a change takes it from a payload the
   trusted upstream built. `IdentityFromContext` is for hooks and middleware: it
   does not follow a request forwarded to another replica.
-- Keep trace IDs, tokens and timestamps out of the payload and the gRPC
-  `metadata` field. Both are part of the
+- Keep trace IDs, tokens and timestamps out of the payload and the
+  `InvokeRequest.metadata` field. Both are part of the
   [request fingerprint](operation-contract.md#retries), so a value that changes
   between attempts turns a retry into a conflict. Send them as HTTP headers or
-  gRPC call metadata.
+  gRPC call metadata instead; those are outside the fingerprint.
 
 `Config.Auth` covers client traffic only. Forwarded calls, proxied streams and
 handoff use the peer listener's mTLS after the first replica has authorized the
@@ -192,9 +192,9 @@ Give each app in a process its own registry, or wrap a shared one with
 `prometheus.WrapRegistererWith(prometheus.Labels{"runtime": "orders"}, reg)` and
 set `MetricsGatherer` to the shared registry. Apps on the same registerer reuse
 the collectors without an error, but their counters add up and their gauges
-overwrite each other. Do not mix bare and wrapped registerers on one registry:
-`Start` fails because the metric labels differ. Collectors stay registered after
-shutdown.
+overwrite each other. Do not mix a bare registerer and a labeled wrapper
+(`WrapRegistererWith`) on one registry: `Start` fails because the metric label
+sets differ. Collectors stay registered after shutdown.
 
 Labels are fixed sets. They never hold actor IDs, tenants, payloads or
 credentials; keep it that way in metrics you add from hooks.

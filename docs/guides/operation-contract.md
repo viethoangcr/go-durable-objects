@@ -41,13 +41,14 @@ binary work the same way.
 | --- | --- | --- | --- | --- |
 | `inventory.reserve` | `reserve` | write | required | `outcome`, `available`, `reservation_id` when reserved |
 | `inventory.get` | `get` | read | unused | `available` |
-| `stock.changed` (optional event) | tag `stock` | – | – | `available`, `reservation_id` for a reservation |
+| `stock.changed` (optional event) | tag `stock` | none | none | `available`, `reservation_id` for a reservation |
 
 - **Actor ID:** `{tenant}:{item}`, one actor per item. Each part matches
   `partPattern`, so the separator is unambiguous. Build it in the upstream from
   the authenticated tenant and a validated item, never from a caller's string.
-- **Path encoding:** percent-encode the ID as one segment
-  (`encodeURIComponent`, `url.PathEscape`). gRPC takes the raw ID. The runtime
+- **Path encoding:** percent-encode the ID as one segment (`encodeURIComponent`,
+  or the [Go client's escaping](clients.md#plan-capacity), which encodes every
+  character except letters, digits and `-_.~`). gRPC takes the raw ID. The runtime
   also accepts IDs with slashes, spaces and Unicode, but some proxies rewrite
   `%2F`, and URL libraries collapse `.` and `..`; avoid those.
 - **Sizes:** `reserve` accepts 1 KiB. The runtime limits are 8 MiB per unary
@@ -108,8 +109,8 @@ grpcurl -plaintext -max-time 5 -import-path proto -proto actor/v1/actor.proto \
 ```
 
 The JSON form shows `payload` as base64; generated clients pass bytes. The
-bundled inventory command serves HTTP only; set `cfg.Server.GRPCAddr` to enable
-gRPC.
+bundled inventory command sets `cfg.Server.GRPCAddr = ""` to serve HTTP only;
+change that line to enable gRPC.
 
 ### WebSocket
 
@@ -143,7 +144,7 @@ not rely on the order of results relative to events. See
 | Application request metadata (fingerprinted) | No | `metadata` field | No |
 | Application response metadata | No | `metadata` field | No |
 | Provisional marker | `X-Actor-Provisional: true` | Response `metadata["provisional"] == "true"` | Not carried *(stream invokes always wait for durability)* |
-| Deadline | `X-Request-Timeout-Ms` | gRPC deadline | None per operation |
+| Deadline | `X-Request-Timeout-Ms` | gRPC deadline | No per-operation field |
 | Trace context | Request headers | gRPC call metadata | gRPC: call metadata when the stream opens. WebSocket: upgrade request headers |
 | Overload marker | `X-Actor-Overloaded: true` with 429 | Trailer `overloaded: true` | Close 1013 / `ResourceExhausted` |
 
@@ -208,10 +209,10 @@ Every retry sends the same bytes.
 | Actor storage full | 507 | `FailedPrecondition` | Rolled back | Stop and alert; [free space](../operations/operations.md#large-databases) first |
 | Unavailable | 503, or 502 from a proxy | `Aborted`, `Unavailable` | **Unknown** | Retry with backoff |
 | Timeout or cancellation | 504, 408 | `DeadlineExceeded`, `Canceled` | **Unknown** | Retry while budget remains, unless your caller canceled |
-| Lost response or connection | – | `Unavailable` | **Unknown** | Retry with backoff |
+| Lost response or connection | no response | `Unavailable` | **Unknown** | Retry with backoff |
 
 "Not applied" describes that attempt. If an earlier attempt of the same
-operation had an unknown outcome, a later 401, 403 or 429 does not settle it: the
+operation had an unknown outcome, a later refusal does not settle it: the
 operation stays unknown until an attempt returns 200. Behind a cluster, a handler failure
 on another replica arrives as 503, so a retry can repeat a deterministic failure;
 the budget ends it. A request that nearly fills the message limit can get 429 on
@@ -229,7 +230,7 @@ every attempt.
    "failed". Keep the key and bytes so the operation can be settled later.
 
 **Preserve the fingerprint.** The runtime hashes the namespace, actor ID, method,
-key, payload bytes and the gRPC `metadata` field. `{"quantity":3}` and
+key, payload bytes and the `InvokeRequest.metadata` field. `{"quantity":3}` and
 `{"quantity": 3}` are different requests, so keep the serialized bytes instead of
 encoding again. The same operation can move between HTTP and gRPC if `metadata`
 is empty. Trace headers, `Authorization` and gRPC call metadata are outside the
@@ -268,11 +269,12 @@ for the life of a connection, or hands it to the client that applies the events.
   bytes. Close `1012` (restart or idle credential expiry) and `1006` are normal
   disconnects, `1013` is overload or a rate limit, and `1008` before
   `subscribed` is a rejected request or refused access that needs a fix first.
-  If `1008` arrives *after* `subscribed`, either credentials expired on a client
-  frame or a frame was refused/invalid—reconnect once with fresh credentials,
-  and stop if the same frame keeps getting `1008`. A handler failure also ends the stream
-  with 1012 (gRPC `Unavailable`), so if an operation keeps disconnecting
-  the stream, retry it as a unary call to see its status.
+  If `1008` arrives *after* `subscribed`, credentials may have expired on a
+  client frame, or the frame was refused or invalid: reconnect once with fresh
+  credentials and corrected headers, and stop if the same frame keeps getting
+  `1008`. A handler failure also ends the stream with 1012 (gRPC `Unavailable`),
+  so if an operation keeps disconnecting the stream, retry it as a unary call
+  to see its status.
 - **Generation:** sequences restart at one after deletion and recreation, and
   frames do not carry the generation. A cursor above the new head is rejected
   with 1008, but a lower one is accepted and silently skips events. Whoever

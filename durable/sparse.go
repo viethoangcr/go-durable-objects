@@ -14,7 +14,6 @@ import (
 const (
 	keepRatio = 2
 	keepBytes = 16 << 20
-	keepAge   = 24 * time.Hour
 	// maxHistoryBytes bounds what a restore of history replays, as atLimit does for
 	// the newest version.
 	maxHistoryBytes = 240 << 20
@@ -34,7 +33,7 @@ func (p *Publisher) historyBase(ctx context.Context, k store.ActorKey, m manifes
 		return reference{}, logs // keeping one more is always safe
 	}
 	base, changes = link.base(), link.Changes
-	old := time.Duration(r.Started-base.Started) >= keepAge
+	old := time.Duration(r.Started-base.Started) >= p.pace.day
 	if changes >= keepRatio*r.Size && (old || changes >= keepBytes) ||
 		changes+logs > maxHistoryBytes || m.Latest.Batch-base.Batch > maxSegment/2 {
 		return reference{}, logs
