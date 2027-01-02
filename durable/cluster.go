@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/seal"
@@ -49,4 +50,9 @@ func (o clusterOps) SetGCRouter(r gcRouter) { o.p.setGCRouter(r) }
 // RunAlarms is Publisher.RunAlarms with delivery to the owners of the actors.
 func (o clusterOps) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router alarmRouter) {
 	o.p.runAlarms(ctx, m, registry, router)
+}
+
+// NotifyAlarmShard wakes this node's scanner for shard before earliestDue.
+func (o clusterOps) NotifyAlarmShard(shard int, earliestDue time.Time) {
+	o.p.alarmScan.noteNotify(shard, earliestDue)
 }

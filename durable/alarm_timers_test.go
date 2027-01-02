@@ -217,3 +217,60 @@ func TestRetiredHintPoolBurstDrain(t *testing.T) {
 		}
 	})
 }
+
+// Burst overflows on a shard coalesce into 1 NotifyShard RPC after the 250ms window.
+func TestAlarmOverflowSentinelCoalesces(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s alarmScanner
+		s.init()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); s.wg.Wait() }()
+
+		var calls atomic.Int64
+		var earliestMs atomic.Int64
+		notify := func(_ context.Context, _ int, due time.Time) error {
+			calls.Add(1)
+			earliestMs.Store(due.UnixMilli())
+			return nil
+		}
+		base := time.Now().Add(4 * time.Minute)
+		for i := range 50 {
+			s.noteOverflow(ctx, 3, base.Add(time.Duration(50-i)*time.Second), notify, func(context.Context, int) error { return nil })
+		}
+		time.Sleep(time.Second)
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("coalesced notify calls=%d want 1", got)
+		}
+		if want := base.Add(time.Second).UnixMilli(); earliestMs.Load() != want {
+			t.Fatalf("notified due=%d want earliest %d", earliestMs.Load(), want)
+		}
+	})
+}
+
+// F6: Under a persistent asymmetric peer partition (NotifyShard always fails), the
+// overflow sentinel self-falls-back to scanning the shard locally before due time.
+func TestAlarmOverflowSentinelPartitionSelfFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var s alarmScanner
+		s.init()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer func() { cancel(); s.wg.Wait() }()
+
+		var fallbackScans atomic.Int64
+		due := time.Now().Add(2 * time.Minute)
+		s.noteOverflow(ctx, 5, due,
+			func(context.Context, int, time.Time) error { return errors.New("peer rpc partitioned") },
+			func(context.Context, int) error { fallbackScans.Add(1); return nil },
+		)
+		// Before due - 30s, fallback must not fire yet.
+		time.Sleep(time.Minute)
+		if fallbackScans.Load() != 0 {
+			t.Fatalf("premature fallback scan: %d", fallbackScans.Load())
+		}
+		// Once within alarmHorizonMargin (30s) of due, local fallback scan executes!
+		time.Sleep(40 * time.Second)
+		if fallbackScans.Load() < 1 {
+			t.Fatal("partition self-fallback scan never executed")
+		}
+	})
+}

@@ -17,10 +17,14 @@ const (
 	alarmHorizonMargin = 30 * time.Second
 	// alarmHorizon is the legacy writer horizon (5m30s); new nodes cache up to
 	// alarmMaxHorizon (60m) and clamp scan intervals whenever a legacy peer is present.
-	alarmHorizon     = alarmScanInterval + alarmHorizonMargin
-	alarmMinHorizon  = 15 * time.Second
-	alarmMaxHorizon  = time.Hour
-	alarmListPageMax = 1000
+	alarmHorizon             = alarmScanInterval + alarmHorizonMargin
+	alarmMinHorizon          = 15 * time.Second
+	alarmMaxHorizon          = time.Hour
+	alarmListPageMax         = 1000
+	alarmOverflowBatchDelay  = 250 * time.Millisecond
+	alarmOverflowUrgentDelay = 10 * time.Millisecond
+	alarmSentinelRetryDelay  = 2 * time.Second
+	alarmNotifyCooldown      = 2 * time.Second
 	// shardRetryDelay is the wait after a failed read, and between ownership checks.
 	shardRetryDelay = 5 * time.Second
 )
@@ -56,21 +60,30 @@ type alarmRouter interface {
 	DispatchAlarm(context.Context, actor.Key, string) error
 }
 
+// shardNotifier is an optional extension of alarmRouter for coalesced overflow
+// notifications to the shard owner.
+type shardNotifier interface {
+	NotifyShard(ctx context.Context, shard int, earliestDue time.Time) error
+}
+
 // shardState holds per-shard adaptive scanning state protected by alarmScanner.mu.
 type shardState struct {
-	horizon       time.Duration
-	nextKnown     time.Time // earliest hint seen beyond horizon (or at cap)
-	localUncached time.Time // earliest locally written hint beyond writer horizon (single-node)
-	notifyDue     time.Time // earliest external/overflow notification deadline
-	lastScan      time.Time
-	capped        bool
-	refillNow     bool
-	wake          chan struct{}
+	horizon         time.Duration
+	nextKnown       time.Time // earliest hint seen beyond horizon (or at cap)
+	localUncached   time.Time // earliest locally written hint beyond writer horizon (single-node)
+	notifyDue       time.Time // earliest external/overflow notification deadline
+	overflowDue     time.Time // earliest un-ACKed locally shed alarm (sentinel)
+	sentinelRunning bool
+	lastScan        time.Time
+	capped          bool
+	refillNow       bool
+	wake            chan struct{}
 }
 
 type alarmScanner struct {
 	mu     sync.Mutex
 	shards [store.AlarmShards]shardState
+	wg     sync.WaitGroup
 }
 
 func (s *alarmScanner) init() {
@@ -104,6 +117,142 @@ func (s *alarmScanner) noteLocalUncached(shard int, due time.Time) {
 		return
 	}
 	s.mu.Unlock()
+}
+
+func (s *alarmScanner) noteNotify(shard int, due time.Time) {
+	if shard < 0 || shard >= store.AlarmShards || due.IsZero() {
+		return
+	}
+	s.mu.Lock()
+	st := &s.shards[shard]
+	// Ignore redundant notifications already covered by a capped shard's nextKnown watermark.
+	if st.capped && !st.nextKnown.IsZero() && !due.Before(st.nextKnown) {
+		s.mu.Unlock()
+		return
+	}
+	if st.notifyDue.IsZero() || due.Before(st.notifyDue) {
+		st.notifyDue = due
+		s.mu.Unlock()
+		s.signal(shard)
+		return
+	}
+	s.mu.Unlock()
+}
+
+// noteOverflow records a locally shed/evicted alarm and launches a coalesced
+// 250ms-debounced sentinel to notify the shard owner. If the shard owner cannot
+// be reached (asymmetric partition), the sentinel retries and falls back to
+// scanning the shard locally before the alarm falls due.
+func (s *alarmScanner) noteOverflow(
+	ctx context.Context,
+	shard int,
+	due time.Time,
+	notify func(context.Context, int, time.Time) error,
+	fallbackScan func(context.Context, int) error,
+) {
+	if shard < 0 || shard >= store.AlarmShards || ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	st := &s.shards[shard]
+	if st.overflowDue.IsZero() || due.Before(st.overflowDue) {
+		st.overflowDue = due
+	}
+	if st.sentinelRunning {
+		s.mu.Unlock()
+		return
+	}
+	st.sentinelRunning = true
+	s.mu.Unlock()
+
+	delay := alarmOverflowBatchDelay
+	if time.Until(due) < 5*time.Second {
+		delay = alarmOverflowUrgentDelay
+	}
+	s.wg.Go(func() {
+		s.runSentinel(ctx, shard, delay, notify, fallbackScan)
+	})
+}
+
+func (s *alarmScanner) runSentinel(
+	ctx context.Context,
+	shard int,
+	initialDelay time.Duration,
+	notify func(context.Context, int, time.Time) error,
+	fallbackScan func(context.Context, int) error,
+) {
+	wait := initialDelay
+	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			s.clearSentinel(shard, true)
+			return
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		due := s.shards[shard].overflowDue
+		if due.IsZero() {
+			s.shards[shard].sentinelRunning = false
+			s.mu.Unlock()
+			return
+		}
+		s.mu.Unlock()
+
+		callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := notify(callCtx, shard, due)
+		cancel()
+		if err == nil {
+			if s.finishSentinelIfCovered(shard, due) {
+				return
+			}
+			wait = alarmOverflowBatchDelay
+			continue
+		}
+		// Persistent asymmetric partition fallback: scan shard locally once due approaches!
+		if !time.Now().Before(due.Add(-alarmHorizonMargin)) {
+			s.mu.Lock()
+			s.shards[shard].overflowDue = time.Time{}
+			s.mu.Unlock()
+			_ = fallbackScan(ctx, shard)
+			if s.finishSentinelIfEmpty(shard) {
+				return
+			}
+		}
+		wait = alarmSentinelRetryDelay
+	}
+}
+
+func (s *alarmScanner) clearSentinel(shard int, clearDue bool) {
+	s.mu.Lock()
+	if clearDue {
+		s.shards[shard].overflowDue = time.Time{}
+	}
+	s.shards[shard].sentinelRunning = false
+	s.mu.Unlock()
+}
+
+func (s *alarmScanner) finishSentinelIfCovered(shard int, coveredDue time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := &s.shards[shard]
+	if st.overflowDue.IsZero() || !st.overflowDue.Before(coveredDue) {
+		st.overflowDue = time.Time{}
+		st.sentinelRunning = false
+		return true
+	}
+	return false
+}
+
+func (s *alarmScanner) finishSentinelIfEmpty(shard int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shards[shard].overflowDue.IsZero() {
+		s.shards[shard].sentinelRunning = false
+		return true
+	}
+	return false
 }
 
 func (s *alarmScanner) wakeCapped() {
@@ -165,14 +314,29 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	}
 	p.alarms.horizon = writerHorizon
 	p.alarms.onDrainLow = p.alarmScan.wakeCapped
-	p.alarms.start(names, func(hint string) error { return p.deliverAlarm(ctx, names, hint, dispatch) })
-	defer p.alarms.stop()
-	p.readShards(ctx, router, func(ctx context.Context, shard int) error {
+	notify := func(_ context.Context, shard int, due time.Time) error {
+		p.alarmScan.noteNotify(shard, due)
+		return nil
+	}
+	if n, ok := router.(shardNotifier); ok {
+		notify = n.NotifyShard
+	}
+	scanOne := func(ctx context.Context, shard int) error {
 		ctx, done := p.tel.Start(ctx, "alarm.scan")
 		err := p.scanAlarms(ctx, shard, names)
 		done(err)
 		return err
-	})
+	}
+	p.alarms.onOverflow = func(shard int, due time.Time) {
+		p.alarmScan.noteOverflow(ctx, shard, due, notify, scanOne)
+	}
+	p.alarms.start(names, func(hint string) error { return p.deliverAlarm(ctx, names, hint, dispatch) })
+	defer func() {
+		cancel()
+		p.alarmScan.wg.Wait()
+		p.alarms.stop()
+	}()
+	p.readShards(ctx, router, scanOne)
 }
 
 func memberInfo(owner shardOwner) (changed <-chan struct{}, singleNode bool, minHorizon time.Duration, depSeq uint64) {
@@ -339,8 +503,12 @@ func (p *Publisher) earlierWakeDeadline(shard int) (time.Time, bool) {
 	if earliest.IsZero() {
 		return time.Time{}, false
 	}
-	if earliest.Before(now) {
-		return now, true
+	minTarget := now
+	if !st.lastScan.IsZero() && st.lastScan.Add(alarmNotifyCooldown).After(minTarget) {
+		minTarget = st.lastScan.Add(alarmNotifyCooldown)
+	}
+	if earliest.Before(minTarget) {
+		return minTarget, true
 	}
 	return earliest, true
 }

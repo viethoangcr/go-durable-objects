@@ -470,6 +470,21 @@ func (l hpaLink) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest, opts ..
 	return res, err
 }
 
+func (l hpaLink) NotifyAlarmShard(ctx context.Context, req *pb.AlarmShardNotice, _ ...grpc.CallOption) (*actor.Response, error) {
+	if l.dest == nil {
+		return nil, status.Error(codes.Unavailable, "pod not found")
+	}
+	if err := l.sleepRTT(ctx); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	callCtx, release, err := l.dest.beginRPC(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return l.dest.router.NotifyAlarmShard(callCtx, req)
+}
+
 type hpaConfig struct {
 	ttl            time.Duration
 	idleDBClose    time.Duration
