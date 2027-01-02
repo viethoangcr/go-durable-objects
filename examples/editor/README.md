@@ -94,9 +94,11 @@ curl -fsS -X POST "$api/read"
   different bytes returns 409. After transport loss, 429 or 5xx, back off
   and retry with the **same key and exact body**.
 - Keep documents small. An apply request is at most 64 KiB; the complete
-  encoded snapshot including feedback must fit a 16 KiB event. Events and
-  receipts accumulate. The browser keeps one pending request, drafts and
-  proposals in tab session storage across reload. Keep that tab open.
+  encoded snapshot including feedback must fit a 16 KiB event. Events
+  accumulate. Keys are kept for
+  [at least 24 hours](../../docs/guides/embedding.md#how-long-to-keep-keys).
+  The browser keeps one pending request, drafts and proposals in tab session
+  storage across reload. Keep that tab open.
 
 ## Replay and failover
 
