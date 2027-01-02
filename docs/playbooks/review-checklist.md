@@ -2,7 +2,7 @@
 
 Use this checklist before opening or merging any non-trivial change to `actor/`, `durable/`, `internal/store/`, `internal/cluster/`, or `cmd/`. For deeper package invariants, see [`actor/AGENTS.md`](../../actor/AGENTS.md), [`durable/AGENTS.md`](../../durable/AGENTS.md), and [`internal/store/AGENTS.md`](../../internal/store/AGENTS.md).
 
-Start with the [vision review questions](../../VISION.md#questions-for-a-design-or-review). If a change conflicts with the vision, update `VISION.md` in its own pull request first.
+Start with the [design and review questions](../engineering.md#design-and-review-questions) and verify alignment with [`VISION.md`](../../VISION.md). If a change conflicts with the vision, update `VISION.md` in its own pull request first.
 
 ## 1. Ownership, fencing, and lifecycle
 

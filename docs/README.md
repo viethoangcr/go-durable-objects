@@ -11,8 +11,8 @@ read **Start here** first.
 - **[How an actor's data works](guides/actor-data.md)** follows one actor from its
   first request to its deletion: `leader.json`, leases, snapshots, recovery and
   what is guaranteed. It needs no knowledge of `godo`.
-- **[Vision](../VISION.md)** states the core principles, non-goals, and design
-  review questions.
+- **[Vision](../VISION.md)** states the long-term direction, core principles,
+  and non-goals.
 - **[Starter application](guides/starter.md)** lets you copy a complete service
   (actor server, public upstream, Docker, Compose, Swarm, Kubernetes) into your
   own repo.
@@ -105,6 +105,9 @@ read **Start here** first.
 
 ## Contributing and playbooks
 
+- **[Engineering standards and conventions](engineering.md)** covers code
+  structure, module boundaries, design/cost/testing standards, review questions,
+  and commit/PR conventions.
 - **[Testing and verification (contributors)](guides/testing.md#verifying-godo)**
   covers the fast offline loop, DST, fuzzing, R2/S3/Azure integration, `kind`
   failure, and soak suites.
