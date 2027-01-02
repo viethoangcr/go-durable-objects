@@ -93,7 +93,7 @@ type Publisher struct {
 	window            time.Duration // how much history new saves get, or 0
 	replaced          chan string
 	pace              pace
-	retiredHints      chan string
+	retiredHints      *retiredHintPool
 	gcRouter          atomic.Pointer[gcRouter]
 	alarms            alarmTimers
 	schemas           atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
@@ -219,7 +219,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	}
 	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
-		retiredHints: make(chan string, 256),
+		retiredHints: newRetiredHintPool(),
 		replaced:     make(chan string, replacedQueue),
 		pace:         pace{day: 24 * time.Hour, margin: time.Hour},
 		data:         data,
