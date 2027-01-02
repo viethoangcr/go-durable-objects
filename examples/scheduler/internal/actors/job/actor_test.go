@@ -146,9 +146,13 @@ func TestChangeDuringARunWins(t *testing.T) {
 	})
 }
 
-func TestCancelJustBeforeARunStopsIt(t *testing.T) {
+func TestChangeJustBeforeARunStopsIt(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.call("schedule", `{"cron":"@hourly"}`)
+		f.rang = func() { f.call("schedule", `{"at":"2000-01-02T00:00:00Z"}`) }
+		f.ring()
+		f.wantTasks()
+		f.wantNext("2000-01-02T00:00:00Z")
 		f.rang = func() { f.call("cancel", "") }
 		f.ring()
 		f.wantTasks()
