@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/superfly/ltx"
@@ -638,10 +639,33 @@ func (sr segRef) decode(body []byte) (decodedSegment, error) {
 	return decodeSegment(body, sr.SHA256)
 }
 
+func sameSegRef(a, b *segRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, error) {
-	entries := m.Journal
 	s.segments = slices.DeleteFunc(s.segments, func(sr segRef) bool { return sr.MaxBatch <= m.Snapshot.Batch })
-	idx := segmentIndex{PrevSeg: m.PrevSeg, Earlier: s.segments}
+	start := time.Now()
+	sr, err := s.sealEntries(ctx, m.Generation, m.Epoch, m.PrevSeg, s.segments, m.Journal)
+	if err == nil {
+		s.recordSealRTT(time.Since(start))
+	}
+	return sr, err
+}
+
+func (s *session) recordSealRTT(d time.Duration) {
+	if s.sealRTT == 0 {
+		s.sealRTT = d
+	} else {
+		s.sealRTT = (7*s.sealRTT + 3*d) / 10
+	}
+}
+
+func (s *session) sealEntries(ctx context.Context, gen store.ID, epoch uint64, prevSeg *segRef, earlier []segRef, entries []journalEntry) (segRef, error) {
+	idx := segmentIndex{PrevSeg: prevSeg, Earlier: earlier}
 	data, err := encodeSegment(idx, entries)
 	if err != nil {
 		return segRef{}, err
@@ -649,18 +673,18 @@ func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, erro
 	last := entries[len(entries)-1].Ref
 	sr := segRef{
 		Operation: store.NewID(),
-		Epoch:     m.Epoch,
+		Epoch:     epoch,
 		EndTXID:   uint64(last.Head.Pos.TXID),
 		MaxBatch:  last.Batch,
 		SHA256:    digest(data),
 		Size:      int64(len(data)),
 	}
 	sctx := telemetry.WithPurpose(ctx, "seal")
-	if err := s.create(sctx, sr.key(s.key, m.Generation), data); err != nil {
+	if err := s.create(sctx, sr.key(s.key, gen), data); err != nil {
 		return segRef{}, err
 	}
 	// Read back and verify the newly written segment before installing it in CAS.
-	if _, err := s.p.readSegment(sctx, s.key, m.Generation, sr); err != nil {
+	if _, err := s.p.readSegment(sctx, s.key, gen, sr); err != nil {
 		return segRef{}, err
 	}
 	s.p.tel.JournalSealEntries.Observe(float64(len(entries)))
