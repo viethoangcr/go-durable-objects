@@ -95,6 +95,7 @@ func TestNewSeatRestartsTheTime(t *testing.T) {
 			f.t.Fatal("an alarm is left, but no hold")
 		}
 		f.want("release", ann, `"A2"`, released) // sold seats stay sold
+		f.want("hold", bob, `"A2"`, taken)
 		f.want("get", bob, ``, `[{"seat":"A2","sold":true,"mine":false}]`)
 	})
 }
