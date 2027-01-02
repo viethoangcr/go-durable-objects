@@ -117,7 +117,7 @@ func (s *session) shouldPreSeal(m manifest) bool {
 	if s.saves < headroom {
 		return false // an actor that soon sleeps again would throw the segment away
 	}
-	if len(m.Journal) >= s.p.journalEntries-headroom {
+	if len(m.Journal) >= s.p.journalEntries-headroom || packedBytes(m.Journal) >= maxPackedBytes*3/4 {
 		return true
 	}
 	sz, err := manifestEncodedSize(m)
@@ -386,18 +386,25 @@ func (s *session) countHeld(journal []journalEntry) {
 }
 
 // packed accounts for the files that a new segment replaces, and deletes them. Call it only
-// after the CAS that installed the segment is known to have succeeded.
+// after the CAS that installed the segment is known to have succeeded. A delete that fails is
+// not repeated: the reminder of the next snapshot finds the file.
 func (s *session) packed(sr sealed) {
 	s.segments = slices.Insert(s.segments, 0, sr.segRef)
 	s.remember(sr.MaxBatch, sr.key(s.key, s.m.Generation))
 	s.objectCount++
 	s.storedBytes += sr.Size
+	if sr.MaxBatch <= s.frozenBatch {
+		s.frozen.storedBytes += sr.Size
+	}
 	for _, e := range sr.entries {
 		if e.rawData == nil {
 			continue
 		}
 		if e.Ref.Batch > s.m.Snapshot.Batch { // or the snapshot took it off
 			s.storedBytes -= e.stored()
+			if e.Ref.Batch <= s.frozenBatch {
+				s.frozen.storedBytes -= e.stored()
+			}
 		}
 		if !e.Inline {
 			key := e.Ref.key(s.key, s.m.Generation)
@@ -425,8 +432,8 @@ func (s *session) countStored(e journalEntry) {
 func (s *session) countBatch(pl *placement) {
 	s.saves++
 	if s.prepared != nil {
-		s.snapshotInstalled(s.m.Snapshot.Size, s.preparedLogs)
-		s.prepared, s.preparedLogs = nil, tail{}
+		s.snapshotInstalled(s.m.Snapshot.Size)
+		s.prepared = nil
 	}
 	if r := pl.entry.Ref; !pl.entry.Inline {
 		s.remember(r.Batch, r.key(s.key, s.m.Generation))

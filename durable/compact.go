@@ -279,7 +279,8 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	defer out.Close()
 	h := sha256.New()
 	w := &boundedWriter{w: io.MultiWriter(out, h), left: size}
-	frozen, logs := cloneManifest(s.m), s.tail
+	frozen, logs := cloneManifest(s.m), s.logBytes
+	s.frozen, s.frozenBatch = s.tail, frozen.Latest.Batch
 	if err := s.tracker.Snapshot(ctx, w, s.image, time.Unix(0, s.confirmed)); err != nil {
 		return err
 	}
@@ -303,7 +304,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 			link.Chunks = chunks
 		}
 	}
-	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs.logBytes, time.Now())
+	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
 	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
@@ -323,7 +324,6 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	if !install && !s.full() {
 		cp := r
 		s.prepared = &cp
-		s.preparedLogs = logs
 		return nil
 	}
 	m.Snapshot = r
@@ -337,14 +337,14 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 		return err
 	}
 	s.m, s.version = m, v
-	s.snapshotInstalled(r.Size, logs)
+	s.snapshotInstalled(r.Size)
 	return nil
 }
 
 // snapshotInstalled restarts the compaction counters from a snapshot of size
-// bytes that covers the first part of the tail.
-func (s *session) snapshotInstalled(size int64, covered tail) {
-	s.snapshotBytes, s.logBytes, s.storedBytes = size, max(s.logBytes-covered.logBytes, 0), max(s.storedBytes-covered.storedBytes, 0)
+// bytes that covers the frozen part of the tail.
+func (s *session) snapshotInstalled(size int64) {
+	s.snapshotBytes, s.logBytes, s.storedBytes = size, max(s.logBytes-s.frozen.logBytes, 0), max(s.storedBytes-s.frozen.storedBytes, 0)
 	s.objectCount = 1
 	if s.preparedSeg != nil && s.preparedSeg.maxBatch <= s.m.Snapshot.Batch {
 		s.discardPreparedSeg()

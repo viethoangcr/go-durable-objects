@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -917,28 +919,111 @@ func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
 }
 
 // Files of almost 1 MiB fill a segment long before the journal has 32 entries. Sealing must
-// start in time, or no later save works.
+// start in time, or a save waits for it, or no later save works.
 func TestSegmentSizeIsBounded(t *testing.T) {
-	p := node(t, storetest.New(time.Now), 20*time.Second)
-	p.minCompactBytes = 1 << 30 // no snapshot
-	registry := counterRegistry(1)
-	registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
-		_, err := turn.SQL.ExecContext(ctx, "DROP TABLE IF EXISTS large; CREATE TABLE large AS SELECT randomblob(900000)")
-		return &actor.Response{}, err
-	}}
-	m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
-	if err != nil {
-		t.Fatal(err)
+	for _, ahead := range []bool{false, true} {
+		t.Run("ahead="+strconv.FormatBool(ahead), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := node(t, storetest.New(time.Now), 20*time.Second)
+				if ahead {
+					p.runMaintenance(1)
+				}
+				p.minCompactBytes, p.minCompactObjects = 1<<30, 1<<20 // no snapshot
+				registry := counterRegistry(1)
+				registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+					_, err := turn.SQL.ExecContext(ctx, "DROP TABLE IF EXISTS large; CREATE TABLE large AS SELECT randomblob(900000)")
+					return &actor.Response{}, err
+				}}
+				m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.Close()
+				seed(t, m, testKey.ID)
+				s := resident(t, p)
+				used := 0
+				for i := range 2*maxPackedBytes/900000 + 4 {
+					s.mu.Lock()
+					prepared, before := s.preparedSeg, s.m.PrevSeg
+					s.mu.Unlock()
+					if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: strconv.Itoa(i)}); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					if now, _ := current(t, p); !sameSegRef(now.PrevSeg, before) {
+						if ahead && (prepared == nil || !sameSegRef(now.PrevSeg, &prepared.sr)) {
+							t.Errorf("save %d had to wait for a segment", i)
+						}
+						used++
+					}
+				}
+				if used < 2 {
+					t.Fatalf("%d segments", used)
+				}
+				if len(newestSegment(t, p).Earlier) == 0 {
+					t.Error("the newest segment does not list the earlier one, so a restore reads them one by one")
+				}
+			})
+		})
 	}
-	defer m.Close()
-	seed(t, m, testKey.ID)
-	for i := range maxPackedBytes/900000 + 2 {
-		if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: strconv.Itoa(i)}); err != nil {
-			t.Fatal(err)
+}
+
+// duringSnapshot runs f while a snapshot uploads.
+type duringSnapshot struct {
+	*storetest.Memory
+	f func()
+}
+
+func (d *duringSnapshot) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	d.f()
+	return d.Memory.PutSnapshot(ctx, key, body, size)
+}
+
+// The owner and a cold start must agree on how much a restore reads, also if segments replace
+// files while a snapshot uploads. Otherwise the next snapshot comes too late.
+func TestStoredBytesMatchColdStart(t *testing.T) {
+	// The journal is full after 30 or 31 writes, so the next save seals only what came before.
+	for _, tc := range [][2]int{{25, 5}, {25, 20}, {25, 100}, {30, 1}, {31, 1}} {
+		before, during := tc[0], tc[1]
+		for _, install := range []bool{true, false} {
+			t.Run(fmt.Sprintf("before=%d,during=%d,install=%t", before, during, install), func(t *testing.T) {
+				st := &duringSnapshot{Memory: storetest.New(time.Now)}
+				p := node(t, st, 20*time.Second)
+				p.enableInline, p.ratio = false, 1
+				m := seeded(t, p, 1)
+				defer m.Close()
+				n := 0
+				write := func(count int) {
+					for range count {
+						n++
+						expect(t, m, "k"+strconv.Itoa(n), strconv.Itoa(n))
+					}
+				}
+				st.f = func() { write(during) }
+				write(before)
+				s := resident(t, p)
+				s.mu.Lock()
+				err := s.compact(t.Context(), install)
+				s.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(3)
+				leader, k := current(t, p)
+				if leader.Snapshot.Batch <= 1 {
+					t.Fatal("no snapshot")
+				}
+				cold := &session{p: p, key: k, m: leader, tracker: new(ltxlog.Tracker)}
+				if err := cold.restore(t.Context(), dbPath(t)); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.storedBytes != cold.storedBytes || cold.storedBytes == 0 {
+					t.Fatalf("the owner counts %d bytes, a cold start %d", s.storedBytes, cold.storedBytes)
+				}
+			})
 		}
-	}
-	if n := len(newestSegment(t, p).Entries); n < 10 || n >= maxJournalEntries {
-		t.Fatalf("%d entries in the segment", n)
 	}
 }
 

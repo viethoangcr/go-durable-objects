@@ -524,7 +524,8 @@ type session struct {
 	tail          // after the snapshot
 	compacting    chan struct{}
 	prepared      *reference // staged snapshot that the next write or release installs
-	preparedLogs  tail
+	frozen        tail       // what the newest snapshot, maybe not yet installed, covers
+	frozenBatch   uint64
 	confirmed     int64
 	objectCount   int         // without the files that the next segment takes in
 	segments      []segRef    // not covered by the snapshot, newest first
