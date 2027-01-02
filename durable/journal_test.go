@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -816,14 +817,13 @@ func TestAsyncPreSealPiggybacksOnCommit(t *testing.T) {
 		s.mu.Unlock()
 		t.Fatal("expected background pre-seal to prepare a segment")
 	}
-	prepMax := s.preparedSeg.maxBatch
+	prepared := s.preparedSeg.sr
 	s.mu.Unlock()
 	for i := 27; i <= 40; i++ {
 		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
 	}
-	cur, _ := current(t, p)
-	if cur.PrevSeg == nil || cur.PrevSeg.MaxBatch < prepMax {
-		t.Fatalf("expected prepared segment (maxBatch>=%d) to be installed, got %+v", prepMax, cur.PrevSeg)
+	if cur, _ := current(t, p); !sameSegRef(cur.PrevSeg, &prepared) {
+		t.Fatalf("want the prepared segment %+v, got %+v", prepared, cur.PrevSeg)
 	}
 	m.Close()
 	// Cold restore + Export must recover all 40 commits intact.
@@ -878,8 +878,8 @@ func TestSegmentTakesInFiles(t *testing.T) {
 	})
 }
 
-// A snapshot leaves its saves in the open journal. The next segment must not take them off
-// the counters again, or the following snapshot comes late.
+// A snapshot leaves its saves in the open journal. The next segment must not upload their
+// files again, nor take them off the counters again, or the following snapshot comes late.
 func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
 	p := node(t, storetest.New(time.Now), 20*time.Second)
 	p.enableInline, p.ratio = false, 1
@@ -893,8 +893,18 @@ func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
 	if err := compact(t.Context(), resident(t, p)); err != nil {
 		t.Fatal(err)
 	}
-	write(21, maxJournalEntries+2)
 	s := resident(t, p)
+	s.mu.Lock()
+	if s.storedBytes != 0 {
+		t.Errorf("%d bytes count after a snapshot of everything", s.storedBytes)
+	}
+	s.mu.Unlock()
+	write(21, maxJournalEntries+2)
+	for _, e := range newestSegment(t, p).Entries {
+		if e.Packed != (e.Ref.Batch > s.m.Snapshot.Batch) {
+			t.Errorf("batch %d, snapshot %d: packed %t", e.Ref.Batch, s.m.Snapshot.Batch, e.Packed)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.m.PrevSeg == nil {
@@ -903,6 +913,69 @@ func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
 	// The next segment takes in the open files, so only the snapshot and this segment count.
 	if s.objectCount != 2 || s.storedBytes < s.m.PrevSeg.Size {
 		t.Fatalf("%d objects, want 2; %d bytes with a segment of %d", s.objectCount, s.storedBytes, s.m.PrevSeg.Size)
+	}
+}
+
+// Files of almost 1 MiB fill a segment long before the journal has 32 entries. Sealing must
+// start in time, or no later save works.
+func TestSegmentSizeIsBounded(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.minCompactBytes = 1 << 30 // no snapshot
+	registry := counterRegistry(1)
+	registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		_, err := turn.SQL.ExecContext(ctx, "DROP TABLE IF EXISTS large; CREATE TABLE large AS SELECT randomblob(900000)")
+		return &actor.Response{}, err
+	}}
+	m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	seed(t, m, testKey.ID)
+	for i := range maxPackedBytes/900000 + 2 {
+		if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(newestSegment(t, p).Entries); n < 10 || n >= maxJournalEntries {
+		t.Fatalf("%d entries in the segment", n)
+	}
+}
+
+// A segment that was written ahead but is not needed must not stay in the bucket.
+func TestUnusedPreparedSegmentIsDeleted(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *actor.Manager, *session){
+		"close": func(_ *testing.T, m *actor.Manager, _ *session) { m.Close() },
+		"snapshot": func(t *testing.T, _ *actor.Manager, s *session) {
+			if err := compact(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := storetest.New(time.Now)
+				p := node(t, st, 20*time.Second)
+				p.runMaintenance(1)
+				m := seeded(t, p, 1)
+				defer m.Close()
+				segments := func() int {
+					synctest.Wait()
+					_, k := current(t, p)
+					return len(slices.DeleteFunc(keys(t, st, k.AllData()), func(key string) bool { return !strings.HasSuffix(key, ".seg") }))
+				}
+				for i := 1; i < maxJournalEntries-2; i++ {
+					expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+				}
+				if n := segments(); n != 1 {
+					t.Fatalf("%d segments written ahead", n)
+				}
+				end(t, m, resident(t, p))
+				if n := segments(); n != 0 {
+					t.Fatalf("%d unused segments left", n)
+				}
+			})
+		})
 	}
 }
 

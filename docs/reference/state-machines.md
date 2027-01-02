@@ -737,7 +737,7 @@ stateDiagram-v2
   - Otherwise `sealOpenJournal` writes and verifies one `"GSEG"` `.seg` object
     for the existing open entries, sets `PrevSeg`, clears `Journal`, and
     appends the new batch into a fresh open journal.
-- Sealing packs the payloads into one zstd frame (`Packed=true`). The owner deletes the
+- Sealing packs the payloads into one zstd frame (`Packed=true`), except files that a snapshot already covers. The owner deletes the
   `.ltx` objects that it packed once the manifest CAS is known to have succeeded. Other
   external entries keep their `.ltx` objects and are only indexed in the `.seg` header.
 - The header links to the previous segment (`prev_seg`) and lists all segments

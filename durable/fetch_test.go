@@ -311,11 +311,21 @@ func TestRestoreReadAheadBytesAreBounded(t *testing.T) {
 		if f.ahead("no room", maxReadAheadFile) || f.readAhead.Load() != used {
 			t.Fatalf("kept %d bytes without room on the node", f.readAhead.Load()-used)
 		}
+		seg := decodedSegment{frame: make([]byte, 1<<20)}
+		if f.keep(segRef{}, seg).segment != nil || f.readAhead.Load() != used {
+			t.Fatal("kept a segment without room on the node")
+		}
 		p.readAhead.Add(-maxReadAheadBytes)
+		if f.keep(segRef{}, seg).segment == nil {
+			t.Fatal("did not keep a segment with room for it")
+		}
 		for i := 0; f.ahead(strconv.Itoa(i), maxReadAheadFile); i++ {
 		}
 		if got := f.readAhead.Load(); got > 64<<20 || got <= 60<<20 || got != p.readAhead.Load() {
 			t.Fatalf("one restore reads %d bytes ahead, the node %d", got, p.readAhead.Load())
+		}
+		if f.keep(segRef{}, decodedSegment{frame: make([]byte, maxReadAheadFile)}).segment != nil {
+			t.Fatal("kept a segment without room in the restore")
 		}
 		f.stop()
 		if got := f.readAhead.Load(); got != 0 {

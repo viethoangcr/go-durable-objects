@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/superfly/ltx"
@@ -683,20 +682,7 @@ func sameSegRef(a, b *segRef) bool {
 
 func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, error) {
 	s.segments = slices.DeleteFunc(s.segments, func(sr segRef) bool { return sr.MaxBatch <= m.Snapshot.Batch })
-	start := time.Now()
-	sr, err := s.sealEntries(ctx, m.Generation, m.Epoch, m.PrevSeg, s.segments, m.Journal)
-	if err == nil {
-		s.recordSealRTT(time.Since(start))
-	}
-	return sr, err
-}
-
-func (s *session) recordSealRTT(d time.Duration) {
-	if s.sealRTT == 0 {
-		s.sealRTT = d
-	} else {
-		s.sealRTT = (7*s.sealRTT + 3*d) / 10
-	}
+	return s.sealEntries(ctx, m.Generation, m.Epoch, m.PrevSeg, s.segments, m.Journal)
 }
 
 func (s *session) sealEntries(ctx context.Context, gen store.ID, epoch uint64, prevSeg *segRef, earlier []segRef, entries []journalEntry) (segRef, error) {

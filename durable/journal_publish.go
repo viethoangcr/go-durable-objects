@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
-	"math"
 	"slices"
 	"time"
 
@@ -114,11 +113,11 @@ func (s *session) shouldPreSeal(m manifest) bool {
 	if m.Journal[len(m.Journal)-1].Ref.Batch <= m.Snapshot.Batch {
 		return false
 	}
-	headroom := 8
-	if s.ewmaGap > 0 && s.sealRTT > 0 {
-		headroom = min(12, max(4, int(math.Ceil(float64(s.sealRTT)/float64(s.ewmaGap)))))
+	headroom := s.p.journalEntries / 4
+	if s.saves < headroom {
+		return false // an actor that soon sleeps again would throw the segment away
 	}
-	if len(m.Journal) >= s.p.journalEntries-min(headroom, s.p.journalEntries/4) {
+	if len(m.Journal) >= s.p.journalEntries-headroom {
 		return true
 	}
 	sz, err := manifestEncodedSize(m)
@@ -161,9 +160,7 @@ func (s *session) startPreSeal(m manifest, observed int64) {
 	s.sealing = true
 	ctx := s.p.maintCtx
 	s.p.workers.Go(func() {
-		start := time.Now()
 		sr, err := s.sealEntries(ctx, gen, epoch, prevCopy, earlier, entries)
-		elapsed := time.Since(start)
 		<-s.p.uploads
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -171,7 +168,6 @@ func (s *session) startPreSeal(m manifest, observed int64) {
 		if err != nil {
 			return
 		}
-		s.recordSealRTT(elapsed)
 		if s.closed || s.released || s.tracker == nil || s.m.Generation != gen || s.m.Epoch != epoch || !sameSegRef(s.m.PrevSeg, prevCopy) || lastRef.Batch <= s.m.Snapshot.Batch || matchJournalPrefix(s.m.Journal, lastRef) <= 0 {
 			s.deleteSoon(sr.key(s.key, gen))
 			return
@@ -427,6 +423,7 @@ func (s *session) countStored(e journalEntry) {
 
 // countBatch adds the committed batch to the sizes that decide when to compact.
 func (s *session) countBatch(pl *placement) {
+	s.saves++
 	if s.prepared != nil {
 		s.snapshotInstalled(s.m.Snapshot.Size, s.preparedLogs)
 		s.prepared, s.preparedLogs = nil, tail{}

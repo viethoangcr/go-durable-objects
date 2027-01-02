@@ -245,7 +245,7 @@ func (p *Publisher) confirmedByEntry(ctx context.Context, k store.ActorKey, gen 
 	}
 	at, err := p.confirmedBy(ctx, k, gen, e.Ref)
 	if errors.Is(err, store.ErrNotFound) {
-		return at, fmt.Errorf("the save of %s has no recorded time yet: try again in a minute, or choose an earlier time: %w",
+		return at, fmt.Errorf("the save of %s has no recorded time yet: the next save or start records it, or a quiet actor within a minute. Choose an earlier time, or a TXID: %w",
 			time.Unix(0, e.Ref.Started).UTC().Format(time.RFC3339Nano), err)
 	}
 	return at, err

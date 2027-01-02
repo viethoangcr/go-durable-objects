@@ -299,7 +299,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	s.mu.Unlock()
 	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
 	if r.Size >= rangedSnapshotMinBytes {
-		if chunks, cerr := ltxlog.IndexSnapshotChunks(out, r.Size, max(int64(4<<20), (r.Size+7)/8)); cerr == nil && len(chunks) > 1 {
+		if chunks, cerr := ltxlog.IndexSnapshotChunks(out, r.Size, 4<<20); cerr == nil && len(chunks) > 1 {
 			link.Chunks = chunks
 		}
 	}
@@ -348,6 +348,16 @@ func (s *session) snapshotInstalled(size int64, covered tail) {
 	s.objectCount = 1
 	if s.preparedSeg != nil && s.preparedSeg.maxBatch <= s.m.Snapshot.Batch {
 		s.discardPreparedSeg()
+	}
+	// No cold start reads the files that the snapshot covers, so the next segment leaves
+	// them out, unless it is already written or being written.
+	if s.preparedSeg == nil && !s.sealing {
+		for i := range s.m.Journal {
+			if e := &s.m.Journal[i]; !e.Inline && e.Ref.Batch <= s.m.Snapshot.Batch {
+				e.rawData = nil
+			}
+		}
+		s.countHeld(s.m.Journal)
 	}
 	s.deleteOlder(s.m)
 }

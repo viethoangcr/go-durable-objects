@@ -538,7 +538,7 @@ type session struct {
 	ewmaGap       time.Duration
 	sealing       bool // startPreSeal runs
 	preparedSeg   *preparedSeal
-	sealRTT       time.Duration
+	saves         int   // by this session
 	held          int64 // part of Publisher.held
 }
 

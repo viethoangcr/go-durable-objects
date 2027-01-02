@@ -147,6 +147,10 @@ func TestIndexAndRestoreParallelSnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ApplyMore: %v", err)
 	}
+	end := func() (io.ReadCloser, error) { return nil, io.EOF }
+	if err := tr2.ApplyMore(t.Context(), par2Path, ltx.Pos{TXID: tr.Pos().TXID + 1}, end); err == nil {
+		t.Fatal("expected ApplyMore to fail when deltas are missing")
+	}
 
 	// Corrupt byte inside a chunk must fail checksum verification.
 	badSnap := bytes.Clone(snap)

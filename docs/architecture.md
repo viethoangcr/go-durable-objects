@@ -50,7 +50,7 @@ Think of every actor as an independent micro-database addressed by
 > **Version numbers in `godo`:** The codebase uses several independent versions
 > that are easy to confuse. **`v0.1.x`** is the Go module release. **`v1/`** is
 > the object-storage key prefix. **`/v1/`** is the HTTP and WebSocket path
-> prefix, and **`actor.v1`** is the gRPC protobuf package. **`format: 2`** is the
+> prefix, and **`actor.v1`** is the gRPC protobuf package. **`format: 3`** is the
 > binary-framed `leader.json` storage format. **`v3`** is the bundled server's
 > cluster binary marker. The v1, v2, and v3 names in
 > [evolution-v1-to-v3.md](reference/evolution-v1-to-v3.md) refer to internal
