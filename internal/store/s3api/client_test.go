@@ -3,6 +3,9 @@ package s3api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -357,5 +360,79 @@ func BenchmarkClientGetAutoRegion(b *testing.B) {
 		if _, _, err := c.Get(ctx, "k1"); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestClientOpenRangeAndPutSnapshotVerified(t *testing.T) {
+	payload := []byte("0123456789abcdef")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+	b64Sum := base64.StdEncoding.EncodeToString(sum[:])
+	var rejectChecksum bool
+	var headChecksum bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			if rng := r.Header.Get("Range"); rng == "bytes=4-9" {
+				w.Header().Set("Content-Range", "bytes 4-9/16")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[4:10])
+				return
+			}
+			w.Header().Set("ETag", `"e1"`)
+			_, _ = w.Write(payload)
+		case http.MethodPut:
+			if rejectChecksum && r.Header.Get("x-amz-checksum-sha256") != "" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `<Error><Code>InvalidRequest</Code></Error>`)
+				return
+			}
+			w.Header().Set("ETag", `"e2"`)
+			if got := r.Header.Get("x-amz-checksum-sha256"); got != "" {
+				w.Header().Set("x-amz-checksum-sha256", got)
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodHead:
+			w.Header().Set("ETag", `"e2"`)
+			if headChecksum {
+				w.Header().Set("x-amz-checksum-sha256", b64Sum)
+			}
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Options{
+		Provider: "S3", Endpoint: srv.URL, Region: "us-east-1", Bucket: "bkt",
+		Prefix: "v1/", AccessKeyID: "k", SecretAccessKey: "s", UsePathStyle: true,
+	})
+	ctx := t.Context()
+
+	rc, err := c.OpenRange(ctx, "data/do/x/snapshot/1.ltx", 4, 6)
+	if err != nil {
+		t.Fatalf("OpenRange: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil || rc.Close() != nil || string(got) != "456789" {
+		t.Fatalf("OpenRange got=%q err=%v", got, err)
+	}
+
+	headChecksum = true
+	applied, verified, err := c.PutSnapshotVerified(ctx, "data/do/x/snapshot/1.ltx", bytes.NewReader(payload), int64(len(payload)), hexSum)
+	if err != nil || !applied || !verified {
+		t.Fatalf("PutSnapshotVerified expected verified: applied=%v verified=%v err=%v", applied, verified, err)
+	}
+
+	headChecksum = false
+	applied, verified, err = c.PutSnapshotVerified(ctx, "data/do/x/snapshot/2.ltx", bytes.NewReader(payload), int64(len(payload)), hexSum)
+	if err != nil || !applied || verified {
+		t.Fatalf("PutSnapshotVerified without HEAD checksum: applied=%v verified=%v err=%v", applied, verified, err)
+	}
+
+	rejectChecksum = true
+	applied, verified, err = c.PutSnapshotVerified(ctx, "data/do/x/snapshot/3.ltx", bytes.NewReader(payload), int64(len(payload)), hexSum)
+	if err != nil || !applied || verified {
+		t.Fatalf("PutSnapshotVerified fallback on reject: applied=%v verified=%v err=%v", applied, verified, err)
 	}
 }

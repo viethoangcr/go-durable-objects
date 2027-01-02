@@ -63,3 +63,33 @@ func TestInstrumentedStoreOpenFallsBackToGet(t *testing.T) {
 		t.Fatalf("open missing: %v %v", r, err)
 	}
 }
+
+func TestInstrumentedStoreOpenRangeAndVerifiedSnapshot(t *testing.T) {
+	ctx := t.Context()
+	mem := storetest.New(time.Now)
+	instPlain := store.Instrumented("test", mem)
+	if instPlain.SupportsRange() {
+		t.Fatal("expected SupportsRange() == false for plain Memory")
+	}
+	if _, err := instPlain.OpenRange(ctx, "a", 0, 2); !errors.Is(err, store.ErrRangeUnsupported) {
+		t.Fatalf("expected ErrRangeUnsupported, got %v", err)
+	}
+	if _, ok, err := mem.PutIfAbsent(ctx, "data/do/x/snapshot/1.ltx", []byte("abcdef")); err != nil || !ok {
+		t.Fatalf("seed put: %v %v", ok, err)
+	}
+	instStream := store.Instrumented("test", storetest.Streaming{Memory: mem})
+	if !instStream.SupportsRange() {
+		t.Fatal("expected SupportsRange() == true for Streaming")
+	}
+	rc, err := instStream.OpenRange(ctx, "data/do/x/snapshot/1.ltx", 2, 3)
+	if err != nil {
+		t.Fatalf("OpenRange: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil || rc.Close() != nil || string(got) != "cde" {
+		t.Fatalf("OpenRange got=%q err=%v", got, err)
+	}
+	if c := instStream.Counts(); c.Gets != 1 || c.BytesRead != 3 {
+		t.Fatalf("counts: %+v", c)
+	}
+}

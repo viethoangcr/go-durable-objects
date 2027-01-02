@@ -22,6 +22,8 @@ var (
 	ErrThrottled = errors.New("object store throttled")
 	// ErrStopWalk ends a Walk early without an error.
 	ErrStopWalk = errors.New("stop walk")
+	// ErrRangeUnsupported indicates a store backend does not support byte-range reads.
+	ErrRangeUnsupported = errors.New("range reads not supported")
 )
 
 // ContentionPauser optionally provides a provider-specific retry pause when a
@@ -74,6 +76,17 @@ type Store interface {
 // Opener is optional: streaming reads. Without it, callers use Get.
 type Opener interface {
 	Open(ctx context.Context, key string) (io.ReadCloser, string, error)
+}
+
+// RangeOpener is optional: bounded byte-range reads for parallel snapshot restore.
+type RangeOpener interface {
+	OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error)
+}
+
+// VerifiedSnapshotPutter is optional: uploads a snapshot with a server-verified
+// SHA-256 checksum (avoiding a full read-back download when verified is true).
+type VerifiedSnapshotPutter interface {
+	PutSnapshotVerified(ctx context.Context, key string, body io.ReadSeeker, size int64, sha256Hex string) (applied, verified bool, err error)
 }
 
 func validVersion(v string) bool {

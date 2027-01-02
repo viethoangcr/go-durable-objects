@@ -5,6 +5,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"os"
+
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 // resolved is one batch of a restore.
@@ -128,7 +133,16 @@ func (s *session) restore(ctx context.Context, path string) error {
 		}
 	}
 	s.objectCount = objs
-	return s.tracker.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
+	return s.restoreResolved(ctx, f, path, items)
+}
+
+func (s *session) restoreResolved(ctx context.Context, f *fetcher, path string, items []resolved) error {
+	if ok, err := s.tryParallelRestore(ctx, f, path, items); err != nil {
+		return err
+	} else if ok {
+		return nil
+	}
+	return s.tracker.Restore(ctx, path, s.m.Latest.Head.Pos, func() (io.ReadCloser, error) {
 		if len(items) == 0 {
 			return nil, io.EOF
 		}
@@ -137,4 +151,47 @@ func (s *session) restore(ctx context.Context, path string) error {
 		items = items[1:]
 		return s.entryReader(f, it.ref, it.raw)
 	})
+}
+
+func (s *session) tryParallelRestore(ctx context.Context, f *fetcher, path string, items []resolved) (bool, error) {
+	m := s.m
+	if m.Snapshot.Batch <= 1 || m.Snapshot.Size < rangedSnapshotMinBytes || len(items) == 0 {
+		return false, nil
+	}
+	if !s.p.supportsRange() {
+		return false, nil
+	}
+	link, err := s.p.previous(telemetry.WithPurpose(ctx, "restore"), s.key, m.Generation, m.Snapshot)
+	if err != nil || len(link.Chunks) <= 1 {
+		return false, nil
+	}
+	snapKey := m.Snapshot.key(s.key, m.Generation)
+	tr, err := ltxlog.RestoreParallelSnapshot(ctx, path, m.Snapshot.Head.Pos, m.Snapshot.Size, link.Chunks, func(rctx context.Context, off, length int64) (io.ReadCloser, error) {
+		return f.openRange(rctx, snapKey, off, length)
+	})
+	if errors.Is(err, store.ErrRangeUnsupported) || errors.Is(err, errAheadBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.tracker = tr
+	s.snapshotBytes = m.Snapshot.Size
+	rest := items[1:]
+	if len(rest) == 0 {
+		return true, nil
+	}
+	if err := s.tracker.ApplyMore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
+		if len(rest) == 0 {
+			return nil, io.EOF
+		}
+		f.batchesAhead(rest)
+		it := rest[0]
+		rest = rest[1:]
+		return s.entryReader(f, it.ref, it.raw)
+	}); err != nil {
+		_ = os.Remove(path)
+		return false, err
+	}
+	return true, nil
 }

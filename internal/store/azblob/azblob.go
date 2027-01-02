@@ -40,8 +40,9 @@ type Config struct {
 }
 
 var (
-	_ store.Store  = (*Client)(nil)
-	_ store.Opener = (*Client)(nil)
+	_ store.Store       = (*Client)(nil)
+	_ store.Opener      = (*Client)(nil)
+	_ store.RangeOpener = (*Client)(nil)
 )
 
 // Client implements store.Store over Azure Block Blobs via single-request Put Blob.
@@ -319,6 +320,41 @@ func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, e
 		return nil, "", errors.New("invalid Azure GET ETag")
 	}
 	return resp.Body, version, nil
+}
+
+// OpenRange streams a bounded byte range [offset, offset+length) using HTTP Range.
+func (c *Client) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if offset < 0 || length <= 0 {
+		return nil, errors.New("invalid byte range")
+	}
+	req, err := http.NewRequest(http.MethodGet, c.blobURL(key, nil), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
+	resp, code, err := c.retry(ctx, req, store.IsSnapshot(key))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound && (code == "" || code == "BlobNotFound") {
+		return nil, store.ErrNotFound
+	}
+	if resp.StatusCode == http.StatusPartialContent {
+		return limitedReadCloser{Reader: io.LimitReader(resp.Body, length), Closer: resp.Body}, nil
+	}
+	if resp.StatusCode == http.StatusOK && offset == 0 && resp.ContentLength == length {
+		return limitedReadCloser{Reader: io.LimitReader(resp.Body, length), Closer: resp.Body}, nil
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return nil, store.ErrRangeUnsupported
+	}
+	return nil, fmt.Errorf("azure GET range %s: %d %s", key, resp.StatusCode, code)
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // Get reads a blob bounded by its key-kind limit.

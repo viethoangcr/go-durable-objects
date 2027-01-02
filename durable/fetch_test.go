@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -428,3 +429,147 @@ func TestClaimWithoutRestoreSlot(t *testing.T) {
 }
 
 var _ store.Opener = (*slowStore)(nil)
+
+type rangedCountingStore struct {
+	storetest.Streaming
+	rangeDelay  time.Duration
+	unsupported atomic.Bool
+	rangeCalls  atomic.Int64
+	snapOpens   atomic.Int64
+	inFlight    atomic.Int64
+	maxInFlight atomic.Int64
+}
+
+func (r *rangedCountingStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	if store.IsSnapshot(key) {
+		r.snapOpens.Add(1)
+	}
+	return r.Streaming.Open(ctx, key)
+}
+
+func (r *rangedCountingStore) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if r.unsupported.Load() {
+		return nil, store.ErrRangeUnsupported
+	}
+	r.rangeCalls.Add(1)
+	cur := r.inFlight.Add(1)
+	for {
+		prev := r.maxInFlight.Load()
+		if cur <= prev || r.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if r.rangeDelay > 0 {
+		time.Sleep(r.rangeDelay)
+	}
+	rc, err := r.Streaming.OpenRange(ctx, key, offset, length)
+	if err != nil {
+		r.inFlight.Add(-1)
+		return nil, err
+	}
+	return batchReader{rc, func() error {
+		err := rc.Close()
+		r.inFlight.Add(-1)
+		return err
+	}}, nil
+}
+
+func TestParallelRangedSnapshotRestore(t *testing.T) {
+	const chunkBytes = 2 << 20
+	const chunkCount = 9 // 18 MiB (> rangedSnapshotMinBytes = 16 MiB)
+	const totalBytes = chunkBytes * chunkCount
+	st := &rangedCountingStore{
+		Streaming:  storetest.Streaming{Memory: storetest.New(time.Now)},
+		rangeDelay: 10 * time.Millisecond,
+	}
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	registry := counterRegistry(1)
+	registry[testKey.Namespace].Methods["blob"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, req *actor.Request) (*actor.Response, error) {
+		_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS blobs (id INTEGER PRIMARY KEY, data BLOB); INSERT INTO blobs(id, data) VALUES (?, randomblob(?))", string(req.Payload), chunkBytes)
+		return &actor.Response{}, err
+	}}
+	registry[testKey.Namespace].Methods["verify"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		var n int64
+		var check string
+		if err := turn.SQL.QueryRowContext(ctx, "SELECT coalesce(sum(length(data)), 0) FROM blobs").Scan(&n); err != nil {
+			return nil, err
+		}
+		if err := turn.SQL.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&check); err != nil {
+			return nil, err
+		}
+		return &actor.Response{Payload: []byte(strconv.FormatInt(n, 10) + ":" + check)}, nil
+	}}
+	m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed(t, m, testKey.ID)
+	for i := 1; i <= chunkCount; i++ {
+		id := strconv.Itoa(i)
+		if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "blob", IdempotencyKey: "blob-" + id, Payload: []byte(id)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	// Add tail batches after the snapshot to exercise Tracker.ApplyMore.
+	expect(t, m, "tail-1", "1")
+	expect(t, m, "tail-2", "2")
+	snapMeta, _ := current(t, p)
+	if snapMeta.Snapshot.Batch <= 1 || snapMeta.Snapshot.Size < rangedSnapshotMinBytes {
+		t.Fatalf("expected compacted >8 MiB snapshot, got batch=%d size=%d", snapMeta.Snapshot.Batch, snapMeta.Snapshot.Size)
+	}
+	m.Close()
+
+	// Parallel ranged restore.
+	st.rangeCalls.Store(0)
+	st.snapOpens.Store(0)
+	st.maxInFlight.Store(0)
+	p2 := node(t, st, 20*time.Second)
+	p2.ratio = 1
+	m2, err := actor.NewManager(registry, p2, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m2.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "verify", IdempotencyKey: "verify-1"})
+	if err != nil || string(resp.Payload) != strconv.Itoa(totalBytes)+":ok" {
+		t.Fatalf("parallel verify: %q err=%v", resp.Payload, err)
+	}
+	expect(t, m2, "tail-3", "3")
+	if got := st.rangeCalls.Load(); got <= 2 {
+		t.Fatalf("expected header+trailer+chunks range calls, got %d", got)
+	}
+	if got := st.maxInFlight.Load(); got <= 1 {
+		t.Fatalf("expected concurrent range calls, maxInFlight=%d", got)
+	}
+	if got := st.snapOpens.Load(); got != 0 {
+		t.Fatalf("expected 0 full snapshot opens, got %d", got)
+	}
+	if got := p2.aheadReads.Load(); got != 0 {
+		t.Fatalf("aheadReads leaked: %d", got)
+	}
+	m2.Close()
+
+	// Fallback when server returns ErrRangeUnsupported.
+	st.unsupported.Store(true)
+	st.snapOpens.Store(0)
+	p3 := node(t, st, 20*time.Second)
+	p3.ratio = 1
+	m3, err := actor.NewManager(registry, p3, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = m3.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "verify", IdempotencyKey: "verify-2"})
+	if err != nil || string(resp.Payload) != strconv.Itoa(totalBytes)+":ok" {
+		t.Fatalf("fallback verify: %q err=%v", resp.Payload, err)
+	}
+	if got := st.snapOpens.Load(); got == 0 {
+		t.Fatalf("expected fallback full snapshot open")
+	}
+	if got := p3.aheadReads.Load(); got != 0 {
+		t.Fatalf("aheadReads leaked after fallback: %d", got)
+	}
+	m3.Close()
+}

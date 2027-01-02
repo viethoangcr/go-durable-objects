@@ -64,6 +64,22 @@ func (s Streaming) Open(ctx context.Context, key string) (io.ReadCloser, string,
 	return io.NopCloser(bytes.NewReader(body)), version, nil
 }
 
+// OpenRange streams a byte range [offset, offset+length) matching store.RangeOpener.
+func (s Streaming) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if offset < 0 || length <= 0 {
+		return nil, errors.New("invalid byte range")
+	}
+	body, _, err := s.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if offset >= int64(len(body)) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	end := min(int64(len(body)), offset+length)
+	return io.NopCloser(bytes.NewReader(body[offset:end])), nil
+}
+
 // PutIfAbsent implements store.Store.
 func (m *Memory) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
 	return m.put(ctx, key, body, "", true)
