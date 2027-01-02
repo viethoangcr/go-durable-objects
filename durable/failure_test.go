@@ -280,6 +280,12 @@ func belongs(key string) bool {
 
 func (l *line) change(key string, deletes bool, apply func() (string, bool, error)) (string, bool, error) {
 	time.Sleep(latency)
+	// These happen in the background, next to a save.
+	if deletes {
+		time.Sleep(latency / 4)
+	} else if strings.HasSuffix(key, ".seg") {
+		time.Sleep(latency / 2)
+	}
 	b := l.promisedBucket
 	if !belongs(key) {
 		if l.gone() {
