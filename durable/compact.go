@@ -18,6 +18,18 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
+// These bound the tail, which is what a cold start replays on top of the snapshot.
+// A snapshot starts in the background while there is still room for earlyBatches and
+// earlyBytes. At the maximum, writes wait for it.
+const (
+	maxTailBatches = 2048
+	maxTailBytes   = 240 << 20
+	earlyBatches   = 512
+	earlyBytes     = 64 << 20
+	// objectsPerMiB of snapshot can be in the tail before they cause the next one.
+	objectsPerMiB = 5
+)
+
 // The manager budgets the folded LTX image with the working copy. Bound
 // concurrent encoder outputs separately, including ones outliving eviction.
 type stagingBudget struct {
@@ -185,7 +197,7 @@ func (s *session) WriteBarrier() bool {
 
 func (s *session) atLimit(batches uint64, bytes int64) bool {
 	return s.prepared == nil &&
-		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= 512 || s.logBytes+bytes >= 240<<20)
+		(s.m.Latest.Batch-s.m.Snapshot.Batch+batches >= maxTailBatches || s.logBytes+bytes >= maxTailBytes)
 }
 
 func (s *session) due() bool {
@@ -197,13 +209,13 @@ func (s *session) due() bool {
 	}
 	// Start before the hard bounds, where writes wait for the snapshot. This much
 	// room lets an upload finish in the background.
-	if s.atLimit(160, 64<<20) {
+	if s.atLimit(earlyBatches, earlyBytes) {
 		return true
 	}
 	// Each object costs a cold restore one GET, but a snapshot costs its whole
-	// size in upload, verification and retention. Allow one object per MiB, so a
-	// large database is not rewritten for a few small batches.
-	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), s.snapshotBytes>>20) {
+	// size in upload, verification and retention. Allow more objects for a larger
+	// snapshot, so that it is not rewritten for a few small batches.
+	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), objectsPerMiB*(s.snapshotBytes>>20)) {
 		return true
 	}
 	return float64(s.logBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))

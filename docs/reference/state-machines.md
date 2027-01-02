@@ -783,7 +783,7 @@ stateDiagram-v2
   connection. If that fails too, `Restoring` fails.
 - **Compaction and `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
   during `stage()`, and re-acquires it to install. `Prepared` holds the verified
-  snapshot for the next publish or release to install. At the hard 512-delta or
+  snapshot for the next publish or release to install. At the hard 2048-delta or
   240 MiB barrier, compaction installs it with its own CAS. `Close` does not
   wait for a snapshot that is still uploading; GC deletes an uninstalled upload
   once the manifest has no owner. Before the upload, `stage()` writes a

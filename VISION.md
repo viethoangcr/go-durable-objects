@@ -21,7 +21,8 @@ wins.
 
 - A normal write reply means the change is durable in object storage.
 - Each actor has one valid writer; a process that loses ownership cannot publish.
-- Retries with the same idempotency key never apply twice.
+- Retries with the same idempotency key never apply twice while the key is kept: at least
+  one day by default; an actor type can choose another window or keep keys forever.
 - Unknown outcomes are reported as unknown—never guessed as success.
 - Weaker guarantees (provisional replies, unsaved events) require explicit opt-in and
   must be distinguishable from durable ones.
