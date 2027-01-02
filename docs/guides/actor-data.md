@@ -50,6 +50,7 @@ type of actor: all carts share the same code and tables.
 | `data/do/…/snapshot/….ltx` | A **snapshot**: the whole database at one moment | Never |
 | `data/do/…/log/….ltx` | One large change | Never |
 | `data/do/…/seg/….seg` | A **segment**: up to 32 saves in one object | Never |
+| `meta/cleanup/…` | A **reminder** to clean up this actor at a certain time | Never |
 
 An object under `data/` counts only if `leader.json` leads to it. An upload that
 was never added to `leader.json` is not part of the actor, and cleanup removes it
@@ -193,18 +194,22 @@ snapshot itself (and at least 1 MiB), or spread over many objects
 ([exact rules](storage.md#offline-export-and-retention)).
 
 `godo` uploads the snapshot, reads it back and checks it. The next save then makes
-`leader.json` point to it.
+`leader.json` point to it. In this example, batches 1 to 34 are in the new snapshot:
 
 ```mermaid
 flowchart LR
-    L["leader.json"] --> S2["Snapshot<br/>batches 1 to 34"]
+    L["leader.json"] --> S2["New snapshot<br/>batches 1 to 34"]
     L --> J["Journal<br/>batches 33 to 35"]
-    L --> G["Segment<br/>batches 1 to 32"]
-    S2 -.->|"previous snapshot"| S1["First snapshot<br/>batch 1"]
+    S2 -.->|replaces| S1["First snapshot<br/>batch 1"]
+    S2 -.->|replaces| G["Segment<br/>batches 1 to 32"]
 ```
 
-To rebuild the newest state in this example, a node needs only the snapshot and
-batch 35. The older objects stay for recovery to an [earlier time](#going-back-in-time).
+To rebuild the newest state, a node now needs only the new snapshot and batch 35. By
+default, the owner deletes the replaced objects as soon as that save has succeeded. They
+stay longer only if you [turn on history](#going-back-in-time).
+
+Before it uploads a snapshot, the owner also writes a reminder. If it crashes before it
+has deleted everything, another node follows the reminder and finishes the work.
 
 ### 6. Restore on another node
 
@@ -216,7 +221,8 @@ The next request goes to node B:
 
 1. **Claim:** B reads `leader.json`, sees no owner, and writes itself as the owner with
    epoch 2. It does not have to wait.
-2. **Download:** B fetches the snapshot, and any segments and `log/` objects after it.
+2. **Download:** B fetches the snapshot, and any segments and `log/` objects after it. To
+   save time, it starts during the claim, and throws the data away if the claim fails.
 3. **Rebuild:** B applies the changes in order. Each data object and batch must match
    its stored SHA-256 hash, each batch names the hash of the one before it, and the
    final database must match its checksum.
@@ -272,8 +278,8 @@ Deletion replaces `leader.json` with a **tombstone**: it is marked as deleted, h
 owner, and its epoch goes up. From then on:
 
 - The data can no longer be restored or exported with `godo`'s tools.
-- The next daily cleanup deletes the actor's data objects. **They do not stay for 7
-  days.** Export first if you might need them.
+- Cleanup deletes the actor's data objects, normally within about a day. **This is also
+  true if history is on.** Export first if you might need the data.
 - `leader.json` itself stays as the tombstone. `godo` never removes this file.
 - The next request for `cart/alice` starts a new, empty generation. Old data and old
   idempotency keys do not come back.
@@ -308,6 +314,7 @@ left out:
 | `latest` | The newest saved batch: this is the actor's current state |
 | `journal` | Recent batches. `inline` means that the change is in this file |
 | `prev_seg` | The newest segment, once there is one |
+| `history` | How long earlier saves of this actor are kept. Missing if they are not |
 | `parent_sha256` | The hash that links a batch to the one before it |
 | `observed_ns` | A time at which the batch was known to be saved |
 
@@ -321,7 +328,7 @@ whole file. Never edit it: `godo` refuses a file that is not exactly in its own 
 | Save | Replaced: new `latest` and `journal`, sometimes `snapshot` and `prev_seg` |
 | Owner lets go | Replaced: no owner, same epoch |
 | `DeleteAll` | Replaced by a tombstone: no owner, epoch + 1 |
-| Cleanup | Never touched |
+| Cleanup | Usually unchanged. Cleanup can clear an owner that is dead. It can also replace the file without a change of meaning, so that a claim made at the same moment fails and is tried again |
 
 ## Idempotency keys: safe retries
 
@@ -348,29 +355,41 @@ ones. A retry after that window can run the write again. See
 
 ## Going back in time
 
-**PITR** means point-in-time recovery: getting the data as it was at an earlier moment.
-The **PITR window** is 7 days. `doctl export` writes the state at a chosen time or TXID
-to a new SQLite file:
+By default, `godo` keeps only the newest state of an actor. Earlier saves cannot be
+restored.
+
+**PITR** means point-in-time recovery: getting the data as it was at an earlier moment. To
+have it, set `PITR_WINDOW_DAYS` to a number of days from 1 to 30, on every node. This is the
+**PITR window**. An actor takes the setting of a node when that node claims it, and remembers
+it in `leader.json`. History starts then: turning it on does not bring back older saves.
+
+`doctl export` writes the state of an actor to a new SQLite file:
 
 ```sh
 ./doctl export cart alice -o now.sqlite
 ./doctl export cart alice --at-time 2026-12-28T09:00:00Z -o before.sqlite
 ```
 
-This only reads the bucket and works while all nodes are stopped. It does not change the
-live actor: to undo a mistake, copy what you need from the exported file with your own
-code.
+The first command always works. The second one, and `--at-txid`, need history. Both only
+read the bucket and work while all nodes are stopped. They do not change the live actor: to
+undo a mistake, copy what you need from the exported file with your own code.
 
-Once a day, one node deletes what the window no longer needs. It finds the newest
-snapshot that is at least 7 days old and checks it. Then it deletes what came before.
-Everything needed for the current state always stays, however old it is.
+With history, replaced objects stay until the window no longer needs them. This is what
+remains of an actor with a window of 7 days:
 
 ```mermaid
 flowchart LR
-    O["Older objects<br/>deleted"] ~~~ F["Newest snapshot that is<br/>at least 7 days old<br/>kept"]
-    F --> R["All later changes<br/>and snapshots<br/>kept"]
+    O["Older objects<br/>deleted"] ~~~ F["One snapshot from<br/>which the oldest save in<br/>the window is rebuilt"]
+    F --> R["All later changes,<br/>and some of the<br/>later snapshots"]
     R --> N["Current state<br/>always kept"]
 ```
+
+No node looks through all actors to clean up. Each one follows the reminders that are due,
+once an hour. Before it deletes older objects, it checks the snapshot that replaces them.
+What the current state needs always stays, however old it is.
+
+If you make the window shorter, saves from before the change keep the time that they were
+promised. See [history](storage.md#history-pitr_window_days) for examples.
 
 Times come from the clocks of your nodes, so keep those
 [within one second](storage.md#offline-export-and-retention). Ownership does not depend
@@ -385,10 +404,13 @@ on clock times.
 | A write is saved completely or not at all | One replacement of `leader.json` saves it, with its idempotency key |
 | A retry with the same key does not run a saved write twice, while the key is stored | The key is saved with the data |
 | Damaged or missing data is refused, not served | Hashes and checksums are checked on restore |
-| You can export any time in the last 7 days of the current generation | Cleanup keeps what that needs |
+| You can always export the current state of an actor that is not deleted | Cleanup never deletes what it needs |
+| With `PITR_WINDOW_DAYS` set, you can also export earlier states in that window, from when history was turned on | Cleanup keeps what they need |
 
 Some things are **not** guaranteed:
 
+- **Earlier states are gone by default.** Without `PITR_WINDOW_DAYS`, a mistake in your code
+  that changes or deletes data cannot be undone with `godo`.
 - **The bucket has to survive.** `godo` keeps no second copy elsewhere. Back it up, and
   never add a rule that expires or deletes objects.
 - **An error can hide a success.** HTTP 503, a timeout or a broken connection means "the
@@ -420,7 +442,8 @@ Some things are **not** guaranteed:
 | Lease | A node's permission to work, for a limited time |
 | LTX | The file format for changed SQLite pages |
 | Manifest | Another name for `leader.json` |
-| PITR window | The last 7 days, for which an earlier state can be exported |
+| PITR window | The days for which earlier states are kept. None by default |
+| Reminder | A note in the bucket that an actor has something to clean up |
 | Segment | One object with the batches of a full journal |
 | Snapshot | The whole database at one moment |
 | Tombstone | The `leader.json` of a deleted actor |
@@ -435,5 +458,7 @@ Some things are **not** guaranteed:
   contributors.
 - In the code: `durable/publisher.go` (claim, release, delete), `durable/lease.go`
   (heartbeats), `durable/journal_publish.go` (saving and sealing), `durable/compact.go`
-  (snapshots), `durable/restore.go`, `durable/retention.go` (cleanup) and `actor/turn.go`
-  (turns and idempotency).
+  (snapshots), `durable/restore.go`, `durable/window.go` (history), `durable/replaced.go`,
+  `durable/cleanup.go` and `durable/retention.go` (cleanup), and `actor/turn.go` (turns and
+  idempotency). The rules for deleting files also have a
+  [checked specification](../../spec/README.md).
