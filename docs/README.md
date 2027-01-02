@@ -25,6 +25,8 @@ read **Start here** first.
   logic.
 - **[Seat booking](../examples/booking/README.md)** is a web page that holds seats
   while customers pay, with an alarm that frees them.
+- **[Scheduler](../examples/scheduler/README.md)** runs one-time and cron jobs, with one
+  actor and one alarm for each job.
 
 ## Building an application
 

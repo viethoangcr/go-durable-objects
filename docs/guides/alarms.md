@@ -10,6 +10,8 @@ multiple future tasks, store them in a SQLite table inside the actor and
 schedule the alarm for the earliest due time, as in the
 [seat booking example](../../examples/booking/README.md). Alarms require durable storage;
 the `-local` mode of the bundled server and `actor.NewVolatile` reject them.
+For one-time and cron jobs, see the
+[scheduler example](../../examples/scheduler/README.md).
 
 ## Quick try (bundled counter example)
 

@@ -70,6 +70,9 @@ stopped. Leave it running and try any of the bundled examples:
   `CGO_ENABLED=1 go run ./examples/booking -local` and open
   [http://127.0.0.1:8080](http://127.0.0.1:8080) in two tabs. See the
   [booking guide](examples/booking/README.md).
+- **Scheduler (one-time and cron jobs):** Stop the demo server, then run
+  `CGO_ENABLED=1 go run ./examples/scheduler -local`. See the
+  [scheduler guide](examples/scheduler/README.md).
 
 ## API overview
 
