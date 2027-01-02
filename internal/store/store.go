@@ -76,6 +76,12 @@ type Opener interface {
 	Open(ctx context.Context, key string) (io.ReadCloser, string, error)
 }
 
+// CursorWalker is optional: prefix walks resuming strictly after startAfter
+// (S3/R2 ListObjectsV2 StartAfter). Stores without it fall back to Walk.
+type CursorWalker interface {
+	WalkFrom(ctx context.Context, prefix, startAfter string, visit func(ObjectMeta) error) error
+}
+
 func validVersion(v string) bool {
 	return v != "" && v != "*" && strings.TrimSpace(v) == v
 }

@@ -75,6 +75,10 @@ type shardState struct {
 	overflowDue     time.Time // earliest un-ACKed locally shed alarm (sentinel)
 	sentinelRunning bool
 	lastScan        time.Time
+	cursorKey       string    // highest hint key admitted in current cursor epoch
+	cursorMaxDue    time.Time // due time of cursorKey
+	cursorResetAt   time.Time // hourly full-scan safety reset
+	legacyPeers     bool      // true when cluster includes pre-upgrade 5m30s peer
 	capped          bool
 	refillNow       bool
 	wake            chan struct{}
@@ -125,6 +129,10 @@ func (s *alarmScanner) noteNotify(shard int, due time.Time) {
 	}
 	s.mu.Lock()
 	st := &s.shards[shard]
+	if st.cursorKey != "" && !due.After(st.cursorMaxDue) {
+		st.cursorKey = ""
+		st.cursorMaxDue = time.Time{}
+	}
 	// Ignore redundant notifications already covered by a capped shard's nextKnown watermark.
 	if st.capped && !st.nextKnown.IsZero() && !due.Before(st.nextKnown) {
 		s.mu.Unlock()
@@ -253,6 +261,13 @@ func (s *alarmScanner) finishSentinelIfEmpty(shard int) bool {
 		return true
 	}
 	return false
+}
+
+func (s *alarmScanner) resetCursor(shard int) {
+	s.mu.Lock()
+	s.shards[shard].cursorKey = ""
+	s.shards[shard].cursorMaxDue = time.Time{}
+	s.mu.Unlock()
 }
 
 func (s *alarmScanner) wakeCapped() {
@@ -384,6 +399,7 @@ func (p *Publisher) runShardLoop(ctx context.Context, owner shardOwner, shard in
 		mustScan := nextScanAt.IsZero() || !time.Now().Before(nextScanAt)
 		if isOwner && (!wasOwner || depSeq != lastDepSeq || (wasSingle && !singleNode)) {
 			mustScan = true
+			p.alarmScan.resetCursor(shard)
 		}
 		if isOwner && !hasAdaptive && changed != nil && nextScanAt.After(time.Now()) {
 			// Legacy shardOwner without departure distinction: preserve immediate rescan.
@@ -413,8 +429,14 @@ func (p *Publisher) runShardLoop(ctx context.Context, owner shardOwner, shard in
 
 		if mustScan {
 			p.alarmScan.mu.Lock()
-			if minHorizon > 0 && p.alarmScan.shards[shard].horizon > minHorizon {
-				p.alarmScan.shards[shard].horizon = minHorizon
+			st := &p.alarmScan.shards[shard]
+			st.legacyPeers = minHorizon <= alarmHorizon
+			if st.legacyPeers {
+				st.cursorKey = ""
+				st.cursorMaxDue = time.Time{}
+			}
+			if minHorizon > 0 && st.horizon > minHorizon {
+				st.horizon = minHorizon
 			}
 			p.alarmScan.mu.Unlock()
 
@@ -552,21 +574,37 @@ var errTooManyAlarms = errors.New("too many alarms are due soon; some will be la
 // adaptive horizon. The keys sort by time, so it reads only the beginning.
 func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]string) error {
 	now := time.Now()
+	cw, hasCursor := p.data.(store.CursorWalker)
 	p.alarmScan.mu.Lock()
-	horizon := p.alarmScan.shards[shard].horizon
+	st := &p.alarmScan.shards[shard]
+	horizon := st.horizon
 	if horizon <= 0 {
 		horizon = alarmHorizon
 	}
-	p.alarmScan.shards[shard].lastScan = now
+	st.lastScan = now
+	var startAfter string
+	useCursor := hasCursor && !st.legacyPeers
+	if useCursor {
+		if !now.Before(st.cursorResetAt) {
+			st.cursorKey = ""
+			st.cursorMaxDue = time.Time{}
+			st.cursorResetAt = now.Add(alarmMaxHorizon)
+		}
+		startAfter = st.cursorKey
+	}
 	p.alarmScan.mu.Unlock()
 
 	cutoff := now.Add(horizon)
 	unhandled := 0
 	scanned := 0
 	var nextKnown time.Time
+	var lastAdmittedKey string
+	var lastAdmittedDue time.Time
 	var hitCap bool
 
-	err := p.data.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(shard), func(item store.ObjectMeta) error {
+	walkCtx := telemetry.WithPurpose(ctx, "alarm")
+	prefix := store.AlarmShardPrefix(shard)
+	visit := func(item store.ObjectMeta) error {
 		scanned++
 		h, ok := store.ParseHint(item.Key)
 		switch {
@@ -585,9 +623,17 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]
 				nextKnown = h.Due()
 				return errTooManyAlarms
 			}
+			lastAdmittedKey = item.Key
+			lastAdmittedDue = h.Due()
 		}
 		return ctx.Err()
-	})
+	}
+	var err error
+	if useCursor && startAfter != "" {
+		err = cw.WalkFrom(walkCtx, prefix, startAfter, visit)
+	} else {
+		err = p.data.Walk(walkCtx, prefix, visit)
+	}
 	if unhandled > 0 {
 		p.tel.Log().Warn("due alarms belong to namespaces without an alarm handler", "shard", shard, "alarms", unhandled)
 	}
@@ -596,7 +642,7 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]
 	}
 
 	p.alarmScan.mu.Lock()
-	st := &p.alarmScan.shards[shard]
+	st = &p.alarmScan.shards[shard]
 	if err == nil || errors.Is(err, errTooManyAlarms) {
 		st.nextKnown = nextKnown
 		if !hitCap {
@@ -607,6 +653,10 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]
 			if !st.notifyDue.IsZero() && !st.notifyDue.After(cutoff) {
 				st.notifyDue = time.Time{}
 			}
+		}
+		if useCursor && unhandled == 0 && lastAdmittedKey != "" && lastAdmittedKey > st.cursorKey {
+			st.cursorKey = lastAdmittedKey
+			st.cursorMaxDue = lastAdmittedDue
 		}
 		// AIMD horizon adaptation: halve on multi-page or high heap pressure; grow +5m when sparse.
 		util := p.alarms.utilization()
