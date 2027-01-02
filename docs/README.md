@@ -23,6 +23,8 @@ read **Start here** first.
 - **[Generic state actor](../examples/state/README.md)** is a small Go service
   that lets an application in TypeScript or any language keep its own business
   logic.
+- **[Seat booking](../examples/booking/README.md)** is a web page that holds seats
+  while customers pay, with an alarm that frees them.
 
 ## Building an application
 

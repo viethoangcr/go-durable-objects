@@ -7,8 +7,9 @@ queue.
 
 Each durable actor holds **at most one scheduled alarm** at a time. To track
 multiple future tasks, store them in a SQLite table inside the actor and
-schedule the alarm for the earliest due time. Alarms require durable storage;
-`-local` and `actor.NewVolatile` reject them.
+schedule the alarm for the earliest due time, as in the
+[seat booking example](../../examples/booking/README.md). Alarms require durable storage;
+the `-local` mode of the bundled server and `actor.NewVolatile` reject them.
 
 ## Quick try (bundled counter example)
 
