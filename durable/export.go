@@ -27,8 +27,9 @@ type snapshotLink struct {
 	Observed int64     `json:"observed_ns,omitzero"`
 	// Base is the kept snapshot from which the batches up to Source restore, if it is
 	// not Previous. Changes is how many bytes of them there are.
-	Base    reference `json:"base,omitzero"`
-	Changes int64     `json:"changes,omitzero"`
+	Base    reference              `json:"base,omitzero"`
+	Changes int64                  `json:"changes,omitzero"`
+	Chunks  []ltxlog.SnapshotChunk `json:"chunks,omitempty"`
 }
 
 func (l snapshotLink) base() reference {
@@ -242,7 +243,12 @@ func (p *Publisher) confirmedByEntry(ctx context.Context, k store.ActorKey, gen 
 	if e.Observed != 0 && e.Observed >= e.Ref.Started {
 		return time.Unix(0, e.Observed).Add(p.clockError), nil
 	}
-	return p.confirmedBy(ctx, k, gen, e.Ref)
+	at, err := p.confirmedBy(ctx, k, gen, e.Ref)
+	if errors.Is(err, store.ErrNotFound) {
+		return at, fmt.Errorf("the save of %s has no recorded time yet: the next save or start records it, or a quiet actor within a minute. Choose an earlier time, or a TXID: %w",
+			time.Unix(0, e.Ref.Started).UTC().Format(time.RFC3339Nano), err)
+	}
+	return at, err
 }
 
 func (p *Publisher) confirmedByLink(ctx context.Context, k store.ActorKey, gen store.ID, m manifest, link snapshotLink) (time.Time, error) {

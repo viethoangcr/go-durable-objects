@@ -67,7 +67,7 @@ func (m manifest) valid() bool {
 		(m.Deleted && m.Owner != (store.ID{})) {
 		return false
 	}
-	if m.Format != manifestFormatV2 || !m.validJournal() || !m.History.valid() {
+	if m.Format != manifestFormat || !m.validJournal() || !m.History.valid() {
 		return false
 	}
 	if m.Latest == (reference{}) {

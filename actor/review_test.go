@@ -240,7 +240,7 @@ func testWriteBehindCleanRead(t *testing.T) {
 	}
 }
 
-func TestIdempotencyWindowIndexAndMonotonicWatermark(t *testing.T) {
+func TestIdempotencyWindowIndex(t *testing.T) {
 	sess := &localCheckSession{}
 	reg := Registry{
 		"iw": {
@@ -259,13 +259,6 @@ func TestIdempotencyWindowIndexAndMonotonicWatermark(t *testing.T) {
 					}
 					if err != nil {
 						return nil, err
-					}
-					var wm int64
-					if err := tx.SQL.QueryRowContext(ctx, "SELECT cutoff_ns FROM _do_request_watermark WHERE id=1").Scan(&wm); err != nil {
-						return nil, err
-					}
-					if wm <= 0 {
-						return nil, errors.New("expected positive monotonic watermark")
 					}
 					return &Response{Payload: []byte(idxName)}, nil
 				}},
@@ -342,5 +335,29 @@ func TestIdempotencyWindowDefaults(t *testing.T) {
 				t.Fatalf("handler ran %d times, want %d", runs, tc.runs)
 			}
 		})
+	}
+}
+
+// A node with a fast clock must not make later nodes prune fresh keys.
+func TestIdempotencyWindowRecoversFromFastClock(t *testing.T) {
+	runs := 0
+	m := manager(t, Registry{"iw": {Methods: map[string]Method{
+		"fast": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+			// Prune as a node two days ahead would.
+			cutoff := time.Now().Add(48*time.Hour - DefaultIdempotencyWindow)
+			return &Response{}, pruneRequests(ctx, tx.SQL.tx, cutoff.UnixNano())
+		}},
+		"run": {Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+			runs++
+			return &Response{}, nil
+		}},
+	}}}, localCheckPub{sess: &localCheckSession{}}, Options{})
+	for _, call := range [][2]string{{"fast", "fast"}, {"run", "k"}, {"run", "other"}, {"run", "k"}} {
+		if _, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: call[0], IdempotencyKey: call[1]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runs != 2 {
+		t.Fatalf("handler ran %d times, want 2: a fresh key was pruned", runs)
 	}
 }

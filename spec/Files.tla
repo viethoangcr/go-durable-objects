@@ -26,10 +26,10 @@ CONSTANTS
     MaxEpoch        \* how often it gets a new owner, or the cleaning node writes the pointer of a free actor
 
 (* @typeAlias: pointer = { owner: Str, epoch: Int, latest: Int, snapshot: Int, window: $window };
-   @typeAlias: save = { at: Int, epoch: Int, promised: Int };
+   @typeAlias: save = { at: Int, epoch: Int, promised: Int, pack: Int, by: Int };
    @typeAlias: snapshot = { save: Int, base: Int, epoch: Int };
    @typeAlias: file = { kind: Str, number: Int, epoch: Int };
-   @typeAlias: node = { step: Str, pointer: $pointer, clock: Int, saving: Int, uploading: Int, ready: Int };
+   @typeAlias: node = { step: Str, pointer: $pointer, clock: Int, saving: Int, uploading: Int, ready: Int, packing: Int };
    @typeAlias: cleaner = { step: Str, pointer: $pointer, clock: Int, wrote: Bool };  *)
 FilesAliases == TRUE
 
@@ -60,10 +60,20 @@ vars == <<now, pointer, files, deletes, nodes, cleaner, snapshots, used, saves, 
 (* Files and snapshots. Save 1 is stored as a snapshot, number 0. *)
 
 Change(n, epoch) == [ kind |-> "change",   number |-> n, epoch |-> epoch ]
+Pack(n, epoch)   == [ kind |-> "pack",     number |-> n, epoch |-> epoch ]  \* its last change is n
 Snapshot(i)      == [ kind |-> "snapshot", number |-> i, epoch |-> 0 ]
 Note(i)          == [ kind |-> "note",     number |-> i, epoch |-> 0 ]
 
 None == -1                          \* no snapshot
+
+\* The change of save n is in a file of its own, or in a pack that the owner of epoch "by" made.
+StoredIn(n) == IF saves[n].pack = 0 THEN Change(n, saves[n].epoch) ELSE Pack(saves[n].pack, saves[n].by)
+\* @type: $file => Bool;
+HasChanges(f) == f.kind \in {"change", "pack"}
+
+\* The saves that a pack up to n takes: all before it that are not in a pack yet.
+NotPacked(n) == {i \in DOMAIN saves : 1 < i /\ i <= n /\ saves[i].pack = 0}
+ChangesOf(some) == files \intersect {Change(i, saves[i].epoch) : i \in some}
 
 SaveOf(i) == snapshots[i].save      \* the last save that snapshot i contains
 TimeOf(i) == saves[SaveOf(i)].at
@@ -76,7 +86,7 @@ First(some) == CHOOSE i \in some : \A j \in some : SaveOf(i) <= SaveOf(j)
 (* What must always be true *)
 
 ChangesExist(after, to, have) ==
-    \A n \in DOMAIN saves : after < n /\ n <= to => Change(n, saves[n].epoch) \in have
+    \A n \in DOMAIN saves : after < n /\ n <= to => StoredIn(n) \in have
 
 \* A reader starts at the snapshot in use. For an older save n it goes back from note to note, to the first
 \* snapshot after n, and starts from the base of that one.
@@ -105,27 +115,28 @@ PromisesAreInTheWindow == \A n \in DOMAIN saves : Promised(n) => saves[n].at > B
 (* What the owner deletes *)
 
 \* All files that are only needed to restore saves before snapshot i.
-Before(i) == {f \in files : \/ f.kind = "change" /\ f.number <= SaveOf(i)
-                            \/ f.kind /= "change" /\ SaveOf(f.number) < SaveOf(i)}
+Before(i) == {f \in files : \/ HasChanges(f) /\ f.number <= SaveOf(i)
+                            \/ ~HasChanges(f) /\ SaveOf(f.number) < SaveOf(i)}
 
 \* A snapshot, new, came into use and replaced another, old. With history, at most old can go.
-\* Without history, everything before new can go.
-DeleteReplaced(old, new, history) ==
-    deletes' = deletes \union (IF ~history THEN Before(new)
+\* Without history, everything before new can go. more: what the same write replaced with a pack.
+\* @type: (Int, Int, Bool, Set($file)) => Bool;
+DeleteReplaced(old, new, history, more) ==
+    deletes' = deletes \union more \union (IF ~history THEN Before(new)
                                ELSE IF Base(new) /= old THEN files \intersect {Snapshot(old)} ELSE {})
 
 \* The owner reads the clock before it writes the pointer. Later would be a mistake: the next owner may have
 \* looked at the clock in between, when there was still history.
-\* @type: (Int, Int, $window) => Bool;
-Replaced(old, new, window) ==
+\* @type: (Int, Int, $window, Set($file)) => Bool;
+Replaced(old, new, window, more) ==
     IF Mistake = "owner reads the clock after the write"
-    THEN undecided' = undecided \union {<<old, new, window>>} /\ UNCHANGED deletes
-    ELSE DeleteReplaced(old, new, Window(window, now) > 0) /\ UNCHANGED undecided
+    THEN undecided' = undecided \union {<<old, new, window>>} /\ deletes' = deletes \union more
+    ELSE DeleteReplaced(old, new, Window(window, now) > 0, more) /\ UNCHANGED undecided
 
 DecideLate ==
     \E r \in undecided :
       /\ undecided' = undecided \ {r}
-      /\ DeleteReplaced(r[1], r[2], Window(r[3], now) > 0)
+      /\ DeleteReplaced(r[1], r[2], Window(r[3], now) > 0, {})
       /\ UNCHANGED <<now, pointer, files, nodes, cleaner, snapshots, used, saves>>
 
 DeleteArrives(f) ==
@@ -137,32 +148,42 @@ DeleteArrives(f) ==
 
 NoPointer == [ owner |-> Nobody, epoch |-> 0, latest |-> 0, snapshot |-> 0,
                window |-> [ keep |-> 0, from |-> 0, old |-> 0, until |-> 0 ] ]
-Stopped == [ step |-> "stopped", pointer |-> NoPointer, clock |-> 0, saving |-> 0, uploading |-> None, ready |-> None ]
+Stopped == [ step |-> "stopped", pointer |-> NoPointer, clock |-> 0, saving |-> 0, uploading |-> None, ready |-> None,
+             packing |-> 0 ]
 
 \* Node n replaces the pointer that it knows with new.
 \*   lands:    the write succeeds. The bucket refuses it if the pointer has changed.
 \*   answered: the node learns that it succeeded. Otherwise the answer was "no", or it was lost. Then the node stops,
 \*             and deletes nothing.
+\*   pack:     the write can also replace changes with the pack that is ready. Then their own files can go.
 \* @type: (Str, $pointer) => Bool;
 Write(n, new) ==
     LET me  == nodes[n]
         old == me.pointer.snapshot
-    IN \E lands, answered \in BOOLEAN :
+    IN \E lands, answered \in BOOLEAN, pack \in {0, me.packing} :
+       LET taken == NotPacked(pack)
+           replaced == IF answered \/ Mistake = "delete although the reply was lost" THEN ChangesOf(taken)
+                       ELSE IF pack /= 0 /\ Mistake = "delete a pack although the reply was lost"
+                       THEN {Pack(pack, new.epoch)} ELSE {}
+       IN
         /\ lands => me.pointer = pointer
         /\ answered => lands
         /\ pointer' = IF lands THEN new ELSE pointer
         /\ used' = IF lands THEN used \union {new.snapshot} ELSE used
-        /\ saves' = IF lands /\ new.latest > me.pointer.latest
-                    THEN [saves EXCEPT ![new.latest] =
-                             [ at |-> me.saving, epoch |-> new.epoch, promised |-> me.saving + new.window.keep ]]
-                    ELSE saves
+        /\ saves' = IF ~lands THEN saves
+                    ELSE [i \in DOMAIN saves |->
+                             IF i = new.latest /\ i > me.pointer.latest
+                             THEN [ at |-> me.saving, epoch |-> new.epoch, promised |-> me.saving + new.window.keep,
+                                    pack |-> 0, by |-> 0 ]
+                             ELSE IF i \in taken THEN [saves[i] EXCEPT !.pack = pack, !.by = new.epoch] ELSE saves[i]]
         /\ nodes' = [nodes EXCEPT ![n] =
                          IF answered /\ new.owner = n
-                         THEN [me EXCEPT !.pointer = new, !.saving = 0, !.ready = None]
+                         THEN [me EXCEPT !.pointer = new, !.saving = 0, !.ready = None,
+                                         !.packing = IF pack = 0 THEN @ ELSE 0]
                          ELSE Stopped]
         /\ IF new.snapshot /= old /\ (answered \/ Mistake = "delete although the reply was lost")
-           THEN Replaced(old, new.snapshot, new.window)
-           ELSE UNCHANGED <<deletes, undecided>>
+           THEN Replaced(old, new.snapshot, new.window, replaced)
+           ELSE deletes' = deletes \union replaced /\ UNCHANGED undecided
 
 \* It reads the clock, t, after the pointer. If it does so later than here, this step can just as well come later: if
 \* the pointer changes in between, the write will fail anyway.
@@ -194,6 +215,26 @@ UploadChange(n) ==
     /\ files' = files \union {Change(me.pointer.latest + 1, me.pointer.epoch)}
     /\ nodes' = [nodes EXCEPT ![n].saving = now]
     /\ UNCHANGED <<now, pointer, deletes, cleaner, snapshots, used, saves, undecided>>
+
+\* The owner puts all changes that have a file of their own into one pack. The pointer names it later, with any write.
+\* Real names are random: a second pack up to the same save is another file than the one that was thrown away.
+UploadPack(n) ==
+    LET me == nodes[n]
+        k  == me.pointer.latest
+    IN  /\ me.step = "owner" /\ me.packing = 0 /\ me.pointer = pointer /\ k \in NotPacked(k)
+        /\ files' = files \union {Pack(k, me.pointer.epoch)}
+        /\ nodes' = [nodes EXCEPT ![n].packing = k]
+        /\ deletes' = (deletes \ {Pack(k, me.pointer.epoch)}) \union
+                          (IF Mistake = "delete changes before the pack is used" THEN ChangesOf(NotPacked(k)) ELSE {})
+        /\ UNCHANGED <<now, pointer, cleaner, snapshots, used, saves, undecided>>
+
+\* The owner does not need the pack any more, and no write has named it.
+ThrowPackAway(n) ==
+    LET me == nodes[n] IN
+    /\ me.step = "owner" /\ me.packing /= 0
+    /\ deletes' = deletes \union (files \intersect {Pack(me.packing, me.pointer.epoch)})
+    /\ nodes' = [nodes EXCEPT ![n].packing = 0]
+    /\ UNCHANGED <<now, pointer, files, cleaner, snapshots, used, saves, undecided>>
 
 \* @type: $node => Int;
 Newest(me) == IF me.ready = None THEN me.pointer.snapshot ELSE me.ready
@@ -236,7 +277,7 @@ FinishSnapshot(n) ==
     /\ me.step = "owner" /\ me.uploading /= None
     /\ files' = files \union {Snapshot(me.uploading), Note(me.uploading)}
     /\ nodes' = [nodes EXCEPT ![n].uploading = None, ![n].ready = me.uploading]
-    /\ IF Mistake = "delete before use" THEN Replaced(me.pointer.snapshot, me.uploading, me.pointer.window)
+    /\ IF Mistake = "delete before use" THEN Replaced(me.pointer.snapshot, me.uploading, me.pointer.window, {})
        ELSE UNCHANGED <<deletes, undecided>>
     /\ UNCHANGED <<now, pointer, cleaner, snapshots, used, saves>>
 -----------------------------------------------------------------------------
@@ -287,10 +328,10 @@ CleanerDeletes == \E gone \in BOOLEAN :
         \* Uploaded by an owner that lost the actor before it could use them
         ended(e) == \/ e < p.epoch \/ (e = p.epoch /\ p.owner = Nobody)
                     \/ Mistake = "cleaner deletes what the owner has not used yet"
-        unused   == {f \in files : IF f.kind = "change" THEN f.number > p.latest /\ ended(f.epoch)
+        unused   == {f \in files : IF HasChanges(f) THEN f.number > p.latest /\ ended(f.epoch)
                                    ELSE SaveOf(f.number) > SaveOf(p.snapshot) /\ ended(snapshots[f.number].epoch)}
         \* Contains the same save as the snapshot in use. A snapshot must contain a later one to come into use.
-        copies   == {f \in files : f.kind /= "change" /\ f.number /= p.snapshot /\ SaveOf(f.number) = SaveOf(p.snapshot)}
+        copies   == {f \in files : ~HasChanges(f) /\ f.number /= p.snapshot /\ SaveOf(f.number) = SaveOf(p.snapshot)}
     IN  /\ cleaner.step = "cleaning"
         /\ gone => Snapshot(Base(p.snapshot)) \notin files \ deletes
         /\ deletes' = deletes \union unused \union copies \union (files \intersect {Snapshot(i) : i \in skipped})
@@ -305,8 +346,8 @@ StartWith(keep) ==
     /\ now = 1
     /\ pointer = [ owner |-> Nobody, epoch |-> 0, latest |-> 1, snapshot |-> 0,
                    window |-> [ keep |-> keep, from |-> 0, old |-> 0, until |-> 0 ] ]
-    /\ saves = [i \in 1..MaxSaves |-> IF i = 1 THEN [ at |-> 1, epoch |-> 0, promised |-> 1 + keep ]
-                                      ELSE [ at |-> 0, epoch |-> 0, promised |-> 0 ]]
+    /\ saves = [i \in 1..MaxSaves |-> IF i = 1 THEN [ at |-> 1, epoch |-> 0, promised |-> 1 + keep, pack |-> 0, by |-> 0 ]
+                                      ELSE [ at |-> 0, epoch |-> 0, promised |-> 0, pack |-> 0, by |-> 0 ]]
     /\ files = {Snapshot(0)}
     /\ deletes = {}
     /\ nodes = [n \in Nodes |-> Stopped]
@@ -328,6 +369,8 @@ Steps ==
     \/ \E n \in Nodes, t \in 1..MaxTime : ReadPointer(n, t)
     \/ \E n \in Nodes, setting \in Settings : TakeOver(n, setting)
     \/ \E n \in Nodes : UploadChange(n)
+    \/ \E n \in Nodes : UploadPack(n)
+    \/ \E n \in Nodes : ThrowPackAway(n)
     \/ \E n \in Nodes : Save(n)
     \/ \E n \in Nodes : UseSnapshot(n)
     \/ \E n \in Nodes : Release(n)
@@ -356,8 +399,10 @@ CanWrite(n) == nodes[n].pointer = pointer
 CanBeUsed(i) == i \in used \/ \E n \in Nodes : CanWrite(n) /\ i \in {nodes[n].uploading, nodes[n].ready}
 \* @type: $file => Bool;
 CanBeNamed(f) ==
-    IF f.kind /= "change" THEN CanBeUsed(f.number)
-    ELSE IF f.number <= pointer.latest THEN f.epoch = saves[f.number].epoch
+    IF f.kind = "pack" THEN \/ \E n \in DOMAIN saves : saves[n].pack = f.number /\ saves[n].by = f.epoch
+                            \/ \E n \in Nodes : CanWrite(n) /\ nodes[n].packing = f.number /\ f.epoch = pointer.epoch
+    ELSE IF f.kind /= "change" THEN CanBeUsed(f.number)
+    ELSE IF f.number <= pointer.latest THEN f = StoredIn(f.number)
     ELSE f.epoch = pointer.epoch /\ \E n \in Nodes : CanWrite(n) /\ nodes[n].saving /= 0
 View == << now, pointer, cleaner, used, saves, undecided,
            {f \in files \ deletes : CanBeNamed(f)},

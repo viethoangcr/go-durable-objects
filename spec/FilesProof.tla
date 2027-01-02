@@ -27,6 +27,13 @@ SavesAreInOrder ==
     /\ rule.from <= now /\ rule.keep >= 0
     /\ (rule.old = 0 /\ rule.until = 0) \/ rule.old > rule.keep
 
+\* A pack takes everything before it that is not in a pack.
+PacksAreInOrder ==
+    \A n \in DOMAIN saves : saves[n].pack /= 0 =>
+        /\ 1 < n /\ n <= saves[n].pack /\ saves[n].pack <= pointer.latest
+        /\ saves[n].by \in 0..pointer.epoch
+        /\ NotPacked(saves[n].pack) = {}
+
 \* See the same fact in WindowProof.
 PromisesAreCovered ==
     \A n \in DOMAIN saves : Promised(n) =>
@@ -54,6 +61,7 @@ IsEarlier(p) ==
     /\ p.epoch \in 0..pointer.epoch /\ p.latest \in 1..pointer.latest /\ p.snapshot \in used
     /\ SaveOf(p.snapshot) <= p.latest
     /\ p.epoch = pointer.epoch /\ p.owner = Nobody => p = pointer
+    /\ p.epoch = pointer.epoch => pointer.owner \in {p.owner, Nobody}
 
 OneNode(m) ==
     LET me == nodes[m] IN
@@ -63,6 +71,13 @@ OneNode(m) ==
     /\ \A i \in {me.uploading, me.ready} \ {None} : i \in DOMAIN snapshots /\ Exists(i)
     /\ me.step = "taking over" => me.saving = 0 /\ me.uploading = None /\ me.ready = None
     /\ me.step = "owner" => me.pointer.owner = m
+    \* Later owners wrote what it does not know of.
+    /\ me.step = "owner" =>
+         \A n \in DOMAIN saves : me.pointer.latest < n /\ n <= pointer.latest => saves[n].epoch > me.pointer.epoch
+    \* Nobody has named the pack that waits.
+    /\ me.packing /= 0 =>
+         /\ me.step = "owner" /\ me.packing \in 2..me.pointer.latest
+         /\ \A n \in DOMAIN saves : ~(saves[n].pack = me.packing /\ saves[n].by = me.pointer.epoch)
     /\ Current(m) =>
          /\ me.clock <= now /\ rule.from <= me.clock
          /\ me.step = "taking over" => saves[pointer.latest].at <= me.clock
@@ -70,6 +85,10 @@ OneNode(m) ==
               /\ me.pointer.latest < MaxSaves
               /\ saves[pointer.latest].at < me.saving /\ rule.from < me.saving /\ me.saving <= now
               /\ Change(pointer.latest + 1, pointer.epoch) \in left
+         \* It can be gone only if all that it holds is not needed any more.
+         /\ me.packing /= 0 =>
+              /\ me.packing \in NotPacked(me.packing)
+              /\ ChangesOf(NotPacked(me.packing)) \subseteq deletes \/ Pack(me.packing, pointer.epoch) \in left
          /\ me.uploading = None \/ me.ready = None
          /\ \A i \in DOMAIN snapshots : i = me.uploading \/ i = me.ready =>
               /\ i > inUse
@@ -94,7 +113,7 @@ NeededFilesExist ==
 \* @type: ($pointer, Int) => Bool;
 Ended(p, e) == e < p.epoch \/ (e = p.epoch /\ p.owner = Nobody)
 FilesAreKnown ==
-    /\ \A f \in files : f.kind = "change" => f.epoch <= pointer.epoch
+    /\ \A f \in files : HasChanges(f) => f.epoch <= pointer.epoch
     /\ pointer.owner /= Nobody =>
          \A f \in deletes : ~(f.kind = "change" /\ f.number > pointer.latest /\ f.epoch = pointer.epoch)
 
@@ -112,6 +131,7 @@ Cleaning ==
              \* What came after p was written by later owners, or by the owner in p.
              /\ \A i \in used : SaveOf(i) > SaveOf(s) => ~Ended(p, snapshots[i].epoch)
              /\ \A n \in DOMAIN saves : p.latest < n /\ n <= pointer.latest => ~Ended(p, saves[n].epoch)
+             /\ \A n \in DOMAIN saves : p.latest < saves[n].pack => ~Ended(p, saves[n].by)
              \* If it will delete the base of s, nobody can choose this base any more.
              /\ /\ cleaner.wrote \/ (p.window.keep = 0 /\ p.window.old = 0)
                 /\ TimeOf(s) <= Begins(p.window, t)
@@ -119,13 +139,13 @@ Cleaning ==
                    /\ \A i \in used : SaveOf(i) > SaveOf(s) => SaveOf(Base(i)) >= SaveOf(s)
 
 Situation ==
-    /\ Types /\ SavesAreInOrder /\ PromisesAreCovered /\ SnapshotsAreInOrder
+    /\ Types /\ SavesAreInOrder /\ PacksAreInOrder /\ PromisesAreCovered /\ SnapshotsAreInOrder
     /\ \A m \in Nodes : OneNode(m)
     /\ NeededFilesExist /\ FilesAreKnown /\ Cleaning
 -----------------------------------------------------------------------------
 (* Any values that fit the list. This is how the checker is told to choose them freely. *)
 
-AllFiles == [kind: {"change"}, number: 1..MaxSaves, epoch: 0..MaxEpoch] \union
+AllFiles == [kind: {"change", "pack"}, number: 1..MaxSaves, epoch: 0..MaxEpoch] \union
             [kind: {"snapshot", "note"}, number: 0..MaxSnapshots, epoch: {0}]
 
 \* Everybody who has a copy of the pointer, and the bucket itself.
@@ -135,8 +155,10 @@ AnySituation ==
     /\ now \in Int
     /\ files \in SUBSET AllFiles /\ deletes \in SUBSET AllFiles /\ used \in SUBSET (0..MaxSnapshots)
     /\ undecided = {}
-    /\ \E at \in [1..MaxSaves -> Int], epoch \in [1..MaxSaves -> 0..MaxEpoch], promised \in [1..MaxSaves -> Int] :
-         saves = [n \in 1..MaxSaves |-> [ at |-> at[n], epoch |-> epoch[n], promised |-> promised[n] ]]
+    /\ \E at \in [1..MaxSaves -> Int], epoch \in [1..MaxSaves -> 0..MaxEpoch], promised \in [1..MaxSaves -> Int],
+          pack \in [1..MaxSaves -> 0..MaxSaves], by \in [1..MaxSaves -> 0..MaxEpoch] :
+         saves = [n \in 1..MaxSaves |-> [ at |-> at[n], epoch |-> epoch[n], promised |-> promised[n],
+                                          pack |-> pack[n], by |-> by[n] ]]
     /\ \E save \in [0..MaxSnapshots -> 0..MaxSaves], base \in [0..MaxSnapshots -> 0..MaxSnapshots],
           epoch \in [0..MaxSnapshots -> 0..MaxEpoch] :
          snapshots = [i \in 0..MaxSnapshots |-> [ save |-> save[i], base |-> base[i], epoch |-> epoch[i] ]]
@@ -148,9 +170,11 @@ AnySituation ==
          IN  /\ pointer = p("bucket")
              /\ \E step \in [Nodes -> {"stopped", "taking over", "owner"}], clock \in [Nodes -> Int],
                    saving \in [Nodes -> Int],
-                   uploading \in [Nodes -> -1..MaxSnapshots], ready \in [Nodes -> -1..MaxSnapshots] :
+                   uploading \in [Nodes -> -1..MaxSnapshots], ready \in [Nodes -> -1..MaxSnapshots],
+                   packing \in [Nodes -> 0..MaxSaves] :
                   nodes = [m \in Nodes |-> [ step |-> step[m], pointer |-> p(m), clock |-> clock[m],
-                                             saving |-> saving[m], uploading |-> uploading[m], ready |-> ready[m] ]]
+                                             saving |-> saving[m], uploading |-> uploading[m], ready |-> ready[m],
+                                             packing |-> packing[m] ]]
              /\ \E step \in {"waiting", "cleaning"}, clock \in Int, wrote \in BOOLEAN :
                   cleaner = [ step |-> step, pointer |-> p("cleaner"), clock |-> clock, wrote |-> wrote ]
     /\ Situation
@@ -163,6 +187,8 @@ AnyStep ==
     \/ \E n \in Nodes : ReadPointer(n, now)
     \/ \E n \in Nodes, setting \in Int : setting >= 0 /\ TakeOver(n, setting)
     \/ \E n \in Nodes : UploadChange(n)
+    \/ \E n \in Nodes : UploadPack(n)
+    \/ \E n \in Nodes : ThrowPackAway(n)
     \/ \E n \in Nodes : Save(n)
     \/ \E n \in Nodes : UseSnapshot(n)
     \/ \E n \in Nodes : Release(n)

@@ -48,7 +48,7 @@ type of actor: all carts share the same code and tables.
 | `meta/do/…/leader.json` | The actor's **manifest**: its owner, and the list of data that makes up its current state | Replaced on every save |
 | `meta/nodes/<node>.json` | One node's **heartbeat**: proof that the node is alive | Replaced every few seconds |
 | `data/do/…/snapshot/….ltx` | A **snapshot**: the whole database at one moment | Never |
-| `data/do/…/log/….ltx` | One large change | Never |
+| `data/do/…/log/….ltx` | One large change, until the next segment takes it in | Never |
 | `data/do/…/seg/….seg` | A **segment**: up to 32 saves in one object | Never |
 | `meta/cleanup/…` | A **reminder** to clean up this actor at a certain time | Never |
 
@@ -171,17 +171,19 @@ anyone can take over.
 ### 4. Sealing
 
 The recent batches listed in `leader.json` are its **journal**. The journal cannot grow
-forever, because the whole file is rewritten on each save. When the next batch would
-bring the journal above 32 batches or `leader.json` above 64 KiB, `godo` **seals** the
-journal:
+forever, because the whole file is rewritten on each save. Before
+the journal reaches 32 batches or `leader.json` reaches 64 KiB, `godo` **seals** it:
 
-1. It writes the batches in the journal to one new segment object.
-2. It reads the segment back and checks it.
-3. With the next save, `leader.json` points to the segment and starts a new journal
-   with only the new batch.
+1. It writes the batches in the journal to one new segment object, compressed together.
+   Batches in a row often change the same pages, so this makes them much smaller.
+2. It reads the segment back and checks it. Saves continue in the meantime.
+3. When the journal is full, the next save makes `leader.json` point to the segment. Only
+   batches that are not in the segment stay in the journal.
+4. Changes that were in their own `log/` object are now in the segment too, so the owner
+   deletes those objects. Changes of more than 1 MiB stay where they are, and the segment
+   refers to them. So do changes that a previous owner uploaded.
 
-Each segment points to the one before it, so they form a chain. Changes that were
-already in their own `log/` object stay there, and the segment refers to them.
+Each segment points to the one before it, so they form a chain.
 
 One exception: if fewer than 4 batches are in the journal, a small new batch that does
 not fit goes to its own `log/` object, and nothing is sealed.
@@ -190,7 +192,7 @@ not fit goes to its own `log/` object, and nothing is sealed.
 
 Rebuilding an actor from thousands of small changes would be slow. So `godo`
 regularly writes a new snapshot of the whole database. This is **compaction**. It runs
-in the background, when the changes since the last snapshot are as large as the
+in the background, when the stored changes since the last snapshot are as large as the
 snapshot itself (and at least 1 MiB), or spread over many objects
 ([exact rules](storage.md#offline-export-and-retention)).
 
@@ -292,7 +294,7 @@ left out:
 
 ```json
 {
-  "format": 2,
+  "format": 3,
   "transition_id": "14a9…",
   "generation": "df1d…",
   "owner": "cf4a…",

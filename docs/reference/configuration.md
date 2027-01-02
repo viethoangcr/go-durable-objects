@@ -68,7 +68,7 @@ prefix. `godo` appends `v1/` automatically:
 | `GROUP_COMMIT_WINDOW_MS` | `10` | `0..20` | No | Wait window to batch concurrent turns into one manifest CAS PUT. |
 | `IDLE_DB_CLOSE_DELAY_S` | `15` | `5..300` | No | Idle delay before closing an open SQLite handle. It sets the close timer in `static` and raises the idle-close floor in `adaptive` when not under pressure. The default `IDLE_EVICT_DELAY_S` is `2×` this. |
 | `MAX_OPEN_DBS_PER_POD` | `1000` | `500..10000` | No | Maximum simultaneously open SQLite DB handles per pod. |
-| `COMPACTION_RATIO` | `1` | `1..4` | Yes | Trigger background snapshot compaction when tail bytes reach `ratio × snapshot`. |
+| `COMPACTION_RATIO` | `1` | `1..4` | Yes | Trigger background snapshot compaction when the stored (compressed) tail bytes reach `ratio × snapshot`. |
 
 ## 3. Actor runtime (`config.Runtime.Actor`)
 
@@ -113,9 +113,9 @@ refuse. See [compatibility](compatibility.md#storage-formats).
 | Env var | Default | Valid range | Purpose |
 | --- | --- | --- | --- |
 | `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 24 KiB` compressed) LTX deltas in the manifest trailer after the first batch (`1` PUT per commit). Batch 1 is always external. |
-| `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Delay in ms before an idle actor with history writes its `.ack` observation receipt. |
-| `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. If more, 5 objects per MiB of snapshot are allowed instead. |
+| `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Shortest delay in ms before an idle actor with history writes its `.ack` observation receipt. If saves usually follow each other within 40 seconds, the delay grows up to 30 times, at most 60 seconds. |
+| `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum stored tail bytes in KiB before background compaction triggers. |
+| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. Files of up to 1 MiB that the next segment takes in do not count; a node keeps about 64 MiB of them in memory for that. If more, 5 objects per MiB of snapshot are allowed instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 | `PITR_WINDOW_DAYS` | `0` | `0..30` | How many days back an actor can be [restored with `doctl`](../guides/storage.md#history-pitr_window_days). `0` turns history off and keeps only the newest version. |
 

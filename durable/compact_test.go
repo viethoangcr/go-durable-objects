@@ -319,20 +319,21 @@ func TestCompactionDue(t *testing.T) {
 		objects  int
 		snapshot int64
 		logs     int64
+		stored   int64 // the same, compressed
 		want     bool
 	}{
-		{"below every limit", 1, 1, 31, 0, mib - 1, false},
-		{"objects", 1, 1, 32, 0, 0, true},
-		{"below the objects per MiB", 1, 1, 499, 100 * mib, 0, false},
-		{"objects per MiB", 1, 1, 500, 100 * mib, 0, true},
-		{"minimum bytes", 1, 1, 1, 0, mib, true},
-		{"below the snapshot size", 1, 1, 1, 4 * mib, 4*mib - 1, false},
-		{"snapshot size", 1, 1, 1, 4 * mib, 4 * mib, true},
-		{"below the ratio", 2, 1, 1, 4 * mib, 8*mib - 1, false},
-		{"ratio", 2, 1, 1, 4 * mib, 8 * mib, true},
-		{"room before the hard limits", 1, 1535, 1, 1024 * mib, 176*mib - 1, false},
-		{"batches", 1, 1536, 1, 1024 * mib, 0, true},
-		{"log bytes", 1, 1, 1, 1024 * mib, 176 * mib, true},
+		{"below every limit", 1, 1, 31, 0, 0, mib - 1, false},
+		{"objects", 1, 1, 32, 0, 0, 0, true},
+		{"below the objects per MiB", 1, 1, 499, 100 * mib, 0, 0, false},
+		{"objects per MiB", 1, 1, 500, 100 * mib, 0, 0, true},
+		{"minimum bytes", 1, 1, 1, 0, 0, mib, true},
+		{"below the snapshot size", 1, 1, 1, 4 * mib, 0, 4*mib - 1, false},
+		{"snapshot size", 1, 1, 1, 4 * mib, 0, 4 * mib, true},
+		{"below the ratio", 2, 1, 1, 4 * mib, 0, 8*mib - 1, false},
+		{"ratio", 2, 1, 1, 4 * mib, 0, 8 * mib, true},
+		{"room before the hard limits", 1, 1535, 1, 1024 * mib, 176*mib - 1, 0, false},
+		{"batches", 1, 1536, 1, 1024 * mib, 0, 0, true},
+		{"log bytes", 1, 1, 1, 1024 * mib, 176 * mib, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := node(t, storetest.New(time.Now), 20*time.Second)
@@ -343,7 +344,7 @@ func TestCompactionDue(t *testing.T) {
 			defer s.mu.Unlock()
 			latest := s.m.Latest
 			s.m.Latest.Batch = s.m.Snapshot.Batch + tc.tail
-			s.objectCount, s.snapshotBytes, s.logBytes = tc.objects, tc.snapshot, tc.logs
+			s.objectCount, s.snapshotBytes, s.tail = tc.objects, tc.snapshot, tail{tc.logs, tc.stored}
 			if got := s.due(); got != tc.want {
 				t.Errorf("due = %t, want %t", got, tc.want)
 			}
@@ -386,6 +387,7 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := node(t, storetest.New(time.Now), 20*time.Second)
 		p.minCompactObjects, p.enableInline = 3, false
+		p.held.Add(maxHeldBytes + 1) // no segment takes in the files
 		p.runMaintenance(1)
 		m := seeded(t, p, 1)
 		expect(t, m, "one", "1")
@@ -425,6 +427,7 @@ func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
 				pause := &pauseSnapshot{mem, make(chan string, 1), make(chan struct{})}
 				p := node(t, pause, 20*time.Second)
 				p.minCompactObjects, p.enableInline = 3, false
+				p.held.Add(maxHeldBytes + 1) // no segment takes in the files
 				p.runMaintenance(1)
 				m := managerWithOptions(t, p, 1, actor.Options{GroupWindow: 20 * time.Millisecond})
 				seed(t, m, testKey.ID)

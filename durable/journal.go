@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	manifestFormatV2     = 2
+	manifestFormat       = 3
 	maxManifestBytes     = 64 << 10
 	maxManifestWireBytes = maxManifestBytes + 16<<10
 	maxJournalEntries    = 32
@@ -29,6 +29,9 @@ const (
 	minSealEntries       = 4
 	segmentMagic         = "GSEG"
 	maxSegmentBytes      = store.MaxBatchBytes
+	maxPackedBytes       = store.MaxBatchBytes // in one segment, before compression
+	maxPackedFile        = 1 << 20             // a larger batch keeps its own file
+	maxHeldBytes         = 64 << 20            // memory of the node for files that the next segment packs
 )
 
 var manifestBufPool = sync.Pool{
@@ -50,8 +53,9 @@ func releaseManifestBuf(bp *[]byte, buf []byte) {
 }
 
 var (
-	zstdEnc, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
-	zstdDec, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(store.MaxBatchBytes))
+	zstdEnc, _    = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedFastest))
+	segmentEnc, _ = zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault))
+	zstdDec, _    = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(store.MaxBatchBytes))
 )
 
 // segRef points to an immutable single-object sealed journal segment (.seg).
@@ -84,7 +88,7 @@ type journalEntry struct {
 	Compressed bool      `json:"zstd,omitzero"`
 	Offset     uint32    `json:"offset,omitzero"`
 	Length     uint32    `json:"length,omitzero"`
-	rawData    []byte    // in-memory payload bytes when inline or packed
+	rawData    []byte    // payload bytes when inline, or to pack a batch that has its own file
 	refHash    string    // cached SHA-256 hex of canonical JSON(Ref) when hashedRef == Ref
 	hashedRef  reference // exact Ref value bound to refHash
 }
@@ -234,8 +238,8 @@ type segmentIndex struct {
 }
 
 type decodedSegment struct {
-	Index    segmentIndex
-	Payloads map[uint64][]byte // keyed by entry Ref.Batch
+	Index segmentIndex
+	frame []byte // the packed batches, one after the other, as one zstd frame
 }
 
 func cloneManifest(m manifest) manifest {
@@ -296,7 +300,7 @@ func encodeManifest(m manifest) ([]byte, error) {
 // encodeManifestInto serializes m using dst as the backing buffer when non-nil.
 // Pooled buffers are for local scratch only. Use encodeManifest for network I/O.
 func encodeManifestInto(m manifest, dst []byte) ([]byte, error) {
-	if m.Format != manifestFormatV2 {
+	if m.Format != manifestFormat {
 		return nil, fmt.Errorf("unsupported manifest format %d", m.Format)
 	}
 	if m.Deleted {
@@ -429,7 +433,7 @@ func decodeManifest(body []byte) (manifest, error) {
 	if err := json.Unmarshal(header, &m); err != nil {
 		return manifest{}, err
 	}
-	if m.Format != manifestFormatV2 {
+	if m.Format != manifestFormat {
 		return manifest{}, fmt.Errorf("unsupported manifest format %d", m.Format)
 	}
 	if len(body) > maxManifestWireBytes {
@@ -513,59 +517,71 @@ func (m manifest) validJournal() bool {
 	return true
 }
 
+// payload returns the LTX bytes of an entry that a segment can pack, or nil if only its
+// own file has them.
+func (e journalEntry) payload() ([]byte, error) {
+	if e.Inline {
+		return decompressEntry(e.rawData, e.Compressed, e.Ref.Size)
+	}
+	return e.rawData, nil
+}
+
+// packedBytes is how much of the journal a segment would pack.
+func packedBytes(journal []journalEntry) (n int64) {
+	for _, e := range journal {
+		if e.Inline || e.rawData != nil {
+			n += e.Ref.Size
+		}
+	}
+	return n
+}
+
+// encodeSegment packs the batches into one zstd frame: consecutive batches change the same
+// pages, so together they are several times smaller than one by one.
 func encodeSegment(idx segmentIndex, entries []journalEntry) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("cannot seal empty segment")
 	}
-	var payloadLen uint64
-	cp := make([]journalEntry, len(entries))
-	for i, e := range entries {
-		if e.Inline || e.Packed {
-			rawLen := uint64(len(e.rawData))
-			if rawLen == 0 {
-				return nil, fmt.Errorf("missing payload for inline batch %d", e.Ref.Batch)
-			}
-			if rawLen > math.MaxUint32 || payloadLen > math.MaxUint32 || rawLen > uint64(maxSegmentBytes)-payloadLen {
-				return nil, errors.New("sealed segment exceeds size limit")
-			}
-			e.Inline = false
-			e.Packed = true
-			e.Offset = uint32(payloadLen)
-			e.Length = uint32(rawLen)
-			payloadLen += rawLen
-			e.rawData = nil
-		} else {
-			e.Offset, e.Length, e.Compressed = 0, 0, false
-		}
-		cp[i] = e
+	if packedBytes(entries) > maxPackedBytes {
+		return nil, errors.New("sealed segment exceeds size limit")
 	}
-	idx.Entries = cp
-	idx.MinBatch = cp[0].Ref.Batch
-	idx.MaxBatch = cp[len(cp)-1].Ref.Batch
-	idx.MinTXID = uint64(cp[0].Ref.Head.Pos.TXID)
-	idx.MaxTXID = uint64(cp[len(cp)-1].Ref.Head.Pos.TXID)
+	var packed []byte
+	idx.Entries = make([]journalEntry, len(entries))
+	for i, e := range entries {
+		raw, err := e.payload()
+		if err != nil {
+			return nil, err
+		}
+		if e.Inline && len(raw) == 0 {
+			return nil, fmt.Errorf("missing payload for inline batch %d", e.Ref.Batch)
+		}
+		if raw != nil && int64(len(raw)) != e.Ref.Size {
+			return nil, fmt.Errorf("wrong payload size for batch %d", e.Ref.Batch)
+		}
+		packed = append(packed, raw...)
+		idx.Entries[i] = journalEntry{Ref: e.Ref, Observed: e.Observed, Packed: raw != nil}
+	}
+	first, last := entries[0].Ref, entries[len(entries)-1].Ref
+	idx.MinBatch, idx.MaxBatch = first.Batch, last.Batch
+	idx.MinTXID, idx.MaxTXID = uint64(first.Head.Pos.TXID), uint64(last.Head.Pos.TXID)
 	header, err := json.Marshal(idx)
 	if err != nil {
 		return nil, err
 	}
-	total := uint64(4) + uint64(4) + uint64(len(header)) + payloadLen
-	if total > maxSegmentBytes {
-		return nil, errors.New("sealed segment exceeds size limit")
-	}
-	out := make([]byte, 0, int(total))
+	out := make([]byte, 0, 8+len(header)+len(packed)/2)
 	out = append(out, segmentMagic...)
-	var hlen [4]byte
-	binary.BigEndian.PutUint32(hlen[:], uint32(len(header)))
-	out = append(out, hlen[:]...)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(header)))
 	out = append(out, header...)
-	for i := range entries {
-		if entries[i].Inline || entries[i].Packed {
-			out = append(out, entries[i].rawData...)
-		}
+	if len(packed) > 0 {
+		out = segmentEnc.EncodeAll(packed, out)
+	}
+	if len(out) > maxSegmentBytes {
+		return nil, errors.New("sealed segment exceeds size limit")
 	}
 	return out, nil
 }
 
+// decodeSegment checks a segment and its chain of descriptors. unpack checks the batches.
 func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 	if expectedSHA != "" && digest(body) != expectedSHA {
 		return decodedSegment{}, errors.New("segment SHA-256 mismatch")
@@ -585,8 +601,6 @@ func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 		slices.ContainsFunc(idx.Earlier, func(sr segRef) bool { return !sr.valid() }) {
 		return decodedSegment{}, errors.New("invalid segment entries or references")
 	}
-	payloadArea := body[8+hlen:]
-	payloads := make(map[uint64][]byte, len(idx.Entries))
 	for i, e := range idx.Entries {
 		if !e.Ref.valid() || e.Ref.SourceHash != "" {
 			return decodedSegment{}, errors.New("invalid segment descriptor")
@@ -601,23 +615,44 @@ func decodeSegment(body []byte, expectedSHA string) (decodedSegment, error) {
 				return decodedSegment{}, errors.New("broken segment parent hash chain")
 			}
 		}
-		if e.Packed {
-			end := uint64(e.Offset) + uint64(e.Length)
-			if end > uint64(len(payloadArea)) {
-				return decodedSegment{}, errors.New("truncated packed segment payload")
-			}
-			encoded := bytes.Clone(payloadArea[e.Offset:end])
-			raw, err := decompressEntry(encoded, e.Compressed, e.Ref.Size)
-			if err != nil || digest(raw) != e.Ref.DataHash {
-				return decodedSegment{}, errors.New("corrupt packed segment payload")
-			}
-			payloads[e.Ref.Batch] = raw
-		}
 	}
 	if idx.MinBatch != idx.Entries[0].Ref.Batch || idx.MaxBatch != idx.Entries[len(idx.Entries)-1].Ref.Batch {
 		return decodedSegment{}, errors.New("segment batch range mismatch")
 	}
-	return decodedSegment{Index: idx, Payloads: payloads}, nil
+	return decodedSegment{Index: idx, frame: body[8+hlen:]}, nil
+}
+
+// unpack returns the packed batches by number, each checked against its descriptor.
+func (d decodedSegment) unpack() (map[uint64][]byte, error) {
+	var size int64
+	for _, e := range d.Index.Entries {
+		if e.Packed {
+			size += e.Ref.Size
+		}
+	}
+	if size > maxPackedBytes || size == 0 && len(d.frame) > 0 {
+		return nil, errors.New("invalid packed segment size")
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	rest, err := decompressEntry(d.frame, true, size)
+	if err != nil {
+		return nil, fmt.Errorf("corrupt packed segment payload: %w", err)
+	}
+	batches := make(map[uint64][]byte, len(d.Index.Entries))
+	for _, e := range d.Index.Entries {
+		if !e.Packed {
+			continue
+		}
+		raw := rest[:e.Ref.Size]
+		rest = rest[e.Ref.Size:]
+		if digest(raw) != e.Ref.DataHash {
+			return nil, errors.New("corrupt packed segment payload")
+		}
+		batches[e.Ref.Batch] = raw
+	}
+	return batches, nil
 }
 
 func (p *Publisher) readSegment(ctx context.Context, k store.ActorKey, gen store.ID, sr segRef) (decodedSegment, error) {
@@ -638,10 +673,20 @@ func (sr segRef) decode(body []byte) (decodedSegment, error) {
 	return decodeSegment(body, sr.SHA256)
 }
 
+func sameSegRef(a, b *segRef) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, error) {
-	entries := m.Journal
 	s.segments = slices.DeleteFunc(s.segments, func(sr segRef) bool { return sr.MaxBatch <= m.Snapshot.Batch })
-	idx := segmentIndex{PrevSeg: m.PrevSeg, Earlier: s.segments}
+	return s.sealEntries(ctx, m.Generation, m.Epoch, m.PrevSeg, s.segments, m.Journal)
+}
+
+func (s *session) sealEntries(ctx context.Context, gen store.ID, epoch uint64, prevSeg *segRef, earlier []segRef, entries []journalEntry) (segRef, error) {
+	idx := segmentIndex{PrevSeg: prevSeg, Earlier: earlier}
 	data, err := encodeSegment(idx, entries)
 	if err != nil {
 		return segRef{}, err
@@ -649,18 +694,22 @@ func (s *session) sealOpenJournal(ctx context.Context, m manifest) (segRef, erro
 	last := entries[len(entries)-1].Ref
 	sr := segRef{
 		Operation: store.NewID(),
-		Epoch:     m.Epoch,
+		Epoch:     epoch,
 		EndTXID:   uint64(last.Head.Pos.TXID),
 		MaxBatch:  last.Batch,
 		SHA256:    digest(data),
 		Size:      int64(len(data)),
 	}
 	sctx := telemetry.WithPurpose(ctx, "seal")
-	if err := s.create(sctx, sr.key(s.key, m.Generation), data); err != nil {
+	if err := s.create(sctx, sr.key(s.key, gen), data); err != nil {
 		return segRef{}, err
 	}
 	// Read back and verify the newly written segment before installing it in CAS.
-	if _, err := s.p.readSegment(sctx, s.key, m.Generation, sr); err != nil {
+	seg, err := s.p.readSegment(sctx, s.key, gen, sr)
+	if err != nil {
+		return segRef{}, err
+	}
+	if _, err := seg.unpack(); err != nil {
 		return segRef{}, err
 	}
 	s.p.tel.JournalSealEntries.Observe(float64(len(entries)))

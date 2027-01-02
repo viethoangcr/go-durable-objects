@@ -7,16 +7,20 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/superfly/ltx"
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -123,8 +127,8 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if man.Format != manifestFormatV2 {
-		t.Fatalf("expected format v2, got %d", man.Format)
+	if man.Format != manifestFormat {
+		t.Fatalf("unexpected format %d", man.Format)
 	}
 	if len(man.Journal) >= 2 && man.Journal[len(man.Journal)-2].Observed == 0 {
 		t.Fatalf("expected piggybacked observed_ns on prior journal entry")
@@ -195,7 +199,7 @@ func TestManifestEncodedSizeMatchesEncodeManifest(t *testing.T) {
 	enc3, comp3 := compressIfSmaller(raw3)
 
 	base := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.NewID(),
 		Generation: store.NewID(),
 		Owner:      store.NewID(),
@@ -280,7 +284,7 @@ func makeBenchManifestV2(n int) manifest {
 	snapRaw := bytes.Repeat([]byte("snapshot-bench-payload-"), 16)
 	snap := makeRef(1, reference{}, snapRaw)
 	m := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.NewID(),
 		Generation: store.NewID(),
 		Owner:      store.NewID(),
@@ -610,7 +614,7 @@ func TestManifestJSONGolden(t *testing.T) {
 		Size:      4096,
 	}
 	v2Populated := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.ID{1},
 		Generation: store.ID{2},
 		Owner:      store.ID{3},
@@ -620,13 +624,13 @@ func TestManifestJSONGolden(t *testing.T) {
 		PrevSeg:    prevSeg,
 	}
 	const v1PopulatedJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
-	const v2PopulatedJSON = `{"format":2,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
+	const populatedJSON = `{"format":3,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
 	cases := []struct {
 		name string
 		m    manifest
 		want string
 	}{
-		{"v2_populated", v2Populated, v2PopulatedJSON},
+		{"v2_populated", v2Populated, populatedJSON},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -785,5 +789,436 @@ func TestPutManifestConcurrentPoolSafetyOnErrors(t *testing.T) {
 	st.wg.Wait()
 	if st.bad.Load() {
 		t.Fatal("pooled manifest buffer was mutated while async reader still held it after error")
+	}
+}
+
+func TestAsyncPreSealPiggybacksOnCommit(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	// Commit 25 inline batches (crossing maxJournalEntries-8 = 24), wait for
+	// background pre-seal to finish, then commit past 32 without a sync seal.
+	for i := 1; i <= 26; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		ready := s.preparedSeg != nil
+		s.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.mu.Lock()
+	if s.preparedSeg == nil {
+		s.mu.Unlock()
+		t.Fatal("expected background pre-seal to prepare a segment")
+	}
+	prepared := s.preparedSeg.sr
+	s.mu.Unlock()
+	for i := 27; i <= 40; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	if cur, _ := current(t, p); !sameSegRef(cur.PrevSeg, &prepared) {
+		t.Fatalf("want the prepared segment %+v, got %+v", prepared, cur.PrevSeg)
+	}
+	m.Close()
+	// Cold restore + Export must recover all 40 commits intact.
+	checkExport(t, p, Point{}, time.Now(), 40)
+	reopened := manager(t, p, 1)
+	expect(t, reopened, "", "40")
+	reopened.Close()
+}
+
+// A segment takes in the files of its batches, compressed together. Every save stays.
+func TestSegmentTakesInFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const writes = maxJournalEntries + 8
+		st := storetest.New(time.Now)
+		p := node(t, st, 20*time.Second)
+		p.enableInline, p.window = false, 24*time.Hour
+		p.runMaintenance(1)
+		p.minCompactObjects = 1 << 20 // no snapshot
+		m := seeded(t, p, 1)
+		for i := 1; i <= writes; i++ {
+			expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+			time.Sleep(time.Second)
+		}
+		leader, k := current(t, p)
+		if leader.PrevSeg == nil {
+			t.Fatal("no segment")
+		}
+		seg, err := p.readSegment(t.Context(), k, leader.Generation, *leader.PrevSeg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var alone int64
+		for _, e := range seg.Index.Entries[1:] { // batch 1 is the snapshot
+			alone += e.Ref.Size
+			if _, _, err := st.Get(t.Context(), e.Ref.key(k, leader.Generation)); !e.Packed || !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("batch %d: packed %t, its own file: %v", e.Ref.Batch, e.Packed, err)
+			}
+		}
+		if int64(len(seg.frame)) > alone/3 {
+			t.Errorf("%d bytes for %d bytes of batches", len(seg.frame), alone)
+		}
+		if p.held.Load() == 0 {
+			t.Error("the files of the open journal are not counted")
+		}
+		m.Close()
+		if n := p.held.Load(); n != 0 {
+			t.Errorf("%d bytes held after close", n)
+		}
+		for _, n := range []int{2, 20, writes} {
+			checkExport(t, p, Point{TXID: ltx.TXID(n + 1)}, time.Now(), n)
+		}
+	})
+}
+
+// A snapshot leaves its saves in the open journal. The next segment must not upload their
+// files again, nor take them off the counters again, or the following snapshot comes late.
+func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.enableInline, p.ratio = false, 1
+	m := seeded(t, p, 1)
+	write := func(from, to int) {
+		for i := from; i <= to; i++ {
+			expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+		}
+	}
+	write(1, 20)
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	s := resident(t, p)
+	s.mu.Lock()
+	if s.storedBytes != 0 {
+		t.Errorf("%d bytes count after a snapshot of everything", s.storedBytes)
+	}
+	s.mu.Unlock()
+	write(21, maxJournalEntries+2)
+	for _, e := range newestSegment(t, p).Entries {
+		if e.Packed != (e.Ref.Batch > s.m.Snapshot.Batch) {
+			t.Errorf("batch %d, snapshot %d: packed %t", e.Ref.Batch, s.m.Snapshot.Batch, e.Packed)
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m.PrevSeg == nil {
+		t.Fatal("no segment")
+	}
+	// The next segment takes in the open files, so only the snapshot and this segment count.
+	if s.objectCount != 2 || s.storedBytes < s.m.PrevSeg.Size {
+		t.Fatalf("%d objects, want 2; %d bytes with a segment of %d", s.objectCount, s.storedBytes, s.m.PrevSeg.Size)
+	}
+}
+
+// Files of almost 1 MiB fill a segment long before the journal has 32 entries. Sealing must
+// start in time, or a save waits for it, or no later save works.
+func TestSegmentSizeIsBounded(t *testing.T) {
+	for _, ahead := range []bool{false, true} {
+		t.Run("ahead="+strconv.FormatBool(ahead), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := node(t, storetest.New(time.Now), 20*time.Second)
+				if ahead {
+					p.runMaintenance(1)
+				}
+				p.minCompactBytes, p.minCompactObjects = 1<<30, 1<<20 // no snapshot
+				registry := counterRegistry(1)
+				registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+					_, err := turn.SQL.ExecContext(ctx, "DROP TABLE IF EXISTS large; CREATE TABLE large AS SELECT randomblob(900000)")
+					return &actor.Response{}, err
+				}}
+				m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer m.Close()
+				seed(t, m, testKey.ID)
+				s := resident(t, p)
+				used := 0
+				for i := range 2*maxPackedBytes/900000 + 4 {
+					s.mu.Lock()
+					prepared, before := s.preparedSeg, s.m.PrevSeg
+					s.mu.Unlock()
+					if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: strconv.Itoa(i)}); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					if now, _ := current(t, p); !sameSegRef(now.PrevSeg, before) {
+						if ahead && (prepared == nil || !sameSegRef(now.PrevSeg, &prepared.sr)) {
+							t.Errorf("save %d had to wait for a segment", i)
+						}
+						used++
+					}
+				}
+				if used < 2 {
+					t.Fatalf("%d segments", used)
+				}
+				if len(newestSegment(t, p).Earlier) == 0 {
+					t.Error("the newest segment does not list the earlier one, so a restore reads them one by one")
+				}
+			})
+		})
+	}
+}
+
+// duringSnapshot runs f while a snapshot uploads.
+type duringSnapshot struct {
+	*storetest.Memory
+	f func()
+}
+
+func (d *duringSnapshot) PutSnapshot(ctx context.Context, key string, body io.ReadSeeker, size int64) (bool, error) {
+	d.f()
+	return d.Memory.PutSnapshot(ctx, key, body, size)
+}
+
+// The owner and a cold start must agree on how much a restore reads, also if segments replace
+// files while a snapshot uploads. Otherwise the next snapshot comes too late.
+func TestStoredBytesMatchColdStart(t *testing.T) {
+	// The journal is full after 30 or 31 writes, so the next save seals only what came before.
+	for _, tc := range [][2]int{{25, 5}, {25, 20}, {25, 100}, {30, 1}, {31, 1}} {
+		before, during := tc[0], tc[1]
+		for _, install := range []bool{true, false} {
+			t.Run(fmt.Sprintf("before=%d,during=%d,install=%t", before, during, install), func(t *testing.T) {
+				st := &duringSnapshot{Memory: storetest.New(time.Now)}
+				p := node(t, st, 20*time.Second)
+				p.enableInline, p.ratio = false, 1
+				m := seeded(t, p, 1)
+				defer m.Close()
+				n := 0
+				write := func(count int) {
+					for range count {
+						n++
+						expect(t, m, "k"+strconv.Itoa(n), strconv.Itoa(n))
+					}
+				}
+				st.f = func() { write(during) }
+				write(before)
+				s := resident(t, p)
+				s.mu.Lock()
+				err := s.compact(t.Context(), install)
+				s.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(3)
+				leader, k := current(t, p)
+				if leader.Snapshot.Batch <= 1 {
+					t.Fatal("no snapshot")
+				}
+				cold := &session{p: p, key: k, m: leader, tracker: new(ltxlog.Tracker)}
+				if err := cold.restore(t.Context(), dbPath(t)); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.storedBytes != cold.storedBytes || cold.storedBytes == 0 {
+					t.Fatalf("the owner counts %d bytes, a cold start %d", s.storedBytes, cold.storedBytes)
+				}
+			})
+		}
+	}
+}
+
+// A segment that was written ahead but is not needed must not stay in the bucket.
+func TestUnusedPreparedSegmentIsDeleted(t *testing.T) {
+	for name, end := range map[string]func(*testing.T, *actor.Manager, *session){
+		"close": func(_ *testing.T, m *actor.Manager, _ *session) { m.Close() },
+		"snapshot": func(t *testing.T, _ *actor.Manager, s *session) {
+			if err := compact(t.Context(), s); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := storetest.New(time.Now)
+				p := node(t, st, 20*time.Second)
+				p.runMaintenance(1)
+				m := seeded(t, p, 1)
+				defer m.Close()
+				segments := func() int {
+					synctest.Wait()
+					_, k := current(t, p)
+					return len(slices.DeleteFunc(keys(t, st, k.AllData()), func(key string) bool { return !strings.HasSuffix(key, ".seg") }))
+				}
+				for i := 1; i < maxJournalEntries-2; i++ {
+					expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+				}
+				if n := segments(); n != 1 {
+					t.Fatalf("%d segments written ahead", n)
+				}
+				end(t, m, resident(t, p))
+				if n := segments(); n != 0 {
+					t.Fatalf("%d unused segments left", n)
+				}
+			})
+		})
+	}
+}
+
+// lostInstall saves the manifest that installs a segment, but loses the reply and then
+// leader.json for a while. Deletes still work.
+type lostInstall struct {
+	*storetest.Memory
+	armed, down atomic.Bool
+}
+
+func (l *lostInstall) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if l.down.Load() && isLeader(key) {
+		return nil, "", errors.New("down")
+	}
+	return l.Memory.Get(ctx, key)
+}
+
+func (l *lostInstall) PutIfMatch(ctx context.Context, key string, body []byte, v string) (string, bool, error) {
+	if l.down.Load() && isLeader(key) {
+		return "", false, errors.New("down")
+	}
+	next, ok, err := l.Memory.PutIfMatch(ctx, key, body, v)
+	if m, leader := leaderManifest(key, body); leader && m.PrevSeg != nil && l.armed.CompareAndSwap(true, false) {
+		l.down.Store(true)
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return next, ok, err
+}
+
+// A segment that may be in use must stay when the session closes.
+func TestPreparedSegmentSurvivesLostReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &lostInstall{Memory: storetest.New(time.Now)}
+		p := node(t, st, 20*time.Second)
+		p.runMaintenance(1)
+		p.journalEntries, p.minCompactObjects, p.minCompactBytes = 6, 1<<20, 1<<40
+		m := seeded(t, p, 1)
+		st.armed.Store(true)
+		i := 1
+		for ; !st.down.Load(); i++ {
+			_, err := invoke(t, m, "k"+strconv.Itoa(i))
+			if err != nil != st.down.Load() {
+				t.Fatal(i, err)
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		m.Evict(testKey)
+		time.Sleep(3 * time.Second)
+		st.down.Store(false)
+		time.Sleep(30 * time.Second)
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+		m.Close()
+	})
+}
+
+func TestAsyncPreSealDiscardsStale(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	for i := 1; i <= 10; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	s.mu.Lock()
+	// Plant a stale preparedSeg referencing an unrelated PrevSeg.
+	s.preparedSeg = &preparedSeal{
+		sr:       segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 5, MaxBatch: 5, SHA256: digest([]byte("x")), Size: 10},
+		maxBatch: 5,
+		lastRef:  s.m.Journal[4].Ref,
+		prevSeg:  &segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 1, MaxBatch: 1, SHA256: digest([]byte("y")), Size: 10},
+	}
+	s.mu.Unlock()
+	for i := 11; i <= 36; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	m.Close()
+	checkExport(t, p, Point{}, time.Now(), 36)
+}
+
+func TestAsyncPreSealAntiThrashNoDoubleCount(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.enableInline = true
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+
+	// Build a deterministic incompressible payload whose raw bytes (23 KiB) fit
+	// inlineCandidateCap (24 KiB) yet overflow maxManifestBytes (64 KiB) when
+	// three entries are present in the manifest.
+	payload := make([]byte, 23<<10)
+	var x uint64 = 0x9e3779b97f4a7c15
+	for i := range payload {
+		x ^= x >> 12
+		x ^= x << 25
+		x ^= x >> 27
+		payload[i] = byte((x * 0x2545f4914f6cdd1d) >> 56)
+	}
+	gen := store.NewID()
+	mkEntry := func(batch uint64, raw []byte) journalEntry {
+		return journalEntry{
+			Ref: reference{
+				Operation: store.NewID(), Epoch: 1, Batch: batch,
+				DataHash: digest(raw), Size: int64(len(raw)),
+			},
+			Inline:  true,
+			rawData: raw,
+		}
+	}
+	e1 := mkEntry(2, []byte("prefix"))
+	e2 := mkEntry(3, payload)
+	e3 := mkEntry(4, payload)
+	prepSR := segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 2, MaxBatch: 2, SHA256: digest([]byte("seg")), Size: 100}
+	ak, err := store.NewActorKey("v1/", testKey.Namespace, testKey.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{
+		p:           p,
+		key:         ak,
+		m:           manifest{Format: manifestFormat, Generation: gen, Epoch: 1, Snapshot: reference{Batch: 1}, Latest: e3.Ref, Journal: []journalEntry{e1, e2, e3}},
+		preparedSeg: &preparedSeal{sr: prepSR, maxBatch: 2, lastRef: e1.Ref},
+	}
+
+	// Installing preparedSeg leaves 2 entries (< minSealEntries=4) totaling ~44 KiB;
+	// adding another 22 KiB inline batch must spill externally without another seal.
+	m := cloneManifest(s.m)
+	r4 := mkEntry(5, payload).Ref
+	pl, err := s.place(t.Context(), &m, r4, payload, false)
+	if err != nil {
+		t.Fatalf("place: %v", err)
+	}
+	if len(pl.seals) != 1 || pl.entry.Inline {
+		t.Fatalf("unexpected placement: seals=%v inline=%v", pl.seals, pl.entry.Inline)
+	}
+	s.m = m
+	s.countBatch(&pl)
+	if len(s.segments) != 1 || s.segments[0] != prepSR {
+		t.Fatalf("expected prepared seg recorded exactly once, got %v", s.segments)
+	}
+
+	// Also verify startPreSeal skips cleanly when >= half of p.uploads are occupied.
+	for range cap(p.uploads) / 2 {
+		p.uploads <- struct{}{}
+	}
+	defer func() {
+		for range cap(p.uploads) / 2 {
+			<-p.uploads
+		}
+	}()
+	s.m.Journal = make([]journalEntry, maxJournalEntries-1)
+	for i := range s.m.Journal {
+		s.m.Journal[i] = mkEntry(uint64(2+i), []byte("x"))
+	}
+	s.startPreSeal(s.m, time.Now().UnixNano())
+	if s.sealing {
+		t.Fatalf("expected startPreSeal to skip when foreground upload slots >= half full")
 	}
 }
