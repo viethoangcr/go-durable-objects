@@ -388,9 +388,9 @@ func TestRestoreThroughSegments(t *testing.T) {
 		{"journal only", 5, true, 0, 0},
 		{"one segment", maxJournalEntries + 5, true, 1, 1},
 		{"one segment, external", maxJournalEntries + 5, false, 1, 1},
-		{"several segments", 4 * maxJournalEntries, true, 3, 512},
-		{"several segments, external", 4 * maxJournalEntries, false, 3, 512},
-		{"full tail", 512, true, 10, 512},
+		{"several segments", 4 * maxJournalEntries, true, 3, maxTailBatches},
+		{"several segments, external", 4 * maxJournalEntries, false, 3, maxTailBatches},
+		{"full tail", maxTailBatches, true, 60, maxTailBatches},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
