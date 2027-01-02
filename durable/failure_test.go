@@ -46,6 +46,7 @@ var faults = []string{
 type story struct {
 	windows  []time.Duration // the setting of each node in turn
 	external bool            // each commit is its own object
+	noAhead  bool            // the save that needs a segment writes it
 	uploads  []time.Duration // how long each snapshot takes, in turn
 	pause    time.Duration   // after each write
 	cleanup  time.Duration   // how often another node cleans
@@ -505,6 +506,9 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 			l.p.pace = pace{day: 2 * time.Minute, margin: 61 * time.Second}
 			l.p.setGCRouter(nobody{})
 			l.p.runMaintenance(1)
+			if st.noAhead {
+				l.p.maintCtx = nil
+			}
 			m, err := actor.NewManager(storyRegistry(), l.p, actor.Options{
 				Dir: t.TempDir(), GroupWindow: -1,
 				Eviction: actor.EvictionConfig{Policy: "static"}, // adaptive is slow in virtual time
@@ -683,7 +687,7 @@ func TestEveryFailure(t *testing.T) {
 	instant, slow := []time.Duration{0}, []time.Duration{12 * s}
 	bases := []story{
 		{windows: []time.Duration{0}, uploads: instant, pause: 5 * s},
-		{windows: []time.Duration{0}, uploads: slow, pause: 5 * s, external: true},
+		{windows: []time.Duration{0}, uploads: slow, pause: 5 * s, external: true, noAhead: true},
 		// Some uploads take longer than the reminder that was written for them allows.
 		{windows: []time.Duration{0}, uploads: []time.Duration{170 * s, 12 * s}, pause: 40 * s, cleanup: 31 * s},
 		{windows: []time.Duration{10 * m}, uploads: instant, pause: 5 * s},
