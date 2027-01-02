@@ -9,7 +9,8 @@ const customer = sessionStorage.getItem("booking.customer") ?? newID();
 sessionStorage.setItem("booking.customer", customer);
 
 let seats = new Map(); // what is not free, by seat
-let latest = 0;
+let asked = 0;
+let shown = 0;
 
 // call retries with the same key and bytes, so a lost reply never books twice.
 async function call(method, names) {
@@ -29,9 +30,10 @@ async function call(method, names) {
 }
 
 async function refresh() {
-  const turn = ++latest;
+  const turn = ++asked;
   const list = await call("get", []);
-  if (turn !== latest) return; // a newer answer is on its way
+  if (turn < shown) return; // a newer answer is already on the page
+  shown = turn;
   const now = performance.now();
   seats = new Map(list.map(s => [s.seat, {...s, until: now + (s.time_left_ms ?? 0)}]));
   render();
@@ -84,6 +86,17 @@ async function change(method, names) {
   }
 }
 
+// onClick ignores more clicks until the first one has its answer. A second request would
+// say that the seat is taken, or the time is up, because the first one succeeded.
+function onClick(button, action) {
+  button.onclick = async () => {
+    if (button.ariaBusy === "true") return;
+    button.ariaBusy = "true";
+    await action();
+    button.ariaBusy = "false";
+  };
+}
+
 // follow refreshes whenever the actor says that a seat changed, and after each
 // reconnection, because the messages are not stored.
 async function follow() {
@@ -120,18 +133,11 @@ for (const row of "ABCDEF") {
   for (let n = 1; n <= 8; n++) {
     const button = document.createElement("button");
     button.textContent = row + n;
-    button.onclick = async () => {
-      button.classList.add("pending");
-      await change(seats.has(button.textContent) ? "release" : "hold", [button.textContent]);
-      button.classList.remove("pending");
-    };
+    onClick(button, () => change(seats.has(button.textContent) ? "release" : "hold", [button.textContent]));
     $("seats").append(button);
   }
 }
-$("buy").onclick = () => {
-  $("buy").disabled = true;
-  change("buy", held().map(s => s.seat)).finally(render);
-};
+onClick($("buy"), () => change("buy", held().map(s => s.seat)));
 setInterval(tick, 250);
 render();
 follow();

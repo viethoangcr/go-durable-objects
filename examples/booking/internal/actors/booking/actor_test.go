@@ -86,6 +86,8 @@ func TestNewSeatRestartsTheTime(t *testing.T) {
 			`{"seat":"B1","sold":false,"mine":false,"time_left_ms":40000}]`)
 		f.ring()                                 // for Bob, who is first now
 		f.want("release", bob, `"A1"`, released) // not Bob's: nothing changes
+		f.want("get", ann, ``, `[{"seat":"A1","sold":false,"mine":true,"time_left_ms":20000},`+
+			`{"seat":"A2","sold":false,"mine":true,"time_left_ms":20000}]`)
 		f.want("buy", bob, `"A1"`, expired)
 		f.want("release", ann, `"A1"`, released)
 		f.want("buy", ann, `"A2"`, sold)
@@ -100,12 +102,24 @@ func TestNewSeatRestartsTheTime(t *testing.T) {
 func TestLateAlarmSellsNoSeatTwice(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.want("hold", ann, `"A1"`, held)
-		time.Sleep(time.Minute)           // A1 is over, but no alarm rang
+		time.Sleep(time.Minute) // A1 is over, but no alarm rang
+		f.want("get", bob, ``, `[]`)
 		f.want("hold", ann, `"A2"`, held) // does not bring A1 back
 		f.want("buy", ann, `"A1","A2"`, expired)
+		f.want("buy", ann, `"A2","B1"`, expired) // sells no A2 either
 		f.want("hold", bob, `"A1"`, held)
 		f.want("buy", bob, `"A1"`, sold)
 		f.want("buy", ann, `"A2"`, sold)
+	})
+}
+
+func TestBrowsersHearOfEveryChange(t *testing.T) {
+	run(t, func(f *fixture) {
+		stream := f.Subscribe(f.t.Context(), show, "", 0)
+		f.want("hold", ann, `"A1"`, held)
+		stream.WantEvent(0, seatsChanged, "")
+		f.ring()
+		stream.WantEvent(0, seatsChanged, "")
 	})
 }
 
