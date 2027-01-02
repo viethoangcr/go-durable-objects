@@ -39,13 +39,18 @@ func (id *NodeID) UnmarshalText(text []byte) error { return (*store.ID)(id).Unma
 
 // Peer describes one boot's routing, schema compatibility and drain state.
 type Peer struct {
-	Node       NodeID                     `json:"node"`
-	Address    string                     `json:"address"`
-	MaxSchema  uint32                     `json:"max_schema_version"`
-	Binary     string                     `json:"binary_version"`
-	Draining   bool                       `json:"draining"`
-	Cordoned   bool                       `json:"-"` // Discovery-only cold-placement exclusion.
-	Namespaces map[string]NamespaceSchema `json:"namespaces,omitempty"`
+	Node      NodeID `json:"node"`
+	Address   string `json:"address"`
+	MaxSchema uint32 `json:"max_schema_version"`
+	Binary    string `json:"binary_version"`
+	Draining  bool   `json:"draining"`
+	Cordoned  bool   `json:"-"` // Discovery-only cold-placement exclusion.
+	// AlarmHorizonSec advertises this boot's local alarm timer caching horizon in
+	// seconds. Zero defaults to 3600 (60m); negative values suppress advertising
+	// (0 on the wire) so cluster peers clamp scans to 5m (e.g. when Alarms are
+	// disabled on this pod or when testing pre-upgrade peers).
+	AlarmHorizonSec int                        `json:"alarm_horizon_sec,omitzero"`
+	Namespaces      map[string]NamespaceSchema `json:"namespaces,omitempty"`
 }
 
 type heartbeat struct {
@@ -108,6 +113,12 @@ type lease struct {
 
 func (l *lease) start(ctx context.Context) error {
 	l.self = l.self.Clone()
+	if l.self.AlarmHorizonSec == 0 {
+		l.self.AlarmHorizonSec = int(alarmMaxHorizon / time.Second)
+	} else if l.self.AlarmHorizonSec < 0 {
+		// Negative value lets tests emulate a legacy pre-upgrade peer omitting the field.
+		l.self.AlarmHorizonSec = 0
+	}
 	l.node = store.NewID()
 	l.self.Node = NodeID(l.node)
 	for _, ns := range l.self.Namespaces {

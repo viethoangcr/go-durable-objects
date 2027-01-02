@@ -649,6 +649,28 @@ func TestReadyEndpointFailsUntilTheAppIsReady(t *testing.T) {
 	}
 }
 
+func TestAppClusterPeerAlarmHorizon(t *testing.T) {
+	cfg := Config{
+		Storage: durable.Config{Store: durable.R2Config{Bucket: "test"}},
+		Cluster: ClusterOptions{Enabled: true, AdvertiseAddr: "127.0.0.1:9001", PeerTLSDir: t.TempDir()},
+	}
+	appOff, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := appOff.clusterPeer(nil); p.AlarmHorizonSec >= 0 {
+		t.Fatalf("Alarms.Enabled=false advertised AlarmHorizonSec=%d, want < 0 (clamped)", p.AlarmHorizonSec)
+	}
+	cfg.Alarms.Enabled = true
+	appOn, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := appOn.clusterPeer(nil); p.AlarmHorizonSec != 0 {
+		t.Fatalf("Alarms.Enabled=true advertised AlarmHorizonSec=%d, want 0 (default 60m)", p.AlarmHorizonSec)
+	}
+}
+
 func TestAppLeaseLossAndUnknownWriteBehind(t *testing.T) {
 	// Unknown namespace in WriteBehindWindows fails Start cleanly.
 	badWB := Config{

@@ -148,11 +148,16 @@ func (f *alarmFleet) registry() actor.Registry {
 }
 
 func (f *alarmFleet) boot() *alarmNode {
+	return f.bootPeer(durable.Peer{MaxSchema: 1})
+}
+
+func (f *alarmFleet) bootPeer(peer durable.Peer) *alarmNode {
 	f.t.Helper()
 	ctx, reg := f.t.Context(), f.registry()
 	wire := &alarmWire{Memory: f.bucket, lists: &f.lists, actorReads: &f.actorReads, hints: &f.hints}
 	name := fmt.Sprintf("node-%d", len(f.nodes))
-	pub, err := durable.StartTestPeer(ctx, wire, wire, "v1/", alarmTTL, durable.Peer{Address: name, MaxSchema: 1})
+	peer.Address = name
+	pub, err := durable.StartTestPeer(ctx, wire, wire, "v1/", alarmTTL, peer)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -297,8 +302,8 @@ func TestAlarmDelivery(t *testing.T) {
 	}
 }
 
-// Without alarms to deliver, the cost is 16 lists every 5 minutes for the whole cluster,
-// however many actors exist.
+// Without alarms to deliver, a multi-node cluster adapts to a 59m30s scan interval
+// (~384-400 LIST/day across 16 shards, down ~91% from 4,608), however many actors exist.
 func TestAlarmCostOfQuietDay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer durable.IsolateTestZstd()()
@@ -313,8 +318,91 @@ func TestAlarmCostOfQuietDay(t *testing.T) {
 		if hints = f.hints.Load() - hints; hints > lists {
 			t.Errorf("%d lists returned %d hints, want at most the first of each", lists, hints)
 		}
-		if lists != 16*24*12 || reads != 0 {
-			t.Errorf("a quiet day took %d LIST and %d reads of actors, want %d and 0", lists, reads, 16*24*12)
+		// 16 shards * (24h / 59m30s) = 387..400 LISTs/day.
+		if lists < 16*24 || lists > 16*26 || reads != 0 {
+			t.Errorf("a quiet day took %d LIST and %d reads of actors, want [384, 416] and 0", lists, reads)
+		}
+	})
+}
+
+// A single-node deployment sleeps until its next known alarm (0 steady idle LISTs/day)
+// and wakes on time for far-future alarms written beyond the 60m writer horizon.
+func TestAlarmCostOfQuietDaySingleNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer durable.IsolateTestZstd()()
+		f := newAlarmFleet(t, 1)
+		defer f.close()
+		time.Sleep(time.Minute) // past initial 16 boot reads
+		lists := f.lists.Load()
+		time.Sleep(24 * time.Hour)
+		if got := f.lists.Load() - lists; got != 0 {
+			t.Fatalf("idle single node executed %d LISTs in 24h, want 0", got)
+		}
+		// Now schedule a far-future alarm (3h ahead > 60m horizon): must wake and fire on time!
+		f.set(rand.New(rand.NewPCG(7, 8)), f.nodes[0], 1, 3*time.Hour, time.Second)
+		time.Sleep(3*time.Hour + 5*time.Second)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for id, late := range f.late {
+			if len(late) != 1 || late[0] > time.Second {
+				t.Fatalf("single-node far-future alarm %s late=%v", id, late)
+			}
+		}
+		if len(f.late) != 1 {
+			t.Fatalf("delivered=%d want 1", len(f.late))
+		}
+	})
+}
+
+// F7: When a legacy peer (AlarmHorizonSec == 0 -> 5m30s horizon) is present in the
+// cluster, adaptive peers clamp their scan interval to 5m so alarms written on the
+// legacy peer beyond 5m30s still fire on time.
+func TestAlarmRollingUpgradeLegacyHorizonClamp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer durable.IsolateTestZstd()()
+		f := newAlarmFleet(t, 0)
+		defer f.close()
+		f.boot() // adaptive 60m node
+		legacy := f.bootPeer(durable.Peer{MaxSchema: 1, AlarmHorizonSec: -1})
+		time.Sleep(10 * time.Second)
+		// Legacy peer writes alarms due in 10m (> 5m30s legacy writer horizon -> no local timer).
+		f.set(rand.New(rand.NewPCG(9, 10)), legacy, 16, 10*time.Minute, time.Minute)
+		time.Sleep(12 * time.Minute)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		var worst time.Duration
+		for id := range f.due {
+			late := f.late[id]
+			if len(late) != 1 {
+				t.Fatalf("alarm %s ran %d times", id, len(late))
+			}
+			worst = max(worst, late[0])
+		}
+		if worst > time.Second {
+			t.Fatalf("rolling-upgrade alarm late by %v (legacy clamp failed)", worst)
+		}
+	})
+}
+
+// F13: A node that boots alone and parks in single-node idle mode must resume
+// periodic scanning on its kept shards once a second node joins.
+func TestAlarmSingleNodeScaleOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer durable.IsolateTestZstd()()
+		f := newAlarmFleet(t, 1)
+		defer f.close()
+		time.Sleep(time.Minute) // node 0 parks all 16 shards (0 alarms)
+		n2 := f.boot()
+		time.Sleep(10 * time.Second) // node 0 discovers node 1
+		// Node 1 writes far-future alarms (> 60m) across all shards (including shards kept by node 0).
+		f.set(rand.New(rand.NewPCG(11, 12)), n2, 32, 2*time.Hour, 5*time.Minute)
+		time.Sleep(2*time.Hour + 10*time.Minute)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for id := range f.due {
+			if len(f.late[id]) != 1 {
+				t.Fatalf("scale-out alarm %s ran %d times", id, len(f.late[id]))
+			}
 		}
 	})
 }

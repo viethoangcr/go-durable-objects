@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
@@ -22,6 +23,33 @@ func (r *Router) OwnsAlarmShard(shard int) bool {
 	defer r.mu.Unlock()
 	key := actor.Key{Namespace: "_do_alarms", ID: fmt.Sprintf("%02x", shard)}
 	return preferredAlarmSystem(key, r.peers).Node == r.pub.Self().Node
+}
+
+// AlarmMembers returns a channel closed on the next membership change, the count
+// of live non-draining peers, the minimum writer alarm horizon advertised across
+// live peers (legacy peers without the field clamp to 5m30s), and the departure
+// sequence (incremented on peer drain or crash, unchanged on pure join).
+func (r *Router) AlarmMembers() (changed <-chan struct{}, peerCount int, minHorizon time.Duration, departureSeq uint64) {
+	const legacyHorizon = 5*time.Minute + 30*time.Second
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, p := range r.peers {
+		if p.Draining || p.Address == "" {
+			continue
+		}
+		peerCount++
+		h := legacyHorizon
+		if p.AlarmHorizonSec > 0 {
+			h = time.Duration(p.AlarmHorizonSec) * time.Second
+		}
+		if minHorizon == 0 || h < minHorizon {
+			minHorizon = h
+		}
+	}
+	if minHorizon == 0 {
+		minHorizon = legacyHorizon
+	}
+	return r.membersChangedLocked(), peerCount, minHorizon, r.departureSeq
 }
 
 // preferredAlarmSystem chooses a shard scanner among advertised peers whose

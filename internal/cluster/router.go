@@ -79,6 +79,7 @@ type Router struct {
 	mu                     sync.Mutex
 	peers                  map[durable.NodeID]durable.Peer
 	membersChanged         chan struct{} // closed at the next change; nil if nobody waits
+	departureSeq           uint64        // incremented whenever a peer drains or vanishes (not on pure join)
 	routes                 map[actor.Key]route
 	ownerCalls             map[actor.Key]*ownerFlight
 	conns                  map[durable.NodeID]*peerConn
@@ -158,6 +159,7 @@ func closeIdle(idle []*grpc.ClientConn) {
 func (r *Router) markDrainingLocked(id durable.NodeID) {
 	if peer, ok := r.peers[id]; ok {
 		if !peer.Draining {
+			r.departureSeq++
 			r.announceMembersLocked()
 		}
 		peer.Draining = true
@@ -169,6 +171,10 @@ func (r *Router) markDrainingLocked(id durable.NodeID) {
 func (r *Router) MembersChanged() <-chan struct{} {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.membersChangedLocked()
+}
+
+func (r *Router) membersChangedLocked() <-chan struct{} {
 	if r.membersChanged == nil {
 		r.membersChanged = make(chan struct{})
 	}
@@ -184,7 +190,23 @@ func (r *Router) announceMembersLocked() {
 
 // sameMembers compares what the placement of system work depends on.
 func sameMembers(a, b map[durable.NodeID]durable.Peer) bool {
-	return maps.EqualFunc(a, b, func(a, b durable.Peer) bool { return a.Draining == b.Draining })
+	return maps.EqualFunc(a, b, func(a, b durable.Peer) bool {
+		return a.Draining == b.Draining && a.AlarmHorizonSec == b.AlarmHorizonSec
+	})
+}
+
+// hasDeparture reports whether any previously live non-draining peer vanished or began draining.
+func hasDeparture(old, next map[durable.NodeID]durable.Peer) bool {
+	for id, p := range old {
+		if p.Draining {
+			continue
+		}
+		np, ok := next[id]
+		if !ok || np.Draining {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Router) discover(ctx context.Context, interval time.Duration) {
@@ -225,6 +247,9 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 			}
 		}
 		idle := r.detachMissingLocked(next)
+		if hasDeparture(r.peers, next) {
+			r.departureSeq++
+		}
 		if !sameMembers(r.peers, next) {
 			r.announceMembersLocked()
 		}

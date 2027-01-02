@@ -175,6 +175,7 @@ func (p Peer) Equal(other Peer) bool {
 		p.Binary == other.Binary &&
 		p.Draining == other.Draining &&
 		p.Cordoned == other.Cordoned &&
+		p.AlarmHorizonSec == other.AlarmHorizonSec &&
 		maps.EqualFunc(p.Namespaces, other.Namespaces, NamespaceSchema.Equal)
 }
 

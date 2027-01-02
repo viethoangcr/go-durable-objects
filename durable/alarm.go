@@ -100,8 +100,15 @@ func (p *Publisher) alarmReplaced(old, hint string) {
 // setAlarmTimer sets a timer for an alarm that this node has just saved or taken over. If
 // there are too many, only the next read of its list finds it.
 func (p *Publisher) setAlarmTimer(hint string) {
-	if !p.alarms.set(hint) {
+	admitted, beyond := p.alarms.setWithHorizon(hint, 0)
+	if !admitted {
 		p.tel.Alarms.WithLabelValues("no_timer").Inc()
+		return
+	}
+	if beyond {
+		if h, ok := store.ParseHint(hint); ok {
+			p.alarmScan.noteLocalUncached(int(h.Actor.Shard()), h.Due())
+		}
 	}
 }
 

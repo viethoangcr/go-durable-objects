@@ -202,16 +202,7 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		}
 		peerCreds = creds
 		schemas := durable.RegistrySchemas(reg)
-		binary := a.cfg.Cluster.BinaryVersion
-		if binary == "" {
-			binary = version.String()
-		}
-		storageCfg.Peer = durable.Peer{
-			Address:    a.cfg.Cluster.AdvertiseAddr,
-			MaxSchema:  maxSchema(schemas),
-			Binary:     binary,
-			Namespaces: schemas,
-		}
+		storageCfg.Peer = a.clusterPeer(schemas)
 	}
 
 	pub, err := a.openPublisher(ctx, storageCfg)
@@ -261,6 +252,27 @@ func (a *App) buildRuntime(ctx context.Context, reg actor.Registry, closers *[]f
 		reg: reg, pub: pub, dp: dp, mgr: mgr, router: router,
 		api: api, tel: tel, handler: handler,
 	}, nil
+}
+
+// clusterPeer constructs the durable Peer metadata advertised by this node.
+// When Alarms.Enabled is false, AlarmHorizonSec is negative so lease startup
+// omits it on the wire and alarm-scanning peers clamp scans to 5m.
+func (a *App) clusterPeer(schemas map[string]durable.NamespaceSchema) durable.Peer {
+	binary := a.cfg.Cluster.BinaryVersion
+	if binary == "" {
+		binary = version.String()
+	}
+	alarmHorizonSec := -1
+	if a.cfg.Alarms.Enabled {
+		alarmHorizonSec = 0
+	}
+	return durable.Peer{
+		Address:         a.cfg.Cluster.AdvertiseAddr,
+		MaxSchema:       maxSchema(schemas),
+		Binary:          binary,
+		AlarmHorizonSec: alarmHorizonSec,
+		Namespaces:      schemas,
+	}
 }
 
 // openPublisher opens the durable or volatile publisher.
