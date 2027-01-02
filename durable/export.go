@@ -122,10 +122,6 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 				continue
 			}
 			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
-			if errors.Is(err, store.ErrNotFound) {
-				return manifest{}, fmt.Errorf("the newest save has no recorded time yet: try again in a minute, or choose a time before %s: %w",
-					time.Unix(0, e.Ref.Started).UTC().Format(time.RFC3339Nano), err)
-			}
 			if err != nil {
 				return manifest{}, err
 			}
@@ -247,7 +243,12 @@ func (p *Publisher) confirmedByEntry(ctx context.Context, k store.ActorKey, gen 
 	if e.Observed != 0 && e.Observed >= e.Ref.Started {
 		return time.Unix(0, e.Observed).Add(p.clockError), nil
 	}
-	return p.confirmedBy(ctx, k, gen, e.Ref)
+	at, err := p.confirmedBy(ctx, k, gen, e.Ref)
+	if errors.Is(err, store.ErrNotFound) {
+		return at, fmt.Errorf("the save of %s has no recorded time yet: try again in a minute, or choose an earlier time: %w",
+			time.Unix(0, e.Ref.Started).UTC().Format(time.RFC3339Nano), err)
+	}
+	return at, err
 }
 
 func (p *Publisher) confirmedByLink(ctx context.Context, k store.ActorKey, gen store.ID, m manifest, link snapshotLink) (time.Time, error) {
