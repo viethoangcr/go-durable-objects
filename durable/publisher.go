@@ -24,7 +24,7 @@ import (
 type CompactionConfig struct {
 	Ratio      float64 // batch bytes per snapshot byte, 1..4 (default 1)
 	MinBytes   int64   // batch bytes below which Ratio does not apply (default 1 MiB)
-	MinObjects int     // batch and segment objects, or one per snapshot MiB if more (default 32)
+	MinObjects int     // batch and segment objects, or 5 per snapshot MiB if more (default 32)
 }
 
 // FormatConfig tunes how batches are stored. The zero value matches the godo
@@ -86,6 +86,7 @@ type Publisher struct {
 	workers           sync.WaitGroup
 	budget            stagingBudget
 	readAhead         atomic.Int64 // bytes, see maxReadAheadBytes
+	aheadReads        atomic.Int64 // see maxAheadReads
 	enableInline      bool
 	idleConfirmDelay  time.Duration
 	clockError        time.Duration
