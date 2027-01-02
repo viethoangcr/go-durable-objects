@@ -84,6 +84,11 @@ read **Start here** first.
 
 ## Design, benchmarks, and history
 
+- **[Adaptive storage format, delta compaction & flexible PITR (RFC)](rfcs/adaptive-storage-pitr.md)**
+  evaluates Rollup-First L1/L2 deltas, single-frame `raw_zstd`, parallel ranged
+  LTX restore, CoW striped snapshots, and flexible time-tiered PITR across 8
+  actor archetypes and 3 clouds, with reproducible benchmarks in
+  `internal/storagesim/`.
 - **[History window, off by default (RFC)](rfcs/pitr-window.md)** explains how
   much history to keep, what is deleted and when, and how we check that no data
   is lost. The [algorithms](rfcs/pitr-window-algorithms.md) come with a proof.
