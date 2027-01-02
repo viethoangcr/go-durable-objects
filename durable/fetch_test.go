@@ -347,8 +347,8 @@ func TestRestoresShareReads(t *testing.T) {
 			wg.Wait()
 		}
 		restoreAll()
-		// Each can also stream the snapshot and the file in use.
-		if st.most > maxAheadReads+2*restores || st.most < maxAheadReads {
+		// Each can also stream the snapshot and the file in use. The literal pins maxAheadReads.
+		if st.most > 256+2*restores || st.most < 256 {
 			t.Fatalf("%d reads at once", st.most)
 		}
 		requireIdle(t, st, p)

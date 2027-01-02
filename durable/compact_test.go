@@ -356,6 +356,17 @@ func TestCompactionDue(t *testing.T) {
 	}
 }
 
+// The literals pin maxTailBatches: a longer tail makes every cold start slower.
+func TestCompactionDueHardBatchLimit(t *testing.T) {
+	for tail, want := range map[uint64]bool{2047: false, 2048: true} {
+		var s session
+		s.m.Snapshot.Batch, s.m.Latest.Batch = 1, 1+tail
+		if got := s.atLimit(0, 0); got != want {
+			t.Errorf("at limit with %d batches = %t, want %t", tail, got, want)
+		}
+	}
+}
+
 // Whatever the thresholds, an actor without a batch has nothing to compact.
 func TestCompactionNotDueBeforeFirstWrite(t *testing.T) {
 	p := node(t, storetest.New(time.Now), 20*time.Second)

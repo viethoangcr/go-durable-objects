@@ -153,7 +153,9 @@ only when `-pod` and `POD_IP` are both set.
   about `5.4` FDs. Size container `ulimit -n` above
   `MAX_STREAMS_PER_POD + 6 × MAX_OPEN_DBS_PER_POD + 512`. The `512` covers storage
   connections: with default limits, restores read at most `256` files ahead per pod, plus
-  up to `2` streams for each of `32` restores, next to `64` publications.
+  up to `2` streams for each of `32` restores, next to `64` publications. These `384`
+  leave a typical margin, not a hard bound: parallel alarm uploads, compaction read-back
+  and delete workers can briefly go above them.
 - **Cache disk budget (`DISK_HIGH_MIB` / `DISK_LOW_MIB`):** In durable mode
   (where the publisher caches a folded compaction image, `CachesImage == true`),
   each open writer reserves `4.5 × ACTOR_GROWTH_RESERVE_MIB` plus `3 ×` its
