@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1064,4 +1065,61 @@ func TestMaintenanceWaitsForSave(t *testing.T) {
 	if s.prepared == nil {
 		t.Fatal("no snapshot")
 	}
+}
+
+type verifiedSnapshotStore struct {
+	storetest.Streaming
+	verified  atomic.Bool
+	snapReads atomic.Int64
+	putCalls  atomic.Int64
+}
+
+func (v *verifiedSnapshotStore) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if store.IsSnapshot(key) {
+		v.snapReads.Add(1)
+	}
+	return v.Streaming.Get(ctx, key)
+}
+
+func (v *verifiedSnapshotStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
+	if store.IsSnapshot(key) {
+		v.snapReads.Add(1)
+	}
+	return v.Streaming.Open(ctx, key)
+}
+
+func (v *verifiedSnapshotStore) PutSnapshotVerified(ctx context.Context, key string, body io.ReadSeeker, size int64, _ string) (bool, bool, error) {
+	v.putCalls.Add(1)
+	applied, err := v.Streaming.PutSnapshot(ctx, key, body, size)
+	return applied, v.verified.Load(), err
+}
+
+func TestPutSnapshotVerifiedSkipsReadBack(t *testing.T) {
+	st := &verifiedSnapshotStore{Streaming: storetest.Streaming{Memory: storetest.New(time.Now)}}
+	st.verified.Store(true)
+	p := node(t, st, 20*time.Second)
+	p.ratio = 1
+	m := seeded(t, p, 1)
+	expect(t, m, "one", "1")
+	st.snapReads.Store(0)
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	if st.putCalls.Load() != 1 {
+		t.Fatalf("expected 1 PutSnapshotVerified call, got %d", st.putCalls.Load())
+	}
+	if got := st.snapReads.Load(); got != 0 {
+		t.Fatalf("expected 0 snapshot read-backs when verified=true, got %d", got)
+	}
+
+	st.verified.Store(false)
+	expect(t, m, "two", "2")
+	st.snapReads.Store(0)
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.snapReads.Load(); got == 0 {
+		t.Fatalf("expected snapshot read-back when verified=false")
+	}
+	m.Close()
 }

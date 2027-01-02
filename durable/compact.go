@@ -298,6 +298,11 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
 	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
+	if r.Size >= rangedSnapshotMinBytes {
+		if chunks, cerr := ltxlog.IndexSnapshotChunks(out, r.Size, max(int64(4<<20), (r.Size+7)/8)); cerr == nil && len(chunks) > 1 {
+			link.Chunks = chunks
+		}
+	}
 	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
 	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
@@ -378,7 +383,15 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 	}
 	key := r.key(s.key, generation)
 	cctx := telemetry.WithPurpose(ctx, "compact")
-	applied, err := s.p.data.PutSnapshot(cctx, key, out, r.Size)
+	var (
+		applied  bool
+		verified bool
+	)
+	if vp, ok := s.p.data.(store.VerifiedSnapshotPutter); ok {
+		applied, verified, err = vp.PutSnapshotVerified(cctx, key, out, r.Size, r.DataHash)
+	} else {
+		applied, err = s.p.data.PutSnapshot(cctx, key, out, r.Size)
+	}
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
 		return r, err
 	}
@@ -393,9 +406,11 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 	wg.Go(func() {
 		_, errPrev = s.p.previous(cctx, s.key, generation, r)
 	})
-	wg.Go(func() {
-		errSnap = s.p.verifySnapshot(cctx, s.key, generation, r)
-	})
+	if !verified {
+		wg.Go(func() {
+			errSnap = s.p.verifySnapshot(cctx, s.key, generation, r)
+		})
+	}
 	wg.Wait()
 	return r, errors.Join(errPrev, errSnap)
 }

@@ -5,7 +5,10 @@ package s3api
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	smithyauth "github.com/aws/smithy-go/auth"
 	smithyendpoints "github.com/aws/smithy-go/endpoints"
@@ -40,8 +44,10 @@ type Options struct {
 }
 
 var (
-	_ store.Store  = (*Client)(nil)
-	_ store.Opener = (*Client)(nil)
+	_ store.Store                  = (*Client)(nil)
+	_ store.Opener                 = (*Client)(nil)
+	_ store.RangeOpener            = (*Client)(nil)
+	_ store.VerifiedSnapshotPutter = (*Client)(nil)
 )
 
 // Client implements store.Store, store.Opener, ClockSkew, and ContentionPause over an S3-compatible API.
@@ -295,6 +301,37 @@ func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, e
 	return out.Body, version, nil
 }
 
+// OpenRange streams a bounded byte range [offset, offset+length) using HTTP Range.
+func (c *Client) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if offset < 0 || length <= 0 {
+		return nil, errors.New("invalid byte range")
+	}
+	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
+	out, err := Request(ctx, true, func() (*s3.GetObjectOutput, error) {
+		return c.s3.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: &c.bucket,
+			Key:    aws.String(c.prefix + key),
+			Range:  &rng,
+		}, objectTimeout(key))
+	})
+	if err != nil {
+		if status(err) == http.StatusNotFound && errorCode(err) == "NoSuchKey" {
+			return nil, store.ErrNotFound
+		}
+		return nil, err
+	}
+	if out.ContentRange == nil && (offset > 0 || (out.ContentLength != nil && *out.ContentLength != length)) {
+		_ = out.Body.Close()
+		return nil, store.ErrRangeUnsupported
+	}
+	return limitedReadCloser{Reader: io.LimitReader(out.Body, length), Closer: out.Body}, nil
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
+}
+
 // Get reads an object bounded by its key-kind limit.
 func (c *Client) Get(ctx context.Context, key string) ([]byte, string, error) {
 	r, version, err := c.Open(ctx, key)
@@ -320,6 +357,77 @@ func (c *Client) PutIfMatch(ctx context.Context, key string, body []byte, versio
 		return "", false, errors.New("invalid " + c.provider + " If-Match ETag")
 	}
 	return c.put(ctx, key, bytes.NewReader(body), int64(len(body)), aws.String(version), nil)
+}
+
+// PutSnapshotVerified uploads a snapshot with ChecksumSHA256 and verifies it
+// via HeadObject(ChecksumMode=ENABLED). If the backend rejects checksum headers
+// or omits the checksum on HEAD, it falls back cleanly with verified=false.
+func (c *Client) PutSnapshotVerified(ctx context.Context, key string, body io.ReadSeeker, size int64, sha256Hex string) (bool, bool, error) {
+	if !strings.HasPrefix(key, "data/do/") || !store.IsSnapshot(key) ||
+		size <= 0 || size > store.MaxSnapshotBytes {
+		return false, false, errors.New("invalid snapshot")
+	}
+	rawSum, err := hex.DecodeString(sha256Hex)
+	if err != nil || len(rawSum) != 32 {
+		applied, perr := c.PutSnapshot(ctx, key, body, size)
+		return applied, false, perr
+	}
+	b64 := base64.StdEncoding.EncodeToString(rawSum)
+	if len(c.prefix)+len(key) > 1024 {
+		return false, false, errors.New("oversized " + c.provider + " key")
+	}
+	out, err := Request(ctx, false, func() (*s3.PutObjectOutput, error) {
+		if _, err := body.Seek(0, io.SeekStart); err != nil {
+			return nil, err
+		}
+		return c.s3.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:            &c.bucket,
+			Key:               aws.String(c.prefix + key),
+			Body:              body,
+			ContentLength:     &size,
+			IfNoneMatch:       aws.String("*"),
+			ChecksumAlgorithm: types.ChecksumAlgorithmSha256,
+			ChecksumSHA256:    &b64,
+		}, objectTimeout(key))
+	})
+	if err != nil {
+		code := status(err)
+		apiCode := errorCode(err)
+		if (code == http.StatusBadRequest || code == http.StatusNotImplemented) &&
+			(apiCode == "InvalidRequest" || apiCode == "NotImplemented" || apiCode == "InvalidArgument" || apiCode == "XNotImplemented") {
+			applied, perr := c.PutSnapshot(ctx, key, body, size)
+			return applied, false, perr
+		}
+		if code == http.StatusPreconditionFailed ||
+			(code == http.StatusConflict && apiCode == "ConditionalRequestConflict") {
+			return false, false, nil
+		}
+		ambiguousConflict := c.ambiguous409Unknown && code == http.StatusConflict
+		if !errors.Is(err, store.ErrThrottled) && (code < 400 || code == 408 || ambiguousConflict || code >= 500) {
+			err = errors.Join(store.ErrOutcomeUnknown, err)
+			if code == http.StatusServiceUnavailable {
+				err = errors.Join(store.ErrThrottled, err)
+			}
+		}
+		return false, false, err
+	}
+	if !validETag.MatchString(aws.ToString(out.ETag)) {
+		return false, false, store.ErrOutcomeUnknown
+	}
+	if aws.ToString(out.ChecksumSHA256) != b64 {
+		return true, false, nil
+	}
+	head, err := Request(ctx, true, func() (*s3.HeadObjectOutput, error) {
+		return c.s3.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket:       &c.bucket,
+			Key:          aws.String(c.prefix + key),
+			ChecksumMode: types.ChecksumModeEnabled,
+		})
+	})
+	if err != nil {
+		return true, false, nil
+	}
+	return true, aws.ToString(head.ChecksumSHA256) == b64, nil
 }
 
 // PutSnapshot uploads a create-only snapshot stream bounded by store.MaxSnapshotBytes.

@@ -19,8 +19,10 @@ type Counts struct {
 }
 
 var (
-	_ Store  = (*InstrumentedStore)(nil)
-	_ Opener = (*InstrumentedStore)(nil)
+	_ Store                  = (*InstrumentedStore)(nil)
+	_ Opener                 = (*InstrumentedStore)(nil)
+	_ RangeOpener            = (*InstrumentedStore)(nil)
+	_ VerifiedSnapshotPutter = (*InstrumentedStore)(nil)
 )
 
 // InstrumentedStore wraps a Store with Prometheus metrics and atomic counters.
@@ -134,6 +136,28 @@ func (s *InstrumentedStore) Open(ctx context.Context, key string) (io.ReadCloser
 	return &countingReader{ReadCloser: r, s: s, purpose: telemetry.Purpose(ctx)}, v, nil
 }
 
+// SupportsRange reports whether the wrapped store supports bounded byte-range reads.
+func (s *InstrumentedStore) SupportsRange() bool {
+	_, ok := s.inner.(RangeOpener)
+	return ok
+}
+
+// OpenRange streams a bounded byte range when supported by the underlying store.
+func (s *InstrumentedStore) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	ro, ok := s.inner.(RangeOpener)
+	if !ok {
+		return nil, ErrRangeUnsupported
+	}
+	start := time.Now()
+	s.gets.Add(1)
+	r, err := ro.OpenRange(ctx, key, offset, length)
+	s.record(ctx, "get", start, err, "")
+	if err != nil {
+		return nil, err
+	}
+	return &countingReader{ReadCloser: r, s: s, purpose: telemetry.Purpose(ctx)}, nil
+}
+
 type countingReader struct {
 	io.ReadCloser
 	s       *InstrumentedStore
@@ -197,6 +221,32 @@ func (s *InstrumentedStore) PutSnapshot(ctx context.Context, key string, body io
 	}
 	s.record(ctx, "put_snapshot", start, err, outcome)
 	return applied, err
+}
+
+// PutSnapshotVerified forwards to VerifiedSnapshotPutter when supported, or
+// delegates to PutSnapshot with verified=false so callers read back to verify.
+func (s *InstrumentedStore) PutSnapshotVerified(ctx context.Context, key string, body io.ReadSeeker, size int64, sha256Hex string) (bool, bool, error) {
+	vp, ok := s.inner.(VerifiedSnapshotPutter)
+	if !ok {
+		applied, err := s.PutSnapshot(ctx, key, body, size)
+		return applied, false, err
+	}
+	start := time.Now()
+	s.puts.Add(1)
+	if size > 0 {
+		s.bytesWritten.Add(uint64(size))
+		s.tel.StoreBytes.WithLabelValues(s.provider, "write", telemetry.Purpose(ctx)).Add(float64(size))
+	}
+	applied, verified, err := vp.PutSnapshotVerified(ctx, key, body, size, sha256Hex)
+	outcome := ""
+	if err == nil && !applied {
+		outcome = "conflict"
+	}
+	s.record(ctx, "put_snapshot", start, err, outcome)
+	if verified {
+		s.gets.Add(1) // HeadObject verification
+	}
+	return applied, verified, err
 }
 
 // List records a LIST operation.
