@@ -96,6 +96,7 @@ type Publisher struct {
 	retiredHints      *retiredHintPool
 	gcRouter          atomic.Pointer[gcRouter]
 	alarms            alarmTimers
+	alarmScan         alarmScanner
 	schemas           atomic.Pointer[map[string]*schemaGuard] // by namespace hash; nil until CheckSchemas
 }
 
@@ -228,6 +229,7 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 		lease:        lease{store: control, ttl: cfg.LeaseTTL, self: cfg.Peer, tel: tel},
 		releases:     make(chan struct{}, 256),
 	}
+	p.alarmScan.init()
 	p.apply(cfg)
 	if err := p.lease.start(ctx); err != nil {
 		return nil, err

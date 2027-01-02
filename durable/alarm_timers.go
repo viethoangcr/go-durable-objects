@@ -78,18 +78,19 @@ func (a *alarmTimers) stop() {
 // set schedules a timer if due within the configured horizon. It reports whether
 // the alarm was admitted into memory (or did not need a timer yet).
 func (a *alarmTimers) set(hint string) bool {
-	return a.setWithHorizon(hint, 0)
+	admitted, _ := a.setWithHorizon(hint, 0)
+	return admitted
 }
 
-func (a *alarmTimers) setWithHorizon(hint string, horizon time.Duration) bool {
+func (a *alarmTimers) setWithHorizon(hint string, horizon time.Duration) (admitted bool, beyondHorizon bool) {
 	h, ok := store.ParseHint(hint)
 	if !ok {
-		return true
+		return true, false
 	}
 	a.mu.Lock()
 	if !a.started || a.handled[h.NamespaceHash] == "" {
 		a.mu.Unlock()
-		return true
+		return true, false
 	}
 	if horizon <= 0 {
 		horizon = a.horizon
@@ -97,15 +98,15 @@ func (a *alarmTimers) setWithHorizon(hint string, horizon time.Duration) bool {
 	due := h.Due()
 	if time.Until(due) > horizon {
 		a.mu.Unlock()
-		return true
+		return true, true
 	}
 	if a.heap.has(hint) {
 		a.mu.Unlock()
-		return true
+		return true, false
 	}
 	if _, running := a.active[hint]; running {
 		a.mu.Unlock()
-		return true
+		return true, false
 	}
 	entry := alarmEntry{
 		hint:          hint,
@@ -125,7 +126,7 @@ func (a *alarmTimers) setWithHorizon(hint string, horizon time.Duration) bool {
 	if cb != nil && (didEvict || !admitted) {
 		cb(shed.shard, time.UnixMilli(shed.dueMs))
 	}
-	return admitted
+	return admitted, false
 }
 
 // drop removes a replaced or cancelled alarm from both the pending heap and
@@ -149,6 +150,17 @@ func (a *alarmTimers) drop(hint string) {
 	if drainLow != nil {
 		drainLow()
 	}
+}
+
+func (a *alarmTimers) utilization() float64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.started || a.heap == nil {
+		return 0
+	}
+	c := float64(a.heap.len()) / float64(maxAlarmTimers)
+	b := float64(a.heap.mem()) / float64(maxAlarmTimerBytes)
+	return max(c, b)
 }
 
 func (a *alarmTimers) armLocked() {

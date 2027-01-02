@@ -13,10 +13,14 @@ import (
 )
 
 const (
-	alarmScanInterval = 5 * time.Minute
-	// alarmHorizon is how far ahead timers are set. It exceeds the interval, to cover a
-	// slow LIST and the clocks of two nodes.
-	alarmHorizon = alarmScanInterval + 30*time.Second
+	alarmScanInterval  = 5 * time.Minute
+	alarmHorizonMargin = 30 * time.Second
+	// alarmHorizon is the legacy writer horizon (5m30s); new nodes cache up to
+	// alarmMaxHorizon (60m) and clamp scan intervals whenever a legacy peer is present.
+	alarmHorizon     = alarmScanInterval + alarmHorizonMargin
+	alarmMinHorizon  = 15 * time.Second
+	alarmMaxHorizon  = time.Hour
+	alarmListPageMax = 1000
 	// shardRetryDelay is the wait after a failed read, and between ownership checks.
 	shardRetryDelay = 5 * time.Second
 )
@@ -37,12 +41,87 @@ type shardOwner interface {
 	MembersChanged() <-chan struct{}
 }
 
+// adaptiveShardOwner is an optional extension of shardOwner that enables
+// join-delta rescans, single-node exact sleep, and rolling-upgrade horizon clamping.
+type adaptiveShardOwner interface {
+	shardOwner
+	AlarmMembers() (changed <-chan struct{}, peerCount int, minHorizon time.Duration, departureSeq uint64)
+}
+
 // alarmRouter separates advisory shard placement from the actor's fenced
 // delivery. Dispatch must preserve the exact hint across the peer hop.
 type alarmRouter interface {
 	gcRouter
 	shardOwner
 	DispatchAlarm(context.Context, actor.Key, string) error
+}
+
+// shardState holds per-shard adaptive scanning state protected by alarmScanner.mu.
+type shardState struct {
+	horizon       time.Duration
+	nextKnown     time.Time // earliest hint seen beyond horizon (or at cap)
+	localUncached time.Time // earliest locally written hint beyond writer horizon (single-node)
+	notifyDue     time.Time // earliest external/overflow notification deadline
+	lastScan      time.Time
+	capped        bool
+	refillNow     bool
+	wake          chan struct{}
+}
+
+type alarmScanner struct {
+	mu     sync.Mutex
+	shards [store.AlarmShards]shardState
+}
+
+func (s *alarmScanner) init() {
+	for i := range s.shards {
+		s.shards[i] = shardState{
+			horizon: alarmMaxHorizon,
+			wake:    make(chan struct{}, 1),
+		}
+	}
+}
+
+func (s *alarmScanner) signal(shard int) {
+	if ch := s.shards[shard].wake; ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *alarmScanner) noteLocalUncached(shard int, due time.Time) {
+	if shard < 0 || shard >= store.AlarmShards {
+		return
+	}
+	s.mu.Lock()
+	st := &s.shards[shard]
+	if st.localUncached.IsZero() || due.Before(st.localUncached) {
+		st.localUncached = due
+		s.mu.Unlock()
+		s.signal(shard)
+		return
+	}
+	s.mu.Unlock()
+}
+
+func (s *alarmScanner) wakeCapped() {
+	s.mu.Lock()
+	var wake [store.AlarmShards]bool
+	for i := range s.shards {
+		if s.shards[i].capped {
+			s.shards[i].capped = false
+			s.shards[i].refillNow = true
+			wake[i] = true
+		}
+	}
+	s.mu.Unlock()
+	for i, yes := range wake {
+		if yes {
+			s.signal(i)
+		}
+	}
 }
 
 // RunAlarms delivers due alarms to m until ctx is canceled or the lease is lost.
@@ -80,6 +159,12 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	if router != nil {
 		dispatch = router.DispatchAlarm
 	}
+	writerHorizon := alarmMaxHorizon
+	if p.Self().AlarmHorizonSec == 0 {
+		writerHorizon = alarmHorizon
+	}
+	p.alarms.horizon = writerHorizon
+	p.alarms.onDrainLow = p.alarmScan.wakeCapped
 	p.alarms.start(names, func(hint string) error { return p.deliverAlarm(ctx, names, hint, dispatch) })
 	defer p.alarms.stop()
 	p.readShards(ctx, router, func(ctx context.Context, shard int) error {
@@ -90,52 +175,248 @@ func (p *Publisher) runAlarms(ctx context.Context, m *actor.Manager, registry ac
 	})
 }
 
-// readShards reads each list that this node owns now, every alarmScanInterval, and when
-// the members change: a node that is gone took its timers with it, and its lists have a
-// new owner. A nil owner means that there is only one node. It returns when ctx ends.
+func memberInfo(owner shardOwner) (changed <-chan struct{}, singleNode bool, minHorizon time.Duration, depSeq uint64) {
+	if owner == nil {
+		return nil, true, alarmMaxHorizon, 0
+	}
+	if ao, ok := owner.(adaptiveShardOwner); ok {
+		ch, count, mh, seq := ao.AlarmMembers()
+		return ch, count <= 1, mh, seq
+	}
+	return owner.MembersChanged(), false, alarmHorizon, 0
+}
+
+// readShards reads each list that this node owns now, adapting its interval to
+// density and peer capabilities: single-node clusters sleep until the next known
+// alarm (0 idle LISTs), multi-node clusters scale up to 59m30s (clamped to 5m
+// whenever a legacy peer is present), pure joins scan only newly acquired shards,
+// and peer departures rescan all owned shards immediately.
 func (p *Publisher) readShards(ctx context.Context, owner shardOwner, read func(ctx context.Context, shard int) error) {
 	var group sync.WaitGroup
 	for shard := range store.AlarmShards {
-		group.Go(func() {
-			for ctx.Err() == nil {
-				var changed <-chan struct{}
-				if owner != nil {
-					changed = owner.MembersChanged() // before the check, to miss no change
-				}
-				wait := shardRetryDelay
-				if p.Ready() && (owner == nil || owner.OwnsAlarmShard(shard)) && read(ctx, shard) == nil {
-					wait = alarmScanInterval
-				}
-				select {
-				case <-ctx.Done():
-				case <-changed:
-				case <-time.After(wait):
-				}
-			}
-		})
+		group.Go(func() { p.runShardLoop(ctx, owner, shard, read) })
 	}
 	group.Wait()
 }
 
+func (p *Publisher) runShardLoop(ctx context.Context, owner shardOwner, shard int, read func(ctx context.Context, shard int) error) {
+	var (
+		wasOwner    bool
+		wasSingle   bool
+		lastDepSeq  uint64
+		lastHorizon time.Duration
+		nextScanAt  time.Time // zero means scan immediately on next iteration
+		parked      bool
+	)
+	for ctx.Err() == nil {
+		changed, singleNode, minHorizon, depSeq := memberInfo(owner)
+		isOwner := p.Ready() && (owner == nil || owner.OwnsAlarmShard(shard))
+		_, hasAdaptive := owner.(adaptiveShardOwner)
+		if owner == nil {
+			hasAdaptive = true
+		}
+
+		// Decide whether we must scan now or continue waiting until nextScanAt.
+		mustScan := nextScanAt.IsZero() || !time.Now().Before(nextScanAt)
+		if isOwner && (!wasOwner || depSeq != lastDepSeq || (wasSingle && !singleNode)) {
+			mustScan = true
+		}
+		if isOwner && !hasAdaptive && changed != nil && nextScanAt.After(time.Now()) {
+			// Legacy shardOwner without departure distinction: preserve immediate rescan.
+			mustScan = true
+		}
+		if isOwner && minHorizon < lastHorizon && !nextScanAt.IsZero() {
+			if clamp := time.Now().Add(max(minHorizon-alarmHorizonMargin, shardRetryDelay)); clamp.Before(nextScanAt) {
+				nextScanAt = clamp
+				if !time.Now().Before(nextScanAt) {
+					mustScan = true
+				}
+			}
+		}
+		wasOwner, wasSingle, lastDepSeq, lastHorizon = isOwner, singleNode, depSeq, minHorizon
+
+		if !isOwner {
+			parked = false
+			nextScanAt = time.Time{}
+			wait := shardRetryDelay
+			if hasAdaptive && p.Ready() {
+				// Non-owner wakes immediately via <-changed; long fallback guards missed signals.
+				wait = alarmScanInterval
+			}
+			p.waitShard(ctx, shard, changed, wait, false)
+			continue
+		}
+
+		if mustScan {
+			p.alarmScan.mu.Lock()
+			if minHorizon > 0 && p.alarmScan.shards[shard].horizon > minHorizon {
+				p.alarmScan.shards[shard].horizon = minHorizon
+			}
+			p.alarmScan.mu.Unlock()
+
+			err := read(ctx, shard)
+			nextScanAt, parked = p.nextShardDeadline(shard, singleNode, minHorizon, err)
+		}
+
+		if parked {
+			p.waitShard(ctx, shard, changed, 0, true)
+			// Recompute deadline in case noteLocalUncached or wakeCapped fired.
+			if dl, ok := p.earlierWakeDeadline(shard); ok {
+				nextScanAt, parked = dl, false
+			}
+			continue
+		}
+
+		wait := time.Until(nextScanAt)
+		if wait <= 0 {
+			continue
+		}
+		if woken := p.waitShard(ctx, shard, changed, wait, false); woken {
+			if dl, ok := p.earlierWakeDeadline(shard); ok && dl.Before(nextScanAt) {
+				nextScanAt = dl
+			}
+		}
+	}
+}
+
+func (p *Publisher) nextShardDeadline(shard int, singleNode bool, minHorizon time.Duration, err error) (time.Time, bool) {
+	now := time.Now()
+	p.alarmScan.mu.Lock()
+	defer p.alarmScan.mu.Unlock()
+	st := &p.alarmScan.shards[shard]
+
+	if err != nil {
+		if errors.Is(err, errTooManyAlarms) {
+			st.capped = true
+			if !st.nextKnown.IsZero() {
+				wait := max(st.nextKnown.Sub(now)-5*time.Second, shardRetryDelay)
+				return now.Add(min(wait, alarmScanInterval)), false
+			}
+		}
+		return now.Add(shardRetryDelay), false
+	}
+
+	if singleNode {
+		nextDue := earliestTime(st.nextKnown, st.localUncached)
+		if nextDue.IsZero() {
+			return time.Time{}, true // parked: 0 idle LISTs until local write or peer join!
+		}
+		wait := max(nextDue.Sub(now)-alarmHorizonMargin, time.Second)
+		return now.Add(wait), false
+	}
+
+	maxInterval := max(min(st.horizon, minHorizon)-alarmHorizonMargin, shardRetryDelay)
+	wait := maxInterval
+	if !st.nextKnown.IsZero() {
+		if until := max(st.nextKnown.Sub(now)-alarmHorizonMargin, time.Second); until < wait {
+			wait = until
+		}
+	}
+	if !st.notifyDue.IsZero() {
+		if until := max(st.notifyDue.Sub(now)-alarmHorizonMargin, 200*time.Millisecond); until < wait {
+			wait = until
+		}
+	}
+	return now.Add(wait), false
+}
+
+func (p *Publisher) earlierWakeDeadline(shard int) (time.Time, bool) {
+	now := time.Now()
+	p.alarmScan.mu.Lock()
+	defer p.alarmScan.mu.Unlock()
+	st := &p.alarmScan.shards[shard]
+	if st.refillNow {
+		st.refillNow = false
+		return now, true
+	}
+	var earliest time.Time
+	if !st.localUncached.IsZero() {
+		earliest = earliestTime(earliest, st.localUncached.Add(-alarmHorizonMargin))
+	}
+	if !st.notifyDue.IsZero() {
+		earliest = earliestTime(earliest, st.notifyDue.Add(-alarmHorizonMargin))
+	}
+	if earliest.IsZero() {
+		return time.Time{}, false
+	}
+	if earliest.Before(now) {
+		return now, true
+	}
+	return earliest, true
+}
+
+func (p *Publisher) waitShard(ctx context.Context, shard int, changed <-chan struct{}, wait time.Duration, parked bool) (wakeHit bool) {
+	wake := p.alarmScan.shards[shard].wake
+	if parked {
+		select {
+		case <-ctx.Done():
+		case <-changed:
+		case <-wake:
+			return true
+		}
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	case <-wake:
+		return true
+	case <-timer.C:
+	}
+	return false
+}
+
+func earliestTime(a, b time.Time) time.Time {
+	if a.IsZero() {
+		return b
+	}
+	if b.IsZero() || a.Before(b) {
+		return a
+	}
+	return b
+}
+
 var errTooManyAlarms = errors.New("too many alarms are due soon; some will be late")
 
-// scanAlarms sets timers for the alarms of a list that are due before the next scan. The
-// keys sort by time, so it reads only the beginning.
+// scanAlarms sets timers for the alarms of a list that are due within the shard's
+// adaptive horizon. The keys sort by time, so it reads only the beginning.
 func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]string) error {
 	now := time.Now()
+	p.alarmScan.mu.Lock()
+	horizon := p.alarmScan.shards[shard].horizon
+	if horizon <= 0 {
+		horizon = alarmHorizon
+	}
+	p.alarmScan.shards[shard].lastScan = now
+	p.alarmScan.mu.Unlock()
+
+	cutoff := now.Add(horizon)
 	unhandled := 0
+	scanned := 0
+	var nextKnown time.Time
+	var hitCap bool
+
 	err := p.data.Walk(telemetry.WithPurpose(ctx, "alarm"), store.AlarmShardPrefix(shard), func(item store.ObjectMeta) error {
+		scanned++
 		h, ok := store.ParseHint(item.Key)
 		switch {
 		case !ok:
-		case h.Due().After(now.Add(alarmHorizon)):
+		case h.Due().After(cutoff):
+			nextKnown = h.Due()
 			return store.ErrStopWalk
 		case names[h.NamespaceHash] == "":
 			if !h.Due().After(now) {
 				unhandled++
 			}
-		case !p.alarms.set(item.Key):
-			return errTooManyAlarms // read again soon: there is room once some are delivered
+		default:
+			admitted, _ := p.alarms.setWithHorizon(item.Key, horizon)
+			if !admitted {
+				hitCap = true
+				nextKnown = h.Due()
+				return errTooManyAlarms
+			}
 		}
 		return ctx.Err()
 	})
@@ -145,5 +426,29 @@ func (p *Publisher) scanAlarms(ctx context.Context, shard int, names map[string]
 	if errors.Is(err, errTooManyAlarms) {
 		p.tel.Log().Warn(err.Error(), "shard", shard)
 	}
+
+	p.alarmScan.mu.Lock()
+	st := &p.alarmScan.shards[shard]
+	if err == nil || errors.Is(err, errTooManyAlarms) {
+		st.nextKnown = nextKnown
+		if !hitCap {
+			st.capped = false
+			if !st.localUncached.IsZero() && !st.localUncached.After(cutoff) {
+				st.localUncached = time.Time{}
+			}
+			if !st.notifyDue.IsZero() && !st.notifyDue.After(cutoff) {
+				st.notifyDue = time.Time{}
+			}
+		}
+		// AIMD horizon adaptation: halve on multi-page or high heap pressure; grow +5m when sparse.
+		util := p.alarms.utilization()
+		switch {
+		case hitCap || scanned > alarmListPageMax || util > 0.75:
+			st.horizon = max(alarmMinHorizon, st.horizon/2)
+		case scanned <= alarmListPageMax && util < 0.50:
+			st.horizon = min(alarmMaxHorizon, st.horizon+alarmScanInterval)
+		}
+	}
+	p.alarmScan.mu.Unlock()
 	return err
 }
