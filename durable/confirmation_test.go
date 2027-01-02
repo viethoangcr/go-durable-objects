@@ -3,10 +3,12 @@ package durable
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
@@ -238,4 +240,65 @@ func TestMissingTimeProofFailsClosed(t *testing.T) {
 	expect(t, cold, "three", "3")
 	checkExport(t, p, at, time.Now(), 1)
 	checkExport(t, p, attested, time.Now(), 2)
+}
+
+func TestAdaptiveIdleAckDelay(t *testing.T) {
+	t.Run("steady_30s_skips_acks_until_idle", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			st := &rejectedConfirmation{Memory: storetest.New(time.Now), acks: make(chan string, 64)}
+			p := node(t, st, 20*time.Second)
+			p.idleConfirmDelay = 2 * time.Second
+			m := seeded(t, p, 1)
+			expect(t, m, "seed", "1")
+			// Commit every 30s: after the initial warmup commit, adaptive delay
+			// rises to 60s so no intermediate .ack PUTs fire between commits.
+			for i := 1; i <= 10; i++ {
+				time.Sleep(30 * time.Second)
+				synctest.Wait()
+				expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i+1))
+			}
+			// Wait just past the old fixed 2s delay: no .ack for the latest head yet.
+			time.Sleep(5 * time.Second)
+			synctest.Wait()
+			latest, k := current(t, p)
+			wantKey := confirmationKey(latest.Latest.key(k, latest.Generation))
+			if _, _, err := st.Get(t.Context(), wantKey); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("expected no .ack after 5s on steady 30s cadence, got err=%v", err)
+			}
+			// Count acks emitted during steady state: at most 1 (from the first commit before ewmaGap was known).
+			steadyAcks := len(st.acks)
+			if steadyAcks > 1 {
+				t.Fatalf("expected <=1 warmup .ack during steady 30s cadence, got %d", steadyAcks)
+			}
+			// Once idle past the 60s max cap, the final .ack is written.
+			time.Sleep(56 * time.Second)
+			synctest.Wait()
+			if _, _, err := st.Get(t.Context(), wantKey); err != nil {
+				t.Fatalf("expected .ack once idle past 60s cap: %v", err)
+			}
+			m.Close()
+		})
+	})
+
+	t.Run("bursty_100ms_confirms_at_base_2s", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			st := &rejectedConfirmation{Memory: storetest.New(time.Now), acks: make(chan string, 64)}
+			p := node(t, st, 20*time.Second)
+			p.idleConfirmDelay = 2 * time.Second
+			m := seeded(t, p, 1)
+			for i := 1; i <= 6; i++ {
+				expect(t, m, "b"+strconv.Itoa(i), strconv.Itoa(i))
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+			}
+			time.Sleep(2100 * time.Millisecond)
+			synctest.Wait()
+			latest, k := current(t, p)
+			wantKey := confirmationKey(latest.Latest.key(k, latest.Generation))
+			if _, _, err := st.Get(t.Context(), wantKey); err != nil {
+				t.Fatalf("expected .ack ~2s after burst ended: %v", err)
+			}
+			m.Close()
+		})
+	})
 }

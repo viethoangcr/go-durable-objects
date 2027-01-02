@@ -529,6 +529,8 @@ type session struct {
 	unneeded                reference   // the snapshot that history does not need, once it is replaced
 	waiting                 atomic.Bool // maintenance waits for mu or makes a snapshot
 	idleAck                 *time.Timer
+	lastCommit              time.Time
+	ewmaGap                 time.Duration
 }
 
 func (s *session) Epoch() uint64 {
