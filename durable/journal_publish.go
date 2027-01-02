@@ -108,7 +108,7 @@ func (s *session) discardPreparedSeg() {
 }
 
 func (s *session) shouldPreSeal(m manifest) bool {
-	if s.p.maintCtx == nil || s.sealing != nil || s.preparedSeg != nil || s.prepared != nil || s.closed || s.released || len(m.Journal) < minSealEntries {
+	if s.p.maintCtx == nil || s.sealing || s.preparedSeg != nil || s.prepared != nil || s.closed || s.released || len(m.Journal) < minSealEntries {
 		return false
 	}
 	if m.Journal[len(m.Journal)-1].Ref.Batch <= m.Snapshot.Batch {
@@ -158,8 +158,7 @@ func (s *session) startPreSeal(m manifest, observed int64) {
 	}
 	gen, epoch := m.Generation, m.Epoch
 	lastRef := entries[len(entries)-1].Ref
-	done := make(chan struct{})
-	s.sealing = done
+	s.sealing = true
 	ctx := s.p.maintCtx
 	s.p.workers.Go(func() {
 		start := time.Now()
@@ -168,8 +167,7 @@ func (s *session) startPreSeal(m manifest, observed int64) {
 		<-s.p.uploads
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		close(done)
-		s.sealing = nil
+		s.sealing = false
 		if err != nil {
 			return
 		}

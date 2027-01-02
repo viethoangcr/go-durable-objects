@@ -432,6 +432,7 @@ var _ store.Opener = (*slowStore)(nil)
 
 type rangedCountingStore struct {
 	storetest.Streaming
+	onSnapshot  func() // before each read of a snapshot
 	rangeDelay  time.Duration
 	unsupported atomic.Bool
 	rangeCalls  atomic.Int64
@@ -443,6 +444,7 @@ type rangedCountingStore struct {
 func (r *rangedCountingStore) Open(ctx context.Context, key string) (io.ReadCloser, string, error) {
 	if store.IsSnapshot(key) {
 		r.snapOpens.Add(1)
+		r.hook()
 	}
 	return r.Streaming.Open(ctx, key)
 }
@@ -452,6 +454,7 @@ func (r *rangedCountingStore) OpenRange(ctx context.Context, key string, offset,
 		return nil, store.ErrRangeUnsupported
 	}
 	r.rangeCalls.Add(1)
+	r.hook()
 	cur := r.inFlight.Add(1)
 	for {
 		prev := r.maxInFlight.Load()
@@ -472,6 +475,56 @@ func (r *rangedCountingStore) OpenRange(ctx context.Context, key string, offset,
 		r.inFlight.Add(-1)
 		return err
 	}}, nil
+}
+
+func (r *rangedCountingStore) hook() {
+	if r.onSnapshot != nil {
+		r.onSnapshot()
+	}
+}
+
+// The owner packs and deletes files while an export downloads the snapshot.
+func TestExportOfBusyActor(t *testing.T) {
+	st := &rangedCountingStore{Streaming: storetest.Streaming{Memory: storetest.New(time.Now)}}
+	p := node(t, st, 20*time.Second)
+	p.runMaintenance(1)
+	p.minCompactObjects, p.minCompactBytes, p.enableInline = 1<<20, 1<<40, false
+	registry := counterRegistry(1)
+	registry[testKey.Namespace].Methods["blob"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+		_, err := turn.SQL.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS blobs (data BLOB); INSERT INTO blobs VALUES (randomblob(?))", 2<<20)
+		return &actor.Response{}, err
+	}}
+	m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	seed(t, m, testKey.ID)
+	for i := range 9 { // more than rangedSnapshotMinBytes
+		if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "blob", IdempotencyKey: "blob" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	save := func(times int) {
+		for range times {
+			n++
+			expect(t, m, "k"+strconv.Itoa(n), strconv.Itoa(n))
+		}
+	}
+	save(10)
+	var during sync.Mutex
+	st.onSnapshot = func() {
+		during.Lock()
+		defer during.Unlock()
+		save(5)
+	}
+	if _, err := node(t, st, 20*time.Second).export(t.Context(), testKey, Point{}, dbPath(t), time.Now()); err != nil {
+		t.Fatalf("after %d saves: %v", n, err)
+	}
 }
 
 func TestParallelRangedSnapshotRestore(t *testing.T) {
@@ -551,6 +604,14 @@ func TestParallelRangedSnapshotRestore(t *testing.T) {
 		t.Fatalf("aheadReads leaked: %d", got)
 	}
 	m2.Close()
+
+	// A busy node reads the snapshot in one piece.
+	st.snapOpens.Store(0)
+	busy := node(t, st, 20*time.Second)
+	busy.aheadReads.Add(maxAheadReads - 2)
+	if _, err := busy.export(t.Context(), testKey, Point{}, dbPath(t), time.Now()); err != nil || st.snapOpens.Load() != 1 {
+		t.Fatalf("busy node: %d full reads, %v", st.snapOpens.Load(), err)
+	}
 
 	// Fallback when server returns ErrRangeUnsupported.
 	st.unsupported.Store(true)

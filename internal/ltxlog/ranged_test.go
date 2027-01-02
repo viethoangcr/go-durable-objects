@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -51,6 +52,29 @@ func buildTestSnapshot(t *testing.T, nPages int) ([]byte, ltx.Pos) {
 		t.Fatal(err)
 	}
 	return snap.Bytes(), tr.Pos()
+}
+
+// One failed part stops the others, which would only be thrown away.
+func TestParallelSnapshotStopsAtFirstError(t *testing.T) {
+	snap, pos := buildTestSnapshot(t, 256)
+	chunks, err := IndexSnapshotChunks(bytes.NewReader(snap), int64(len(snap)), int64(len(snap))/4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := errors.New("refused")
+	_, err = RestoreParallelSnapshot(t.Context(), filepath.Join(t.TempDir(), "db"), pos, int64(len(snap)), chunks, func(ctx context.Context, off, length int64) (io.ReadCloser, error) {
+		switch {
+		case off == chunks[0].Offset:
+			return nil, refused
+		case off > chunks[0].Offset && off < int64(len(snap))-ltx.TrailerSize:
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return io.NopCloser(bytes.NewReader(snap[off : off+length])), nil
+	})
+	if !errors.Is(err, refused) {
+		t.Fatal(err)
+	}
 }
 
 func TestIndexAndRestoreParallelSnapshot(t *testing.T) {

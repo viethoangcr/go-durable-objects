@@ -27,7 +27,7 @@ four effects:
 4. **Large snapshots download in parts.** From 16 MiB on, a restore reads up to 8 parts at once. Each part has its own
    SHA-256 in the snapshot's `.idx` file. Otherwise it reads the snapshot in one piece, as before.
 5. **Fewer `.ack` files.** With history, a quiet actor writes a small file with the time of its last save. If saves
-   usually come less than 40 seconds apart, the next save records that time for free, so `godo` waits for it.
+   usually come less than 40 seconds apart, the next save records that time for free, so `godo` waits for it, at most a minute. The price: an export for a time after the newest save can fail for that long.
 
 There is no new setting. The manifest `format` is now `3`, because older builds cannot read the new segments.
 

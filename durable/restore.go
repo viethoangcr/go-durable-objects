@@ -167,6 +167,10 @@ func (s *session) restoreResolved(ctx context.Context, f *fetcher, path string, 
 		}
 		return s.entryReader(f, it.ref, packed[it.ref.Batch])
 	}
+	if len(items) > 0 {
+		// The owner can pack and delete these files while the snapshot downloads.
+		f.batchesAhead(items[1:])
+	}
 	if ok, err := s.restoreSnapshotRanges(ctx, f, path); err != nil {
 		return err
 	} else if !ok {

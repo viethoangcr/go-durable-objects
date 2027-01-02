@@ -865,7 +865,13 @@ func TestSegmentTakesInFiles(t *testing.T) {
 		if int64(len(seg.frame)) > alone/3 {
 			t.Errorf("%d bytes for %d bytes of batches", len(seg.frame), alone)
 		}
+		if p.held.Load() == 0 {
+			t.Error("the files of the open journal are not counted")
+		}
 		m.Close()
+		if n := p.held.Load(); n != 0 {
+			t.Errorf("%d bytes held after close", n)
+		}
 		for _, n := range []int{2, 20, writes} {
 			checkExport(t, p, Point{TXID: ltx.TXID(n + 1)}, time.Now(), n)
 		}
@@ -900,6 +906,59 @@ func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
 	}
 }
 
+// lostInstall saves the manifest that installs a segment, but loses the reply and then
+// leader.json for a while. Deletes still work.
+type lostInstall struct {
+	*storetest.Memory
+	armed, down atomic.Bool
+}
+
+func (l *lostInstall) Get(ctx context.Context, key string) ([]byte, string, error) {
+	if l.down.Load() && isLeader(key) {
+		return nil, "", errors.New("down")
+	}
+	return l.Memory.Get(ctx, key)
+}
+
+func (l *lostInstall) PutIfMatch(ctx context.Context, key string, body []byte, v string) (string, bool, error) {
+	if l.down.Load() && isLeader(key) {
+		return "", false, errors.New("down")
+	}
+	next, ok, err := l.Memory.PutIfMatch(ctx, key, body, v)
+	if m, leader := leaderManifest(key, body); leader && m.PrevSeg != nil && l.armed.CompareAndSwap(true, false) {
+		l.down.Store(true)
+		return "", false, store.ErrOutcomeUnknown
+	}
+	return next, ok, err
+}
+
+// A segment that may be in use must stay when the session closes.
+func TestPreparedSegmentSurvivesLostReply(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := &lostInstall{Memory: storetest.New(time.Now)}
+		p := node(t, st, 20*time.Second)
+		p.runMaintenance(1)
+		p.journalEntries, p.minCompactObjects, p.minCompactBytes = 6, 1<<20, 1<<40
+		m := seeded(t, p, 1)
+		st.armed.Store(true)
+		i := 1
+		for ; !st.down.Load(); i++ {
+			_, err := invoke(t, m, "k"+strconv.Itoa(i))
+			if err != nil != st.down.Load() {
+				t.Fatal(i, err)
+			}
+			time.Sleep(time.Second)
+			synctest.Wait()
+		}
+		m.Evict(testKey)
+		time.Sleep(3 * time.Second)
+		st.down.Store(false)
+		time.Sleep(30 * time.Second)
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+		m.Close()
+	})
+}
+
 func TestAsyncPreSealDiscardsStale(t *testing.T) {
 	st := storetest.New(time.Now)
 	p := node(t, st, 20*time.Second)
@@ -915,6 +974,7 @@ func TestAsyncPreSealDiscardsStale(t *testing.T) {
 	s.preparedSeg = &preparedSeal{
 		sr:       segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 5, MaxBatch: 5, SHA256: digest([]byte("x")), Size: 10},
 		maxBatch: 5,
+		lastRef:  s.m.Journal[4].Ref,
 		prevSeg:  &segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 1, MaxBatch: 1, SHA256: digest([]byte("y")), Size: 10},
 	}
 	s.mu.Unlock()
@@ -1000,7 +1060,7 @@ func TestAsyncPreSealAntiThrashNoDoubleCount(t *testing.T) {
 		s.m.Journal[i] = mkEntry(uint64(2+i), []byte("x"))
 	}
 	s.startPreSeal(s.m, time.Now().UnixNano())
-	if s.sealing != nil {
+	if s.sealing {
 		t.Fatalf("expected startPreSeal to skip when foreground upload slots >= half full")
 	}
 }

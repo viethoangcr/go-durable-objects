@@ -122,6 +122,10 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 				continue
 			}
 			confirmed, err := p.confirmedByEntry(ctx, k, m.Generation, *e)
+			if errors.Is(err, store.ErrNotFound) {
+				return manifest{}, fmt.Errorf("the newest save has no recorded time yet: try again in a minute, or choose a time before %s: %w",
+					time.Unix(0, e.Ref.Started).UTC().Format(time.RFC3339Nano), err)
+			}
 			if err != nil {
 				return manifest{}, err
 			}

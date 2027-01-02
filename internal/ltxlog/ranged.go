@@ -198,10 +198,14 @@ func RestoreParallelSnapshot(
 	results := make([]chunkResult, len(chunks))
 	errs := make([]error, len(chunks))
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var wg sync.WaitGroup
 	for i, ch := range chunks {
 		wg.Go(func() {
-			results[i], errs[i] = decodeSnapshotChunk(ctx, f, ch, hdr.Commit, lockPgno, openRange)
+			if results[i], errs[i] = decodeSnapshotChunk(ctx, f, ch, hdr.Commit, lockPgno, openRange); errs[i] != nil {
+				cancel() // the other parts are of no use
+			}
 		})
 	}
 	wg.Wait()

@@ -536,7 +536,7 @@ type session struct {
 	idleAck       *time.Timer
 	lastCommit    time.Time
 	ewmaGap       time.Duration
-	sealing       chan struct{}
+	sealing       bool // startPreSeal runs
 	preparedSeg   *preparedSeal
 	sealRTT       time.Duration
 	held          int64 // part of Publisher.held
