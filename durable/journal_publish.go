@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -15,10 +16,11 @@ import (
 
 // placement says where a batch goes. The manifest does not hold it yet.
 type placement struct {
-	entry      journalEntry
-	sealed     bool     // the open journal moved to a segment
-	body       []byte   // encoded manifest for the CAS, or nil to encode it then
-	transition store.ID // transition in body
+	entry          journalEntry
+	sealed         bool     // the open journal moved to a segment
+	supersededPrep *segRef  // prepared seg overwritten by a fallback sync seal
+	body           []byte   // encoded manifest for the CAS, or nil to encode it then
+	transition     store.ID // transition in body
 }
 
 // publishLocked commits one checked batch: name it, place it, stage its
@@ -82,7 +84,105 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 			s.emitIdleAck(gen, snapRef, observed)
 		})
 	}
+	// Start sealing the open journal prefix in the background before the next
+	// commit hits the 32-entry or 64 KiB cap.
+	if !release && s.shouldPreSeal(s.m) {
+		s.startPreSeal(s.m, observed)
+	}
 	return nil
+}
+
+func (s *session) discardPreparedSeg() {
+	if s.preparedSeg == nil {
+		return
+	}
+	key := s.preparedSeg.sr.key(s.key, s.m.Generation)
+	s.preparedSeg = nil
+	s.deleteSoon(key)
+}
+
+func (s *session) shouldPreSeal(m manifest) bool {
+	if s.p.maintCtx == nil || s.p.window == 0 || s.sealing != nil || s.preparedSeg != nil || s.prepared != nil || s.closed || s.released || len(m.Journal) < minSealEntries {
+		return false
+	}
+	if m.Journal[len(m.Journal)-1].Ref.Batch <= m.Snapshot.Batch {
+		return false
+	}
+	headroom := 8
+	if s.ewmaGap > 0 && s.sealRTT > 0 {
+		headroom = min(12, max(4, int(math.Ceil(float64(s.sealRTT)/float64(s.ewmaGap)))))
+	}
+	if len(m.Journal) >= maxJournalEntries-headroom {
+		return true
+	}
+	sz, err := manifestEncodedSize(m)
+	return err == nil && sz >= (maxManifestBytes*3)/4
+}
+
+func (s *session) startPreSeal(m manifest, observed int64) {
+	entries := slices.Clone(m.Journal)
+	for i := range entries {
+		if entries[i].Inline {
+			entries[i].rawData = slices.Clone(entries[i].rawData)
+		}
+	}
+	if last := &entries[len(entries)-1]; last.Observed == 0 && observed >= last.Ref.Started {
+		last.Observed = observed
+	}
+	var prevCopy *segRef
+	if m.PrevSeg != nil {
+		cp := *m.PrevSeg
+		prevCopy = &cp
+	}
+	var earlier []segRef
+	for _, sr := range s.segments {
+		if sr.MaxBatch > m.Snapshot.Batch {
+			earlier = append(earlier, sr)
+		}
+	}
+	// Reserve a slot non-blockingly before spawning, leaving at least half of
+	// p.uploads available for foreground commits.
+	if cap(s.p.uploads) > 1 && len(s.p.uploads) >= cap(s.p.uploads)/2 {
+		return
+	}
+	select {
+	case s.p.uploads <- struct{}{}:
+	default:
+		return
+	}
+	gen, epoch := m.Generation, m.Epoch
+	lastRef := entries[len(entries)-1].Ref
+	done := make(chan struct{})
+	s.sealing = done
+	ctx := s.p.maintCtx
+	s.p.workers.Go(func() {
+		start := time.Now()
+		sr, err := s.sealEntries(ctx, gen, epoch, prevCopy, earlier, entries)
+		elapsed := time.Since(start)
+		<-s.p.uploads
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		close(done)
+		s.sealing = nil
+		if err != nil {
+			return
+		}
+		s.recordSealRTT(elapsed)
+		if s.closed || s.released || s.tracker == nil || s.m.Generation != gen || s.m.Epoch != epoch || !sameSegRef(s.m.PrevSeg, prevCopy) || lastRef.Batch <= s.m.Snapshot.Batch || matchJournalPrefix(s.m.Journal, lastRef) <= 0 {
+			s.deleteSoon(sr.key(s.key, gen))
+			return
+		}
+		s.preparedSeg = &preparedSeal{sr: sr, maxBatch: lastRef.Batch, lastRef: lastRef, prevSeg: prevCopy}
+	})
+}
+
+func matchJournalPrefix(journal []journalEntry, lastRef reference) int {
+	for i := range journal {
+		if journal[i].Ref == lastRef {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 // ackDelay updates the session's commit-cadence EWMA and returns the adaptive
@@ -148,12 +248,40 @@ func (s *session) place(ctx context.Context, m *manifest, r reference, data []by
 	if len(m.Journal) == 0 || s.tryAppend(m, &pl, release) {
 		return pl, nil
 	}
+	// Try installing a background pre-sealed prefix before falling back to a
+	// synchronous seal on the hot commit path.
+	var prepSeg *segRef
+	if s.preparedSeg != nil {
+		prep := s.preparedSeg
+		if sameSegRef(m.PrevSeg, prep.prevSeg) {
+			if cut := matchJournalPrefix(m.Journal, prep.lastRef); cut > 0 {
+				// Clear before commitBatch so an ErrOutcomeUnknown CAS followed by Close
+				// can never delete a segment that has entered a manifest CAS.
+				s.preparedSeg = nil
+				sr := prep.sr
+				m.PrevSeg = &sr
+				m.Journal = slices.Clone(m.Journal[cut:])
+				pl.sealed = true
+				if len(m.Journal) == 0 || s.tryAppend(m, &pl, release) {
+					return pl, nil
+				}
+				// Hold until we know whether we fall back to a synchronous seal; an
+				// anti-thrash external spill keeps m.PrevSeg = &sr directly.
+				prepSeg = &sr
+			} else {
+				s.discardPreparedSeg()
+			}
+		} else {
+			s.discardPreparedSeg()
+		}
+	}
 	// Anti-thrash spill rule: if fewer than minSealEntries are open and
 	// the new entry is inline, spill the new entry externally instead of sealing.
 	if inline && len(m.Journal) < minSealEntries {
 		pl.entry.Inline, pl.entry.Compressed, pl.entry.rawData = false, false, nil
 		return pl, nil
 	}
+	pl.supersededPrep = prepSeg
 	sr, err := s.sealOpenJournal(ctx, *m)
 	if err != nil {
 		return placement{}, err
@@ -255,6 +383,11 @@ func (s *session) countBatch(pl *placement) {
 	}
 	s.logBytes += pl.entry.Ref.Size
 	if !pl.entry.Inline {
+		s.objectCount++
+	}
+	if pl.supersededPrep != nil {
+		s.segments = slices.Insert(s.segments, 0, *pl.supersededPrep)
+		s.remember(pl.supersededPrep.MaxBatch, pl.supersededPrep.key(s.key, s.m.Generation))
 		s.objectCount++
 	}
 	if pl.sealed {

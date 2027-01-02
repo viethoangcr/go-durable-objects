@@ -787,3 +787,152 @@ func TestPutManifestConcurrentPoolSafetyOnErrors(t *testing.T) {
 		t.Fatal("pooled manifest buffer was mutated while async reader still held it after error")
 	}
 }
+
+func TestAsyncPreSealPiggybacksOnCommit(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	// Commit 25 inline batches (crossing maxJournalEntries-8 = 24), wait for
+	// background pre-seal to finish, then commit past 32 without a sync seal.
+	for i := 1; i <= 26; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		ready := s.preparedSeg != nil
+		s.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.mu.Lock()
+	if s.preparedSeg == nil {
+		s.mu.Unlock()
+		t.Fatal("expected background pre-seal to prepare a segment")
+	}
+	prepMax := s.preparedSeg.maxBatch
+	s.mu.Unlock()
+	for i := 27; i <= 40; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	cur, _ := current(t, p)
+	if cur.PrevSeg == nil || cur.PrevSeg.MaxBatch < prepMax {
+		t.Fatalf("expected prepared segment (maxBatch>=%d) to be installed, got %+v", prepMax, cur.PrevSeg)
+	}
+	m.Close()
+	// Cold restore + Export must recover all 40 commits intact.
+	checkExport(t, p, Point{}, time.Now(), 40)
+	reopened := manager(t, p, 1)
+	expect(t, reopened, "", "40")
+	reopened.Close()
+}
+
+func TestAsyncPreSealDiscardsStale(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	for i := 1; i <= 10; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	s.mu.Lock()
+	// Plant a stale preparedSeg referencing an unrelated PrevSeg.
+	s.preparedSeg = &preparedSeal{
+		sr:       segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 5, MaxBatch: 5, SHA256: digest([]byte("x")), Size: 10},
+		maxBatch: 5,
+		prevSeg:  &segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 1, MaxBatch: 1, SHA256: digest([]byte("y")), Size: 10},
+	}
+	s.mu.Unlock()
+	for i := 11; i <= 36; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	m.Close()
+	checkExport(t, p, Point{}, time.Now(), 36)
+}
+
+func TestAsyncPreSealAntiThrashNoDoubleCount(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.enableInline = true
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+
+	// Build a deterministic incompressible payload whose raw bytes (23 KiB) fit
+	// inlineCandidateCap (24 KiB) yet overflow maxManifestBytes (64 KiB) when
+	// three entries are present in the manifest.
+	payload := make([]byte, 23<<10)
+	var x uint64 = 0x9e3779b97f4a7c15
+	for i := range payload {
+		x ^= x >> 12
+		x ^= x << 25
+		x ^= x >> 27
+		payload[i] = byte((x * 0x2545f4914f6cdd1d) >> 56)
+	}
+	gen := store.NewID()
+	mkEntry := func(batch uint64, raw []byte) journalEntry {
+		return journalEntry{
+			Ref: reference{
+				Operation: store.NewID(), Epoch: 1, Batch: batch,
+				DataHash: digest(raw), Size: int64(len(raw)),
+			},
+			Inline:  true,
+			rawData: raw,
+		}
+	}
+	e1 := mkEntry(2, []byte("prefix"))
+	e2 := mkEntry(3, payload)
+	e3 := mkEntry(4, payload)
+	prepSR := segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 2, MaxBatch: 2, SHA256: digest([]byte("seg")), Size: 100}
+	ak, err := store.NewActorKey("v1/", testKey.Namespace, testKey.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{
+		p:           p,
+		key:         ak,
+		m:           manifest{Format: 2, Generation: gen, Epoch: 1, Snapshot: reference{Batch: 1}, Latest: e3.Ref, Journal: []journalEntry{e1, e2, e3}},
+		preparedSeg: &preparedSeal{sr: prepSR, maxBatch: 2, lastRef: e1.Ref},
+	}
+
+	// Installing preparedSeg leaves 2 entries (< minSealEntries=4) totaling ~44 KiB;
+	// adding another 22 KiB inline batch must spill externally WITHOUT setting supersededPrep.
+	m := cloneManifest(s.m)
+	r4 := mkEntry(5, payload).Ref
+	pl, err := s.place(t.Context(), &m, r4, payload, false)
+	if err != nil {
+		t.Fatalf("place: %v", err)
+	}
+	if !pl.sealed || pl.entry.Inline || pl.supersededPrep != nil {
+		t.Fatalf("unexpected placement: sealed=%v inline=%v supersededPrep=%v", pl.sealed, pl.entry.Inline, pl.supersededPrep)
+	}
+	s.m = m
+	s.countBatch(&pl)
+	if len(s.segments) != 1 || s.segments[0] != prepSR {
+		t.Fatalf("expected prepared seg recorded exactly once, got %v", s.segments)
+	}
+
+	// Also verify startPreSeal skips cleanly when >= half of p.uploads are occupied.
+	for range cap(p.uploads) / 2 {
+		p.uploads <- struct{}{}
+	}
+	defer func() {
+		for range cap(p.uploads) / 2 {
+			<-p.uploads
+		}
+	}()
+	s.m.Journal = make([]journalEntry, maxJournalEntries-1)
+	for i := range s.m.Journal {
+		s.m.Journal[i] = mkEntry(uint64(2+i), []byte("x"))
+	}
+	s.startPreSeal(s.m, time.Now().UnixNano())
+	if s.sealing != nil {
+		t.Fatalf("expected startPreSeal to skip when foreground upload slots >= half full")
+	}
+}

@@ -100,6 +100,7 @@ func (s *session) cache(ctx context.Context, path string) error {
 func (p *Publisher) runMaintenance(ratio float64) {
 	p.ratio = ratio
 	ctx, cancel := context.WithCancel(context.Background())
+	p.maintCtx = ctx
 	p.maintenance = cancel
 	p.workers.Go(func() { p.cleanHints(ctx) })
 	p.workers.Go(func() {
@@ -340,6 +341,9 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 func (s *session) snapshotInstalled(size, logs int64) {
 	s.snapshotBytes, s.logBytes = size, max(s.logBytes-logs, 0)
 	s.objectCount = 1
+	if s.preparedSeg != nil && s.preparedSeg.maxBatch <= s.m.Snapshot.Batch {
+		s.discardPreparedSeg()
+	}
 	s.deleteOlder(s.m)
 }
 

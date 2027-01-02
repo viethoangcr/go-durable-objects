@@ -82,6 +82,7 @@ type Publisher struct {
 	ratio             float64
 	minCompactBytes   int64
 	minCompactObjects int
+	maintCtx          context.Context
 	maintenance       context.CancelFunc
 	workers           sync.WaitGroup
 	budget            stagingBudget
@@ -531,6 +532,16 @@ type session struct {
 	idleAck                 *time.Timer
 	lastCommit              time.Time
 	ewmaGap                 time.Duration
+	sealing                 chan struct{}
+	preparedSeg             *preparedSeal
+	sealRTT                 time.Duration
+}
+
+type preparedSeal struct {
+	sr       segRef
+	maxBatch uint64
+	lastRef  reference
+	prevSeg  *segRef
 }
 
 func (s *session) Epoch() uint64 {
@@ -606,6 +617,7 @@ func (s *session) Close(ctx context.Context) error {
 		return nil
 	}
 	s.closed = true
+	s.discardPreparedSeg()
 	if s.idleAck != nil {
 		s.idleAck.Stop()
 		s.idleAck = nil
