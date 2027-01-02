@@ -17,7 +17,7 @@ godo `internal/` imports, `protoc` or demo assets.
 | [`client_test.go`](internal/actors/inventory/client_test.go) | Runs them through the Go [client](../../docs/guides/clients.md), with lost replies, overload and disconnects |
 | [`testbucket/`](testbucket) | In-memory S3 server for tests that restart the service |
 
-The Go files other than `main.go` form one
+`internal/actors/inventory` is one
 [actor package](../../docs/guides/embedding.md#lay-out-an-actor-package).
 
 ## Start a module
@@ -37,9 +37,9 @@ CGO_ENABLED=1 go test -race ./...
 CGO_ENABLED=1 go run . -local
 ```
 
-`<version>` is a [release tag](https://github.com/viethoangcr/go-durable-objects/tags).
-Until the first one is published, use a full commit hash from `main`. Avoid
-`@latest` and branch names in builds. `go.mod` records the exact version.
+`<version>` is a [release tag](https://github.com/viethoangcr/go-durable-objects/tags)
+such as `v0.1.0`. For an unreleased commit, use a full commit hash from `main`.
+Avoid `@latest` and branch names in builds. `go.mod` records the exact version.
 
 ```sh
 curl -H 'Idempotency-Key: restock-1' -d '{"quantity":10}' http://127.0.0.1:8080/v1/actors/inventory/widget/restock
@@ -53,9 +53,10 @@ curl -X POST http://127.0.0.1:8080/v1/actors/inventory/widget/get
 Repeat the `order-1` request: it returns the same reservation and takes no more
 stock. `-local` loses all state on exit. For durable state, drop the flag and
 set `BUCKET_URL` with a prefix no other deployment uses, plus the credentials in
-[storage](../../docs/guides/storage.md). `CACHE_DIR` sets a directory for working
-copies that is **deleted at every start**; the image uses `/tmp/cache`. Run one
-replica: this example does not set
+[storage](../../docs/guides/storage.md). In durable mode, `CACHE_DIR` sets a
+directory for working copies. godo **deletes it at every start**, so give it a
+directory of its own; the image uses `/tmp/cache`. Run one replica: this
+example does not set
 [`Config.Cluster`](../../docs/guides/embedding.md#reusable-application-lifecycle-root-package-godo).
 It also sets no `Config.Auth`, so keep the listener private or add
 [TLS and authorization](../../docs/guides/transports-and-auth.md).
@@ -83,9 +84,9 @@ builds cannot open an actor once a newer migration has been committed to it.
 - **Transaction:** a handler runs in one SQLite transaction. Returning an error
   rolls back everything, including the idempotency key, so the same request can
   succeed later. Never do network or file I/O in a handler.
-- **Replay:** keys are scoped to one actor. The same key and identical request
-  returns the stored response without running the handler. A different request
-  under that key fails with `actor.ErrConflict` (HTTP 409).
+- **Replay:** keys are scoped to one actor generation. The same key and
+  identical request returns the stored response without running the handler. A
+  different request under that key fails with `actor.ErrConflict` (HTTP 409).
 - **Expected rejections:** return them as a result, not an error. Running out of
   stock commits `"outcome":"out_of_stock"`, so a retry replays that answer.
 - **After commit:** `turn.AfterCommit` is best effort: it can be lost in a crash

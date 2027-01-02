@@ -1,4 +1,4 @@
-# Resumable Streams
+# Resumable streams
 
 `godo` supports long-lived **WebSocket** and **bidirectional gRPC** streams
 attached to an actor. Unlike plain WebSockets where a disconnect or pod restart
@@ -8,12 +8,12 @@ they missed.
 
 ## Choose how to send state
 
-`godo` moves raw bytes without interpreting them. Pick the primitive by what a
-client who was disconnected must receive:
+`godo` moves raw bytes without interpreting them. Choose based on what a client
+that was disconnected must receive:
 
-| A client that connects later needs | Primitive | Stored? |
+| A client that connects later needs | Option | Stored? |
 | --- | --- | --- |
-| Every change in exact order | `Turn.EmitBroadcast` | Yes — in SQLite (`_do_events`), replayed from cursor |
+| Every change in exact order | `Turn.EmitBroadcast` | Yes, in SQLite (`_do_events`), replayed from cursor |
 | Only the latest state of each connected client | `attach` frame, read via `Turn.Streams` | In memory until that stream closes |
 | Nothing (fire-and-forget) | `Turn.EmitEphemeral` (handler) or `ephemeral.broadcast` (client) | No |
 
@@ -63,7 +63,7 @@ the **first frame only** (gRPC clients may half-close after subscribing). See
 - **`subscribe`:** Send `after_seq` (default `0`). The server replies
   `subscribed` with `head_seq` (the committed replay boundary). Requesting a
   cursor above `head_seq` fails. **Never advance your cursor from `subscribed`
-  or a mutation `result`—only from applied events.**
+  or a mutation `result`. Advance only from applied events.**
 - **Durable events (`seq > 0`):** Each `(actor generation, tag)` has its own
   contiguous timeline starting at `1`. `tag` selects one timeline (`""` default).
 - **`invoke`:** Carries `method`, `payload`, and `idempotency_key`; replies with
@@ -86,9 +86,9 @@ and cursors automatically. When writing your own client:
   on EOF, `Unavailable`, WebSocket `1012` (restart / idle credential expiry), or
   `1006` (abrupt loss), and back off on overload (`ResourceExhausted` / `1013`).
 - **Rejected requests vs. expired credentials:** WebSocket `1008` before
-  `subscribed` means an invalid subscription, conflict, or refused access—fix
-  before retrying. An idle stream whose `Identity.ExpiresAt` elapses closes with
-  `Unavailable` / **`1012`**; a client frame sent after expiry closes with
+  `subscribed` means an invalid subscription, conflict, or refused access. Fix
+  it before retrying. An idle stream whose `Identity.ExpiresAt` elapses closes
+  with `Unavailable` / **`1012`**; a client frame sent after expiry closes with
   `Unauthenticated` / **`1008`** (refresh credentials and reconnect; stop if
   `1008` repeats for the same frame).
 - **Cursor rule:** Resume from the last **applied contiguous** `seq`. Ignore
@@ -96,9 +96,11 @@ and cursors automatically. When writing your own client:
   deliberate `DeleteAll`/recreation (cursors are generation-scoped).
 
 For a CGO-free Go gRPC stream client, use the generated `proto/actor/v1` types
-directly (see [`client/example_test.go`](../../client/example_test.go); only
-import `actor.Frame` / `actor.Cursor` if your binary already imports `actor`
-with CGO):
+directly (`actorv1` below is
+`github.com/viethoangcr/go-durable-objects/proto/actor/v1`). Do not import
+`actor` in a CGO-free binary; its `actor.Frame` and `actor.Cursor` helpers are
+available only when your binary already uses `actor` with CGO. See
+[`client/example_test.go`](../../client/example_test.go):
 
 ```go
 var cursor uint64 // keep outside reconnect loop
@@ -122,7 +124,7 @@ for {
 
 Set `Definition.Streams = &actor.StreamConfig{}` to enable streams (set `Ping`
 and `Pong` together to customize ping frame types). Never trust client-supplied
-tags or attachments for authorization—validate them in an
+tags or attachments for authorization. Validate them in an
 [`Authorize` hook](transports-and-auth.md#authorize-callers).
 
 - **Durable events (`Turn.EmitBroadcast`):** Call inside a write turn and return
@@ -145,8 +147,8 @@ tags or attachments for authorization—validate them in an
 
 `Turn.EmitEphemeral(tag, kind, payload)` sends a zero-sequence event to
 currently connected streams without writing to SQLite (allowed in both write and
-read-only turns). Events leave with the turn's reply—after publication, or after
-local commit for provisional write-behind turns (it does *not* make a
+read-only turns). Events leave with the turn's reply: after publication, or
+after local commit for provisional write-behind turns (it does *not* make a
 provisional reply durable). Failed turns and replays send nothing.
 
 ### Example: presence and live cursors
@@ -160,12 +162,14 @@ For a collaborative document, use `EmitBroadcast` for edits and combine `attach`
 3. After subscribing, clients call a read-only `who` method to snapshot everyone
    online:
 
+This handler uses `encoding/json/v2` and `encoding/json/jsontext`:
+
 ```go
 "who": {ReadOnly: true, Retryable: true, Handle: func(_ context.Context, t *actor.Turn, _ *actor.Request) (*actor.Response, error) {
-	online := []json.RawMessage{}
+	online := []jsontext.Value{}
 	for _, s := range t.Streams("") {
-		if json.Valid(s.Attachment) {
-			online = append(online, s.Attachment)
+		if jsontext.Value(s.Attachment).IsValid() {
+			online = append(online, jsontext.Value(s.Attachment))
 		}
 	}
 	payload, err := json.Marshal(online)
@@ -178,14 +182,14 @@ silent peers on timeout, never trust attachment bytes for auth, and watch fan-ou
 (`O(N²)` messages when `N` users broadcast moves; subscribers >64 frames behind
 are disconnected).
 
-## Limits & deployment
+## Limits and deployment
 
 | Limit | Default | Notes |
 | --- | --- | --- |
-| Concurrent streams per pod | `1024` (`ConfigFromEnv`), `256` (library) | `MAX_STREAMS_PER_POD`; counts proxy legs & handshakes |
-| Timeouts | `10s` first frame (+ auth), `30s` open, `10s` write | — |
-| Sizes | `32 KiB` proto (`64 KiB` WS JSON), `16 KiB` payload, `4 KiB` attachment, `16` tags × `128 B` | — |
-| Per-stream owner queue | `64` frames / `256 KiB` encoded | Full queue disconnects only the slow subscriber |
+| Concurrent streams per pod | `1024` (`ConfigFromEnv` and library) | `MAX_STREAMS_PER_POD`; counts proxy legs and handshakes |
+| Timeouts | `10s` first frame (plus auth), `30s` subscribe open, `10s` server send | Fixed server defaults |
+| Sizes | `32 KiB` proto (`64 KiB` WS JSON), `16 KiB` payload, `4 KiB` attachment, `16` tags of up to `128 B` each | Protocol limits |
+| Per-stream owner queue | `64` frames or `256 KiB` encoded | Full queue disconnects only the slow subscriber |
 
 Streams pin the actor's ownership lease, not its SQLite handle (an idle handle
 can close to `WarmDormant` and reopen on the next turn). Replay reads gated
@@ -193,19 +197,20 @@ pages of 16 rows up to `head_seq` while the live queue buffers new commits.
 
 **Deployment:** Route HTTP/1.1 WebSocket upgrades (`:8080`) and HTTP/2 gRPC
 (`:9090`) through a trusted gateway with suitable idle timeouts, and enforce
-auth at the gateway or via `Config.Auth`. For gRPC fan-out, use the headless
+auth at the gateway or through `Config.Auth`. For gRPC fan-out, use the headless
 `godo-grpc` Service with client-side `round_robin` or an L7 proxy. To avoid
 extra cross-pod proxy stream legs, send `x-actor-key: <namespace>/<actor_id>`
-behind a consistent-hash proxy with `STICKY_LOCAL_PLACEMENT=1`
-([sticky routing](kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+with each segment percent-encoded like the Go client, behind a consistent-hash
+proxy with `STICKY_LOCAL_PLACEMENT=1`
+([sticky routing](kubernetes.md#optional-actor-sticky-routing-rest-and-grpc)).
 
 ### Cluster proxy internals
 
 In multi-replica mode, a non-owner pod resolves the owner and opens mTLS
 `ForwardStream` on `:7000` (the owner verifies boot ID, hop count, and epoch and
 never re-proxies; only the handshake retries). Each peer maintains 1 control
-connection and 4 hashed stream connections, up to 64 stream peer pools per pod.
-On `SIGTERM`, the pod immediately cordons against new cold stream placements,
-staggers existing disconnects over 5 seconds, then releases ownership.
-`./scripts/test-kind.sh multi` verifies proxy/owner kills, drain, and full
-replay end-to-end.
+connection and up to 4 hashed stream connections, with up to 64 stream peer
+pools per pod. On `SIGTERM`, the pod immediately cordons against new cold stream
+placements, staggers existing disconnects over 5 seconds, then releases
+ownership. `./scripts/test-kind.sh multi` verifies proxy/owner kills, drain,
+and full replay end-to-end.

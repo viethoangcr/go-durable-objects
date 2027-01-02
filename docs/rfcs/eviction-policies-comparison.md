@@ -1,7 +1,7 @@
 # RFC: Idle-Actor Eviction Policies — Comparative Evaluation & Selection Guide
 
 > [!IMPORTANT]
-> **Since v0.1.0** only `adaptive` (called `cost_wtinylfu` here) and `static` exist. The other policies were removed; this document keeps their evaluation as history.
+> **Historical evaluation.** Since v0.1.0, `EVICTION_POLICY` accepts only `adaptive` (the default, called `cost_wtinylfu` here) and `static`. The other six policies were removed from the code. Sections 4 to 7 keep their evaluation as history.
 
 > **Status:** Implemented (`internal/eviction`, selectable via `EVICTION_POLICY`, default `adaptive`; `static` is the opt-in legacy baseline) · 2026-12-20
 > **Related:** [adaptive-eviction.md](adaptive-eviction.md) · [architecture.md](../architecture.md) · [reference/evolution-v1-to-v3.md](../reference/evolution-v1-to-v3.md)
@@ -14,7 +14,7 @@ Choosing an eviction policy for `godo` is **not** the same problem as evicting k
 - **Tier 1 (`Hot → WarmDormant`)** closes an idle actor's SQLite handle while keeping its local database file and ownership lease intact. It frees file descriptors (`~5.4` FDs/actor), SQLite page cache RAM, and transient disk growth reserves (`ACTOR_GROWTH_RESERVE_MIB`) at **zero S3/R2 PUTs**, and reopens locally in **`2–5 ms` (`0` GETs)**.
 - **Tier 2 (`WarmDormant → Evicted`)** releases the actor's lease (`1` `PublishAndRelease` PUT) and deletes its local copy. Returning later pays a **cold restore** (`25–300+ ms`, `1` claim PUT + `2–12+` GETs).
 
-We implemented and evaluated **8 production eviction policies** (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`) plus a post-mortem of our initial prototype (`pr32_gdsf`) across **8 distinct workload distributions (`299,094` requests per policy)** using the exact production `internal/eviction` code.
+At evaluation time, we implemented and evaluated **8 candidate eviction policies** (`static`, `sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`, `cost_wtinylfu`) plus a post-mortem of our initial prototype (`pr32_gdsf`) across **8 distinct workload distributions (`299,094` requests per policy)** using the exact production `internal/eviction` code.
 
 ### Key Findings
 
@@ -71,9 +71,12 @@ An early prototype (`pr32_gdsf`) combined all five resource pressures (`mem`, `d
 
 ---
 
-## 4. Every Eviction Algorithm Explained (ELI5 + Technical + Pros & Cons)
+## 4. Every eviction algorithm explained (ELI5 + technical + pros and cons)
 
-All non-static policies share the **dimension-routed pressure controller** (`internal/eviction/pressure.go`) and **SIEVE** (or policy-native scoring) on Tier 1 (`Hot → WarmDormant`). They differ primarily in how they choose **Tier-2 (`WarmDormant → Evicted`)** victims when `MaxActors`, container RAM, or actual disk bytes become tight.
+Only `adaptive` (`cost_wtinylfu`) and `static` ship in v0.1.0. The descriptions
+below preserve all 8 policies from the evaluation.
+
+All non-static policies share the **dimension-routed pressure controller** (`internal/eviction/pressure.go`) and **SIEVE** (or policy-native scoring) on Tier 1 (`Hot -> WarmDormant`). They differ primarily in how they choose **Tier-2 (`WarmDormant -> Evicted`)** victims when `MaxActors`, container RAM, or actual disk bytes become tight.
 
 ### 4.1 `static` — Fixed Kitchen Timers + Oldest-First (Legacy Baseline)
 
@@ -282,22 +285,29 @@ Cost model uses published cloud pricing:
 
 ---
 
-## 8. Decision Guide: Which Policy Should You Use?
+## 8. Decision guide
+
+Only `adaptive` and `static` are valid in v0.1.0. Use `adaptive` unless you need
+the legacy fixed timers and worst-case restore reservations of `static`.
 
 ```mermaid
 flowchart TD
-    Q0["Do you need exact legacy fixed-timer behavior?"]
-    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static (legacy)"]
-    Q0 -- "No" --> Q1["Do actor DB sizes vary 10x-100x with tight local disk?"]
-    Q1 -- "Yes, dominant constraint" --> PGDSF["EVICTION_POLICY=gdsf (Best on S3: 75.2%, $3.45/M)"]
-    Q1 -- "Moderate / Mixed" --> Q2["Do you prioritize minimum code simplicity and rapid phase shifts?"]
-    Q2 -- "Yes, simplest + phase shifts" --> PCS3["EVICTION_POLICY=cost_s3fifo (#2 overall: 73.4%, $4.16/M)"]
-    Q2 -- "No, want best overall across all workloads" --> PCWT["EVICTION_POLICY=adaptive (cost_wtinylfu, #1 overall: 74.8%, $4.03/M)"]
+    Q0["Do you need exact legacy fixed timers and 1-2 GiB restore reservations?"]
+    Q0 -- "Yes" --> PStatic["EVICTION_POLICY=static (opt-in legacy)"]
+    Q0 -- "No" --> PAdaptive["EVICTION_POLICY=adaptive (default)"]
 ```
 
-### Scenario-to-Policy Recommendation Matrix
+| Workload | Choice | Why |
+| --- | --- | --- |
+| General production or mixed multi-tenant SaaS | `adaptive` | Best overall in the historical evaluation (`74.75%` W+H, `$4.03/M` R2). It resists scans, loops, webhook storms, and disk-bound size skew. |
+| Conservative rollout or exact legacy behavior | `static` | Preserves fixed timers and worst-case `1-2 GiB` restore reservations. |
 
-| Workload Profile | Recommended `EVICTION_POLICY` | Why |
+### Historical scenario matrix (removed policies)
+
+The rows below record the earlier 8-policy evaluation. Policies other than
+`adaptive` and `static` are no longer accepted by `EVICTION_POLICY`.
+
+| Workload Profile | Best historical `EVICTION_POLICY` | Why |
 | --- | --- | --- |
 | **General production / mixed multi-tenant SaaS** | **`adaptive`** (`cost_wtinylfu`) | #1 overall (`74.75%` W+H, `$4.03/M` R2), immune to scans, loops, webhook storms, and disk-bound size skew. |
 | **Simple operations / rapid timezone or live-event phase shifts** | **`cost_s3fifo`** | #2 overall (`73.42%` W+H, `$4.16/M` R2), zero sketch/decay math, rapid cohort turnover (`94.71%` on S2). |
@@ -305,16 +315,16 @@ flowchart TD
 | **Pure follow-the-sun full cohort rotation (uniform small DBs, no cyclic loops)** | **`sieve`** | #1 on abrupt cohort swaps (`95.02%` W+H, `15.0 ms` p95), minimal memory overhead. |
 | **Batch polling / reconciliation loops over fixed fleets larger than RAM** | **`wtinylfu`** or **`adaptive`** | Highest loop hit rate (`67.95%` vs `0%` for `static`/`sieve`). |
 | **One-shot webhook / payment ingestion floods** | **`adaptive`** or **`cost_s3fifo`** | Filters 75% one-hit wonders out of main cache (`23.68%` / `23.53%`); **avoid `hyperbolic`** (`11.15%`). |
-| **Conservative rollout / baseline benchmarking** | **`static`** | Legacy baseline; preserves fixed timers and worst-case `1–2 GiB` restore reservations. |
+| **Conservative rollout / baseline benchmarking** | **`static`** | Legacy baseline; preserves fixed timers and worst-case `1-2 GiB` restore reservations. |
 
-### Enabling in Production
+### Enabling in production
 
 ```sh
-# Recommended general-purpose adaptive eviction (alias for cost_wtinylfu):
+# Recommended general-purpose adaptive eviction (the default):
 EVICTION_POLICY=adaptive
 
-# Or select a specific algorithm explicitly:
-# EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu
+# Opt in to the legacy fixed-timer policy instead:
+# EVICTION_POLICY=static
 
 # Optional tuning (shown with defaults):
 EVICTION_MEM_LOW_PCT=55

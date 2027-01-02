@@ -1,9 +1,15 @@
-# `godo` Full Performance & Optimization Report (`main` → Round 1 → Round 2 → Round 3)
-
-> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist. `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` are gone too.
+# `godo` full performance and optimization report (main to Round 1 to Round 3)
 
 > [!IMPORTANT]
-> **Self-contained benchmark & optimization report** for [PR #45](https://github.com/viethoangcr/go-durable-objects/pull/45) (branch `perf/hot-path-and-drain-optimizations`), related to [Issue #43](https://github.com/viethoangcr/go-durable-objects/issues/43) (HPA scaling & graceful scale-down handoff) and [Issue #33](https://github.com/viethoangcr/go-durable-objects/issues/33) (sticky-session routing). For earlier `v1 → v2 → v3` benchmarks, see [evolution-v1-to-v3.md](evolution-v1-to-v3.md).
+> **Historical point-in-time report.** These measurements come from [PR #45](https://github.com/viethoangcr/go-durable-objects/pull/45) (branch `perf/hot-path-and-drain-optimizations`) on commits `main @ 206a97c`, `71e9e1d`, and `d68db27`. They relate to [Issue #43](https://github.com/viethoangcr/go-durable-objects/issues/43) (HPA scaling and graceful scale-down handoff) and [Issue #33](https://github.com/viethoangcr/go-durable-objects/issues/33) (sticky-session routing). "Current" and "R3" mean `d68db27`, not today's `main`. For earlier `v1` to `v3` benchmarks, see [evolution-v1-to-v3.md](evolution-v1-to-v3.md).
+>
+> Several details changed after these runs:
+> - `PITR_WINDOW_DAYS` controls history (`0` to `30`, default `0`). History is off by default.
+> - `EVICTION_POLICY` accepts only `adaptive` (the default) and `static`. `sieve` and the other candidate policies were removed.
+> - Alarm shards are fixed at 16, and cleanup uses reminders (`meta/cleanup/`). `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` are removed.
+> - `OPEN_FRESH` is always on and its setting is removed. The v1 storage format and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) are removed.
+>
+> For current sizing, see [the `main @ e51b944` report](../../scripts/bench/sizing/results/2026-12-21-e51b944-report.md). For current defaults, see [configuration.md](configuration.md).
 > All primary apples-to-apples numbers were collected on disposable **3-pod × `1 CPU / 2 GiB`** `kind` clusters talking to a 64-shard concurrent Go HTTPS S3 mock (**`gos3mock`**) with **`s3_same_region`** log-normal latency (`GET avg=26.5ms`, `PUT avg=42.0ms`, `LIST avg=55–65ms`, seed `42`). Every single stage across **Baseline (`main @ 206a97c`)**, **Round 2 (`71e9e1d`)**, and **Round 3 / Current (`d68db27`)** completed with **0 pod restarts, 0 OOMKills, and `verify=True`**.
 
 ---
@@ -40,7 +46,7 @@ This section defines every term and mechanism referenced in this report so the d
 
 - **Durable actor (`godo`):** A single-threaded stateful entity backed by its own SQLite database file in WAL mode. Handlers execute as serialized SQLite transactions ("turns"). At most one live pod owns a given actor at any moment, fenced by a conditional object-storage lease and actor manifest epoch.
 - **LTX v3 (`internal/ltxlog`):** Compact LZ4-compressed binary format describing SQLite page changes for one or more transactions (`MinTXID..MaxTXID`) with rolling XOR page checksums.
-- **Manifest v2 (`leader.json`) & Inline Journal (`JOURNAL_INLINE=1`; historical PR #45 runs also set removed `JOURNAL_ENABLED=1`):** Binary-framed actor manifest containing canonical JSON header + `"\n"` + length-prefixed payload trailer. Small compressed deltas (`<= 12 KiB`) are embedded directly inside `leader.json` so a commit requires only **1 conditional PUT** instead of separate delta + manifest uploads. Once the open journal exceeds **`32` entries (`maxJournalEntries`)** or **`64 KiB` (`maxManifestBytes`)**, it seals into an immutable `"GSEG"` `.seg` object (unless fewer than **`4` entries (`minSealEntries`)** are open, in which case the new entry spills externally to prevent tiny-segment thrashing).
+- **Manifest v2 (`leader.json`) & Inline Journal (`JOURNAL_INLINE=1`; historical PR #45 runs also set removed `JOURNAL_ENABLED=1`):** Binary-framed actor manifest containing canonical JSON header + `"\n"` + length-prefixed payload trailer. Small compressed deltas (`<= 12 KiB` in the PR #45 runs; the current `JOURNAL_INLINE` cap is `24 KiB`) are embedded directly inside `leader.json` so a commit requires only **1 conditional PUT** instead of separate delta + manifest uploads. Once the open journal exceeds **`32` entries (`maxJournalEntries`)** or **`64 KiB` (`maxManifestBytes`)**, it seals into an immutable `"GSEG"` `.seg` object (unless fewer than **`4` entries (`minSealEntries`)** are open, in which case the new entry spills externally to prevent tiny-segment thrashing).
 - **CAS fencing (`If-Match` / `If-None-Match`):** Conditional object-storage PUTs guaranteeing only the current lease/epoch owner can advance an actor's head or claim ownership.
 - **`OPEN_FRESH=1` (always on since `v0.1.0`, setting removed):** Defers creating the `_do_requests` idempotency table until the first write, so cold read-only claims skip uploading an empty baseline snapshot.
 - **`GROUP_COMMIT_WINDOW_MS` (`GroupWindow`):** Batching window (e.g., `10ms` or `15ms`) allowing concurrent turns for the same actor to be compacted into one LTX delta and committed in one manifest CAS PUT.
@@ -49,7 +55,7 @@ This section defines every term and mechanism referenced in this report so the d
 - **Storage concurrency:** `MAX_CONCURRENT_UPLOADS` limits server publications (default `64`); each can stage multiple PUTs. The server publisher permits `32` restores by default. An explicit `EVICTION_MAX_CONCURRENT_RESTORES` also sets the publisher limit, capped at `256`. The Go library has the same defaults.
 - **`MAX_REQUESTS_PER_ACTOR`:** Per-actor mailbox queue depth (default `512`, range `16..4096`). Requests beyond this cap fail fast with HTTP `429`.
 - **Two-phase `Drain`:** Shutdown procedure triggered on `SIGTERM`: Phase 1 releases *all* resident actors in parallel (32-wide) so peer pods can claim them immediately; Phase 2 runs best-effort hottest-first `handoff(key)` on a separate 32-wide pool.
-- **Eviction policies (`EVICTION_POLICY`):**
+- **Eviction policies (`EVICTION_POLICY`; only `static` and `adaptive` exist since v0.1.0):**
   - `static`: Legacy fixed idle timer (`IDLE_DB_CLOSE_DELAY_S`, evict at `2×`) and conservative disk reservation (`1 GiB` per restore, doubled to `2 GiB` when the folded image is cached).
   - `sieve` (measured in `E4_evict_sieve`, since removed): Scan-resistant FIFO-based eviction using a single visited bit and moving hand pointer.
   - `adaptive`: Dimension-routed pressure controller (`mem`, `fd`, `disk` watermarks) paired with W-TinyLFU frequency admission and restore-cost weighting.
@@ -80,7 +86,7 @@ flowchart LR
     P1 & P2 & P3 -->|"HTTPS/HTTP2 S3 API<br/>s3_same_region netem"| S3["gos3mock (64-shard)<br/>or Miniflare R2"]
 ```
 
-- **Cluster hardware:** Disposable `kind` cluster (`v1.37.0`) with **3 `godo` pods**, each strictly capped at **`cpu: "1"`, `memory: 2Gi`, `ephemeral-storage: 11Gi`**, distributed across 3 worker nodes.
+- **Cluster hardware:** Disposable `kind` cluster (`kindest/node` v1.37.0) with **3 `godo` pods**, each strictly capped at **`cpu: "1"`, `memory: 2Gi`, `ephemeral-storage: 11Gi`**, distributed across 3 worker nodes.
 - **Simulated network profile (`s3_same_region`, seed `42`):** Log-normal delay per S3 operation fitted to target `p50`/`p95`:
   - `GET`: `p50=25ms`, `p95=45ms` (actual sampled avg across runs: **`26.4–26.7ms`**)
   - `PUT`: `p50=35ms`, `p95=95ms` (actual sampled avg across runs: **`41.8–42.2ms`**)
@@ -267,12 +273,13 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 
 ## 10. Recommended Parameter Matrix (3 × `1 CPU / 2 GiB`, S3 Same-Region)
 
-Shared baseline for **all** scenarios (most are now built-in defaults; see
-[tuning guide](../guides/tuning.md)):
-`JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `EVICTION_POLICY=adaptive`,
+Shared baseline for **all** scenarios at the PR #45 commits (most values are
+still built-in defaults; see [tuning guide](../guides/tuning.md)):
+`JOURNAL_INLINE=1`, `LEASE_BOUNDED_READS=1`, `EVICTION_POLICY=adaptive`,
 `ALARMS_ENABLED=0` *(unless actors set alarms)*,
 `ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
-`ACTOR_RESTORE_RESERVE_MIB` unset *(auto `16 MiB` in `adaptive`)*.
+`ACTOR_RESTORE_RESERVE_MIB` unset *(auto `16 MiB` in `adaptive`)*. The runs also
+set `OPEN_FRESH=1`; that setting is now removed because it is always on.
 
 | Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`R3`, `gos3mock`) |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -288,7 +295,7 @@ Shared baseline for **all** scenarios (most are now built-in defaults; see
 
 ## 11. Next Bottlenecks & Roadmap
 
-1. **Client-side consistent-hash / sticky-session routing (Issue #33 — Shipped):** `client.Config.StickyRouting`, `STICKY_LOCAL_PLACEMENT=1`, and [`deploy/sticky-ingress.yaml`](../../deploy/sticky-ingress.yaml) are now implemented to eliminate `~67%` inter-pod gRPC forwarding hops (see [sticky routing](../guides/kubernetes.md#optional-actor-sticky-routing-rest--grpc)).
+1. **Client-side consistent-hash / sticky-session routing (Issue #33 — Shipped):** `client.Config.StickyRouting`, `STICKY_LOCAL_PLACEMENT=1`, and [`deploy/sticky-ingress.yaml`](../../deploy/sticky-ingress.yaml) are now implemented to eliminate `~67%` inter-pod gRPC forwarding hops (see [sticky routing](../guides/kubernetes.md#optional-actor-sticky-routing-rest-and-grpc)).
 2. **Eliminate remaining `slices.Clone([]journalEntry)` in `durable/journal.go` (`manifest.clone()`, `~3%` of `alloc_space`):** Avoid cloning the entire journal slice header on read-only/fast paths or reuse a session-owned scratch slice.
 3. **Graceful termination & pressure-aware cold placement (Issue #43 — Shipped):** `godo_pressure_score`, `x-node-saturated` spillover placement, and [`deploy/hpa.yaml`](../../deploy/hpa.yaml) (HPA v2 + KEDA + PDB templates) are now implemented.
 4. **S3 SDK overhead (`s3.addProtocolFinalizerMiddlewares`, `http.Header.Clone`):** Mostly bounded by `aws-sdk-go-v2`; meaningful only above `10k+` S3 PUT/s per pod.

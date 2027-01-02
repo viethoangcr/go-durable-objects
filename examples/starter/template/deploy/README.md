@@ -72,8 +72,10 @@ rm -rf "$dir"
 ```
 
 Set a reminder: an expired certificate stops the servers from reaching each
-other. To rotate, issue a new `tls.crt` from the same CA and restart the
-servers.
+other. Pods reload these files from disk for every new peer connection, so
+updating `tls.crt` and `tls.key` in the Secret (issued from the same CA) needs
+no restart. Renew them before they expire, because Kubernetes can take a minute
+or more to update mounted Secret files.
 
 ## Deploy
 
@@ -88,8 +90,8 @@ kubectl rollout status deployment/starter-app-upstream
 Point your Ingress or Gateway, with TLS, at the `starter-app-upstream` Service and
 nothing else. The server accepts every call without authentication, so its Service
 is internal (`http://starter-app:8080`) and the network policy admits only the
-upstream. **Check that your network plugin enforces policies.** Metrics and
-readiness on port 7001 have no Service.
+upstream on port 8080. **Check that your network plugin enforces policies.**
+Metrics and readiness on port 7001 have no Service.
 
 ### Go from single to clustered
 
@@ -182,7 +184,7 @@ servers, none of the following is required:
   avoid it, put a proxy that hashes `x-actor-key` in front of the servers, set
   `StickyRouting` in the upstream's client and `STICKY_LOCAL_PLACEMENT=1` on the
   servers. See
-  [sticky routing](https://github.com/viethoangcr/go-durable-objects/blob/main/docs/guides/kubernetes.md#optional-actor-sticky-routing-rest--grpc).
+  [sticky routing](https://github.com/viethoangcr/go-durable-objects/blob/main/docs/guides/kubernetes.md#optional-actor-sticky-routing-rest-and-grpc).
 - **Placement by zone or region** is
   [not available yet](https://github.com/viethoangcr/go-durable-objects/issues/38).
-  `deploy/multi` only spreads servers over nodes and zones.
+  `deploy/multi` spreads servers across nodes and prefers separate zones.

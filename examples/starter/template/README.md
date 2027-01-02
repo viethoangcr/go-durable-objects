@@ -67,7 +67,7 @@ Server:
 | `-http`, `-health` | `127.0.0.1:8080`, `127.0.0.1:7001` | The image listens on all interfaces. `-health` serves `/ready` and `/metrics` |
 | `BUCKET_URL` | required | `r2://` or `s3://` then `bucket/prefix`, or `az://` then `container/prefix`. Give each deployment its own prefix |
 | `R2_*`, `AWS_*`, `AZURE_STORAGE_*` | | Credentials for that provider (`compose.yaml` forwards `AZURE_STORAGE_ACCOUNT` and `AZURE_STORAGE_KEY`; add `AZURE_STORAGE_SERVICE_ENDPOINT` / `AZURE_STORAGE_TOKEN` there if needed) |
-| `CACHE_DIR` | temporary directory; `/tmp/cache` in the image | Working copies. When set, the directory is **deleted at every start**, so use a directory of its own; the default uses the system temp directory with per-actor cleanup on exit |
+| `CACHE_DIR` | temporary directory; `/tmp/cache` in the image | Working copies. When set, godo **deletes the directory at every start**, so use a directory of its own. Without it, godo puts each actor's working directory under the system temp directory and removes it when the actor closes; a crash can leave old `actor-*` directories behind |
 | `POD_IP` | unset | Turns on clustering; peers use port 7000 and certificates in `/peer` |
 
 Tuning variables such as `LEASE_TTL_S` are in the
@@ -85,6 +85,7 @@ Upstream:
 
 | Route | Success |
 | --- | --- |
+| `GET /healthz` | 200; no token needed |
 | `POST /counters/{id}/add` with `Idempotency-Key` and `{"amount":n}` | 200 with `value` and `changes` |
 | `GET /counters/{id}` | 200 with `value` and `changes` |
 
