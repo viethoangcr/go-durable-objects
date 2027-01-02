@@ -41,7 +41,7 @@ Think of every actor as an independent micro-database addressed by
 | **Epoch** | Counter in `leader.json` that increments on every ownership claim or deletion. It prevents stale pods and cached peer routes from acting as owner. |
 | **Generation** | Random 128-bit ID for one lifetime of an actor. `DeleteAll` tombstones the current generation, and the next claim creates a fresh one. Idempotency keys, streams, and PITR never cross generations. |
 | **Batch and TXID** | A `TXID` is one committed SQLite LTX transaction. A `Batch` is one published group-commit delta that merges concurrent turns. PITR boundaries align to published batch ends. |
-| **LTX and `.seg`** | Page-level SQLite deltas (`superfly/ltx` v3) verified with rolling XOR checksums. Small deltas sit inline inside `leader.json`; when the inline tail fills, they seal into an immutable `"GSEG"` `.seg` object. |
+| **LTX and `.seg`** | Page-level SQLite deltas (`superfly/ltx` v3) verified with rolling XOR checksums. Small deltas sit inline inside `leader.json`; when the inline tail fills, they seal into an immutable `"GSEG"` `.seg` object, compressed together. |
 | **Hot, WarmDormant, and Cold** | **Hot:** SQLite file is open in memory. **WarmDormant:** SQLite handle is closed (`0` FDs, `0` PUTs) while the local file and lease stay (about 2 to 5 ms to reopen, `0` GETs). **Cold:** Lease is released and the local file is deleted; the next request restores from object storage. |
 | **Compaction** | Background job that writes a fresh snapshot (a full SQLite image) and replaces old deltas. It keeps restore chains short. |
 | **PITR** | Point-in-time recovery keeps older snapshots and changes for `PITR_WINDOW_DAYS`. It is off by default (`0`). You restore a past version with `doctl export --at-time` or `--at-txid`. |
@@ -112,7 +112,7 @@ stateDiagram-v2
     Provisional --> Flush: deadline / byte cap / drain / non-provisional turn
     GroupWait --> Flush: window elapsed / checkpoint / drain
     Flush --> InlineCAS: fits in the 64 KiB manifest and 32-entry limit (1 PUT)
-    Flush --> SealThenCAS: tail full; PUT .seg, then CAS leader.json
+    Flush --> SealThenCAS: tail full; PUT .seg (usually done ahead), then CAS leader.json
     Flush --> ExternalThenCAS: batch 1, over 24 KiB after compression, JOURNAL_INLINE=0, or spill; PUT .ltx, then CAS
     InlineCAS --> Committed: CAS OK; record observed_ns in memory
     SealThenCAS --> Committed: CAS OK; record observed_ns in memory

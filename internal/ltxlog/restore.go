@@ -67,6 +67,42 @@ func (t *Tracker) Restore(ctx context.Context, path string, head ltx.Pos, next f
 	return os.Link(f.Name(), path)
 }
 
+// ApplyMore opens an already-restored snapshot database at path and applies
+// subsequent contiguous delta readers until io.EOF, verifying final head.
+func (t *Tracker) ApplyMore(ctx context.Context, path string, head ltx.Pos, next func() (io.ReadCloser, error)) error {
+	if head.TXID == 0 {
+		return errors.New("missing restore head")
+	}
+	if t.pos == head {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		r, err := next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		err = t.apply(ctx, f, r, head.TXID)
+		if err := errors.Join(err, r.Close()); err != nil {
+			return fmt.Errorf("restore after %s: %w", t.pos, err)
+		}
+	}
+	if t.pos != head {
+		return ltx.NewPosMismatchError(t.pos)
+	}
+	return f.Close()
+}
+
 func (t *Tracker) apply(ctx context.Context, f *os.File, r io.Reader, last ltx.TXID) error {
 	br := bufioReaderPool.Get().(*bufio.Reader)
 	br.Reset(r)

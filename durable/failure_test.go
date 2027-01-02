@@ -492,6 +492,7 @@ func play(t *testing.T, st story) (b *promisedBucket) {
 			}
 			l.p.clockError = r2ClockError
 			l.p.minCompactObjects, l.p.minCompactBytes, l.p.enableInline = 4, 1, !st.external
+			l.p.journalEntries = 6 // so that segments and their deletes meet every failure
 			l.p.window = st.windows[move%len(st.windows)]
 			// Half the margin ends an upload. That must not be when maintenance looks, every
 			// two seconds, or the order would vary.

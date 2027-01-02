@@ -84,6 +84,8 @@ read **Start here** first.
 
 ## Design, benchmarks, and history
 
+- **[Smaller segments, fewer snapshots, faster restores (RFC)](rfcs/adaptive-storage.md)**
+  explains how changes are compressed together, and which ideas we left out.
 - **[History window, off by default (RFC)](rfcs/pitr-window.md)** explains how
   much history to keep, what is deleted and when, and how we check that no data
   is lost. The [algorithms](rfcs/pitr-window-algorithms.md) come with a proof.

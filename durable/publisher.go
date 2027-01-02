@@ -82,11 +82,14 @@ type Publisher struct {
 	ratio             float64
 	minCompactBytes   int64
 	minCompactObjects int
+	journalEntries    int // see maxJournalEntries
+	maintCtx          context.Context
 	maintenance       context.CancelFunc
 	workers           sync.WaitGroup
 	budget            stagingBudget
 	readAhead         atomic.Int64 // bytes, see maxReadAheadBytes
 	aheadReads        atomic.Int64 // see maxAheadReads
+	held              atomic.Int64 // bytes, see maxHeldBytes
 	enableInline      bool
 	idleConfirmDelay  time.Duration
 	clockError        time.Duration
@@ -219,14 +222,15 @@ func startPeer(ctx context.Context, data, control store.Store, prefix string, cf
 	}
 	tel = cmp.Or(tel, telemetry.Detached())
 	p := &Publisher{
-		retiredHints: make(chan string, 256),
-		replaced:     make(chan string, replacedQueue),
-		pace:         pace{day: 24 * time.Hour, margin: time.Hour},
-		data:         data,
-		tel:          tel,
-		prefix:       prefix,
-		lease:        lease{store: control, ttl: cfg.LeaseTTL, self: cfg.Peer, tel: tel},
-		releases:     make(chan struct{}, 256),
+		retiredHints:   make(chan string, 256),
+		replaced:       make(chan string, replacedQueue),
+		journalEntries: maxJournalEntries,
+		pace:           pace{day: 24 * time.Hour, margin: time.Hour},
+		data:           data,
+		tel:            tel,
+		prefix:         prefix,
+		lease:          lease{store: control, ttl: cfg.LeaseTTL, self: cfg.Peer, tel: tel},
+		releases:       make(chan struct{}, 256),
 	}
 	p.apply(cfg)
 	if err := p.lease.start(ctx); err != nil {
@@ -252,7 +256,7 @@ func (p *Publisher) Close() {
 }
 
 type manifest struct {
-	Format     int            `json:"format,omitzero"` // always manifestFormatV2; v1 had no such field
+	Format     int            `json:"format,omitzero"` // always manifestFormat; v1 had no such field
 	Transition store.ID       `json:"transition_id"`
 	Generation store.ID       `json:"generation"`
 	Owner      store.ID       `json:"owner"`
@@ -418,7 +422,7 @@ func (p *Publisher) claim(ctx context.Context, k store.ActorKey, maxSchema uint3
 	}
 	prior := cloneManifest(m)
 	if m.Deleted || err != nil {
-		m = manifest{Format: manifestFormatV2, Generation: store.NewID(), Epoch: m.Epoch}
+		m = manifest{Format: manifestFormat, Generation: store.NewID(), Epoch: m.Epoch}
 	} else if len(m.Journal) > 0 {
 		// On takeover, preserve any existing idle .ack observation timestamp;
 		// only stamp wall-clock now when no prior confirmation exists.
@@ -505,30 +509,50 @@ func (m mutex) TryLock() bool {
 
 // The publication lane and snapshot installation share the same CAS guard.
 type session struct {
-	mu                      mutex
-	p                       *Publisher
-	key                     store.ActorKey
-	m                       manifest
-	version                 string
-	maxSchema               uint32
-	tracker                 *ltxlog.Tracker
-	attempted               *manifest // exact bytes of an unresolved claim or publication
-	closed                  bool
-	released                bool // PublishAndRelease cleared owner; Close still frees image and active entry
-	image                   *os.File
-	snapshotBytes, logBytes int64
-	compacting              chan struct{}
-	prepared                *reference // staged snapshot that the next write or release installs
-	preparedLogs            int64
-	confirmed               int64
-	objectCount             int
-	segments                []segRef    // not covered by the snapshot, newest first
-	fetch                   *fetcher    // from claim to restore
-	reminded                time.Time   // a cleanup reminder exists for this time; only stage uses it
-	objects                 []object    // in use, see remember
-	unneeded                reference   // the snapshot that history does not need, once it is replaced
-	waiting                 atomic.Bool // maintenance waits for mu or makes a snapshot
-	idleAck                 *time.Timer
+	mu            mutex
+	p             *Publisher
+	key           store.ActorKey
+	m             manifest
+	version       string
+	maxSchema     uint32
+	tracker       *ltxlog.Tracker
+	attempted     *manifest // exact bytes of an unresolved claim or publication
+	closed        bool
+	released      bool // PublishAndRelease cleared owner; Close still frees image and active entry
+	image         *os.File
+	snapshotBytes int64
+	tail          // after the snapshot
+	compacting    chan struct{}
+	prepared      *reference // staged snapshot that the next write or release installs
+	preparedLogs  tail
+	confirmed     int64
+	objectCount   int         // without the files that the next segment takes in
+	segments      []segRef    // not covered by the snapshot, newest first
+	fetch         *fetcher    // from claim to restore
+	reminded      time.Time   // a cleanup reminder exists for this time; only stage uses it
+	objects       []object    // in use, see remember
+	unneeded      reference   // the snapshot that history does not need, once it is replaced
+	waiting       atomic.Bool // maintenance waits for mu or makes a snapshot
+	idleAck       *time.Timer
+	lastCommit    time.Time
+	ewmaGap       time.Duration
+	sealing       chan struct{}
+	preparedSeg   *preparedSeal
+	sealRTT       time.Duration
+	held          int64 // part of Publisher.held
+}
+
+// tail is the size of a number of batches.
+type tail struct {
+	logBytes    int64 // what a restore replays
+	storedBytes int64 // what a restore reads, compressed
+}
+
+type preparedSeal struct {
+	sr       segRef
+	maxBatch uint64
+	lastRef  reference
+	prevSeg  *segRef
 }
 
 func (s *session) Epoch() uint64 {
@@ -604,6 +628,8 @@ func (s *session) Close(ctx context.Context) error {
 		return nil
 	}
 	s.closed = true
+	s.discardPreparedSeg()
+	s.countHeld(nil)
 	if s.idleAck != nil {
 		s.idleAck.Stop()
 		s.idleAck = nil

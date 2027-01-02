@@ -507,3 +507,33 @@ func TestAzurePutSnapshot429RetriesFile(t *testing.T) {
 		t.Fatalf("PutSnapshot closed the caller's file: %v", err)
 	}
 }
+
+func TestAzureOpenRange(t *testing.T) {
+	payload := []byte("0123456789abcdef")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get("Range") {
+		case "bytes=2-5":
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[2:6])
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		}
+	}))
+	defer srv.Close()
+	c, err := New(Config{Endpoint: srv.URL, Container: "c", BearerToken: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := c.OpenRange(t.Context(), "data/do/x/snapshot/1.ltx", 2, 4)
+	if err != nil {
+		t.Fatalf("OpenRange: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil || rc.Close() != nil || string(got) != "2345" {
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+	if _, err := c.OpenRange(t.Context(), "data/do/x/snapshot/1.ltx", 4, 4); !errors.Is(err, store.ErrRangeUnsupported) {
+		t.Fatalf("expected ErrRangeUnsupported on 200 OK partial range, got %v", err)
+	}
+}

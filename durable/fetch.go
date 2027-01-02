@@ -17,7 +17,10 @@ const (
 	maxReadAheadFile         = 4 << 20   // a larger file streams when its turn comes
 	maxRestoreReadAheadBytes = 64 << 20  // part of maxReadAheadBytes that one restore can take
 	maxReadAheadBytes        = 256 << 20 // memory of the node for files that wait for their use
+	rangedSnapshotMinBytes   = 16 << 20  // snapshots at or above this size use parallel ranged restore
 )
+
+var errAheadBusy = errors.New("node read-ahead slots saturated")
 
 // fetcher reads the files of one restore, whose slot it holds. It starts the next
 // files before their use, so that a restore waits once for many files. Only one
@@ -30,6 +33,7 @@ type fetcher struct {
 	cancel     context.CancelFunc
 	started    map[string]*download // until their use
 	readAhead  atomic.Int64         // bytes, see maxRestoreReadAheadBytes
+	kept       int64                // part of readAhead for segments that wait for their use
 	oneByOne   bool                 // reading ahead failed once
 }
 
@@ -53,13 +57,25 @@ func (p *Publisher) prefetch(ctx context.Context, k store.ActorKey, m manifest) 
 	}
 }
 
+// supportsRange reports whether p.data supports bounded byte-range reads.
+// Unwraps InstrumentedStore via SupportsRange so plain backends keep eager prefetch.
+func (p *Publisher) supportsRange() bool {
+	if rc, ok := p.data.(interface{ SupportsRange() bool }); ok {
+		return rc.SupportsRange()
+	}
+	_, ok := p.data.(store.RangeOpener)
+	return ok
+}
+
 // startFetch starts the snapshot and the newest segment of m. The caller has taken
 // a restore slot, which stop gives back.
 func (p *Publisher) startFetch(ctx context.Context, k store.ActorKey, m manifest) *fetcher {
 	ctx, cancel := context.WithCancel(telemetry.WithPurpose(ctx, "restore"))
 	f := &fetcher{p: p, key: k, generation: m.Generation, ctx: ctx, cancel: cancel, started: make(map[string]*download)}
-	snapshot := m.Snapshot.key(k, m.Generation)
-	f.start(snapshot, func() (io.ReadCloser, error) { return p.openBatch(ctx, snapshot) })
+	if !(p.supportsRange() && m.Snapshot.Batch > 1 && m.Snapshot.Size >= rangedSnapshotMinBytes) {
+		snapshot := m.Snapshot.key(k, m.Generation)
+		f.start(snapshot, func() (io.ReadCloser, error) { return p.openBatch(ctx, snapshot) })
+	}
 	if m.PrevSeg != nil {
 		f.segmentsAhead([]segRef{*m.PrevSeg}, m.Snapshot)
 	}
@@ -102,7 +118,7 @@ func (f *fetcher) segmentsAhead(segments []segRef, snapshot reference) {
 // batchesAhead starts the files of the next batches, oldest first.
 func (f *fetcher) batchesAhead(batches []resolved) {
 	for _, b := range batches {
-		if b.raw == nil && !f.ahead(b.ref.key(f.key, f.generation), b.ref.Size) {
+		if b.raw == nil && b.seg == nil && !f.ahead(b.ref.key(f.key, f.generation), b.ref.Size) {
 			return
 		}
 	}
@@ -185,6 +201,29 @@ func (f *fetcher) open(key string) (io.ReadCloser, error) {
 	return f.p.openBatch(f.ctx, key)
 }
 
+// openRange opens a byte range under the node-wide maxAheadReads ceiling.
+func (f *fetcher) openRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	ro, ok := f.p.data.(store.RangeOpener)
+	if !ok {
+		return nil, store.ErrRangeUnsupported
+	}
+	if f.p.aheadReads.Add(1) > maxAheadReads {
+		f.p.aheadReads.Add(-1)
+		return nil, errAheadBusy
+	}
+	rc, err := ro.OpenRange(telemetry.WithPurpose(ctx, "restore"), key, offset, length)
+	if err != nil {
+		f.p.aheadReads.Add(-1)
+		return nil, err
+	}
+	return batchReader{rc, func() error {
+		err := rc.Close()
+		f.p.aheadReads.Add(-1)
+		return err
+	}}, nil
+}
+
+// segment reads and validates a sealed segment file.
 func (f *fetcher) segment(sr segRef) (decodedSegment, error) {
 	body, err := f.open(sr.key(f.key, f.generation))
 	if err != nil {
@@ -197,12 +236,57 @@ func (f *fetcher) segment(sr segRef) (decodedSegment, error) {
 	return sr.decode(data)
 }
 
+// keep keeps the packed batches of a segment until their turn, if there is room.
+// Otherwise the segment is read again then.
+func (f *fetcher) keep(sr segRef, seg decodedSegment) *openSegment {
+	o, n := &openSegment{sr: sr}, int64(len(seg.frame))
+	if f.readAhead.Load()+n > maxRestoreReadAheadBytes {
+		return o
+	}
+	if f.p.readAhead.Add(n) > maxReadAheadBytes {
+		f.p.readAhead.Add(-n)
+		return o
+	}
+	f.readAhead.Add(n)
+	f.kept += n
+	o.segment = &seg
+	return o
+}
+
+// openSegment is a segment whose batches a restore needs later.
+type openSegment struct {
+	sr      segRef
+	segment *decodedSegment // nil if there was no room
+}
+
+// unpack returns the batches of o, and gives its room back.
+func (f *fetcher) unpack(o *openSegment) (map[uint64][]byte, error) {
+	seg := o.segment
+	if seg == nil {
+		again, err := f.segment(o.sr)
+		if err != nil {
+			return nil, err
+		}
+		return again.unpack()
+	}
+	o.segment = nil
+	f.release(int64(len(seg.frame)))
+	return seg.unpack()
+}
+
+func (f *fetcher) release(n int64) {
+	f.kept -= n
+	f.readAhead.Add(-n)
+	f.p.readAhead.Add(-n)
+}
+
 // stop throws away what was not used and waits until nothing runs anymore.
 func (f *fetcher) stop() {
 	if f == nil {
 		return
 	}
 	f.cancel()
+	f.release(f.kept)
 	for _, d := range f.started {
 		<-d.done
 		if d.err == nil {

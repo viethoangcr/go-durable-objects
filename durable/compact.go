@@ -100,6 +100,7 @@ func (s *session) cache(ctx context.Context, path string) error {
 func (p *Publisher) runMaintenance(ratio float64) {
 	p.ratio = ratio
 	ctx, cancel := context.WithCancel(context.Background())
+	p.maintCtx = ctx
 	p.maintenance = cancel
 	p.workers.Go(func() { p.cleanHints(ctx) })
 	p.workers.Go(func() {
@@ -218,7 +219,7 @@ func (s *session) due() bool {
 	if s.p.minCompactObjects > 0 && int64(s.objectCount) >= max(int64(s.p.minCompactObjects), objectsPerMiB*(s.snapshotBytes>>20)) {
 		return true
 	}
-	return float64(s.logBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))
+	return float64(s.storedBytes) >= max(float64(s.p.minCompactBytes), s.p.ratio*float64(s.snapshotBytes))
 }
 
 // PrepareWrite is called only when no speculative group is outstanding.
@@ -278,7 +279,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	defer out.Close()
 	h := sha256.New()
 	w := &boundedWriter{w: io.MultiWriter(out, h), left: size}
-	frozen, logs := cloneManifest(s.m), s.logBytes
+	frozen, logs := cloneManifest(s.m), s.tail
 	if err := s.tracker.Snapshot(ctx, w, s.image, time.Unix(0, s.confirmed)); err != nil {
 		return err
 	}
@@ -297,7 +298,12 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
 	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
-	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
+	if r.Size >= rangedSnapshotMinBytes {
+		if chunks, cerr := ltxlog.IndexSnapshotChunks(out, r.Size, max(int64(4<<20), (r.Size+7)/8)); cerr == nil && len(chunks) > 1 {
+			link.Chunks = chunks
+		}
+	}
+	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs.logBytes, time.Now())
 	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
@@ -336,10 +342,13 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 }
 
 // snapshotInstalled restarts the compaction counters from a snapshot of size
-// bytes that covers the first logs bytes of the tail.
-func (s *session) snapshotInstalled(size, logs int64) {
-	s.snapshotBytes, s.logBytes = size, max(s.logBytes-logs, 0)
+// bytes that covers the first part of the tail.
+func (s *session) snapshotInstalled(size int64, covered tail) {
+	s.snapshotBytes, s.logBytes, s.storedBytes = size, max(s.logBytes-covered.logBytes, 0), max(s.storedBytes-covered.storedBytes, 0)
 	s.objectCount = 1
+	if s.preparedSeg != nil && s.preparedSeg.maxBatch <= s.m.Snapshot.Batch {
+		s.discardPreparedSeg()
+	}
 	s.deleteOlder(s.m)
 }
 

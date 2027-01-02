@@ -33,8 +33,8 @@ and F4 for any number of saves.
 You need Docker, 4 CPUs and 6 GB of free memory. The first run downloads about 250 MB.
 
 ```sh
-./scripts/spec.sh                                     # everything below except "large", about 10 minutes
-./scripts/spec.sh stories                             # short stories and planted mistakes, about 5 minutes
+./scripts/spec.sh                                     # everything below except "large", about 35 minutes
+./scripts/spec.sh stories                             # short stories and planted mistakes, about 30 minutes
 ./scripts/spec.sh Files.cfg                           # one configuration, and all that TLC says
 ./scripts/spec.sh large                               # longer stories and a larger proof, about 1.5 hours
 ```
@@ -86,18 +86,21 @@ Nothing connects the specification to the code. This table does, so keep it up t
 |---|---|
 | `ReadPointer`, `TakeOver` | `claim` in `publisher.go`: read the pointer, then the clock, then one write |
 | `UploadChange` | `stageBatch` in `journal_publish.go` |
+| `UploadPack` | `sealEntries` in `journal.go`, in the background from `startPreSeal` or during a save from `place` |
+| `ThrowPackAway` | `discardPreparedSeg` in `journal_publish.go` |
 | `Save` | `commitBatch` in `journal_publish.go`. A lost answer is handled in `publishLocked`. |
 | `UseSnapshot` | `compact` in `compact.go`, with `install` |
 | `Release` | `release` in `publisher.go`, or `publishLocked` with `release`, which saves and releases in one write |
 | `StartSnapshot` | The first half of `compact`, which writes the note (`snapshotLink`). `historyBase` in `sparse.go` chooses the base. |
 | `FinishSnapshot` | `stage` in `compact.go` |
+| `pack` in `Write` | `place` in `journal_publish.go` puts the segment into the pointer. `packed` deletes the files that it took in. |
 | `Replaced` | `deleteOlder` in `replaced.go`: what the owner deletes after one of these writes |
 | `CleanerReads`, `CleanerWrites`, `CleanerDeletes` | `collect` in `retention.go`. It writes to remove a dead owner, or, if nobody owns an actor with history, before it deletes. |
 | `FirstNeeded` | `floor` in `retention.go`. What is before it, or was never used, is in `collectable`. `collect` also deletes other copies of the snapshot in use. |
 | `DeleteArrives` | A delete request reaches the bucket |
 | `ChangeSetting`, `Window`, `Begins` | `apply`, `window` and `starts` in `window.go`: the window in `leader.json`. The cleaning node uses `cutoff`. |
 
-In five places the code is more careful than the specification. It deletes less, or the same later, so the promises still hold:
+In six places the code is more careful than the specification. It deletes less, or the same later, so the promises still hold:
 
 - The owner does not look at the clock before the write, but uses the time of its last save, which is earlier. If there was no
   history at that time, there is none at the write either, because without a new setting history can only end.
@@ -105,6 +108,7 @@ In five places the code is more careful than the specification. It deletes less,
 - The cleaning node also keeps what its own setting asks for, and waits a little longer because clocks differ.
 - It does not use `from`, so it keeps some saves longer than promised.
 - It deletes an unneeded snapshot only if the base of the next one is there.
+- A pack does not take in every change: a large one, or one from an earlier owner, keeps its own file.
 
 ## Each rule is needed
 
@@ -112,6 +116,8 @@ In five places the code is more careful than the specification. It deletes less,
 |---|---|
 | Delete a snapshot only after the next one is in use | `delete-before-use` |
 | If the answer to a write is lost, delete nothing | `delete-after-lost-reply` |
+| Delete the file of a change only after the pointer names the pack that has it | `delete-before-pack` |
+| If the answer to a write is lost, keep the pack that it named | `delete-pack-after-lost-reply` |
 | The cleaning node keeps what the owner has uploaded and not used yet | `cleaner-deletes-unused` |
 | While somebody can still choose the base of the snapshot in use, the cleaning node keeps it | `cleaner-forgets-base` |
 | History before a new snapshot never starts at the base of one that is older than the window | `owner-chooses-old-base` |
@@ -164,4 +170,4 @@ Left out on purpose:
 - Reminders for alarms and for cleaning (F5 and F6 of the design), and whether cleaning happens in time.
 - Deleting an actor and creating it again.
 - Clocks that disagree. All nodes share one clock here. Only the cleaning node may be behind.
-- Files that hold several changes (`seg`), and damaged files.
+- Damaged files.

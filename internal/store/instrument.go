@@ -19,8 +19,9 @@ type Counts struct {
 }
 
 var (
-	_ Store  = (*InstrumentedStore)(nil)
-	_ Opener = (*InstrumentedStore)(nil)
+	_ Store       = (*InstrumentedStore)(nil)
+	_ Opener      = (*InstrumentedStore)(nil)
+	_ RangeOpener = (*InstrumentedStore)(nil)
 )
 
 // InstrumentedStore wraps a Store with Prometheus metrics and atomic counters.
@@ -132,6 +133,28 @@ func (s *InstrumentedStore) Open(ctx context.Context, key string) (io.ReadCloser
 		return nil, "", err
 	}
 	return &countingReader{ReadCloser: r, s: s, purpose: telemetry.Purpose(ctx)}, v, nil
+}
+
+// SupportsRange reports whether the wrapped store supports bounded byte-range reads.
+func (s *InstrumentedStore) SupportsRange() bool {
+	_, ok := s.inner.(RangeOpener)
+	return ok
+}
+
+// OpenRange streams a bounded byte range when supported by the underlying store.
+func (s *InstrumentedStore) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	ro, ok := s.inner.(RangeOpener)
+	if !ok {
+		return nil, ErrRangeUnsupported
+	}
+	start := time.Now()
+	s.gets.Add(1)
+	r, err := ro.OpenRange(ctx, key, offset, length)
+	s.record(ctx, "get", start, err, "")
+	if err != nil {
+		return nil, err
+	}
+	return &countingReader{ReadCloser: r, s: s, purpose: telemetry.Purpose(ctx)}, nil
 }
 
 type countingReader struct {

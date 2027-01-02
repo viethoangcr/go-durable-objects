@@ -35,6 +35,7 @@ func TestNoHistoryKeepsOnlyNewestVersion(t *testing.T) {
 					p := keepNode(t, st, 0)
 					p.enableInline = inline
 					p.idleConfirmDelay = time.Millisecond // must not write an .ack
+					p.maintCtx = nil                      // or a segment can wait for its use
 					return p
 				}
 				var p *Publisher

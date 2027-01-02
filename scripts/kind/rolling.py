@@ -66,7 +66,7 @@ def leave_tail(nodes, actor):
         m.acknowledge(actor, key, value)
         head = m.manifest(actor)
         if needs_segment(head):
-            assert head["owner"] in nodes and head["format"] == 2 and head["epoch"] == 1
+            assert head["owner"] in nodes and head["format"] == 3 and head["epoch"] == 1
             print(actor, "idle: snapshot", head["snapshot"]["batch"], "segment", head["prev_seg"]["max_batch"],
                   "latest", head["latest"]["batch"])
             return value, history_of(head)
@@ -187,7 +187,7 @@ def roll(nodes, actors, idle, image, version):
         actors[a] += sum(bool(key) for _, _, _, key in rows)
         # This version restored the v2 journal of the other one and appended to it.
         head = m.manifest(a)
-        assert before[a]["format"] == head["format"] == 2
+        assert before[a]["format"] == head["format"] == 3
         assert head["latest"]["epoch"] == head["epoch"] and head["latest"]["batch"] > before[a]["latest"]["batch"]
     check_tail(current, tail, idle[tail], left)
     reconcile(current, actors | idle)

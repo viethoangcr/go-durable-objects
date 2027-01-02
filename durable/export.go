@@ -27,8 +27,9 @@ type snapshotLink struct {
 	Observed int64     `json:"observed_ns,omitzero"`
 	// Base is the kept snapshot from which the batches up to Source restore, if it is
 	// not Previous. Changes is how many bytes of them there are.
-	Base    reference `json:"base,omitzero"`
-	Changes int64     `json:"changes,omitzero"`
+	Base    reference              `json:"base,omitzero"`
+	Changes int64                  `json:"changes,omitzero"`
+	Chunks  []ltxlog.SnapshotChunk `json:"chunks,omitempty"`
 }
 
 func (l snapshotLink) base() reference {

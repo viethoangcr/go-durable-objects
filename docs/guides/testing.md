@@ -141,7 +141,7 @@ go test -fuzz=FuzzStreamFrameJSON ./actor
 
 Run `./scripts/test-kind.sh <mode>` on a disposable 3-worker `kind` cluster with signed Miniflare. All modes require Go; `rolling` also needs local Git history containing commit `d560705`; `chat` and `editor` require Playwright and Chrome:
 
-- **`rolling`:** Rolls forward and back between commit `d560705` and `HEAD` at counter schema 1 with zero client retries, verifying bidirectional manifest compatibility (including compacted snapshots and `.seg` seals) and zero errors or gaps.
+- **`rolling`:** Rolls forward and back between commit `d560705` and `HEAD` at counter schema 1 with zero client retries, verifying bidirectional manifest compatibility. It covers compacted snapshots and `.seg` seals, and expects zero errors or gaps. `d560705` still writes manifest format `2`, so this mode fails until the pin moves to the first commit on `main` with format `3`.
 - **`mixed`:** Runs a canary Deployment with a different `COUNTER_SCHEMA`, injects conditional-create races and signed `GET` and `PUT` faults, and verifies schema-aware routing and zero lost writes.
 - **`multi`:** Tests DNS gRPC load balancing, 5 peer sockets per proxy, WebSocket and gRPC stream failover under proxy or owner kills and drain, mid-restore kill, and historical and current `doctl` exports.
 - **`failover`:** Drives concurrent load-balancer and proxy clients (`FAILOVER_*` env vars, optional `FAILOVER_RESULTS=<path>`) across pod delete, rolling restart, and `SIGKILL`, asserting exact-once writes and per-reader monotonicity.

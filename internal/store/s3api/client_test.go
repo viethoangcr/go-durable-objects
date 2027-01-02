@@ -359,3 +359,32 @@ func BenchmarkClientGetAutoRegion(b *testing.B) {
 		}
 	}
 }
+
+func TestClientOpenRange(t *testing.T) {
+	payload := "0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=4-9" {
+			w.Header().Set("Content-Range", "bytes 4-9/16")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, payload[4:10])
+			return
+		}
+		_, _ = io.WriteString(w, payload) // a server that ignores ranges
+	}))
+	defer srv.Close()
+	c := New(Options{
+		Provider: "S3", Endpoint: srv.URL, Region: "us-east-1", Bucket: "bkt",
+		Prefix: "v1/", AccessKeyID: "k", SecretAccessKey: "s", UsePathStyle: true,
+	})
+	rc, err := c.OpenRange(t.Context(), "data/do/x/snapshot/1.ltx", 4, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil || rc.Close() != nil || string(got) != "456789" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := c.OpenRange(t.Context(), "data/do/x/snapshot/1.ltx", 2, 6); !errors.Is(err, store.ErrRangeUnsupported) {
+		t.Fatalf("whole object for a range: %v", err)
+	}
+}

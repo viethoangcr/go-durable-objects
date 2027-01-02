@@ -122,7 +122,7 @@ and its own rule for mixing old and new:
 | Your operations and events | Your contract's `version` | [Your contract's rules](../guides/operation-contract.md#changing-the-contract) |
 | SQLite schema | Each namespace's `Migrations` list | Newer builds open older actors; older builds answer `503` for actors that use newer migrations |
 | Peers in a cluster | `max_schema_version` and per-namespace migration history and digests in heartbeats | A peer gets only actors whose schema and migration history it supports |
-| Object storage | Manifest `format`: `2` is the only one | Builds refuse a format they do not know and leave the actor unchanged |
+| Object storage | Manifest `format`: `3` is the only one | Builds refuse a format they do not know and leave the actor unchanged |
 
 ### Protocol
 
@@ -192,21 +192,16 @@ change the schema are always durable. See
 
 ### Storage formats
 
-- There is one format, `"format":2` in each actor's `leader.json`. Builds from
-  `v0.1.0-rc.1` onward read a manifest without the `history` field.
-- Once an actor keeps history (`PITR_WINDOW_DAYS` > 0), `leader.json` also
-  carries the actor's `history` promise. Builds before `v0.1.0` refuse that
-  manifest and leave the actor unchanged. Without history, the manifest and
-  snapshot index look as before.
-- `v0.1.0-rc.1` could also write a format without that field, called v1. Later
-  releases reject those actors and leave their objects unchanged. See
-  [upgrading](../guides/upgrading.md#v010-rc1-to-v010-rc2).
+- There is one format, `"format":3` in each actor's `leader.json`.
+- Release candidates wrote format `2`, and `v0.1.0-rc.1` also one without that field,
+  called v1. `v0.1.0` rejects those actors and leaves their objects unchanged, and the
+  release candidates reject format `3`. See
+  [upgrading](../guides/upgrading.md#v010-rc2-to-v010).
 - Enable a new format only when every server that may open the prefix, including
   a rollback target, can read it.
-- [`doctl export`](../guides/storage.md#offline-export-and-retention) reads state
-  from older releases without running migrations, so an export has the schema the
-  actor had. Use a `doctl` at least as new as the servers, except for v1 actors:
-  only the one from `v0.1.0-rc.1` reads them. Exports selected by `--at-time`
+- [`doctl export`](../guides/storage.md#offline-export-and-retention) does not
+  run migrations, so an export has the schema the actor had. Use a `doctl` that knows
+  the format: for release candidates, the one of that release. Exports selected by `--at-time`
   or `--at-txid` need history for the selected actor; the newest state stays
   exportable.
 

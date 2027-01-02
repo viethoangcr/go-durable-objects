@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -40,8 +41,9 @@ type Options struct {
 }
 
 var (
-	_ store.Store  = (*Client)(nil)
-	_ store.Opener = (*Client)(nil)
+	_ store.Store       = (*Client)(nil)
+	_ store.Opener      = (*Client)(nil)
+	_ store.RangeOpener = (*Client)(nil)
 )
 
 // Client implements store.Store, store.Opener, ClockSkew, and ContentionPause over an S3-compatible API.
@@ -293,6 +295,37 @@ func (c *Client) Open(ctx context.Context, key string) (io.ReadCloser, string, e
 		return nil, "", errors.New("invalid " + c.provider + " GET ETag")
 	}
 	return out.Body, version, nil
+}
+
+// OpenRange streams a bounded byte range [offset, offset+length) using HTTP Range.
+func (c *Client) OpenRange(ctx context.Context, key string, offset, length int64) (io.ReadCloser, error) {
+	if offset < 0 || length <= 0 {
+		return nil, errors.New("invalid byte range")
+	}
+	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
+	out, err := Request(ctx, true, func() (*s3.GetObjectOutput, error) {
+		return c.s3.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: &c.bucket,
+			Key:    aws.String(c.prefix + key),
+			Range:  &rng,
+		}, objectTimeout(key))
+	})
+	if err != nil {
+		if status(err) == http.StatusNotFound && errorCode(err) == "NoSuchKey" {
+			return nil, store.ErrNotFound
+		}
+		return nil, err
+	}
+	if out.ContentRange == nil && (offset > 0 || (out.ContentLength != nil && *out.ContentLength != length)) {
+		_ = out.Body.Close()
+		return nil, store.ErrRangeUnsupported
+	}
+	return limitedReadCloser{Reader: io.LimitReader(out.Body, length), Closer: out.Body}, nil
+}
+
+type limitedReadCloser struct {
+	io.Reader
+	io.Closer
 }
 
 // Get reads an object bounded by its key-kind limit.

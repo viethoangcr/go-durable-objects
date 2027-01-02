@@ -35,7 +35,14 @@ For replicas, also follow [rollout](../operations/operations.md#rollout) and
 
 ### v0.1.0-rc.2 to v0.1.0
 
-The client protocol does not change. Actors keep their newest version, but not their history.
+The client protocol does not change, but **stored actors do not carry over**. Segments have a new
+layout, so `leader.json` now has `"format":3`. This release refuses actors with format `2`
+with 503 / `Aborted`, and leaves their objects unchanged. There is no conversion.
+
+- Give the new release a new, empty prefix (`BUCKET_URL`, or `Prefix` in the store
+  config). Its actors start empty; there is no import.
+- Keep the old prefix, and export the actors you need from it with the `doctl` of
+  `v0.1.0-rc.2`. No later `doctl` reads them.
 
 **Stop every replica of `v0.1.0-rc.2` or older before you start the new version, and do
 not go back.** A rolling upgrade from them does not work: they reject the new heartbeats,
@@ -51,16 +58,11 @@ which carry each migration digest only once.
 - GC now follows reminders in `meta/cleanup/` instead of reading every actor. If your
   credentials only allow some prefixes, allow `GET`, `PUT`, `DELETE` and `LIST` there
   **before the upgrade**. Without `PUT`, no snapshot can be made: an actor refuses writes
-  after about 2,048 of them, and cannot be deleted. Actors from before the upgrade get a reminder
-  with their next snapshot. Old objects of actors that are never used again stay.
-- The 2,048-batch limit does not prevent a rollback to a build newer than `v0.1.0-rc.2` that
-  still has the 512-batch limit: it opens longer tails cleanly, and its first write to an
-  actor with more than 512 batches waits for a snapshot.
+  after about 2,048 of them, and cannot be deleted.
 
 **History is now off by default.** Before, every actor kept 7 days. Now, only the newest
 version stays, unless you set [`PITR_WINDOW_DAYS`](storage.md#history-pitr_window_days)
-(`Config.Storage.Retention.PITRDays` in Go). History from before the upgrade can no longer
-be exported.
+(`Config.Storage.Retention.PITRDays` in Go).
 
 **Idempotency keys are now kept for 24 hours by default.** Before, they were kept until the
 actor was deleted. A retry that comes later than that can apply the write again. This
@@ -78,7 +80,6 @@ affects every actor type that does not set `Definition.IdempotencyWindow`.
 
 - For payments and other operations that must never happen twice, also
   [check a business ID](embedding.md#how-long-to-keep-keys) in the handler.
-- Keys stored before the upgrade without a window have no date and are never deleted.
 - Each save gets larger and can need more `PUT` requests, because it also stores the date
   of the key. See [what to expect](embedding.md#how-long-to-keep-keys).
 
@@ -198,7 +199,7 @@ the reason, `unsupported manifest format 0`. There is no conversion.
 - You have v1 actors if you built `durable.Config` yourself without
   `EnableJournal: true`, or ran the server with `JOURNAL_ENABLED=0`. An actor keeps the
   format it was created with, so one bucket can hold both. To check an actor, look at
-  its [`leader.json`](storage.md#object-storage-key-layout): the current format starts with `{"format":2,`.
+  its [`leader.json`](storage.md#object-storage-key-layout): the format of `v0.1.0-rc.2` starts with `{"format":2,`.
 - If you have v1 actors, give the new release a new, empty prefix (`BUCKET_URL`, or
   `Prefix` in the store config). Its actors start empty; there is no import.
 - Keep the old prefix, and export the actors you need from it with the `doctl` of

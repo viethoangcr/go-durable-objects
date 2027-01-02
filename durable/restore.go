@@ -5,12 +5,17 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"os"
+
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
 // resolved is one batch of a restore.
 type resolved struct {
 	ref reference
-	raw []byte // non-nil when inline or unpacked from .seg
+	raw []byte       // non-nil when inline
+	seg *openSegment // non-nil when packed
 }
 
 func (s *session) restore(ctx context.Context, path string) error {
@@ -28,7 +33,7 @@ func (s *session) restore(ctx context.Context, path string) error {
 		items[0] = resolved{ref: m.Snapshot}
 		seen[0] = true
 	}
-	fill := func(e journalEntry, raw []byte) error {
+	fill := func(e journalEntry, raw []byte, seg *openSegment) error {
 		if e.Ref.Batch < m.Snapshot.Batch || e.Ref.Batch > m.Latest.Batch {
 			return nil
 		}
@@ -44,7 +49,7 @@ func (s *session) restore(ctx context.Context, path string) error {
 			seen[0] = true
 			return nil
 		}
-		items[idx] = resolved{ref: e.Ref, raw: raw}
+		items[idx] = resolved{ref: e.Ref, raw: raw, seg: seg}
 		seen[idx] = true
 		missingTail--
 		return nil
@@ -53,8 +58,10 @@ func (s *session) restore(ctx context.Context, path string) error {
 	objs := 1 // snapshot
 	s.rememberSnapshot(m)
 	// What an earlier owner wrote is known only from here.
-	external := func(r reference) {
+	external := func(e journalEntry) {
+		r := e.Ref
 		objs++
+		s.countStored(e)
 		if r.Batch > m.Snapshot.Batch {
 			s.remember(r.Batch, r.key(s.key, m.Generation))
 		}
@@ -67,10 +74,11 @@ func (s *session) restore(ctx context.Context, path string) error {
 			if err != nil {
 				return err
 			}
+			s.countStored(e)
 		} else {
-			external(e.Ref)
+			external(e)
 		}
-		if err := fill(e, raw); err != nil {
+		if err := fill(e, raw, nil); err != nil {
 			return err
 		}
 	}
@@ -82,14 +90,18 @@ func (s *session) restore(ctx context.Context, path string) error {
 		}
 		f.segmentsAhead(seg.Index.Earlier, m.Snapshot)
 		s.segments = append(s.segments, *segPtr)
+		kept := f.keep(*segPtr, seg)
 		objs++
+		s.storedBytes += segPtr.Size
 		s.remember(segPtr.MaxBatch, segPtr.key(s.key, m.Generation))
 		for _, e := range seg.Index.Entries {
-			if err := fill(e, seg.Payloads[e.Ref.Batch]); err != nil {
-				return err
-			}
+			packed := kept
 			if !e.Packed {
-				external(e.Ref)
+				packed = nil
+				external(e)
+			}
+			if err := fill(e, nil, packed); err != nil {
+				return err
 			}
 		}
 		segPtr = seg.Index.PrevSeg
@@ -128,13 +140,67 @@ func (s *session) restore(ctx context.Context, path string) error {
 		}
 	}
 	s.objectCount = objs
-	return s.tracker.Restore(ctx, path, m.Latest.Head.Pos, func() (io.ReadCloser, error) {
+	return s.restoreResolved(ctx, f, path, items)
+}
+
+func (s *session) restoreResolved(ctx context.Context, f *fetcher, path string, items []resolved) error {
+	var (
+		current *openSegment
+		packed  map[uint64][]byte
+	)
+	next := func() (io.ReadCloser, error) {
 		if len(items) == 0 {
 			return nil, io.EOF
 		}
 		f.batchesAhead(items)
 		it := items[0]
 		items = items[1:]
-		return s.entryReader(f, it.ref, it.raw)
+		if it.seg == nil {
+			return s.entryReader(f, it.ref, it.raw)
+		}
+		if it.seg != current {
+			var err error
+			if packed, err = f.unpack(it.seg); err != nil {
+				return nil, err
+			}
+			current = it.seg
+		}
+		return s.entryReader(f, it.ref, packed[it.ref.Batch])
+	}
+	if ok, err := s.restoreSnapshotRanges(ctx, f, path); err != nil {
+		return err
+	} else if !ok {
+		return s.tracker.Restore(ctx, path, s.m.Latest.Head.Pos, next)
+	}
+	items = items[1:]
+	if err := s.tracker.ApplyMore(ctx, path, s.m.Latest.Head.Pos, next); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return nil
+}
+
+// restoreSnapshotRanges restores a large snapshot from parallel range reads. It returns
+// false if the snapshot has to be read in one piece.
+func (s *session) restoreSnapshotRanges(ctx context.Context, f *fetcher, path string) (bool, error) {
+	r := s.m.Snapshot
+	if r.Batch <= 1 || r.Size < rangedSnapshotMinBytes || !s.p.supportsRange() {
+		return false, nil
+	}
+	link, err := s.p.previous(f.ctx, s.key, s.m.Generation, r)
+	if err != nil || len(link.Chunks) <= 1 {
+		return false, nil
+	}
+	key := r.key(s.key, s.m.Generation)
+	tracker, err := ltxlog.RestoreParallelSnapshot(ctx, path, r.Head.Pos, r.Size, link.Chunks, func(ctx context.Context, off, length int64) (io.ReadCloser, error) {
+		return f.openRange(ctx, key, off, length)
 	})
+	if errors.Is(err, store.ErrRangeUnsupported) || errors.Is(err, errAheadBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.tracker, s.snapshotBytes = tracker, r.Size
+	return true, nil
 }

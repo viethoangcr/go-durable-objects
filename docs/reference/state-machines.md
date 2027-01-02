@@ -332,8 +332,7 @@ stateDiagram-v2
 
 - Replays never re-run the handler, `AfterCommit`, or `EmitBroadcast`.
 - Unless `IdempotencyWindow` is negative (`0` means 24 hours), each new-key mutation
-  advances a monotonic cutoff watermark (`now - window`) and deletes at most 16
-  expired rows.
+  deletes at most 16 rows older than `now - window`.
 - Provisional write-behind keys are lost together with the provisional write if
   the pod crashes before the batch CAS lands.
 
@@ -719,7 +718,8 @@ stateDiagram-v2
     NewBatch --> InlineOpen: batch > 1, inline fits (at most 24 KiB)
     NewBatch --> ExternalOpen: batch 1, over 24 KiB, JOURNAL_INLINE=0, or spill
     InlineOpen --> SealedPacked: overflow seals .seg
-    ExternalOpen --> SealedExternalRef: overflow seals .seg
+    ExternalOpen --> SealedPacked: up to 1 MiB, uploaded by this session
+    ExternalOpen --> SealedExternalRef: larger, or from an earlier session
     SealedPacked --> [*]
     SealedExternalRef --> [*]
 ```
@@ -728,14 +728,18 @@ stateDiagram-v2
   compression saves more than `16` bytes.
 - Batch 1 is always external. With `JOURNAL_INLINE=0` (`Format.DisableInline`)
   every batch is external.
+- When the open journal is nearly full, `startPreSeal` seals it in the background. The
+  sealed segment waits (`preparedSeg`) for the save that needs the room.
 - When appending a new entry would exceed 64 KiB or 32 entries:
+  - If a segment waits, the save points `PrevSeg` to it, and only later entries stay open.
   - If the new entry is inline and fewer than 4 entries are open, it spills
     externally instead of sealing (anti-thrash).
   - Otherwise `sealOpenJournal` writes and verifies one `"GSEG"` `.seg` object
     for the existing open entries, sets `PrevSeg`, clears `Journal`, and
     appends the new batch into a fresh open journal.
-- Sealing packs inline payloads into the `.seg` (`Packed=true`) while external
-  entries remain in `.ltx` objects and are indexed in the `.seg` header.
+- Sealing packs the payloads into one zstd frame (`Packed=true`). The owner deletes the
+  `.ltx` objects that it packed once the manifest CAS is known to have succeeded. Other
+  external entries keep their `.ltx` objects and are only indexed in the `.seg` header.
 - The header links to the previous segment (`prev_seg`) and lists all segments
   that the snapshot in use does not cover (`earlier`, newest first). A restore
   follows and verifies `prev_seg`; `earlier` only tells it what to read ahead.

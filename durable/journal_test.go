@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/superfly/ltx"
@@ -123,8 +124,8 @@ func TestJournalInlineSealPiggybackAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if man.Format != manifestFormatV2 {
-		t.Fatalf("expected format v2, got %d", man.Format)
+	if man.Format != manifestFormat {
+		t.Fatalf("unexpected format %d", man.Format)
 	}
 	if len(man.Journal) >= 2 && man.Journal[len(man.Journal)-2].Observed == 0 {
 		t.Fatalf("expected piggybacked observed_ns on prior journal entry")
@@ -195,7 +196,7 @@ func TestManifestEncodedSizeMatchesEncodeManifest(t *testing.T) {
 	enc3, comp3 := compressIfSmaller(raw3)
 
 	base := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.NewID(),
 		Generation: store.NewID(),
 		Owner:      store.NewID(),
@@ -280,7 +281,7 @@ func makeBenchManifestV2(n int) manifest {
 	snapRaw := bytes.Repeat([]byte("snapshot-bench-payload-"), 16)
 	snap := makeRef(1, reference{}, snapRaw)
 	m := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.NewID(),
 		Generation: store.NewID(),
 		Owner:      store.NewID(),
@@ -610,7 +611,7 @@ func TestManifestJSONGolden(t *testing.T) {
 		Size:      4096,
 	}
 	v2Populated := manifest{
-		Format:     manifestFormatV2,
+		Format:     manifestFormat,
 		Transition: store.ID{1},
 		Generation: store.ID{2},
 		Owner:      store.ID{3},
@@ -620,13 +621,13 @@ func TestManifestJSONGolden(t *testing.T) {
 		PrevSeg:    prevSeg,
 	}
 	const v1PopulatedJSON = `{"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
-	const v2PopulatedJSON = `{"format":2,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
+	const populatedJSON = `{"format":3,"transition_id":"01000000000000000000000000000000","generation":"02000000000000000000000000000000","owner":"03000000000000000000000000000000","epoch":1,"deleted":false,"snapshot":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"latest":{"operation":"04000000000000000000000000000000","epoch":1,"batch":1,"head":{"Pos":{"TXID":"0000000000000007","PostApplyChecksum":"8000000000000009"},"Schema":1},"ltx_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","parent_sha256":"","started_ns":1700000000000000000,"bytes":42},"prev_seg":{"operation":"05000000000000000000000000000000","epoch":3,"end_txid":99,"max_batch":42,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","bytes":4096}}`
 	cases := []struct {
 		name string
 		m    manifest
 		want string
 	}{
-		{"v2_populated", v2Populated, v2PopulatedJSON},
+		{"v2_populated", v2Populated, populatedJSON},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -785,5 +786,221 @@ func TestPutManifestConcurrentPoolSafetyOnErrors(t *testing.T) {
 	st.wg.Wait()
 	if st.bad.Load() {
 		t.Fatal("pooled manifest buffer was mutated while async reader still held it after error")
+	}
+}
+
+func TestAsyncPreSealPiggybacksOnCommit(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	// Commit 25 inline batches (crossing maxJournalEntries-8 = 24), wait for
+	// background pre-seal to finish, then commit past 32 without a sync seal.
+	for i := 1; i <= 26; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		ready := s.preparedSeg != nil
+		s.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.mu.Lock()
+	if s.preparedSeg == nil {
+		s.mu.Unlock()
+		t.Fatal("expected background pre-seal to prepare a segment")
+	}
+	prepMax := s.preparedSeg.maxBatch
+	s.mu.Unlock()
+	for i := 27; i <= 40; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	cur, _ := current(t, p)
+	if cur.PrevSeg == nil || cur.PrevSeg.MaxBatch < prepMax {
+		t.Fatalf("expected prepared segment (maxBatch>=%d) to be installed, got %+v", prepMax, cur.PrevSeg)
+	}
+	m.Close()
+	// Cold restore + Export must recover all 40 commits intact.
+	checkExport(t, p, Point{}, time.Now(), 40)
+	reopened := manager(t, p, 1)
+	expect(t, reopened, "", "40")
+	reopened.Close()
+}
+
+// A segment takes in the files of its batches, compressed together. Every save stays.
+func TestSegmentTakesInFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const writes = maxJournalEntries + 8
+		st := storetest.New(time.Now)
+		p := node(t, st, 20*time.Second)
+		p.enableInline, p.window = false, 24*time.Hour
+		p.runMaintenance(1)
+		p.minCompactObjects = 1 << 20 // no snapshot
+		m := seeded(t, p, 1)
+		for i := 1; i <= writes; i++ {
+			expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+			time.Sleep(time.Second)
+		}
+		leader, k := current(t, p)
+		if leader.PrevSeg == nil {
+			t.Fatal("no segment")
+		}
+		seg, err := p.readSegment(t.Context(), k, leader.Generation, *leader.PrevSeg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var alone int64
+		for _, e := range seg.Index.Entries[1:] { // batch 1 is the snapshot
+			alone += e.Ref.Size
+			if _, _, err := st.Get(t.Context(), e.Ref.key(k, leader.Generation)); !e.Packed || !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("batch %d: packed %t, its own file: %v", e.Ref.Batch, e.Packed, err)
+			}
+		}
+		if int64(len(seg.frame)) > alone/3 {
+			t.Errorf("%d bytes for %d bytes of batches", len(seg.frame), alone)
+		}
+		m.Close()
+		for _, n := range []int{2, 20, writes} {
+			checkExport(t, p, Point{TXID: ltx.TXID(n + 1)}, time.Now(), n)
+		}
+	})
+}
+
+// A snapshot leaves its saves in the open journal. The next segment must not take them off
+// the counters again, or the following snapshot comes late.
+func TestSegmentAfterSnapshotCountsOnce(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.enableInline, p.ratio = false, 1
+	m := seeded(t, p, 1)
+	write := func(from, to int) {
+		for i := from; i <= to; i++ {
+			expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+		}
+	}
+	write(1, 20)
+	if err := compact(t.Context(), resident(t, p)); err != nil {
+		t.Fatal(err)
+	}
+	write(21, maxJournalEntries+2)
+	s := resident(t, p)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m.PrevSeg == nil {
+		t.Fatal("no segment")
+	}
+	// The next segment takes in the open files, so only the snapshot and this segment count.
+	if s.objectCount != 2 || s.storedBytes < s.m.PrevSeg.Size {
+		t.Fatalf("%d objects, want 2; %d bytes with a segment of %d", s.objectCount, s.storedBytes, s.m.PrevSeg.Size)
+	}
+}
+
+func TestAsyncPreSealDiscardsStale(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+	m := seeded(t, p, 1)
+	for i := 1; i <= 10; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	s := resident(t, p)
+	s.mu.Lock()
+	// Plant a stale preparedSeg referencing an unrelated PrevSeg.
+	s.preparedSeg = &preparedSeal{
+		sr:       segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 5, MaxBatch: 5, SHA256: digest([]byte("x")), Size: 10},
+		maxBatch: 5,
+		prevSeg:  &segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 1, MaxBatch: 1, SHA256: digest([]byte("y")), Size: 10},
+	}
+	s.mu.Unlock()
+	for i := 11; i <= 36; i++ {
+		expect(t, m, "k"+strconv.Itoa(i), strconv.Itoa(i))
+	}
+	m.Close()
+	checkExport(t, p, Point{}, time.Now(), 36)
+}
+
+func TestAsyncPreSealAntiThrashNoDoubleCount(t *testing.T) {
+	st := storetest.New(time.Now)
+	p := node(t, st, 20*time.Second)
+	p.enableInline = true
+	p.maintCtx, p.maintenance = context.WithCancel(context.Background())
+	defer p.Close()
+
+	// Build a deterministic incompressible payload whose raw bytes (23 KiB) fit
+	// inlineCandidateCap (24 KiB) yet overflow maxManifestBytes (64 KiB) when
+	// three entries are present in the manifest.
+	payload := make([]byte, 23<<10)
+	var x uint64 = 0x9e3779b97f4a7c15
+	for i := range payload {
+		x ^= x >> 12
+		x ^= x << 25
+		x ^= x >> 27
+		payload[i] = byte((x * 0x2545f4914f6cdd1d) >> 56)
+	}
+	gen := store.NewID()
+	mkEntry := func(batch uint64, raw []byte) journalEntry {
+		return journalEntry{
+			Ref: reference{
+				Operation: store.NewID(), Epoch: 1, Batch: batch,
+				DataHash: digest(raw), Size: int64(len(raw)),
+			},
+			Inline:  true,
+			rawData: raw,
+		}
+	}
+	e1 := mkEntry(2, []byte("prefix"))
+	e2 := mkEntry(3, payload)
+	e3 := mkEntry(4, payload)
+	prepSR := segRef{Operation: store.NewID(), Epoch: 1, EndTXID: 2, MaxBatch: 2, SHA256: digest([]byte("seg")), Size: 100}
+	ak, err := store.NewActorKey("v1/", testKey.Namespace, testKey.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &session{
+		p:           p,
+		key:         ak,
+		m:           manifest{Format: manifestFormat, Generation: gen, Epoch: 1, Snapshot: reference{Batch: 1}, Latest: e3.Ref, Journal: []journalEntry{e1, e2, e3}},
+		preparedSeg: &preparedSeal{sr: prepSR, maxBatch: 2, lastRef: e1.Ref},
+	}
+
+	// Installing preparedSeg leaves 2 entries (< minSealEntries=4) totaling ~44 KiB;
+	// adding another 22 KiB inline batch must spill externally without another seal.
+	m := cloneManifest(s.m)
+	r4 := mkEntry(5, payload).Ref
+	pl, err := s.place(t.Context(), &m, r4, payload, false)
+	if err != nil {
+		t.Fatalf("place: %v", err)
+	}
+	if len(pl.seals) != 1 || pl.entry.Inline {
+		t.Fatalf("unexpected placement: seals=%v inline=%v", pl.seals, pl.entry.Inline)
+	}
+	s.m = m
+	s.countBatch(&pl)
+	if len(s.segments) != 1 || s.segments[0] != prepSR {
+		t.Fatalf("expected prepared seg recorded exactly once, got %v", s.segments)
+	}
+
+	// Also verify startPreSeal skips cleanly when >= half of p.uploads are occupied.
+	for range cap(p.uploads) / 2 {
+		p.uploads <- struct{}{}
+	}
+	defer func() {
+		for range cap(p.uploads) / 2 {
+			<-p.uploads
+		}
+	}()
+	s.m.Journal = make([]journalEntry, maxJournalEntries-1)
+	for i := range s.m.Journal {
+		s.m.Journal[i] = mkEntry(uint64(2+i), []byte("x"))
+	}
+	s.startPreSeal(s.m, time.Now().UnixNano())
+	if s.sealing != nil {
+		t.Fatalf("expected startPreSeal to skip when foreground upload slots >= half full")
 	}
 }
