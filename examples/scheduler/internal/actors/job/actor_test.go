@@ -19,7 +19,8 @@ var key = actor.Key{Namespace: Namespace, ID: "report"}
 type fixture struct {
 	*godotest.Harness
 	t     *testing.T
-	run   func() error // what the receiver does
+	rang  func()                      // what happens between the alarm and its run
+	run   func(context.Context) error // what the receiver does
 	tasks []string
 	keys  int
 }
@@ -28,12 +29,15 @@ type fixture struct {
 func run(t *testing.T, test func(f *fixture)) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		f := &fixture{t: t, run: func() error { return nil }}
+		f := &fixture{t: t, rang: func() {}, run: func(context.Context) error { return nil }}
 		f.Harness = godotest.New(t, actor.Registry{Namespace: Definition(
-			func(ctx context.Context, req *actor.Request) (*actor.Response, error) { return f.Invoke(ctx, req) },
-			func(_ context.Context, task Task) error {
+			func(ctx context.Context, req *actor.Request) (*actor.Response, error) {
+				f.rang()
+				return f.Invoke(ctx, req)
+			},
+			func(ctx context.Context, task Task) error {
 				f.tasks = append(f.tasks, fmt.Sprintf("%s %s %s", task.ID, task.Due.Format(time.RFC3339), task.Payload))
-				return f.run()
+				return f.run(ctx)
 			})}, godotest.Options{})
 		test(f)
 	})
@@ -112,14 +116,14 @@ func TestCronFollowsItsTimeZoneAndSkipsMissedRuns(t *testing.T) {
 func TestCronSurvivesFailedRuns(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.call("schedule", `{"cron":"@hourly"}`)
-		f.run = func() error { return errors.New("receiver is down") }
+		f.run = func(context.Context) error { return errors.New("receiver is down") }
 		for range lastRetry + 1 {
 			f.ring()
 		}
 		// Every attempt has the same ID, so the receiver can drop a repeated one.
 		f.wantTasks(slices.Repeat([]string{"report/1 2000-01-01T01:00:00Z null"}, 7)...)
 		f.wantNext("2000-01-01T02:00:00Z")
-		f.run = func() error { return nil }
+		f.run = func(context.Context) error { return nil }
 		f.ring()
 		runs := f.call("get", "").Runs
 		if len(runs) != 2 || runs[0].Run != 2 || runs[0].Attempts != 1 || runs[0].Error != "" ||
@@ -132,13 +136,40 @@ func TestCronSurvivesFailedRuns(t *testing.T) {
 func TestChangeDuringARunWins(t *testing.T) {
 	run(t, func(f *fixture) {
 		f.call("schedule", `{"cron":"@hourly"}`)
-		f.run = func() error { f.call("schedule", `{"at":"2000-01-01T03:00:00Z"}`); return nil }
+		f.run = func(context.Context) error { f.call("schedule", `{"at":"2000-01-01T03:00:00Z"}`); return nil }
 		f.ring()
 		f.wantNext("2000-01-01T03:00:00Z")
-		f.run = func() error { f.call("cancel", ""); return errors.New("no retry after this") }
+		f.run = func(context.Context) error { f.call("cancel", ""); return errors.New("no retry after this") }
 		f.ring()
 		f.wantNext("")
 		f.wantTasks("report/1 2000-01-01T01:00:00Z null", "report/2 2000-01-01T03:00:00Z null")
+	})
+}
+
+func TestCancelJustBeforeARunStopsIt(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.call("schedule", `{"cron":"@hourly"}`)
+		f.rang = func() { f.call("cancel", "") }
+		f.ring()
+		f.wantTasks()
+		f.wantNext("")
+	})
+}
+
+func TestSlowRunFailsAfterAMinute(t *testing.T) {
+	run(t, func(f *fixture) {
+		f.call("schedule", `{"cron":"@hourly"}`)
+		var took time.Duration
+		f.run = func(ctx context.Context) error {
+			start := time.Now()
+			<-ctx.Done()
+			took = time.Since(start)
+			return ctx.Err()
+		}
+		f.ring()
+		if took != time.Minute {
+			f.t.Fatalf("run ended after %v, want 1m", took)
+		}
 	})
 }
 

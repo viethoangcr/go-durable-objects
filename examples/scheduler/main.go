@@ -90,6 +90,10 @@ func logTask(_ context.Context, t job.Task) error {
 	return nil
 }
 
+// client follows no redirects: after most of them it would send a GET without the run,
+// and a 200 answer to that would look like success.
+var client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
 // webhook sends every run to one URL that the operator chose. If callers could choose
 // it, they could reach services inside your network.
 func webhook(target string) job.Run {
@@ -103,7 +107,7 @@ func webhook(target string) job.Run {
 			return errors.New("invalid webhook URL")
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			// The job saves the error: leave out the URL, which may hold a secret.
 			if e, ok := errors.AsType[*url.Error](err); ok {

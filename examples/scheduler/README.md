@@ -55,7 +55,8 @@ Start the server with `-webhook https://app.example.com/runs`. Each run is a POS
 {"id":"hello/1","due":"2030-01-31T02:00:00Z","payload":{"text":"hi"}}
 ```
 
-Any 2xx answer within a minute means success. To run Go code instead, pass your own
+Any 2xx answer within a minute means success. Redirects are not followed and count as
+failed. To run Go code instead, pass your own
 function to `job.Definition`.
 
 ## How it works
