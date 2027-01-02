@@ -387,6 +387,7 @@ func TestMaintenanceHoldsSnapshot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := node(t, storetest.New(time.Now), 20*time.Second)
 		p.minCompactObjects, p.enableInline = 3, false
+		p.held.Add(maxHeldBytes + 1) // no segment takes in the files
 		p.runMaintenance(1)
 		m := seeded(t, p, 1)
 		expect(t, m, "one", "1")
@@ -426,6 +427,7 @@ func TestReleaseLeavesNoSnapshotBehind(t *testing.T) {
 				pause := &pauseSnapshot{mem, make(chan string, 1), make(chan struct{})}
 				p := node(t, pause, 20*time.Second)
 				p.minCompactObjects, p.enableInline = 3, false
+				p.held.Add(maxHeldBytes + 1) // no segment takes in the files
 				p.runMaintenance(1)
 				m := managerWithOptions(t, p, 1, actor.Options{GroupWindow: 20 * time.Millisecond})
 				seed(t, m, testKey.ID)
