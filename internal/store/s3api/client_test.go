@@ -88,7 +88,12 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 			if r.URL.Query().Get("list-type") == "2" {
 				prefix := r.URL.Query().Get("prefix")
 				token := r.URL.Query().Get("continuation-token")
+				after := r.URL.Query().Get("start-after")
 				w.Header().Set("Content-Type", "application/xml")
+				if after == prefix+"a" {
+					_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>%sb</Key><Size>1</Size><LastModified>2026-01-01T00:00:00Z</LastModified></Contents></ListBucketResult>`, prefix)
+					return
+				}
 				if token == "" {
 					_, _ = fmt.Fprintf(w, `<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>p2</NextContinuationToken><Contents><Key>%sa</Key><Size>1</Size><LastModified>2026-01-01T00:00:00Z</LastModified></Contents></ListBucketResult>`, prefix)
 					return
@@ -203,6 +208,14 @@ func TestClientConditionalWalkDeleteAndSkew(t *testing.T) {
 	})
 	if err != nil || len(stopped) != 1 || stopped[0] != "data/a" {
 		t.Fatalf("Walk ErrStopWalk = (%v, %v)", stopped, err)
+	}
+	var resumed []string
+	err = c.WalkFrom(ctx, "data/", "data/a", func(m store.ObjectMeta) error {
+		resumed = append(resumed, m.Key)
+		return nil
+	})
+	if err != nil || len(resumed) != 1 || resumed[0] != "data/b" {
+		t.Fatalf("WalkFrom = (%v, %v)", resumed, err)
 	}
 
 	// DeleteImmutable allowlist.

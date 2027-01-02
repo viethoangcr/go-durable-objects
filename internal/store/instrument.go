@@ -217,6 +217,25 @@ func (s *InstrumentedStore) Walk(ctx context.Context, prefix string, visit func(
 	return err
 }
 
+// WalkFrom forwards a cursor-resumed prefix walk when supported by the inner store,
+// falling back to Walk when the backend does not expose StartAfter.
+func (s *InstrumentedStore) WalkFrom(ctx context.Context, prefix, startAfter string, visit func(ObjectMeta) error) error {
+	cw, ok := s.inner.(CursorWalker)
+	if !ok {
+		return s.Walk(ctx, prefix, func(m ObjectMeta) error {
+			if startAfter != "" && m.Key <= startAfter {
+				return nil
+			}
+			return visit(m)
+		})
+	}
+	start := time.Now()
+	s.lists.Add(1)
+	err := cw.WalkFrom(ctx, prefix, startAfter, visit)
+	s.record(ctx, "walk", start, err, "")
+	return err
+}
+
 // DeleteImmutable records an exact-key immutable deletion.
 func (s *InstrumentedStore) DeleteImmutable(ctx context.Context, key string) error {
 	start := time.Now()

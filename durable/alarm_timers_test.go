@@ -274,3 +274,63 @@ func TestAlarmOverflowSentinelPartitionSelfFallback(t *testing.T) {
 		}
 	})
 }
+
+type cursorTestStore struct {
+	store.Store
+	walkFromCalls atomic.Int64
+	lastAfter     string
+}
+
+func (c *cursorTestStore) WalkFrom(ctx context.Context, prefix, startAfter string, visit func(store.ObjectMeta) error) error {
+	c.walkFromCalls.Add(1)
+	c.lastAfter = startAfter
+	return c.Store.Walk(ctx, prefix, func(m store.ObjectMeta) error {
+		if startAfter != "" && m.Key <= startAfter {
+			return nil
+		}
+		return visit(m)
+	})
+}
+
+// Verify scanAlarms advances its StartAfter cursor across scans and resets it when
+// an earlier overflow notification arrives.
+func TestAlarmScanCursorResumesAndResets(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		cs := &cursorTestStore{Store: f.data}
+		f.p.data = cs
+		names := map[string]string{f.k.NamespaceHash(): f.key.Namespace}
+		f.p.alarms.horizon = alarmMaxHorizon
+		f.p.alarms.start(names, func(string) error { return nil })
+		defer f.p.alarms.stop()
+
+		h1 := f.k.Hint(uint64(time.Now().Add(10*time.Minute).UnixMilli()), store.NewID(), store.NewID())
+		h2 := f.k.Hint(uint64(time.Now().Add(20*time.Minute).UnixMilli()), store.NewID(), store.NewID())
+		_, _, _ = f.data.PutIfAbsent(t.Context(), h1, []byte("g"))
+		shard := int(f.k.Shard())
+
+		// First scan uses Walk (empty cursor) and records h1 as cursorKey.
+		if err := f.p.scanAlarms(t.Context(), shard, names); err != nil {
+			t.Fatal(err)
+		}
+		if cs.walkFromCalls.Load() != 0 {
+			t.Fatalf("first scan unexpectedly called WalkFrom")
+		}
+		// Second scan resumes strictly after h1 via WalkFrom!
+		_, _, _ = f.data.PutIfAbsent(t.Context(), h2, []byte("g"))
+		if err := f.p.scanAlarms(t.Context(), shard, names); err != nil {
+			t.Fatal(err)
+		}
+		if cs.walkFromCalls.Load() != 1 || cs.lastAfter != h1 {
+			t.Fatalf("walkFromCalls=%d lastAfter=%q want 1 and %q", cs.walkFromCalls.Load(), cs.lastAfter, h1)
+		}
+		// Earlier overflow notification resets cursor so next scan walks from prefix start.
+		f.p.alarmScan.noteNotify(shard, time.Now().Add(5*time.Minute))
+		if err := f.p.scanAlarms(t.Context(), shard, names); err != nil {
+			t.Fatal(err)
+		}
+		if cs.walkFromCalls.Load() != 1 {
+			t.Fatalf("cursor did not reset after earlier notify: walkFromCalls=%d", cs.walkFromCalls.Load())
+		}
+	})
+}

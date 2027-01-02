@@ -102,20 +102,23 @@ next day.
   alarm runs on time.
 - **The next day:** The node may have forgotten the actor by then. But each alarm also
   has a small object in the bucket, its *hint*. Hints are in 16 lists, sorted by time.
-  Every list belongs to one node, which reads its beginning **every 5 minutes** and sets
-  timers for what is due soon.
+  Every list belongs to one node, which adapts its scan interval (`15 s` under heavy
+  bursts up to `59.5 min` when sparse, clamped to `5 min` during rolling upgrades with
+  older nodes) and sets timers for what is due soon. A single-node deployment parks at
+  `0` steady idle `LIST`s and wakes before the next known alarm.
 
 If a node stops or crashes, the others take over its lists and read them when they
-notice the node is gone, so its alarms are not lost. After a crash, an alarm can be
-late by the time that a takeover needs: usually under 30 seconds with the default
-`LEASE_TTL_S`.
+notice the node is gone, so its alarms are not lost. Pure scale-ups (joins) scan only
+newly acquired shards. After a crash, an alarm can be late by the time that a takeover
+needs: usually under 30 seconds with the default `LEASE_TTL_S`.
 
 | | |
 | --- | --- |
 | Name of a hint | `meta/alarms/{00..0f}/{asc(ms)}/{namespace-hash}/{encoded-id}/{generation}-{nonce}`. `asc(ms)` is length-prefixed hex milliseconds, so string order is time order. |
-| Requests without due alarms | 4,608 `LIST` a day for the whole cluster, however many actors exist. None with `ALARMS_ENABLED=0`. |
-| Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier: up to 5 minutes if it was just saved (counted as `no_timer`). 64 deliveries at a time, the rest waits in a queue. |
-| Failed delivery | Tried again after 5 seconds |
+| Requests without due alarms | `~384` `LIST` a day for a multi-node cluster (`0` steady-state `LIST`s on a single node after boot), however many actors exist. None with `ALARMS_ENABLED=0`. |
+| Limits of each node | Single-timer EDF heap bounded by `100,000` timers or `32 MiB`. Urgent alarms preempt later-due timers when full; shed alarms notify the shard owner via a coalesced `NotifyAlarmShard` RPC (with local-scan self-fallback if partitioned). Adaptive delivery concurrency (`4..256`) with a 75% per-namespace bulkhead so slow handlers cannot starve fast namespaces. |
+| Failed delivery | Jittered exponential backoff (`1 s` to `30 s`; `200–500 ms` on clock-early rejection). |
+| Multi-page bursts | Resumes via S3/R2 `StartAfter` (`CursorWalker`) when supported, falling back to prefix `Walk` on Azure Blob. |
 
 - **Never delete hints yourself,** and exclude the prefix from lifecycle rules of the
   bucket. `godo` writes a hint before the save that needs it, but nothing writes a

@@ -24,8 +24,8 @@ and offline `doctl export`.
 - `retention.go`, `export.go`, `confirmation.go` — PITR cutoff, GC `collect`/`floor`, `snapshotLink`, offline `Export`.
 - `cluster.go` — `Publisher.Cluster`, the sealed operations for `internal/cluster`: placement, drain notices and routed alarms.
 - `lease.go` — Node lease renewal and peer discovery.
-- `scanner.go` — `RunAlarms`; `readShards` reads the lists that this node owns, every 5 minutes and when the members change.
-- `alarm_timers.go`, `alarm.go` — Bounded timers for alarms that are due soon; delivery of one alarm and deletion of its hint.
+- `scanner.go` — `RunAlarms`; `readShards` runs per-shard AIMD adaptive scans (`15s..60m`), single-node exact sleep, join-delta rescans, coalesced overflow sentinels, and optional `store.CursorWalker` (`WalkFrom`) resumption.
+- `alarm_heap.go`, `alarm_queue.go`, `alarm_timers.go`, `alarm.go` — Single-timer EDF min-max heap (`100k` / `32 MiB`), multi-tenant fair bulkhead queue, Vegas/Gradient adaptive delivery limiter (`4..256`), jittered retry backoff, and auto-scaled retired-hint cleanup pool.
 
 ## Invariants
 

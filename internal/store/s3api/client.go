@@ -388,8 +388,18 @@ func (c *Client) List(ctx context.Context, prefix string) ([]store.ObjectMeta, e
 
 // Walk streams ListObjectsV2 pages under prefix, stopping cleanly on store.ErrStopWalk.
 func (c *Client) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
+	return c.WalkFrom(ctx, prefix, "", visit)
+}
+
+// WalkFrom streams ListObjectsV2 pages under prefix strictly after startAfter,
+// stopping cleanly on store.ErrStopWalk.
+func (c *Client) WalkFrom(ctx context.Context, prefix, startAfter string, visit func(store.ObjectMeta) error) error {
 	full := c.prefix + prefix
 	in := s3.ListObjectsV2Input{Bucket: &c.bucket, Prefix: &full}
+	if startAfter != "" {
+		after := c.prefix + startAfter
+		in.StartAfter = &after
+	}
 	for {
 		out, err := Request(ctx, true, func() (*s3.ListObjectsV2Output, error) {
 			return c.s3.ListObjectsV2(ctx, &in)
