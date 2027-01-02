@@ -72,15 +72,37 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		s.p.alarmReplaced(base.Alarm, next.Alarm)
 	}
 	s.countBatch(&pl)
+	now := time.Now()
+	ackWait := s.ackDelay(now)
 	// If a warm actor with history goes idle (and we are not releasing), emit one debounced .ack.
-	if !release && s.p.idleConfirmDelay > 0 && s.p.keeps(m, time.Now()) > 0 {
+	if !release && ackWait > 0 && s.p.keeps(m, now) > 0 {
 		snapRef := r // only a batch that starts the timer pays for the closure's copy
 		gen := m.Generation
-		s.idleAck = time.AfterFunc(s.p.idleConfirmDelay, func() {
+		s.idleAck = time.AfterFunc(ackWait, func() {
 			s.emitIdleAck(gen, snapRef, observed)
 		})
 	}
 	return nil
+}
+
+// ackDelay updates the session's commit-cadence EWMA and returns the adaptive
+// idle .ack delay clamped to [base, min(60s, 30*base)].
+func (s *session) ackDelay(now time.Time) time.Duration {
+	if !s.lastCommit.IsZero() {
+		gap := max(time.Duration(0), now.Sub(s.lastCommit))
+		if s.ewmaGap == 0 {
+			s.ewmaGap = gap
+		} else {
+			s.ewmaGap = (7*s.ewmaGap + 3*gap) / 10
+		}
+	}
+	s.lastCommit = now
+	base := s.p.idleConfirmDelay
+	if base <= 0 || s.ewmaGap == 0 {
+		return base
+	}
+	maxDelay := min(60*time.Second, 30*base)
+	return min(maxDelay, max(base, 3*s.ewmaGap))
 }
 
 // nextReference names the batch that follows m.Latest and links it to that batch.
