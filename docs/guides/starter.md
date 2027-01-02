@@ -1,16 +1,17 @@
 # Starter application
 
 [`examples/starter/template`](../../examples/starter/template) is a complete
-production-ready service to copy into your own repository. It splits cleanly
-into two binaries:
+production-ready service to copy into your own repository. Use it when you want
+a working deployment to start from instead of wiring `godo` yourself. It splits
+cleanly into two binaries:
 
-- **`cmd/server`** — the private stateful `godo` service (owns SQLite actors and
-  object-storage credentials, runs unauthenticated on a private network).
-- **`cmd/upstream`** — the public stateless HTTP API (handles bearer-token auth,
-  input validation, safe retries, and calls `cmd/server`).
+- **`cmd/server`**: the private stateful `godo` service. It owns SQLite actors
+  and object-storage credentials, and runs unauthenticated on a private network.
+- **`cmd/upstream`**: the public stateless HTTP API. It handles bearer-token
+  auth, input validation and safe retries, and calls `cmd/server`.
 
-It includes unit tests, Dockerfiles, Docker Compose, and Swarm and Kubernetes
-manifests.
+It includes unit tests, a multi-target Dockerfile, Docker Compose, and Swarm and
+Kubernetes manifests.
 
 **Prerequisites:** Go 1.27+, a C compiler (for SQLite/CGO), and `perl` (for the
 rename command below).
@@ -19,7 +20,7 @@ rename command below).
 
 Clone this repository at the release you want to use, so that `go.mod` pins that
 version. Then, from its root, copy the template and replace `my-app` and
-`example.com/team/my-app` with your own names:
+`example.com/team/my-app` in the command below with your own names:
 
 ```sh
 cp -R examples/starter/template ../my-app && cd ../my-app

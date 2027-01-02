@@ -11,7 +11,7 @@
 > **Historical Design RFC vs. Shipped Implementation:** Sections 1–4 below preserve the original proposal as written before simulation testing. The **shipped implementation** in `internal/eviction/` refined this design in three key ways:
 > 1. **Dimension-routed reclamation** — `SweepPlan` uses raw percentage thresholds (routing FD / `MaxOpenDBs` / reserved-disk pressure exclusively to Tier-1 `Hot → WarmDormant` at 0 PUTs and write-behind **early-flush**, never Tier-2 cold eviction); the smoothed EWMA band is telemetry/hysteresis state, and cold admission sheds `429` only on instantaneous container RAM `>= 92%`.
 > 2. **Separate `actualDisk` tracking** and bounded `MaxConcurrentRestores`.
-> 3. **8 pluggable policies** (`adaptive` aliases `cost_wtinylfu`, the overall winner across all 8 scenarios).
+> 3. **Pluggable policies:** 8 policies were evaluated. Since v0.1.0 only `adaptive` (which was `cost_wtinylfu`, the overall winner across all 8 scenarios) and `static` remain.
 >
 > For the exact shipped behavior and policy selection, see [eviction-policies-comparison.md](eviction-policies-comparison.md), [reference/state-machines.md](../reference/state-machines.md#27-eviction-pressure-hysteresis--policy-queues), and [reference/configuration.md](../reference/configuration.md#4-eviction-policy--pressure-configruntimeeviction).
 
@@ -122,8 +122,8 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 
 ## 6. Configuration, Telemetry & Validation Plan
 
-### Implemented Env Vars (All Optional, Backward-Compatible)
-- `EVICTION_POLICY=static|adaptive|sieve|s3fifo|wtinylfu|hyperbolic|gdsf|cost_s3fifo|cost_wtinylfu` (default `adaptive`; `adaptive` aliases `cost_wtinylfu`)
+### Env Vars (All Optional, Backward-Compatible)
+- `EVICTION_POLICY=static|adaptive` (default `adaptive`; `adaptive` aliases the former `cost_wtinylfu`). The other six policies (`sieve`, `s3fifo`, `wtinylfu`, `hyperbolic`, `gdsf`, `cost_s3fifo`) were removed in v0.1.0.
 - `EVICTION_MEM_LOW_PCT=55` / `EVICTION_MEM_HIGH_PCT=85`
 - `EVICTION_FD_LOW_PCT=50` / `EVICTION_FD_HIGH_PCT=85`
 - `EVICTION_DISK_LOW_PCT=60` / `EVICTION_DISK_HIGH_PCT=85`
@@ -140,4 +140,6 @@ Replace the static `2 GiB` reservation in `claimSlot()` with:
 ### Validation Against Existing Suite
 1. **Abundance test (`stress_warm_reads`, `256` actors, `2C/4G`):** verify `godo_eviction_band == 0`, `hot_to_warm == 0`, `>=995 RPS`, `0` `429`s.
 2. **Zipf tail scan test (`stress`, `5,000` actors, `s=1.15`, `2C/4G`):** compare `adaptive` vs `static` on `429` rate, `p95` latency, `put_match:release`, and `get:route` count via `./scripts/run-validation.sh --suite bench --replicas 2 --pod-cpu-limit 2 --pod-mem-limit 4Gi --net-profile s3_same_region`.
-3. **Scarcity pressure test (`--pod-mem-limit 512Mi` or tight `DiskHigh`):** verify `P` ramps through Elevated → Scarce → Critical cleanly without OOMKill, FD exhaustion, or lost/duplicate writes.
+3. **Scarcity pressure test (`--pod-mem-limit 512Mi` or tight `DiskHigh`):** verify `P` ramps through Elevated to Scarce to Critical cleanly without OOMKill, FD exhaustion, or lost or duplicate writes.
+
+Current `scripts/bench/config.json` modes set `EVICTION_POLICY=static`. Use `--config` with a copy that changes the mode env to compare `adaptive`.

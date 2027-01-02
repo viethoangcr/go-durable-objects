@@ -1,8 +1,8 @@
-# Durable Alarms
+# Durable alarms
 
 An **alarm** is a durable timer attached to a single actor. It lets an actor
-wake itself up at a future UTC timestamp—even if the actor has been evicted from
-memory or its pod restarted—without running a separate cron service or job
+wake itself up at a future UTC timestamp, even if the actor has been evicted from
+memory or its pod restarted, without running a separate cron service or job
 queue.
 
 Each durable actor holds **at most one scheduled alarm** at a time. To track
@@ -37,7 +37,7 @@ the alarm increments the counter once if its value is at least `minimum`
 
 Register an `Alarm` handler on your `actor.Definition` and manage the schedule
 from normal write turns using `Turn.SetAlarm`, `Turn.Alarm`, and
-`Turn.DeleteAlarm`—all participate in the same SQLite transaction as your
+`Turn.DeleteAlarm`. All three participate in the same SQLite transaction as your
 application SQL. Setting an alarm replaces any previous schedule and resets its
 retry count.
 
@@ -102,13 +102,14 @@ next day.
   Every list belongs to one node, which reads its beginning **every 5 minutes** and sets
   timers for what is due soon.
 
-If a node stops or crashes, the others read their lists at once, so its alarms are not
-lost. After a crash, an alarm can be late by the time that a takeover needs: usually less than
-30 seconds with the default `LEASE_TTL_S`.
+If a node stops or crashes, the others take over its lists and read them when they
+notice the node is gone, so its alarms are not lost. After a crash, an alarm can be
+late by the time that a takeover needs: usually under 30 seconds with the default
+`LEASE_TTL_S`.
 
 | | |
 | --- | --- |
-| Name of a hint | `meta/alarms/{00..0f}/{ascending-ms}/{namespace-hash}/{encoded-id}/{generation}-{nonce}` |
+| Name of a hint | `meta/alarms/{00..0f}/{asc(ms)}/{namespace-hash}/{encoded-id}/{generation}-{nonce}`. `asc(ms)` is length-prefixed hex milliseconds, so string order is time order. |
 | Requests without due alarms | 4,608 `LIST` a day for the whole cluster, however many actors exist. None with `ALARMS_ENABLED=0`. |
 | Limits of each node | 100,000 timers. Any further alarm waits for room, even if it is due earlier: up to 5 minutes if it was just saved (counted as `no_timer`). 64 deliveries at a time, the rest waits in a queue. |
 | Failed delivery | Tried again after 5 seconds |
@@ -120,10 +121,9 @@ lost. After a crash, an alarm can be late by the time that a takeover needs: usu
 - **Replaced alarms:** `godo` deletes their hints in the background, or at the latest
   when they fall due. If their namespace has no alarm handler by then, they stay.
 - **Removing a namespace or its alarm handler:** Its alarms are kept, not delivered, and
-  cannot delay others. Each list read logs a warning with the number of
-  hints that are due, which can include those of replaced alarms. They
-  run if a release with the handler returns. To drop them, cancel them or delete the
-  actors first.
+  cannot delay others. When due hints exist, each list read logs a warning with
+  their number, which can include those of replaced alarms. They run if a release
+  with the handler returns. To drop them, cancel them or delete the actors first.
 
 For alerting and incident steps on alarms, see
 [Operations](../operations/operations.md#observe-and-recover). For all alarm

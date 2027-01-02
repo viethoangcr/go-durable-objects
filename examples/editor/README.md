@@ -8,6 +8,9 @@ SQLite database). Following the read-then-apply pattern of
 text edits, replies, and thread resolutions commit together in **one SQLite
 transaction (turn)** with one durable stream event and one idempotency receipt.
 
+The browser client is in [`editor.js`](editor.js) and [`sync.js`](sync.js). The
+actor is in [`../internal/actors/document`](../internal/actors/document/actor.go).
+
 From the repository root with **Go 1.27+** and a C compiler:
 
 ```sh
@@ -17,7 +20,7 @@ CGO_ENABLED=1 go run ./examples/cmd/godo -local
 Open [harbor.md](http://127.0.0.1:8080/editor/?doc=harbor) in two windows.
 Use different names. No credentials, model download or frontend build.
 Only `harbor` starts with sample text. Change `?doc=` to open a blank document
-(1–64 ASCII letters, digits, `_` or `-`, case-sensitive). **Copy link** shares it.
+(1 to 64 ASCII letters, digits, `_` or `-`, case-sensitive). **Copy link** shares it.
 
 1. Type in either window. Each brief pause saves one replacement spanning
    the edited ranges. Selecting and replacing the whole document counts as
@@ -100,11 +103,11 @@ curl -fsS -X POST "$api/read"
 Subscribe to `/v1/actors/document/{doc}/ws` using the [stream protocol](../../docs/guides/streams.md)
 with `afterSeq` set to the revision from `read`. Each `document.changed`
 payload is a complete committed UTF-8 JSON snapshot (base64 on WebSocket).
-Its sequence equals its revision. Text changes include `spans`, ordered
-`[start, end, added]` triples in Unicode code points. Each replaces the
-half-open range `[start, end)` of the **previous** revision with `added`
-code points. The editor maps selections from right to left, keeping inserted
-text outside both edges. Overlapping changes collapse the selection.
+Its sequence equals its revision. Text changes include `spans`, sorted by
+start. Each span is a `[start, end, added]` triple in Unicode code points. It
+replaces the half-open range `[start, end)` of the **previous** revision with
+`added` code points. The editor maps selections from right to left, keeping
+inserted text outside both edges. Overlapping changes collapse the selection.
 Ignore duplicates and resubscribe on gaps
 after the last contiguous snapshot. Neither a receipt nor `headSeq` moves
 the browser cursor. A new page bootstraps with a fresh strong read.

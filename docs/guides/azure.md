@@ -89,7 +89,7 @@ token's last 5 minutes, at most once every 30 seconds.
   early.
 - **After it expires,** requests fail before they are sent, and callers get
   "unavailable". `godo` tries the hook again on the next request, at most once a second.
-  If this lasts, the node loses its [lease](storage.md#ownership-commits--deletion), as in any storage
+  If this lasts, the node loses its [lease](storage.md#ownership-commits-and-deletion), as in any storage
   outage, and `godo.App` [`Run` or `Wait`](embedding.md#lifecycle--shutdown) returns `durable.ErrFenced`. Restart the process then.
 - **The hook must return when its context ends,** after 30 seconds. `godo` never calls
   it twice at once, so a hook that hangs also blocks later refreshes.
@@ -113,7 +113,7 @@ replica, each replica also needs a direct connection to every other one.
   During a deployment, requests to the new instance fail as unavailable until the old one
   has released its actors. After a crash, they fail until the new instance has watched the
   old lease for a full lease time, 20 seconds by default, starting at its first request.
-- **Several replicas:** set [`Config.Cluster`](embedding.md#reusable-application-lifecycle-root-package-godo)
+- **Several replicas:** set [`Config.Cluster`](embedding.md#multi-replica-clustering-configcluster)
   on each one. `AdvertiseAddr` must be an address of that replica itself, not of a load
   balancer. On AKS, start from the [Kubernetes guide](kubernetes.md#multiple-replicas).
 

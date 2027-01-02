@@ -1,21 +1,16 @@
-# `godo` Architecture Evolution (`v1 → v2 → v3`), `workerd` Comparison & Benchmark Compendium
+# `godo` architecture evolution (v1 to v2 to v3), `workerd` comparison, and benchmark compendium
 
 > [!IMPORTANT]
-> **Since v0.1.0** only `adaptive` (called `cost_wtinylfu` here) and `static` exist. The other policies were removed; this document keeps their evaluation as history.
+> **Historical reference.** This document records internal `v1` to `v2` to `v3` design milestones. Those names are unrelated to the `v0.1.x` Go module version, the `v1/` bucket prefix, or the `format: 2` manifest. Current behavior differs in these ways:
+> - The v1 storage format and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) are removed.
+> - `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` are removed. Alarms use fixed 16 shards with timers, and cleanup uses reminders (`meta/cleanup/`).
+> - PITR uses `PITR_WINDOW_DAYS` (`0` to `30`) and defaults to `0` (newest version only), not 7 days.
+> - `EVICTION_POLICY` accepts only `adaptive` (the default, called `cost_wtinylfu` here) and `static`. The other policies were removed.
+>
+> All follow-ups in [Section 6](#6-post-v3-follow-ups-completed) (including adaptive eviction and hot-path allocation fixes) are shipped.
+> For current behavior, see [configuration.md](configuration.md) and [storage.md](../guides/storage.md). For current sizing, see [the `main @ e51b944` report](../../scripts/bench/sizing/results/2026-12-21-e51b944-report.md). The [PR #45 report](performance-benchmarks.md) and [eviction policy evaluation](../rfcs/eviction-policies-comparison.md) are also historical.
 
-> [!NOTE]
-> **Historical Reference:** This compendium documents the internal `v1 → v2 → v3`
-> design milestones (unrelated to the `v0.1.x` Go module version, `v1/` bucket
-> prefix, or `format: 2` manifest). The v1 storage format and its flags
-> (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) have since been
-> removed, and so have `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S`. The 7 days of history
-> described here are now off by default (`PITR_WINDOW_DAYS`), and all follow-ups in [Section 6](#6-post-v3-follow-ups-completed)
-> (including adaptive eviction and hot-path allocation fixes) are now shipped.
-> For current benchmarks and sizing, see
-> [performance-benchmarks.md](performance-benchmarks.md) and
-> [eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md).
-
-> **Status:** Technical Reference · **Date:** 2026-12-19  
+> **Status:** Historical technical reference · **Date:** 2026-12-19  
 > **Self-contained guide:** This document provides all background, design rationale, safety invariants, Litestream/`superfly/ltx` mechanics, Cloudflare `workerd` (`12d79f4`) comparison, and measured benchmarks across local loopback, AWS S3, Cloudflare R2, brownout/blackout chaos, and 2-pod `2 CPU / 4 GiB` 1,000 RPS stress profiling.  
 > **Related documents:** [architecture.md](../architecture.md) · [rfcs/adaptive-eviction.md](../rfcs/adaptive-eviction.md) · [guides/storage.md](../guides/storage.md) · [guides/testing.md](../guides/testing.md)
 
@@ -217,7 +212,7 @@ Every optimization in this document preserves the following non-negotiable invar
 - **Transactional idempotency:** Mutation keys are scoped to one actor generation and bound to the complete request fingerprint in `_do_requests` inside the *same* SQLite transaction as handler state changes. Reusing a key with identical bytes replays the exact original response; reusing a key with different bytes returns HTTP `409` / gRPC `AlreadyExists`.
 - **Ambiguous-outcome settlement:** SDK automatic write retries are disabled. Lost responses, `io.EOF`, or potentially applied errors enter `PutIfSettled` to determine whether the guarded write landed before retrying or failing closed.
 - **Authoritative head / suffix-loss proof:** Because `leader.json` records the exact head TXID and digest (not just a listable prefix), a missing final acknowledged batch is detected rather than silently treated as an earlier valid state.
-- **7-day PITR retention & offline export:** `doctl export` reconstructs latest or historical (`--at-txid`, `--at-time`) SQLite files read-only using conservative `r2ClockError = 1s` UTC bounds.
+- **PITR retention and offline export:** `doctl export` reconstructs latest or historical (`--at-txid`, `--at-time`) SQLite files read-only using conservative `r2ClockError = 1s` UTC bounds. This design used a fixed 7-day window; current releases default to `PITR_WINDOW_DAYS=0` and accept `0` to `30`.
 - **Local volatile separation:** `-local` (`actor.NewVolatile`) stays strictly isolated from durable object-storage behavior; durable-only features reject local mode explicitly.
 
 ---
@@ -245,7 +240,7 @@ The original `godo` implementation proved the SQLite + LTX + object-storage-only
 
 ### 3.2 Version 2 — Object-Storage Cost & Latency Optimization
 
-Version 2 eliminated unnecessary round trips and object-storage operations while keeping **full 7-day PITR, CAS fencing, and `_do_requests` idempotency**:
+Version 2 eliminated unnecessary round trips and object-storage operations while keeping **PITR history, CAS fencing, and `_do_requests` idempotency**. This design used a fixed 7-day PITR window; current releases default to `PITR_WINDOW_DAYS=0`.
 
 1. **64 KiB binary-framed `leader.json` manifest (replacing 16 KiB JSON+base64 draft):**
    - Wire format: canonical JSON header line + `\n` + length-prefixed, optionally zstd-compressed LTX v3 payloads right inside `leader.json`.
@@ -262,7 +257,7 @@ Version 2 eliminated unnecessary round trips and object-storage operations while
 6. **Opt-in `WriteBehindWindow` (`X-Actor-Provisional: true`):**
    - Configured per namespace (`WRITE_BEHIND_WINDOWS='{"counter":"2s"}'`; default `0s` = fully durable). Allows provisional replies after local SQLite commit checked against the live monotonic lease (`p.Live()`, **0 object-store RTTs**), flushing atomically on deadline, pressure, or `SIGTERM` via `PublishAndRelease`. The window is a flush target, not a hard loss bound: a crash can lose provisional writes since the last publication, and stalled or failed flushes can extend that beyond `X` seconds. Only the published prefix enters recovery or PITR.
 7. **Parallel pre-CAS staging, early-stop alarm `Walk`, compaction break-even & multi-cloud factory:**
-   - `ALARM_SHARDS=1` + `ALARM_REPAIR_INTERVAL_S=3600` cuts idle alarm LISTs by **94%** and pod goroutines by **42.9%**.
+   - `ALARM_SHARDS=1` + `ALARM_REPAIR_INTERVAL_S=3600` (historical flags, now removed) cuts idle alarm LISTs by **94%** and pod goroutines by **42.9%**. Alarm shards are now fixed at 16, and delivery uses timers.
    - Compaction triggers use `COMPACTION_MIN_KIB` (default `1 MiB`), `COMPACTION_MIN_OBJECTS` (default `32`), and `COMPACTION_RATIO` times snapshot bytes; the earlier provider-specific GET break-even estimate was analytical rationale, not a shipped runtime rule.
    - Unified provider factory supporting `r2://`, `s3://`, and `az://` with strict status+code classification (handling R2 `409` on concurrent conditional writes, S3 `409 ConditionalRequestConflict`, Azure `409`/`412` and ETag normalization) and Prometheus metrics (`godo_store_requests_total`, `godo_store_bytes_total`, `godo_clock_skew_seconds`).
 
@@ -451,6 +446,8 @@ Driven by `scripts/test-kind-bench.sh` / `scripts/bench/runner.py`, configured d
 | `stress_write_behind` | Same as `stress` + `WRITE_BEHIND_WINDOWS='{"counter":"2s"}'` | `stress_load` (**100% writes**, `1,000 RPS`, `5,000` Zipf actors, `512` workers, `20s`) + live 8s `pprof` + `docker_stats`. |
 | `stress_saturation` | Same as `stress` | `stress_load` (**unthrottled closed-loop**, `stress_rps=0`, 70/30 R/W, `5,000` Zipf actors, `512` workers) + live 8s `pprof` + `docker_stats`. |
 
+Current `scripts/bench/config.json` modes set `PITR_WINDOW_DAYS=1` and `EVICTION_POLICY=static`. They do not set the removed alarm or v1 flags.
+
 #### Layer 5 / Deep Dive — High-RPS `loadgen` Stress Setup & What `stress_warm_reads` Does
 
 All four `stress*` modes are driven by the pooled Go HTTP load generator ([`scripts/bench/loadgen/main.go`](../../scripts/bench/loadgen/main.go)):
@@ -631,9 +628,11 @@ since been implemented on `main`:
 1. **Hot-path allocation reductions:** Eliminated repeated `regexp` compilation
    and pooled LTX encoder buffers (`internal/ltxlog/`).
 2. **Pluggable dimension-routed eviction (`internal/eviction/`):** Implemented
-   two-tier `Hot → WarmDormant → Evicted` lifecycle, dimension-routed pressure
-   controller, Stage-1/Stage-2 restore reservations, write-behind early-flush,
-   and 8 pluggable policies (`adaptive` aliases `cost_wtinylfu`). See
+   two-tier `Hot -> WarmDormant -> Evicted` lifecycle, dimension-routed pressure
+   controller, Stage-1/Stage-2 restore reservations, and write-behind
+   early-flush. At the time, 8 pluggable policies were implemented; since
+   v0.1.0 only `adaptive` (called `cost_wtinylfu` during the evaluation) and
+   `static` remain. See
    [eviction-policies-comparison.md](../rfcs/eviction-policies-comparison.md).
 3. **Code-review hardening & repository ergonomics:** Centralized runtime
    configuration into scoped subsystem structs (`internal/config/runtime.go`),
