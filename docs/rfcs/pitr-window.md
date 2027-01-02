@@ -608,10 +608,10 @@ Before v0.1, `godo` does not provide rolling storage compatibility across versio
 
 ### Exact thresholds and bounds
 
-- **Snapshot creation:** triggers when objects since the snapshot reach 32 (or 1 per MiB of snapshot size), or changes reach 1× snapshot size (at least 1 MiB), or at 352 saves / 176 MiB of changes.
-- **Snapshot installation:** piggybacked on the next save or actor release, or installed immediately at the hard cap of 512 saves / 240 MiB of changes.
+- **Snapshot creation:** triggers when objects since the snapshot reach 32 (or 5 per MiB of snapshot size, if more), or changes reach 1× snapshot size (at least 1 MiB), or at 1,536 saves / 176 MiB of changes.
+- **Snapshot installation:** piggybacked on the next save or actor release, or installed immediately at the hard cap of 2,048 saves / 240 MiB of changes.
 - **Kept snapshots:** rule in [§4.2](#42-pitr-on-all-changes-few-snapshots), plus a hard replay cap of 240 MiB or ~32,000 saves (`maxSegment/2`) since the last history base.
-- **Parallel restore bounds:** at most 16 concurrent reads per restore; read-ahead buffers files up to 4 MiB each (`maxReadAheadFile`) within a 256 MiB per-node read-ahead memory cap (`maxReadAheadBytes`). Larger files stream on demand.
+- **Parallel restore bounds:** at most 64 concurrent reads per restore and 128 read-ahead files at once per node (`maxAheadReads`); read-ahead buffers files up to 4 MiB each (`maxReadAheadFile`) within a 256 MiB per-node read-ahead memory cap (`maxReadAheadBytes`). Larger files stream on demand.
 - **Owner delete queue:** 16,384 keys and 8 background workers per node (enough for ~400 actors saving once/s). Dropped or failed keys are cleaned up by the actor's reminder.
 - **Cleanup concurrency:** up to 32 actors cleaned concurrently per node (`cleanupWorkers`), stopping a pass after 5 consecutive delete failures.
 - **Alarm timer bounds:** timers set for alarms due within 5 min 30 s (`alarmHorizon`), capped at 100,000 timers and 64 concurrent deliveries per node; overflow is picked up by the 5-minute shard scan. Failed deliveries retry after 5 s.
@@ -633,7 +633,7 @@ Before v0.1, `godo` does not provide rolling storage compatibility across versio
 - **Cleanup reminder due time:** `now + window + max_clock_error (1 s) + 1 hour`, rounded up to the next UTC midnight—at most one reminder key per actor per day (duplicates share the same key and are skipped).
 - **Upload timeout:** 30 minutes (including read-back verification); a max-size 1.1 GiB snapshot takes ~4 min at 10 MiB/s.
 - **Reminder writers:** owner before each snapshot upload; `DeleteAll` before tombstoning an actor; cleanup when files remain.
-- **Permissions:** nodes need `GET`, `LIST`, `PUT`, and `DELETE` on `meta/cleanup/`. Without `PUT` permission, snapshots fail and the actor stops accepting writes after ~512 saves.
+- **Permissions:** nodes need `GET`, `LIST`, `PUT`, and `DELETE` on `meta/cleanup/`. Without `PUT` permission, snapshots fail and the actor stops accepting writes after ~2,048 saves.
 - **Dead owner detection:** cleanup clears a dead owner via normal conditional `PUT` after lease expiry. A node that has not observed that owner before must look twice, which can defer cleanup by one day.
 - **Outdated alarm reminders:** deleted by the owner right after the save that replaces/cancels them; missed ones are deleted when due.
 - **Removed settings:** `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` (plus their Go config fields).

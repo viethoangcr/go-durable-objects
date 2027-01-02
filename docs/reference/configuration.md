@@ -115,7 +115,7 @@ refuse. See [compatibility](compatibility.md#storage-formats).
 | `JOURNAL_INLINE` | `1` | `0 \| 1` | Inline small (`<= 24 KiB` compressed) LTX deltas in the manifest trailer after the first batch (`1` PUT per commit). Batch 1 is always external. |
 | `JOURNAL_IDLE_CONFIRM_MS` | `unset` (auto: `2000`) | `100..60000` | Delay in ms before an idle actor with history writes its `.ack` observation receipt. |
 | `COMPACTION_MIN_KIB` | `unset` (auto: `1024`) | `16..1048576` | Minimum tail bytes in KiB before background compaction triggers. |
-| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead. |
+| `COMPACTION_MIN_OBJECTS` | `unset` (auto: `32`) | `1..10000` | Delta/segment objects that trigger compaction. If more, 5 objects per MiB of snapshot are allowed instead. |
 | `MAX_CONCURRENT_UPLOADS` | `64` | `1..512` | Bounds concurrent publications per pod. One publication can stage multiple uploads in parallel. |
 | `PITR_WINDOW_DAYS` | `0` | `0..30` | How many days back an actor can be [restored with `doctl`](../guides/storage.md#history-pitr_window_days). `0` turns history off and keeps only the newest version. |
 
@@ -151,7 +151,9 @@ only when `-pod` and `POD_IP` are both set.
   `4 GiB+` pods behind a multiplexing WebSocket gateway with sticky routing.
 - **File descriptors (`MAX_OPEN_DBS_PER_POD`):** Each open SQLite writer uses
   about `5.4` FDs. Size container `ulimit -n` above
-  `MAX_STREAMS_PER_POD + 6 × MAX_OPEN_DBS_PER_POD + 512`.
+  `MAX_STREAMS_PER_POD + 6 × MAX_OPEN_DBS_PER_POD + 512`. The `512` covers storage
+  connections: with default limits, restores read at most `128` files ahead per pod, plus
+  up to `2` streams for each of `32` restores, next to `64` publications.
 - **Cache disk budget (`DISK_HIGH_MIB` / `DISK_LOW_MIB`):** In durable mode
   (where the publisher caches a folded compaction image, `CachesImage == true`),
   each open writer reserves `4.5 × ACTOR_GROWTH_RESERVE_MIB` plus `3 ×` its

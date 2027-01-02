@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -146,8 +147,8 @@ func coldStart(t *testing.T, p *Publisher) time.Duration {
 func requireIdle(t *testing.T, st *slowStore, p *Publisher) {
 	t.Helper()
 	synctest.Wait()
-	if len(p.restores) != 0 || p.readAhead.Load() != 0 || st.busy != 0 {
-		t.Fatalf("left %d slots, %d bytes, %d files", len(p.restores), p.readAhead.Load(), st.busy)
+	if len(p.restores) != 0 || p.readAhead.Load() != 0 || p.aheadReads.Load() != 0 || st.busy != 0 {
+		t.Fatalf("left %d slots, %d bytes, %d reads, %d files", len(p.restores), p.readAhead.Load(), p.aheadReads.Load(), st.busy)
 	}
 }
 
@@ -167,7 +168,7 @@ func TestRestoreWaitsOnceForManySegments(t *testing.T) {
 	const delay = 25 * time.Millisecond
 	// Besides the snapshot and the file in use.
 	const atOnce = maxRestoreReads - 2
-	for _, tc := range []struct{ writes, minEarlier int }{{70, 1}, {170, 5}, {380, atOnce + 1}} {
+	for _, tc := range []struct{ writes, minEarlier int }{{70, 1}, {170, 5}, {1000, atOnce + 1}} {
 		synctest.Test(t, func(t *testing.T) {
 			st, p := history(t, tc.writes, true)
 			earlier := len(newestSegment(t, p).Earlier)
@@ -261,6 +262,45 @@ func TestRestoreReadsAreBounded(t *testing.T) {
 			t.Fatalf("%d reads at once, %v without room and %v with it", st.most, slow, fast)
 		}
 		p.readAhead.Add(-maxReadAheadBytes)
+		requireIdle(t, st, p)
+	})
+}
+
+// Restores at the same time share the connections of the node. One that gets none to read
+// ahead must still finish.
+func TestRestoresShareReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const restores = 8
+		st, p := history(t, 6*maxJournalEntries, false)
+		m, k := current(t, p)
+		restoreAll := func() {
+			t.Helper()
+			st.slow(time.Millisecond)
+			var wg sync.WaitGroup
+			for range restores {
+				path := dbPath(t)
+				wg.Go(func() {
+					s := &session{p: p, key: k, m: cloneManifest(m), tracker: new(ltxlog.Tracker)}
+					if err := s.restore(t.Context(), path); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+		}
+		restoreAll()
+		// Each can also stream the snapshot and the file in use.
+		if st.most > maxAheadReads+2*restores || st.most <= maxRestoreReads {
+			t.Fatalf("%d reads at once", st.most)
+		}
+		requireIdle(t, st, p)
+
+		p.aheadReads.Add(maxAheadReads)
+		restoreAll()
+		if st.most > 2*restores {
+			t.Fatalf("%d reads at once without room", st.most)
+		}
+		p.aheadReads.Add(-maxAheadReads)
 		requireIdle(t, st, p)
 	})
 }

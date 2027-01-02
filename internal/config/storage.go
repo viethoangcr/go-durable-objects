@@ -31,7 +31,7 @@ var (
 	}
 	storageCompactionMinObjects = intSpec{
 		name: "COMPACTION_MIN_OBJECTS", def: 0, min: 1, max: 10000, durableOnly: true, defText: "unset (auto: 32)",
-		meaning: "Delta/segment objects that trigger compaction. A snapshot over this many MiB allows one object per MiB instead.",
+		meaning: "Delta/segment objects that trigger compaction. If more, 5 objects per MiB of snapshot are allowed instead.",
 		tuning:  "Lower (16) to shorten cold-restore GET chains on chatty tiny actors; raise (64-128) to lower compaction PUT cost.",
 	}
 	storageMaxConcurrentUploads = intSpec{

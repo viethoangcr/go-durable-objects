@@ -11,7 +11,8 @@ import (
 )
 
 const (
-	maxRestoreReads   = 16        // files of one restore that are read or wait for their use
+	maxRestoreReads   = 64        // files of one restore that are read or wait for their use
+	maxAheadReads     = 128       // files that all restores of the node read ahead at once: one connection each
 	maxReadAheadFile  = 4 << 20   // a larger file streams when its turn comes
 	maxReadAheadBytes = 256 << 20 // memory of the node for files that wait for their use
 )
@@ -120,8 +121,13 @@ func (f *fetcher) ahead(key string, size int64) bool {
 	if len(f.started) >= maxRestoreReads-1 {
 		return false
 	}
+	if f.p.aheadReads.Add(1) > maxAheadReads {
+		f.p.aheadReads.Add(-1)
+		return false
+	}
 	if f.p.readAhead.Add(size) > maxReadAheadBytes {
 		f.p.readAhead.Add(-size)
+		f.p.aheadReads.Add(-1)
 		return false
 	}
 	f.start(key, func() (io.ReadCloser, error) { return f.buffer(key, size) })
@@ -129,7 +135,9 @@ func (f *fetcher) ahead(key string, size int64) bool {
 }
 
 // buffer reads a file whose size is reserved in p.readAhead until the body closes.
+// Its place in p.aheadReads is free as soon as the read ends.
 func (f *fetcher) buffer(key string, size int64) (io.ReadCloser, error) {
+	defer f.p.aheadReads.Add(-1)
 	release := func() error {
 		f.p.readAhead.Add(-size)
 		return nil
