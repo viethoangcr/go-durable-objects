@@ -14,7 +14,7 @@ all='lint test library integration kind-smoke kind-failover'
 
 expect '' README.md docs/guides/storage.md actor/AGENTS.md
 expect '' spec/Files.tla spec/Files.cfg spec/Dockerfile
-expect lint spec/README.md scripts/spec.sh .github/workflows/spec.yml
+expect lint spec/README.md scripts/spec.sh scripts/test-github.sh .github/workflows/spec.yml
 expect 'lint test integration' docs/guides/starter.md
 expect 'lint test integration' examples/starter/template/README.md
 expect 'lint kind-smoke kind-failover' Dockerfile docs/README.md

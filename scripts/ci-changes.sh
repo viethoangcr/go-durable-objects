@@ -26,7 +26,7 @@ while IFS= read -r path; do
     docs/guides/starter.md | examples/starter/*) need lint test integration ;;
     # The specifications are checked by hand with spec.yml, not in a pull request.
     *.md | docs/* | spec/* | LICENSE) ;;
-    scripts/spec.sh | .github/workflows/spec.yml) need lint ;;
+    scripts/spec.sh | scripts/test-github.sh | .github/workflows/spec.yml) need lint ;;
     Dockerfile | deploy/*) need lint kind-smoke kind-failover ;;
     # The server is built from the examples module.
     examples/cmd/* | examples/go.mod | examples/go.sum) need "${jobs[@]}" ;;

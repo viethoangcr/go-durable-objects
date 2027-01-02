@@ -25,6 +25,7 @@ Native SQLite needs CGO and a C compiler. Run from the repo root:
 CGO_ENABLED=1 ./scripts/verify.sh        # format, lint, test, build
 ./scripts/proto.sh                       # regenerate protobuf
 CGO_ENABLED=1 go test -race ./actor -run TestName  # focused test
+./scripts/test-github.sh                 # every slow suite on GitHub, for the pushed branch
 ```
 
 Other suites are in `docs/guides/testing.md`. Go tools are pinned in `tools/go.mod` (`GOWORK=off go tool -modfile=tools/go.mod <name>`).

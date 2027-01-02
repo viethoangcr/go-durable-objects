@@ -39,7 +39,7 @@ You need Docker, 4 CPUs and 6 GB of free memory. The first run downloads about 2
 ./scripts/spec.sh large                               # longer stories and a larger proof, about 1.5 hours
 ```
 
-On GitHub, start the workflow **Spec** by hand. It does not run for pull requests.
+On GitHub, `./scripts/test-github.sh spec.yml` runs the parts side by side for your pushed branch. It does not run for pull requests.
 
 Two programs do the work:
 

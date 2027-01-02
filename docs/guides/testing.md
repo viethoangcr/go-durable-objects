@@ -103,9 +103,13 @@ Regenerate protobuf code after editing `proto/` with `./scripts/proto.sh`. Go li
 | --- | --- | --- | --- | --- |
 | `lint`, `test`, `library`, `integration` | `ci.yml` | if changed paths match | yes | yes |
 | `package` (`test-consumer.sh`, `test-starter.sh module`) | `ci.yml` | no | no | yes |
+| `every-failure` (16 slices of `TestEveryFailure`) | `ci.yml` | no | no | yes |
 | `kind-smoke` (`single`) and `kind-failover` (`failover`) | `kind.yml` | if changed paths match (unless `full-ci`) | no | yes |
 | Full `kind` matrix (`single`, `multi`, `mixed`, `rolling`, `failover`, `chat`, `editor`, `agents`, `starter`, `swarm`, `soak`, `fleet`) | `kind.yml` | only with `full-ci` label | no | yes |
-| `spec` (`spec.sh`) | `spec.yml` | no | no | manual |
+| `spec` (`spec.sh`, in 5 parts) | `spec.yml` | no | no | manual |
+
+**Run everything on GitHub:** push your branch, then run `./scripts/test-github.sh`. It starts the three workflows in
+their full form, waits, and prints the result of each job. Name workflows to run only some: `./scripts/test-github.sh ci.yml`.
 
 [`scripts/ci-changes.sh`](../../scripts/ci-changes.sh) maps changed paths to jobs. Docs-only PRs skip jobs except changes to `docs/guides/starter.md`, whose commands `test-starter.sh` runs. Preview selected jobs with `./scripts/ci-changes.sh "$(git merge-base origin/main HEAD)" HEAD`. Label PRs `full-ci` when changing storage, publication, turns, routing, or `kind` suites. Minor and patch Dependabot PRs auto-merge once `ci-ok` and `kind-ok` pass. Releases require green `ci.yml` and `kind.yml` runs on the exact `main` commit.
 
@@ -152,7 +156,7 @@ Run `./scripts/test-kind.sh <mode>` on a disposable 3-worker `kind` cluster with
 ## Distributed simulation and linearizability
 
 - **Deterministic Simulation Testing (`go test ./durable -run TestDistributedSimulation`):** Runs 50 deterministic seeds (5 with `-short`) of 1,000 virtual-time steps across 3 processes and 8 actors with native SQLite, LTX restores, storage faults (8% pre-apply 503, 4% lost response, and 4% post-apply 503), lease pauses, router failover, and 400 alarm deliveries.
-- **Every failure (`go test ./durable -run TestEveryFailure`):** Plays ten stories of an actor covering writes, moves, cleanups, and deletion. After every change to the bucket, it restores the newest save, and after a delete or a new snapshot it restores all promised saves. With `EVERY_FAILURE` set, it replays them repeatedly and injects a fault on a different bucket request each time. Each night, CI runs 1 of 16 slices. After changing saving, snapshots, or cleanup, run all 16 slices side by side (`EVERY_FAILURE=0/16` to `EVERY_FAILURE=15/16`) with `-timeout 2h`.
+- **Every failure (`go test ./durable -run TestEveryFailure`):** Plays ten stories of an actor covering writes, moves, cleanups, and deletion. After every change to the bucket, it restores the newest save, and after a delete or a new snapshot it restores all promised saves. With `EVERY_FAILURE` set, it replays them repeatedly and injects a fault on a different bucket request each time. Each night, CI runs all 16 slices. After changing saving, snapshots, or cleanup, run them on your branch with `./scripts/test-github.sh ci.yml`, or one of them locally with `EVERY_FAILURE=0/16` and `-timeout 2h`.
 
 ### Linearizability checks
 

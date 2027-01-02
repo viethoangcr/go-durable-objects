@@ -2,6 +2,7 @@
 # Checks the specifications in spec/ with TLC and Apalache, in a container. It needs only Docker.
 #   scripts/spec.sh          short stories, the planted mistakes, and the proofs
 #   scripts/spec.sh stories  only the short stories and the planted mistakes
+#   scripts/spec.sh mistakes | proofs   only these
 #   scripts/spec.sh large    the larger stories and proof, for a change of the rules
 #   scripts/spec.sh CONFIG   one configuration, such as Files.cfg, with all that TLC says
 set -euo pipefail
@@ -9,9 +10,9 @@ cd "$(dirname "$0")/.."
 
 mode=${1:-all}
 case $mode in
-  all | stories | large) ;;
+  all | stories | mistakes | proofs | large) ;;
   *.cfg) [[ -f spec/$mode ]] || { echo "spec/$mode does not exist" >&2; exit 2; } ;;
-  *) echo "usage: $0 [stories | large | CONFIG]" >&2; exit 2 ;;
+  *) echo "usage: $0 [stories | mistakes | proofs | large | CONFIG]" >&2; exit 2 ;;
 esac
 
 image=godo-spec
@@ -76,11 +77,15 @@ if [[ $mode == large ]]; then
   exit
 fi
 
-right Files.cfg
-right FilesHistory.cfg
-right FilesThreeOwners.cfg
-for config in spec/mistakes/*.cfg; do wrong "${config#spec/}"; done
-[[ $mode == all ]] || exit 0
-
-proofs WindowProof Bounds
-proofs FilesProof Bounds
+if [[ $mode == all || $mode == stories ]]; then
+  right Files.cfg
+  right FilesHistory.cfg
+  right FilesThreeOwners.cfg
+fi
+if [[ $mode != proofs ]]; then
+  for config in spec/mistakes/*.cfg; do wrong "${config#spec/}"; done
+fi
+if [[ $mode == all || $mode == proofs ]]; then
+  proofs WindowProof Bounds
+  proofs FilesProof Bounds
+fi
