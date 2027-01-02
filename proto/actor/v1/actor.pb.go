@@ -20,6 +20,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type AlarmShardNotice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Shard         uint32                 `protobuf:"varint,1,opt,name=shard,proto3" json:"shard,omitempty"`
+	EarliestDueMs int64                  `protobuf:"varint,2,opt,name=earliest_due_ms,json=earliestDueMs,proto3" json:"earliest_due_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AlarmShardNotice) Reset() {
+	*x = AlarmShardNotice{}
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AlarmShardNotice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AlarmShardNotice) ProtoMessage() {}
+
+func (x *AlarmShardNotice) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AlarmShardNotice.ProtoReflect.Descriptor instead.
+func (*AlarmShardNotice) Descriptor() ([]byte, []int) {
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *AlarmShardNotice) GetShard() uint32 {
+	if x != nil {
+		return x.Shard
+	}
+	return 0
+}
+
+func (x *AlarmShardNotice) GetEarliestDueMs() int64 {
+	if x != nil {
+		return x.EarliestDueMs
+	}
+	return 0
+}
+
 type AlarmRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Namespace     string                 `protobuf:"bytes,1,opt,name=namespace,proto3" json:"namespace,omitempty"`
@@ -31,7 +83,7 @@ type AlarmRequest struct {
 
 func (x *AlarmRequest) Reset() {
 	*x = AlarmRequest{}
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[0]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -43,7 +95,7 @@ func (x *AlarmRequest) String() string {
 func (*AlarmRequest) ProtoMessage() {}
 
 func (x *AlarmRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[0]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -56,7 +108,7 @@ func (x *AlarmRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlarmRequest.ProtoReflect.Descriptor instead.
 func (*AlarmRequest) Descriptor() ([]byte, []int) {
-	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{0}
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *AlarmRequest) GetNamespace() string {
@@ -90,7 +142,7 @@ type HandoffRequest struct {
 
 func (x *HandoffRequest) Reset() {
 	*x = HandoffRequest{}
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[1]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -102,7 +154,7 @@ func (x *HandoffRequest) String() string {
 func (*HandoffRequest) ProtoMessage() {}
 
 func (x *HandoffRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[1]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -115,7 +167,7 @@ func (x *HandoffRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HandoffRequest.ProtoReflect.Descriptor instead.
 func (*HandoffRequest) Descriptor() ([]byte, []int) {
-	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{1}
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *HandoffRequest) GetNamespace() string {
@@ -146,7 +198,7 @@ type InvokeRequest struct {
 
 func (x *InvokeRequest) Reset() {
 	*x = InvokeRequest{}
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[2]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -158,7 +210,7 @@ func (x *InvokeRequest) String() string {
 func (*InvokeRequest) ProtoMessage() {}
 
 func (x *InvokeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[2]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -171,7 +223,7 @@ func (x *InvokeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeRequest.ProtoReflect.Descriptor instead.
 func (*InvokeRequest) Descriptor() ([]byte, []int) {
-	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{2}
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *InvokeRequest) GetNamespace() string {
@@ -226,7 +278,7 @@ type InvokeResponse struct {
 
 func (x *InvokeResponse) Reset() {
 	*x = InvokeResponse{}
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[3]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -238,7 +290,7 @@ func (x *InvokeResponse) String() string {
 func (*InvokeResponse) ProtoMessage() {}
 
 func (x *InvokeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[3]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -251,7 +303,7 @@ func (x *InvokeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeResponse.ProtoReflect.Descriptor instead.
 func (*InvokeResponse) Descriptor() ([]byte, []int) {
-	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{3}
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *InvokeResponse) GetPayload() []byte {
@@ -288,7 +340,7 @@ type StreamMessage struct {
 
 func (x *StreamMessage) Reset() {
 	*x = StreamMessage{}
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[4]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -300,7 +352,7 @@ func (x *StreamMessage) String() string {
 func (*StreamMessage) ProtoMessage() {}
 
 func (x *StreamMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_actor_v1_actor_proto_msgTypes[4]
+	mi := &file_proto_actor_v1_actor_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -313,7 +365,7 @@ func (x *StreamMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamMessage.ProtoReflect.Descriptor instead.
 func (*StreamMessage) Descriptor() ([]byte, []int) {
-	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{4}
+	return file_proto_actor_v1_actor_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *StreamMessage) GetNamespace() string {
@@ -404,7 +456,10 @@ var File_proto_actor_v1_actor_proto protoreflect.FileDescriptor
 
 const file_proto_actor_v1_actor_proto_rawDesc = "" +
 	"\n" +
-	"\x1aproto/actor/v1/actor.proto\x12\bactor.v1\"[\n" +
+	"\x1aproto/actor/v1/actor.proto\x12\bactor.v1\"P\n" +
+	"\x10AlarmShardNotice\x12\x14\n" +
+	"\x05shard\x18\x01 \x01(\rR\x05shard\x12&\n" +
+	"\x0fearliest_due_ms\x18\x02 \x01(\x03R\rearliestDueMs\"[\n" +
 	"\fAlarmRequest\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x19\n" +
 	"\bactor_id\x18\x02 \x01(\tR\aactorId\x12\x12\n" +
@@ -446,12 +501,13 @@ const file_proto_actor_v1_actor_proto_rawDesc = "" +
 	"\bhead_seq\x18\f \x01(\x04R\aheadSeq2\x8b\x01\n" +
 	"\fActorService\x12;\n" +
 	"\x06Invoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12>\n" +
-	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\xa2\x02\n" +
+	"\x06Stream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x012\xec\x02\n" +
 	"\x14InternalActorService\x12B\n" +
 	"\rForwardInvoke\x12\x17.actor.v1.InvokeRequest\x1a\x18.actor.v1.InvokeResponse\x12E\n" +
 	"\rForwardStream\x12\x17.actor.v1.StreamMessage\x1a\x17.actor.v1.StreamMessage(\x010\x01\x12=\n" +
 	"\aHandoff\x12\x18.actor.v1.HandoffRequest\x1a\x18.actor.v1.InvokeResponse\x12@\n" +
-	"\fTriggerAlarm\x12\x16.actor.v1.AlarmRequest\x1a\x18.actor.v1.InvokeResponseBBZ@github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1b\x06proto3"
+	"\fTriggerAlarm\x12\x16.actor.v1.AlarmRequest\x1a\x18.actor.v1.InvokeResponse\x12H\n" +
+	"\x10NotifyAlarmShard\x12\x1a.actor.v1.AlarmShardNotice\x1a\x18.actor.v1.InvokeResponseBBZ@github.com/viethoangcr/go-durable-objects/proto/actor/v1;actorv1b\x06proto3"
 
 var (
 	file_proto_actor_v1_actor_proto_rawDescOnce sync.Once
@@ -465,33 +521,36 @@ func file_proto_actor_v1_actor_proto_rawDescGZIP() []byte {
 	return file_proto_actor_v1_actor_proto_rawDescData
 }
 
-var file_proto_actor_v1_actor_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_proto_actor_v1_actor_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_proto_actor_v1_actor_proto_goTypes = []any{
-	(*AlarmRequest)(nil),   // 0: actor.v1.AlarmRequest
-	(*HandoffRequest)(nil), // 1: actor.v1.HandoffRequest
-	(*InvokeRequest)(nil),  // 2: actor.v1.InvokeRequest
-	(*InvokeResponse)(nil), // 3: actor.v1.InvokeResponse
-	(*StreamMessage)(nil),  // 4: actor.v1.StreamMessage
-	nil,                    // 5: actor.v1.InvokeRequest.MetadataEntry
-	nil,                    // 6: actor.v1.InvokeResponse.MetadataEntry
+	(*AlarmShardNotice)(nil), // 0: actor.v1.AlarmShardNotice
+	(*AlarmRequest)(nil),     // 1: actor.v1.AlarmRequest
+	(*HandoffRequest)(nil),   // 2: actor.v1.HandoffRequest
+	(*InvokeRequest)(nil),    // 3: actor.v1.InvokeRequest
+	(*InvokeResponse)(nil),   // 4: actor.v1.InvokeResponse
+	(*StreamMessage)(nil),    // 5: actor.v1.StreamMessage
+	nil,                      // 6: actor.v1.InvokeRequest.MetadataEntry
+	nil,                      // 7: actor.v1.InvokeResponse.MetadataEntry
 }
 var file_proto_actor_v1_actor_proto_depIdxs = []int32{
-	5, // 0: actor.v1.InvokeRequest.metadata:type_name -> actor.v1.InvokeRequest.MetadataEntry
-	6, // 1: actor.v1.InvokeResponse.metadata:type_name -> actor.v1.InvokeResponse.MetadataEntry
-	2, // 2: actor.v1.ActorService.Invoke:input_type -> actor.v1.InvokeRequest
-	4, // 3: actor.v1.ActorService.Stream:input_type -> actor.v1.StreamMessage
-	2, // 4: actor.v1.InternalActorService.ForwardInvoke:input_type -> actor.v1.InvokeRequest
-	4, // 5: actor.v1.InternalActorService.ForwardStream:input_type -> actor.v1.StreamMessage
-	1, // 6: actor.v1.InternalActorService.Handoff:input_type -> actor.v1.HandoffRequest
-	0, // 7: actor.v1.InternalActorService.TriggerAlarm:input_type -> actor.v1.AlarmRequest
-	3, // 8: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
-	4, // 9: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
-	3, // 10: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
-	4, // 11: actor.v1.InternalActorService.ForwardStream:output_type -> actor.v1.StreamMessage
-	3, // 12: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
-	3, // 13: actor.v1.InternalActorService.TriggerAlarm:output_type -> actor.v1.InvokeResponse
-	8, // [8:14] is the sub-list for method output_type
-	2, // [2:8] is the sub-list for method input_type
+	6, // 0: actor.v1.InvokeRequest.metadata:type_name -> actor.v1.InvokeRequest.MetadataEntry
+	7, // 1: actor.v1.InvokeResponse.metadata:type_name -> actor.v1.InvokeResponse.MetadataEntry
+	3, // 2: actor.v1.ActorService.Invoke:input_type -> actor.v1.InvokeRequest
+	5, // 3: actor.v1.ActorService.Stream:input_type -> actor.v1.StreamMessage
+	3, // 4: actor.v1.InternalActorService.ForwardInvoke:input_type -> actor.v1.InvokeRequest
+	5, // 5: actor.v1.InternalActorService.ForwardStream:input_type -> actor.v1.StreamMessage
+	2, // 6: actor.v1.InternalActorService.Handoff:input_type -> actor.v1.HandoffRequest
+	1, // 7: actor.v1.InternalActorService.TriggerAlarm:input_type -> actor.v1.AlarmRequest
+	0, // 8: actor.v1.InternalActorService.NotifyAlarmShard:input_type -> actor.v1.AlarmShardNotice
+	4, // 9: actor.v1.ActorService.Invoke:output_type -> actor.v1.InvokeResponse
+	5, // 10: actor.v1.ActorService.Stream:output_type -> actor.v1.StreamMessage
+	4, // 11: actor.v1.InternalActorService.ForwardInvoke:output_type -> actor.v1.InvokeResponse
+	5, // 12: actor.v1.InternalActorService.ForwardStream:output_type -> actor.v1.StreamMessage
+	4, // 13: actor.v1.InternalActorService.Handoff:output_type -> actor.v1.InvokeResponse
+	4, // 14: actor.v1.InternalActorService.TriggerAlarm:output_type -> actor.v1.InvokeResponse
+	4, // 15: actor.v1.InternalActorService.NotifyAlarmShard:output_type -> actor.v1.InvokeResponse
+	9, // [9:16] is the sub-list for method output_type
+	2, // [2:9] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name
@@ -508,7 +567,7 @@ func file_proto_actor_v1_actor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_actor_v1_actor_proto_rawDesc), len(file_proto_actor_v1_actor_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

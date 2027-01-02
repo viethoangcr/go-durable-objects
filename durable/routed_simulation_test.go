@@ -85,6 +85,10 @@ func (l link) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest, _ ...grpc.
 	return l.dest.TriggerAlarm(metadata.NewIncomingContext(ctx, md), req)
 }
 
+func (l link) NotifyAlarmShard(ctx context.Context, req *pb.AlarmShardNotice, _ ...grpc.CallOption) (*actor.Response, error) {
+	return l.dest.NotifyAlarmShard(ctx, req)
+}
+
 func (n *network) borrow(peer durable.Peer) (pb.InternalActorServiceClient, func(), error) {
 	return link{dest: n.routers[peer.Address], net: n}, func() {}, nil
 }

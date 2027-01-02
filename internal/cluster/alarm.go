@@ -9,6 +9,7 @@ import (
 	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/durable"
 	"github.com/viethoangcr/go-durable-objects/internal/seal"
+	"github.com/viethoangcr/go-durable-objects/internal/store"
 	pb "github.com/viethoangcr/go-durable-objects/proto/actor/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -133,5 +134,55 @@ func (r *Router) TriggerAlarm(ctx context.Context, req *pb.AlarmRequest) (*actor
 		return nil, status.Error(codes.Aborted, "alarm not confirmed")
 	}
 	r.tel.Alarms.WithLabelValues("peer").Inc()
+	return &actor.Response{}, nil
+}
+
+type localShardNotifier interface {
+	NotifyAlarmShard(shard int, earliestDue time.Time)
+}
+
+// NotifyShard sends a coalesced overflow notice to the rendezvous owner of shard
+// so it scans before earliestDue. If this node owns shard, it notifies locally.
+func (r *Router) NotifyShard(ctx context.Context, shard int, earliestDue time.Time) error {
+	if !r.pub.Ready() || r.draining.Load() {
+		return actor.ErrMoved
+	}
+	r.mu.Lock()
+	key := actor.Key{Namespace: "_do_alarms", ID: fmt.Sprintf("%02x", shard)}
+	owner := preferredAlarmSystem(key, r.peers)
+	r.mu.Unlock()
+	if owner.Address == "" {
+		return actor.ErrMoved
+	}
+	if owner.Node == r.pub.Self().Node {
+		if n, ok := r.pub.(localShardNotifier); ok {
+			n.NotifyAlarmShard(shard, earliestDue)
+		}
+		return nil
+	}
+	client, release, err := r.Borrow(owner)
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = client.NotifyAlarmShard(ctx, &pb.AlarmShardNotice{
+		Shard:         uint32(shard),
+		EarliestDueMs: earliestDue.UnixMilli(),
+	})
+	return err
+}
+
+// NotifyAlarmShard handles an inbound coalesced overflow notice from a peer.
+func (r *Router) NotifyAlarmShard(_ context.Context, req *pb.AlarmShardNotice) (*actor.Response, error) {
+	shard := int(req.Shard)
+	if shard < 0 || shard >= store.AlarmShards {
+		return nil, status.Error(codes.InvalidArgument, "invalid alarm shard")
+	}
+	if !r.OwnsAlarmShard(shard) {
+		return nil, status.Error(codes.FailedPrecondition, "not shard owner")
+	}
+	if n, ok := r.pub.(localShardNotifier); ok {
+		n.NotifyAlarmShard(shard, time.UnixMilli(req.EarliestDueMs))
+	}
 	return &actor.Response{}, nil
 }
