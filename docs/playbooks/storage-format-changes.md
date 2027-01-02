@@ -30,13 +30,13 @@ storage model, see [storage guide](../guides/storage.md) and
    `DataHash` (`sha256(ltx)`).
 5. **Verify GC & offline `doctl export` together:** Whenever adding a new object
    extension or key prefix, update:
-   - `internal/store/keys.go` (`ParseDataKey` / `ParseHint` / `ParseDrainNotice`
+   - `internal/store/keys.go` (`ParseDataKey` / `ParseHint` / `ParseCleanup` / `ParseDrainNotice`
      and the centralized `Deletable` allowlist used by `s3api` for R2/S3 and by
      `azblob`)
    - `durable/retention.go` (`collect` / `floor`)
    - `durable/export.go` (`boundary` / `collectEntries`)
-   - Regression tests covering **compact → GC (`now + 8d`, past the 7-day PITR
-     window) → cold restore → `doctl export` (latest, `--at-txid`, `--at-time`)**.
+   - Regression tests covering **compact → GC (past the PITR window, and
+     with `PITR_WINDOW_DAYS=0`) → cold restore → `doctl export` (latest, `--at-txid`, `--at-time`)**.
 
 6. **Never change migration digests:** `canonicalMigration` and the digest seed
    in `durable/schema.go` decide what `meta/schemas/` records. Changing them

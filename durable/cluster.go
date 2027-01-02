@@ -43,8 +43,8 @@ func (o clusterOps) AnnounceDrain(ctx context.Context, stopped bool) error {
 // AnnounceCordon excludes this boot from cold placements.
 func (o clusterOps) AnnounceCordon(ctx context.Context) error { return o.p.announceCordon(ctx) }
 
-// SetGCOwner installs the predicate that elects one node to collect garbage.
-func (o clusterOps) SetGCOwner(fn func() bool) { o.p.setGCOwner(fn) }
+// SetGCRouter installs what decides which node deletes what.
+func (o clusterOps) SetGCRouter(r gcRouter) { o.p.setGCRouter(r) }
 
 // RunAlarms is Publisher.RunAlarms with delivery to the owners of the actors.
 func (o clusterOps) RunAlarms(ctx context.Context, m *actor.Manager, registry actor.Registry, router alarmRouter) {

@@ -114,19 +114,17 @@ func (p *Publisher) runMaintenance(ratio float64) {
 					}
 					p.workers.Go(func() {
 						defer func() { <-slots }()
-						s.mu.Lock()
-						defer s.mu.Unlock()
-						if s.due() {
-							if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
-								p.tel.Log().Warn("snapshot failed", "error", err)
-							}
-						}
+						s.compactIfDue(ctx)
 					})
 					return ctx.Err() == nil
 				})
 			}
 		}
 	})
+	p.workers.Go(func() { p.runCleanup(ctx) })
+	for range replacedWorkers {
+		p.workers.Go(func() { p.deleteReplaced(ctx) })
+	}
 	p.workers.Go(func() {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -138,7 +136,7 @@ func (p *Publisher) runMaintenance(ratio float64) {
 				// Check the ownership hourly, so that a node that gains it, for example
 				// after a restart of the owner, does not wait a day for its first pass.
 				tick.Reset(time.Hour)
-				if fnPtr := p.gcOwner.Load(); fnPtr != nil && !(*fnPtr)() {
+				if r := p.gcRouter.Load(); r != nil && !(*r).OwnsGC() {
 					continue
 				}
 				tick.Reset(24 * time.Hour)
@@ -148,6 +146,21 @@ func (p *Publisher) runMaintenance(ratio float64) {
 	})
 }
 
+func (s *session) compactIfDue(ctx context.Context) {
+	if !s.waiting.CompareAndSwap(false, true) {
+		return // the last tick still waits for a save, which can take long
+	}
+	defer s.waiting.Store(false)
+	s.mu.Lock() // not TryLock: a busy actor is nearly always saving
+	defer s.mu.Unlock()
+	if !s.due() {
+		return
+	}
+	if err := s.compact(ctx, false); err != nil && ctx.Err() == nil && !errors.Is(err, actor.ErrOverloaded) {
+		s.p.tel.Log().Warn("snapshot failed", "error", err)
+	}
+}
+
 // retain runs one GC pass. A failed step does not stop the next one.
 func (p *Publisher) retain(ctx context.Context, now time.Time) {
 	if err := p.archiveHeartbeats(ctx); err != nil {
@@ -155,9 +168,6 @@ func (p *Publisher) retain(ctx context.Context, now time.Time) {
 	}
 	if err := p.sweepProbes(ctx, now); err != nil {
 		p.tel.Log().Warn("startup probes not deleted", "error", err)
-	}
-	if err := p.collect(ctx, now); err != nil {
-		p.tel.Log().Warn("retention failed", "error", err)
 	}
 }
 
@@ -268,17 +278,15 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	if s.confirmed >= frozen.Latest.Started {
 		observed = s.confirmed
 	}
-	link, err := json.Marshal(snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed})
-	if err != nil {
-		return err
-	}
 	r := frozen.Latest
 	r.Operation, r.Epoch = store.NewID(), frozen.Epoch
-	r.SourceHash, r.ParentHash = digest(source), digest(link)
+	r.SourceHash = digest(source)
 	r.DataHash, r.Size = hex.EncodeToString(h.Sum(nil)), size-w.left
 	s.compacting = make(chan struct{})
 	s.mu.Unlock()
-	err = s.stage(ctx, frozen.Generation, r, out, link)
+	link := snapshotLink{Source: frozen.Latest, Previous: frozen.Snapshot, Observed: observed}
+	link.Base, link.Changes = s.p.historyBase(telemetry.WithPurpose(ctx, "compact"), s.key, frozen, logs, time.Now())
+	r, err = s.stage(ctx, frozen.Generation, r, out, link, s.p.keeps(frozen, time.Now()))
 	s.mu.Lock()
 	close(s.compacting)
 	s.compacting = nil
@@ -289,6 +297,10 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 	if s.closed || s.released || s.tracker == nil || m.Generation != frozen.Generation || m.Epoch != frozen.Epoch ||
 		m.Snapshot != frozen.Snapshot || m.Latest.Batch < r.Batch {
 		return ErrFenced
+	}
+	s.unneeded = reference{} // an earlier attempt may have failed
+	if link.Base != (reference{}) {
+		s.unneeded = link.Previous
 	}
 	if !install && !s.full() {
 		cp := r
@@ -316,6 +328,7 @@ func (s *session) compact(ctx context.Context, install bool) (err error) {
 func (s *session) snapshotInstalled(size, logs int64) {
 	s.snapshotBytes, s.logBytes = size, max(s.logBytes-logs, 0)
 	s.objectCount = 1
+	s.deleteOlder(s.m)
 }
 
 type boundedWriter struct {
@@ -332,18 +345,32 @@ func (w *boundedWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, link []byte) error {
+// stage uploads and verifies a snapshot. What it replaces is kept for the window keeps.
+func (s *session) stage(ctx context.Context, generation store.ID, r reference, out *os.File, history snapshotLink, keeps time.Duration) (reference, error) {
+	link, err := json.Marshal(history)
+	if err != nil {
+		return r, err
+	}
+	r.ParentHash = digest(link)
+	ctx, stop := context.WithTimeout(ctx, s.p.pace.margin/2)
+	defer stop()
+	if due := s.p.cleanupDue(time.Now(), keeps); s.reminded.Before(due) {
+		if err := s.p.remind(ctx, s.key, due); err != nil {
+			return r, err
+		}
+		s.reminded = due
+	}
 	key := r.key(s.key, generation)
 	cctx := telemetry.WithPurpose(ctx, "compact")
 	applied, err := s.p.data.PutSnapshot(cctx, key, out, r.Size)
 	if err != nil && !errors.Is(err, store.ErrOutcomeUnknown) {
-		return err
+		return r, err
 	}
 	if !applied && err == nil {
-		return errors.New("snapshot already exists")
+		return r, errors.New("snapshot already exists")
 	}
 	if err := s.create(cctx, indexKey(key), link); err != nil {
-		return err
+		return r, err
 	}
 	var errPrev, errSnap error
 	var wg sync.WaitGroup
@@ -354,7 +381,7 @@ func (s *session) stage(ctx context.Context, generation store.ID, r reference, o
 		errSnap = s.p.verifySnapshot(cctx, s.key, generation, r)
 	})
 	wg.Wait()
-	return errors.Join(errPrev, errSnap)
+	return r, errors.Join(errPrev, errSnap)
 }
 
 func (p *Publisher) verifySnapshot(ctx context.Context, key store.ActorKey, gen store.ID, r reference) error {

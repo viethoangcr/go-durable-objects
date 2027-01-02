@@ -1,6 +1,6 @@
 # `godo` Full Performance & Optimization Report (`main` → Round 1 → Round 2 → Round 3)
 
-> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist.
+> **Note:** the v1 storage format can no longer be read or written, and its flags (`JOURNAL_ENABLED`, `PITR_ENABLED`, `COMPACTION_SHARE_CAS`) no longer exist. `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` are gone too.
 
 > [!IMPORTANT]
 > **Self-contained benchmark & optimization report** for [PR #45](https://github.com/viethoangcr/go-durable-objects/pull/45) (branch `perf/hot-path-and-drain-optimizations`), related to [Issue #43](https://github.com/viethoangcr/go-durable-objects/issues/43) (HPA scaling & graceful scale-down handoff) and [Issue #33](https://github.com/viethoangcr/go-durable-objects/issues/33) (sticky-session routing). For earlier `v1 → v2 → v3` benchmarks, see [evolution-v1-to-v3.md](evolution-v1-to-v3.md).
@@ -270,8 +270,8 @@ All 6 deterministic `synctest` scenarios pass with `-race`:
 Shared baseline for **all** scenarios (most are now built-in defaults; see
 [tuning guide](../guides/tuning.md)):
 `JOURNAL_INLINE=1`, `OPEN_FRESH=1`, `LEASE_BOUNDED_READS=1`, `EVICTION_POLICY=adaptive`,
-`ALARM_SHARDS=1` *(low alarm volume; leave `ALARMS_ENABLED=0` if unused)*,
-`ALARM_REPAIR_INTERVAL_S=3600`, `ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
+`ALARMS_ENABLED=0` *(unless actors set alarms)*,
+`ACTOR_GROWTH_RESERVE_MIB=2` *(for small-turn actors only)*,
 `ACTOR_RESTORE_RESERVE_MIB` unset *(auto `16 MiB` in `adaptive`)*.
 
 | Workload | `GROUP_COMMIT_WINDOW_MS` | `MAX_REQUESTS_PER_ACTOR` | `MAX_CONCURRENT_UPLOADS` | `WRITE_BEHIND_WINDOWS` | `MAX_ACTORS_PER_POD` / `MAX_OPEN_DBS_PER_POD` | Measured Peak (`R3`, `gos3mock`) |

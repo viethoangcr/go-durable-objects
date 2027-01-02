@@ -78,6 +78,7 @@ type Router struct {
 	localFirst             atomic.Bool
 	mu                     sync.Mutex
 	peers                  map[durable.NodeID]durable.Peer
+	membersChanged         chan struct{} // closed at the next change; nil if nobody waits
 	routes                 map[actor.Key]route
 	ownerCalls             map[actor.Key]*ownerFlight
 	conns                  map[durable.NodeID]*peerConn
@@ -156,9 +157,34 @@ func closeIdle(idle []*grpc.ClientConn) {
 
 func (r *Router) markDrainingLocked(id durable.NodeID) {
 	if peer, ok := r.peers[id]; ok {
+		if !peer.Draining {
+			r.announceMembersLocked()
+		}
 		peer.Draining = true
 		r.peers[id] = peer
 	}
+}
+
+// MembersChanged returns a channel that closes when a node joins, drains or is gone.
+func (r *Router) MembersChanged() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.membersChanged == nil {
+		r.membersChanged = make(chan struct{})
+	}
+	return r.membersChanged
+}
+
+func (r *Router) announceMembersLocked() {
+	if r.membersChanged != nil {
+		close(r.membersChanged)
+		r.membersChanged = nil
+	}
+}
+
+// sameMembers compares what the placement of system work depends on.
+func sameMembers(a, b map[durable.NodeID]durable.Peer) bool {
+	return maps.EqualFunc(a, b, func(a, b durable.Peer) bool { return a.Draining == b.Draining })
 }
 
 func (r *Router) discover(ctx context.Context, interval time.Duration) {
@@ -199,6 +225,9 @@ func (r *Router) discover(ctx context.Context, interval time.Duration) {
 			}
 		}
 		idle := r.detachMissingLocked(next)
+		if !sameMembers(r.peers, next) {
+			r.announceMembersLocked()
+		}
 		r.peers = next
 		r.mu.Unlock()
 		closeIdle(idle)

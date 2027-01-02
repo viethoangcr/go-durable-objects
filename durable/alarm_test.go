@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -21,12 +19,11 @@ import (
 
 type alarmStore struct {
 	*storetest.Memory
-	fail          atomic.Bool
-	loseCommit    atomic.Bool
-	leaderReads   atomic.Int32
-	repairStarted chan struct{}
-	staged        chan string
-	proceed       chan struct{}
+	fail        atomic.Bool
+	loseCommit  atomic.Bool
+	leaderReads atomic.Int32
+	staged      chan string
+	proceed     chan struct{}
 }
 
 func (s *alarmStore) PutIfMatch(ctx context.Context, key string, body []byte, version string) (string, bool, error) {
@@ -43,15 +40,6 @@ func (s *alarmStore) Get(ctx context.Context, key string) ([]byte, string, error
 		s.leaderReads.Add(1)
 	}
 	return s.Memory.Get(ctx, key)
-}
-
-func (s *alarmStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	if s.repairStarted != nil && strings.HasPrefix(prefix, "meta/do/") {
-		close(s.repairStarted)
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	return s.Memory.Walk(ctx, prefix, visit)
 }
 
 func (s *alarmStore) PutIfAbsent(ctx context.Context, key string, body []byte) (string, bool, error) {
@@ -83,8 +71,11 @@ func newAlarmFixture(t *testing.T, handler actor.AlarmHandler) *alarmFixture {
 }
 
 func groupedAlarmFixture(t *testing.T, handler actor.AlarmHandler, window time.Duration) *alarmFixture {
+	return alarmFixtureOn(t, &alarmStore{Memory: storetest.New(time.Now)}, handler, window)
+}
+
+func alarmFixtureOn(t *testing.T, st *alarmStore, handler actor.AlarmHandler, window time.Duration) *alarmFixture {
 	t.Helper()
-	st := &alarmStore{Memory: storetest.New(time.Now)}
 	p, err := start(t.Context(), st, st, "v1/", 15*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -440,148 +431,29 @@ func TestAlarmRollbackReclaimsBroadcastBudget(t *testing.T) {
 
 type blockedAlarmRouter struct{ started chan struct{} }
 
-func (r blockedAlarmRouter) OwnsAlarmShard(int) bool { return true }
-func (r blockedAlarmRouter) OwnsGC() bool            { return true }
+func (r blockedAlarmRouter) OwnsAlarmShard(int) bool         { return true }
+func (r blockedAlarmRouter) MembersChanged() <-chan struct{} { return nil }
+func (r blockedAlarmRouter) OwnsGC() bool                    { return true }
 func (r blockedAlarmRouter) DispatchAlarm(ctx context.Context, _ actor.Key, _ string) error {
 	close(r.started)
 	<-ctx.Done()
 	return ctx.Err()
 }
 
-func TestLegacyAlarmArrivingAfterEmptyScan(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
-		old := newAlarmFixture(t, handler)
-		old.key.ID = "other"
-		old.k, _ = store.NewActorKey("v1/", old.key.Namespace, old.key.ID)
-		p := node(t, old.data, 15*time.Second)
-		p.alarmShards = 1
-		router := blockedAlarmRouter{make(chan struct{})}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go p.runAlarms(ctx, old.m, actor.Registry{"test": {Alarm: handler}}, router)
-		synctest.Wait()
-		old.call("set", "one")
-		if strings.HasPrefix(old.hint(), store.AlarmShardPrefix(0)) {
-			t.Fatal("expected a legacy shard")
-		}
-		select {
-		case <-router.started:
-		case <-time.After(time.Minute):
-			t.Fatal("late legacy alarm was never dispatched")
-		}
-	})
-}
-
-type legacyStore struct {
-	*storetest.Memory
-	fail  atomic.Bool
-	begin time.Time
-	mu    sync.Mutex
-	scans []time.Duration // distinct times at which shard 15 was listed
-}
-
-func (s *legacyStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	if prefix == store.AlarmShardPrefix(15) {
-		s.mu.Lock()
-		if at := time.Since(s.begin); len(s.scans) == 0 || s.scans[len(s.scans)-1] != at {
-			s.scans = append(s.scans, at)
-		}
-		s.mu.Unlock()
-		if s.fail.Load() {
-			return errors.New("list failed")
-		}
-	}
-	return s.Memory.Walk(ctx, prefix, visit)
-}
-
-// legacyRouter owns only shard 15, and only while owned is set.
-type legacyRouter struct{ owned atomic.Bool }
-
-func (r *legacyRouter) OwnsAlarmShard(shard int) bool { return shard == 15 && r.owned.Load() }
-func (*legacyRouter) OwnsGC() bool                    { return false }
-func (*legacyRouter) DispatchAlarm(context.Context, actor.Key, string) error {
-	return nil
-}
-
-func TestLegacyShardScanBackoff(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &legacyStore{Memory: storetest.New(time.Now), begin: time.Now()}
-		p := node(t, st, 15*time.Second)
-		p.alarmShards = 15
-		router := &legacyRouter{}
-		router.owned.Store(true)
-		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
-		// until runs to a time between two ticks and checks the scans so far.
-		until := func(at time.Duration, want ...int) {
-			t.Helper()
-			time.Sleep(at*time.Second + time.Second - time.Since(st.begin))
-			synctest.Wait()
-			st.mu.Lock()
-			defer st.mu.Unlock()
-			var got []int
-			for _, scan := range st.scans {
-				got = append(got, int(scan/time.Second))
-			}
-			st.scans = nil
-			if !slices.Equal(got, want) {
-				t.Fatalf("until %ds: scanned at %v, want %v", at, got, want)
-			}
-		}
-		until(2750, 0, 15, 45, 105, 225, 465, 945, 1845, 2745)
-
-		// A hint that is not due yet keeps the shard polled.
-		k, err := store.NewActorKey("v1/", "test", "late")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hint := k.HintSharded(uint64(time.Now().Add(24*time.Hour).UnixMilli()), store.NewID(), store.NewID(), store.MaxAlarmShards)
-		hint = store.AlarmShardPrefix(15) + strings.SplitN(hint, "/", 4)[3]
-		if _, _, err := st.PutIfAbsent(t.Context(), hint, []byte("guard")); err != nil {
-			t.Fatal(err)
-		}
-		until(3655, 3645, 3650, 3655)
-		if err := st.DeleteImmutable(t.Context(), hint); err != nil {
-			t.Fatal(err)
-		}
-		until(3705, 3660, 3675, 3705)
-
-		st.fail.Store(true)
-		until(3775, 3765, 3770, 3775)
-		st.fail.Store(false)
-		until(3825, 3780, 3795, 3825)
-
-		// Gaining the shard does not wait for the backoff it had when it lost it.
-		router.owned.Store(false)
-		until(3830)
-		router.owned.Store(true)
-		until(3880, 3835, 3850, 3880)
-	})
-}
-
-// Hints of a namespace that no longer handles alarms must not cost the scan a read,
-// or they delay the alarms behind them. Repair removes the outdated ones.
+// Alarms of a namespace without an alarm handler must not cost a read, or they delay the
+// alarms behind them. Another release may still handle them, so they stay.
 func TestAlarmsOfRetiredNamespace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		f := newAlarmFixture(t, handler)
 		f.call("set", "one")
-		outdated := f.hint()
-		f.call("set", "two")
 		due := f.hint()
-		f.p.alarmNamespaces.Store(&map[string]bool{store.NamespaceHash("other"): true})
-
 		reads := f.data.leaderReads.Load()
-		if f.scan() != 0 || f.data.leaderReads.Load() != reads {
-			t.Fatal("scan read or visited an alarm without a handler")
-		}
-		if err := f.p.repairAlarms(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := f.data.Get(t.Context(), outdated); !errors.Is(err, store.ErrNotFound) {
-			t.Fatal("outdated hint is left", err)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+		defer cancel()
+		f.p.runAlarms(ctx, f.m, actor.Registry{"other": {Alarm: handler}}, nil)
+		if f.data.leaderReads.Load() != reads {
+			t.Fatal("read an actor without an alarm handler")
 		}
 		if _, _, err := f.data.Get(t.Context(), due); err != nil {
 			t.Fatal("due alarm was dropped", err)
@@ -589,84 +461,11 @@ func TestAlarmsOfRetiredNamespace(t *testing.T) {
 	})
 }
 
-type repairStore struct {
-	*storetest.Memory
-	fail   atomic.Bool
-	begin  time.Time
-	slow   time.Duration
-	passes chan time.Duration
-}
-
-func (s *repairStore) Walk(ctx context.Context, prefix string, visit func(store.ObjectMeta) error) error {
-	if strings.HasPrefix(prefix, "meta/do/") {
-		s.passes <- time.Since(s.begin)
-		select {
-		case <-ctx.Done():
-		case <-time.After(s.slow):
-		}
-		if s.fail.Load() {
-			return errors.New("list failed")
-		}
-	}
-	return s.Memory.Walk(ctx, prefix, visit)
-}
-
-// repairRouter owns only shard 0, and only while owned is set.
-type repairRouter struct{ legacyRouter }
-
-func (r *repairRouter) OwnsAlarmShard(shard int) bool { return shard == 0 && r.owned.Load() }
-
-func TestAlarmRepairSchedule(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		st := &repairStore{Memory: storetest.New(time.Now), begin: time.Now(), passes: make(chan time.Duration, 100)}
-		p := node(t, st, 15*time.Second)
-		router := &repairRouter{}
-		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, router)
-		until := func(hour float64, want ...float64) {
-			t.Helper()
-			time.Sleep(time.Duration(hour*float64(time.Hour)) - time.Since(st.begin))
-			var got []float64
-			for len(st.passes) > 0 {
-				got = append(got, (<-st.passes).Hours())
-			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("until %vh: passes at %v, want %v", hour, got, want)
-			}
-		}
-		until(1.5)
-		router.owned.Store(true) // gained between two checks
-		until(25.5, 2)
-		st.fail.Store(true)
-		until(27.5, 26, 27)
-		st.fail.Store(false)
-		until(60, 28, 52)
-	})
-	// Neither an interval that does not divide evenly into checks nor a pass that is
-	// longer than some of them delays the next pass.
-	synctest.Test(t, func(t *testing.T) {
-		st := &repairStore{Memory: storetest.New(time.Now), begin: time.Now(), passes: make(chan time.Duration, 100), slow: 8_000 * time.Second}
-		p := node(t, st, 15*time.Second)
-		p.alarmRepairInterval = 10_000 * time.Second
-		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		go p.runAlarms(ctx, nil, actor.Registry{"test": {Alarm: handler}}, nil)
-		time.Sleep(10_001 * time.Second)
-		if len(st.passes) != 2 {
-			t.Fatalf("%d passes, want one at the start and one after the interval", len(st.passes))
-		}
-	})
-}
-
-func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
+func TestAlarmFenceCancelsDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
 		f := newAlarmFixture(t, handler)
 		f.call("set", "one")
-		f.data.repairStarted = make(chan struct{})
 		router := blockedAlarmRouter{make(chan struct{})}
 		done := make(chan struct{})
 		go func() {
@@ -674,7 +473,6 @@ func TestAlarmFenceCancelsWalkAndDispatch(t *testing.T) {
 			f.p.runAlarms(t.Context(), f.m, actor.Registry{"test": {Alarm: handler}}, router)
 		}()
 		<-router.started
-		<-f.data.repairStarted
 		f.p.lease.cancel()
 		<-f.p.Done()
 		select {
@@ -703,15 +501,27 @@ func (f *alarmFixture) hint() string {
 	return m.Latest.Head.Alarm
 }
 
+// scan delivers every due alarm once and returns how many the actor wanted.
 func (f *alarmFixture) scan() int {
 	f.t.Helper()
+	var due []string
+	err := f.data.Walk(f.t.Context(), "meta/alarms/", func(item store.ObjectMeta) error {
+		if h, ok := store.ParseHint(item.Key); ok && !h.Due().After(time.Now()) {
+			due = append(due, item.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		f.t.Fatal(err)
+	}
 	n := 0
-	for shard := range 16 {
-		err := f.p.scanAlarms(f.t.Context(), shard, time.Now(), true, func(h store.AlarmHint, hint string) error {
+	names := map[string]string{store.NamespaceHash(f.key.Namespace): f.key.Namespace}
+	for _, hint := range due {
+		err := f.p.deliverAlarm(f.t.Context(), names, hint, func(ctx context.Context, key actor.Key, hint string) error {
 			n++
-			return f.m.Cluster(seal.Token{}).TriggerAlarm(f.t.Context(), f.key, 0, hint)
+			return f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, key, 0, hint)
 		})
-		if err != nil {
+		if err != nil && !errors.Is(err, errAlarmUnsettled) {
 			f.t.Fatal(err)
 		}
 	}
@@ -830,7 +640,7 @@ func TestAlarmTimeoutAndHandlerReschedule(t *testing.T) {
 	})
 }
 
-func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
+func TestAlarmWriteAheadAndGeneration(t *testing.T) {
 	ctx := t.Context()
 	calls := 0
 	f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
@@ -850,19 +660,17 @@ func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
 	if f.scan() != 0 {
 		t.Fatal("uncommitted alarm")
 	}
-	if _, _, err := f.data.Get(ctx, hint); err != nil {
+	_, _, err := f.data.Get(ctx, hint)
+	close(f.data.proceed)
+	if err != nil {
 		t.Fatal("lost in-flight hint", err)
 	}
-	close(f.data.proceed)
 	if err := <-done; err != nil || !f.m.Evict(f.key) {
 		t.Fatal(err)
 	}
 	f.data.staged = nil
-	if err := f.data.DeleteImmutable(ctx, hint); err != nil {
-		t.Fatal(err)
-	}
-	if f.scan() != 0 || f.p.repairAlarms(ctx) != nil || f.scan() != 1 || calls != 1 {
-		t.Fatal("idle repair")
+	if f.scan() != 1 || calls != 1 {
+		t.Fatal("idle alarm")
 	}
 	f.call("set", "b")
 	stale := f.hint()
@@ -881,4 +689,211 @@ func TestAlarmWriteAheadRepairAndGeneration(t *testing.T) {
 	if err := f.m.Cluster(seal.Token{}).TriggerAlarm(ctx, f.key, 0, stale); err != nil || calls != 1 || f.scan() != 1 || calls != 2 {
 		t.Fatal("generation fence", err)
 	}
+}
+
+// run delivers alarms until the returned function is called.
+func (f *alarmFixture) run(handler actor.AlarmHandler) (stop func()) {
+	ctx, cancel := context.WithCancel(f.t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.p.runAlarms(ctx, f.m, actor.Registry{f.key.Namespace: {Alarm: handler}}, nil)
+	}()
+	return func() { cancel(); <-done }
+}
+
+// A session that another node has displaced does not know newer alarms.
+func TestAlarmUnknownToOutdatedSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil }
+		old := newAlarmFixture(t, handler)
+		old.call("set", "one")
+		old.p.lease.cancel()
+		successor := alarmFixtureOn(t, old.data, handler, -1)
+		_ = successor.p.lease.eligible(t.Context(), old.p.lease.node) // starts the takeover wait
+		time.Sleep(16 * time.Second)
+		successor.call("set", "two")
+		if s, ok := old.p.active.Load(old.k); !ok || s.(*session).closed {
+			t.Fatal("expected an outdated session")
+		}
+		hint, dispatched := successor.hint(), false
+		names := map[string]string{old.k.NamespaceHash(): old.key.Namespace}
+		err := old.p.deliverAlarm(t.Context(), names, hint, func(context.Context, actor.Key, string) error {
+			dispatched = true
+			return nil
+		})
+		if err != nil || !dispatched {
+			t.Error("the newer alarm was not wanted", err)
+		}
+		if _, _, err := old.data.Get(t.Context(), hint); err != nil {
+			t.Error("the newer alarm lost its hint", err)
+		}
+	})
+}
+
+// signal is an alarm handler that reports each alarm on the returned channel.
+func signal() (actor.AlarmHandler, chan struct{}) {
+	delivered := make(chan struct{}, 1)
+	return func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+		delivered <- struct{}{}
+		return nil, nil
+	}, delivered
+}
+
+// within fails if the alarm had to wait for a list read.
+func within(t *testing.T, limit time.Duration, delivered <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-delivered:
+	case <-time.After(limit):
+		t.Fatal("not delivered within", limit)
+	}
+}
+
+// A save with a lost reply may have set the alarm.
+func TestAlarmOfUnconfirmedSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler, delivered := signal()
+		f := newAlarmFixture(t, handler)
+		defer f.run(handler)()
+		synctest.Wait()
+		f.data.loseCommit.Store(true)
+		_, _ = f.m.Invoke(t.Context(), &actor.Request{Namespace: f.key.Namespace, ActorId: f.key.ID, Method: "set", IdempotencyKey: "one"})
+		within(t, 10*time.Second, delivered)
+	})
+}
+
+// With too many alarms, the lists are read again soon, not only after five minutes.
+func TestAlarmListedWhileTimersAreFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, nil)
+		hint := func(wait time.Duration) string {
+			return f.k.Hint(uint64(time.Now().Add(wait).UnixMilli()), store.NewID(), store.NewID())
+		}
+		listed := hint(20 * time.Second)
+		if _, _, err := f.data.PutIfAbsent(t.Context(), listed, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		var delivered atomic.Bool
+		names := map[string]string{f.k.NamespaceHash(): f.key.Namespace}
+		f.p.alarms.start(names, func(h string) error {
+			if h == listed {
+				delivered.Store(true)
+			}
+			return nil
+		})
+		defer f.p.alarms.stop()
+		for range maxAlarmTimers {
+			f.p.alarms.set(hint(10 * time.Second))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f.p.readShards(ctx, nil, func(ctx context.Context, shard int) error { return f.p.scanAlarms(ctx, shard, names) })
+		}()
+		defer func() { cancel(); <-done }()
+		time.Sleep(21 * time.Second)
+		if !delivered.Load() {
+			t.Fatal("late")
+		}
+	})
+}
+
+// The hint of a save that a crash cut off may still be needed, so it stays. But it must not
+// cost requests every few seconds for ever.
+func TestAlarmOfCutOffSave(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler, _ := signal()
+		f := newAlarmFixture(t, handler)
+		f.call("cancel", "one")
+		m, _, err := f.p.read(t.Context(), f.k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hint := f.k.Hint(uint64(time.Now().UnixMilli()), m.Generation, store.NewID())
+		if _, _, err := f.data.PutIfAbsent(t.Context(), hint, []byte(m.Transition.String())); err != nil {
+			t.Fatal(err)
+		}
+		defer f.run(handler)()
+		time.Sleep(10 * time.Minute)
+		reads := f.data.leaderReads.Load()
+		time.Sleep(30 * time.Minute)
+		if reads = f.data.leaderReads.Load() - reads; reads > 7 {
+			t.Fatalf("%d reads in half an hour", reads)
+		}
+		if _, _, err := f.data.Get(t.Context(), hint); err != nil {
+			t.Fatal("hint deleted", err)
+		}
+	})
+}
+
+func TestHintOfReplacedAlarmIsDeleted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		f.p.runMaintenance(1) // deletes them
+		f.call("set", "one")
+		f.call("cancel", "two")
+		time.Sleep(time.Second)
+		if left := keys(t, f.data, "meta/alarms/"); len(left) != 0 {
+			t.Fatal(left)
+		}
+	})
+}
+
+// Another node may have set the alarm after this one read the lists.
+func TestAlarmAfterTakeover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler, delivered := signal()
+		first := newAlarmFixture(t, handler)
+		second := alarmFixtureOn(t, first.data, handler, -1)
+		defer second.run(handler)()
+		synctest.Wait()
+		first.call("set", "one")
+		if !first.m.Evict(first.key) {
+			t.Fatal("not evicted")
+		}
+		synctest.Wait()
+		second.call("get", "")
+		within(t, time.Second, delivered)
+	})
+}
+
+// An alarm can fall due while the previous one of the same actor is still running.
+func TestAlarmDueDuringDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var f *alarmFixture
+		calls, second := 0, make(chan struct{})
+		handler := func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			if calls++; calls == 1 {
+				f.call("set", "two")
+				time.Sleep(alarmRetryDelay / 10)
+			} else {
+				close(second)
+			}
+			return nil, nil
+		}
+		f = newAlarmFixture(t, handler)
+		defer f.run(handler)()
+		synctest.Wait()
+		f.call("set", "one")
+		within(t, time.Second, second)
+	})
+}
+
+// The clock of the node that calls may be ahead. Without an error, it would forget the
+// alarm.
+func TestAlarmTriggeredTooEarly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) {
+			return func(ctx context.Context, turn *actor.Turn) error {
+				return turn.SetAlarm(ctx, time.Now().Add(time.Second))
+			}, nil
+		})
+		f.call("set", "one")
+		f.scan()
+		if err := f.m.Cluster(seal.Token{}).TriggerAlarm(t.Context(), f.key, 0, f.hint()); err == nil {
+			t.Fatal("accepted an alarm that is not due")
+		}
+	})
 }

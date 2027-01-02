@@ -37,14 +37,14 @@ read **Start Here** first.
 - **[Resumable Streams](guides/streams.md)** — Durable event replay, ephemeral
   broadcasts, connection attachments, cursors, and reconnect rules.
 - **[Alarms](guides/alarms.md)** — Per-actor durable timers, at-least-once
-  execution, retry/repair rules, and rollout order.
+  execution, retry rules, and rollout order.
 - **[Testing Your Actors](guides/testing.md#test-your-own-actors)** — Unit and
   recovery testing with `godotest` (no cloud account required).
 
 ## Deploying & Operating
 
 - **[Object Storage & Recovery](guides/storage.md)** — Cloudflare R2, Amazon
-  S3, and Azure Blob setup, leases, journaling, compaction, 7-day PITR, and
+  S3, and Azure Blob setup, leases, journaling, compaction, optional PITR, and
   offline `doctl export`.
 - **[Running on Azure](guides/azure.md)** — Microsoft Entra ID token hooks,
   Azure hosting options, and storage account settings.
@@ -75,6 +75,9 @@ read **Start Here** first.
 
 ## Design, Benchmarks & History
 
+- **[History Window, Off by Default (RFC)](rfcs/pitr-window.md)** — How much history to
+  keep, what is deleted and when, and how we check that no data is lost. The
+  [algorithms](rfcs/pitr-window-algorithms.md) come with a proof.
 - **[Idle-Actor Eviction Policies (RFC)](rfcs/eviction-policies-comparison.md)** —
   The 8-scenario simulation of eight policies that led to `adaptive`. Only
   `adaptive` and `static` remain.
@@ -95,6 +98,9 @@ read **Start Here** first.
 - **[Testing & Verification (Contributors)](guides/testing.md#verifying-godo)** —
   Fast offline loop, DST, fuzzing, R2/S3/Azure integration, `kind` failure, and
   soak suites.
+- **[Specification of the File Rules (TLA+)](../spec/README.md)** — Which files are
+  kept and deleted, checked by a computer in every order of steps. Change it
+  before you change these rules.
 - **[Benchmarking & Baselines](playbooks/benchmarking.md)** — Running latency,
   chaos, and stress suites against
   [`scripts/bench/baseline.json`](../scripts/bench/baseline.json).

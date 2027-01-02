@@ -10,9 +10,8 @@ require (
 	github.com/hashicorp/go-version v1.9.0 // indirect
 	github.com/mattn/go-colorable v0.1.14 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect
-	github.com/mgechev/revive v1.17.1 // indirect
-	github.com/revive-lint/dots v1.1.0 // indirect
-	github.com/spf13/afero v1.15.0 // indirect
+	github.com/mgechev/revive v1.18.0 // indirect
+	github.com/revive-lint/dots v1.1.1 // indirect
 	golang.org/x/exp/typeparams v0.0.0-20231108232855-2478ac86f678 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

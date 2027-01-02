@@ -15,7 +15,7 @@ disk cache, resumable streams, and alarms.
 - `writebehind.go` — `wbState` deadline/flush/dirty-gauge logic and `markProvisional`.
 - `cache.go` — `MaxOpenDBs` / `DiskHigh` / `DiskLow` slot reclamation and background `sweep()`.
 - `eviction.go` — Adapter over `internal/eviction` (`Controller` + the `adaptive` and `static` `Policy`), dimension-routed Tier-1/Tier-2 sweeping, `actualDisk` tracking, write-behind early-flush triggers, and bounded Stage-1 restore reservations (`MaxConcurrentRestores`).
-- `alarm.go` — Alarm scheduling (`HintSharded`), retry bookkeeping, and `triggerAlarm`.
+- `alarm.go` — Alarm scheduling, retry bookkeeping, and `triggerAlarm`.
 - `stream.go`, `websocket.go`, `server.go` — WebSocket/gRPC streams and HTTP/gRPC server handlers.
 - `events.go` — `Turn.EmitBroadcast` / `EmitEphemeral` and the client-side `Cursor`.
 - `hub.go` — `StreamConfig`, stream tags and the per-actor subscriber hub.

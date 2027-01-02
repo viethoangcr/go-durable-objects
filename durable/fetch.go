@@ -1,0 +1,196 @@
+package durable
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+
+	"github.com/viethoangcr/go-durable-objects/internal/store"
+	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
+)
+
+const (
+	maxRestoreReads   = 16        // files of one restore that are read or wait for their use
+	maxReadAheadFile  = 4 << 20   // a larger file streams when its turn comes
+	maxReadAheadBytes = 256 << 20 // memory of the node for files that wait for their use
+)
+
+// fetcher reads the files of one restore, whose slot it holds. It starts the next
+// files before their use, so that a restore waits once for many files. Only one
+// goroutine may call its methods.
+type fetcher struct {
+	p          *Publisher
+	key        store.ActorKey
+	generation store.ID
+	ctx        context.Context
+	cancel     context.CancelFunc
+	started    map[string]*download // until their use
+	oneByOne   bool                 // reading ahead failed once
+}
+
+type download struct {
+	done chan struct{}
+	body io.ReadCloser
+	err  error
+}
+
+// prefetch starts a restore of m that the caller does not own yet. It returns nil
+// if there is nothing to restore or if no slot is free.
+func (p *Publisher) prefetch(ctx context.Context, k store.ActorKey, m manifest) *fetcher {
+	if m.Latest.Batch == 0 {
+		return nil
+	}
+	select {
+	case p.restores <- struct{}{}:
+		return p.startFetch(ctx, k, m)
+	default:
+		return nil
+	}
+}
+
+// startFetch starts the snapshot and the newest segment of m. The caller has taken
+// a restore slot, which stop gives back.
+func (p *Publisher) startFetch(ctx context.Context, k store.ActorKey, m manifest) *fetcher {
+	ctx, cancel := context.WithCancel(telemetry.WithPurpose(ctx, "restore"))
+	f := &fetcher{p: p, key: k, generation: m.Generation, ctx: ctx, cancel: cancel, started: make(map[string]*download)}
+	snapshot := m.Snapshot.key(k, m.Generation)
+	f.start(snapshot, func() (io.ReadCloser, error) { return p.openBatch(ctx, snapshot) })
+	if m.PrevSeg != nil {
+		f.segmentsAhead([]segRef{*m.PrevSeg}, m.Snapshot)
+	}
+	return f
+}
+
+// takeFetch returns the fetcher that the claim started. An export has none, and a
+// claim has none if no slot was free: these wait for a slot here.
+func (s *session) takeFetch(ctx context.Context) (*fetcher, error) {
+	if f := s.fetch; f != nil {
+		s.fetch = nil
+		return f, nil
+	}
+	select {
+	case s.p.restores <- struct{}{}:
+		return s.p.startFetch(ctx, s.key, s.m), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (f *fetcher) start(key string, open func() (io.ReadCloser, error)) {
+	d := &download{done: make(chan struct{})}
+	f.started[key] = d
+	go func() {
+		defer close(d.done)
+		d.body, d.err = open()
+	}()
+}
+
+// segmentsAhead starts the segments that snapshot does not cover, newest first.
+func (f *fetcher) segmentsAhead(segments []segRef, snapshot reference) {
+	for _, sr := range segments {
+		if sr.MaxBatch <= snapshot.Batch || !f.ahead(sr.key(f.key, f.generation), sr.Size) {
+			return
+		}
+	}
+}
+
+// batchesAhead starts the files of the next batches, oldest first.
+func (f *fetcher) batchesAhead(batches []resolved) {
+	for _, b := range batches {
+		if b.raw == nil && !f.ahead(b.ref.key(f.key, f.generation), b.ref.Size) {
+			return
+		}
+	}
+}
+
+// ahead starts to read a file into memory. Call it in the order of use: it returns
+// false if this file and the later ones have to wait for room.
+func (f *fetcher) ahead(key string, size int64) bool {
+	if f.oneByOne {
+		return false
+	}
+	if f.started[key] != nil || size == 0 {
+		return true
+	}
+	if size > maxReadAheadFile {
+		return false // it needs the whole connection when its turn comes
+	}
+	// The file in use is not in started.
+	if len(f.started) >= maxRestoreReads-1 {
+		return false
+	}
+	if f.p.readAhead.Add(size) > maxReadAheadBytes {
+		f.p.readAhead.Add(-size)
+		return false
+	}
+	f.start(key, func() (io.ReadCloser, error) { return f.buffer(key, size) })
+	return true
+}
+
+// buffer reads a file whose size is reserved in p.readAhead until the body closes.
+func (f *fetcher) buffer(key string, size int64) (io.ReadCloser, error) {
+	release := func() error {
+		f.p.readAhead.Add(-size)
+		return nil
+	}
+	body, err := f.p.openBatch(f.ctx, key)
+	if err != nil {
+		return nil, errors.Join(err, release())
+	}
+	var data bytes.Buffer
+	data.Grow(int(size) + 1 + bytes.MinRead)
+	// One byte too many is enough to fail the size check of the user.
+	_, err = data.ReadFrom(io.LimitReader(body, size+1))
+	if err := errors.Join(err, body.Close()); err != nil {
+		return nil, errors.Join(err, release())
+	}
+	return batchReader{&data, release}, nil
+}
+
+// open returns a file, which streams from the store if it was not started.
+func (f *fetcher) open(key string) (io.ReadCloser, error) {
+	d := f.started[key]
+	if d == nil {
+		return f.p.openBatch(f.ctx, key)
+	}
+	delete(f.started, key)
+	<-d.done
+	if d.err == nil || f.ctx.Err() != nil {
+		return d.body, d.err
+	}
+	// Reads at the same time share the connection, and each has a time limit. So read this
+	// one alone.
+	f.oneByOne = true
+	for _, other := range f.started {
+		<-other.done
+	}
+	return f.p.openBatch(f.ctx, key)
+}
+
+func (f *fetcher) segment(sr segRef) (decodedSegment, error) {
+	body, err := f.open(sr.key(f.key, f.generation))
+	if err != nil {
+		return decodedSegment{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(body, sr.Size+1))
+	if err := errors.Join(err, body.Close()); err != nil {
+		return decodedSegment{}, err
+	}
+	return sr.decode(data)
+}
+
+// stop throws away what was not used and waits until nothing runs anymore.
+func (f *fetcher) stop() {
+	if f == nil {
+		return
+	}
+	f.cancel()
+	for _, d := range f.started {
+		<-d.done
+		if d.err == nil {
+			_ = d.body.Close()
+		}
+	}
+	<-f.p.restores
+}

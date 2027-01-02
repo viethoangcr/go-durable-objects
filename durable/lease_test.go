@@ -78,10 +78,13 @@ func TestDiscoveryRefreshesCachedDrain(t *testing.T) {
 
 // testConfig returns the library defaults, except that idle receipts are off:
 // their timer stops the virtual clock of synctest while a store call waits.
+const retention = 7 * 24 * time.Hour // of testConfig
+
 func testConfig(ttl time.Duration, peer Peer) Config {
 	cfg := Config{LeaseTTL: ttl, Peer: peer}
 	cfg.defaults()
 	cfg.Format.IdleConfirmDelay = 0
+	cfg.Retention.PITRDays = 7
 	return cfg
 }
 

@@ -137,7 +137,7 @@ func TestV2CompactRetentionGCRestoreAndExport(t *testing.T) {
 	}
 	// Run retention GC at now + 8 days so the compacted snapshot is eligible.
 	future := time.Now().Add(8 * 24 * time.Hour)
-	if err := p.collect(ctx, future); err != nil {
+	if err := collectAll(ctx, p, future); err != nil {
 		t.Fatalf("collect failed on compacted v2 actor: %v", err)
 	}
 	if _, _, err := mem.Get(ctx, covered); !errors.Is(err, store.ErrNotFound) {
