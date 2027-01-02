@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -283,5 +284,63 @@ func TestIdempotencyWindowIndexAndMonotonicWatermark(t *testing.T) {
 	resp, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: "check"})
 	if err != nil || string(resp.Payload) != "_do_request_meta_created" {
 		t.Fatalf("check failed: resp=%v err=%v", resp, err)
+	}
+}
+
+// A retry after the window runs again; a younger or undated key still replays.
+func TestIdempotencyWindowDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		window time.Duration
+		age    time.Duration
+		runs   int
+	}{
+		{"default keeps a day", 0, DefaultIdempotencyWindow - time.Hour, 1},
+		{"default prunes after a day", 0, DefaultIdempotencyWindow + time.Hour, 2},
+		{"longer window", 48 * time.Hour, DefaultIdempotencyWindow + time.Hour, 1},
+		{"negative stores no dates", -1, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runs := 0
+			reg := Registry{"iw": {
+				IdempotencyWindow: tc.window,
+				Methods: map[string]Method{
+					"run": {Handle: func(context.Context, *Turn, *Request) (*Response, error) {
+						runs++
+						return &Response{}, nil
+					}},
+					"other": {Handle: func(context.Context, *Turn, *Request) (*Response, error) { return &Response{}, nil }},
+					"age": {Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+						_, err := tx.SQL.ExecContext(ctx, "UPDATE _do_request_meta SET created_ns = created_ns - ?", int64(tc.age))
+						return &Response{}, err
+					}},
+					"dated": {ReadOnly: true, Handle: func(ctx context.Context, tx *Turn, _ *Request) (*Response, error) {
+						var n int
+						err := tx.SQL.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE name='_do_request_meta'").Scan(&n)
+						return &Response{Payload: []byte(strconv.Itoa(n))}, err
+					}},
+				},
+			}}
+			m := manager(t, reg, localCheckPub{sess: &localCheckSession{}}, Options{})
+			invoke := func(method, key string) string {
+				t.Helper()
+				resp, err := m.Invoke(t.Context(), &Request{Namespace: "iw", ActorId: "a", Method: method, IdempotencyKey: key})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(resp.Payload)
+			}
+			invoke("run", "k")
+			if tc.window >= 0 {
+				invoke("age", "age")
+			} else if invoke("dated", "") != "0" {
+				t.Fatal("a negative window stored dates")
+			}
+			invoke("other", "other") // a new keyed write prunes
+			invoke("run", "k")
+			if runs != tc.runs {
+				t.Fatalf("handler ran %d times, want %d", runs, tc.runs)
+			}
+		})
 	}
 }

@@ -133,7 +133,8 @@ Within `v1`, for HTTP, WebSocket and gRPC:
 - New optional fields, headers and frame types can appear. Ignore what you do not
   know.
 - An idempotency key and its bytes stay valid across a server upgrade, and so does
-  a stream cursor. Both are scoped to one actor generation (one lifetime of an
+  a stream cursor. A key can expire after its
+  [window](../guides/embedding.md#how-long-to-keep-keys), 24 hours by default. Both are scoped to one actor generation (one lifetime of an
   actor; `DeleteAll` ends it and the next claim starts a fresh generation).
 - A breaking change would get a new path and protobuf package, served next to `v1`
   for at least the deprecation window.

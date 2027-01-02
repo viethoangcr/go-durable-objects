@@ -52,7 +52,8 @@ func counterRegistry(schema int) actor.Registry {
 	}
 	migrations := []string{"CREATE TABLE t(n); INSERT INTO t VALUES(0)", "ALTER TABLE t ADD COLUMN x"}
 	return actor.Registry{testKey.Namespace: {
-		Migrations: migrations[:schema],
+		Migrations:        migrations[:schema],
+		IdempotencyWindow: -1, // checkExport counts every key, even after days
 		Methods: map[string]actor.Method{
 			"get":   method("SELECT n FROM t", true),
 			"add":   method("UPDATE t SET n=n+1 RETURNING n", false),

@@ -160,14 +160,8 @@ fingerprint of the full request (`namespace`, `actor_id`, `method`, `payload`,
 `idempotency_key`, `metadata`), and the response in `_do_requests` inside the
 same SQLite transaction.
 
-- **Pruning (`Definition.IdempotencyWindow`):** Default `0` retains every key
-  for the entire actor generation, growing the DB toward the
-  [1 GiB limit](storage.md#current-bounds) (a
-  [warning](../operations/operations.md#large-databases) starts at 10 MiB). Set
-  `IdempotencyWindow > 0` before actors grow so each new keyed write advances a
-  monotonic watermark (`now - window`) in `_do_request_watermark` and deletes up
-  to 16 expired rows. Keys stored while the window was `0` are never pruned. See
-  [limits of a key](operation-contract.md#retries).
+- **Pruning (`Definition.IdempotencyWindow`):** Keys are kept for at least 24 hours
+  by default. See [how long to keep keys](#how-long-to-keep-keys).
 - **Error mapping:**
   - `actor.ErrConflict` returns HTTP 409 (gRPC `AlreadyExists`) when a key is reused with different request bytes.
   - `actor.ErrUnavailable` returns HTTP 503 (gRPC `Aborted`) for an unknown outcome; retry with the same request and key.
@@ -175,6 +169,66 @@ same SQLite transaction.
   - `actor.ErrStorageFull` returns HTTP 507 (gRPC `FailedPrecondition`) when a turn runs out of space and rolls back; do not retry.
   - `actor.ErrUnauthenticated` (401) and `actor.ErrForbidden` (403) are for [auth hooks](transports-and-auth.md#authorize-callers), not handlers. A handler that returns them fails with HTTP 500 (gRPC `Internal`).
   - Full table: [operation contract](operation-contract.md#retries).
+
+### How long to keep keys
+
+`Definition.IdempotencyWindow` sets this for each actor type:
+
+| Value | Keys are kept | Use it when |
+| --- | --- | --- |
+| `0` (default) | At least 24 hours | Callers retry within minutes or hours, which is most services |
+| Longer, such as `7 * 24 * time.Hour` | At least that long | Retries can come days later |
+| Negative (`-1`) | Until the actor is deleted | The actor gets few writes, or you cannot limit how late a retry comes |
+
+**A retry after the window can apply the write again, without an error.** Choose a
+window longer than the latest possible retry. These often need more than a day:
+
+- **Offline clients:** a phone or device that queues writes and reconnects days later.
+- **Queues and webhooks:** messages that someone replays after a weekend, or senders
+  that keep retrying for days.
+- **Long outages:** a job or outbox that retries until the other side is back.
+
+```go
+actor.Definition{
+	IdempotencyWindow: 7 * 24 * time.Hour,
+	// Methods, Migrations, ...
+}
+```
+
+**For payments, orders and anything else that must never happen twice, do not rely on the
+key alone.** Store the business ID in the actor's own table, in the same turn as the
+change. This stops a duplicate however late it comes, even with a new key:
+
+```go
+// Migration: CREATE TABLE payments(id TEXT PRIMARY KEY, amount INTEGER NOT NULL)
+res, err := turn.SQL.ExecContext(ctx,
+	"INSERT INTO payments(id, amount) VALUES(?, ?) ON CONFLICT(id) DO NOTHING", p.ID, p.Amount)
+if err != nil {
+	return nil, err
+}
+if n, err := res.RowsAffected(); err != nil {
+	return nil, err
+} else if n == 0 {
+	return alreadyPaid(ctx, turn, p) // compare the amount, then return the first result
+}
+// First time: change the balance here.
+```
+
+Keep these rows as long as a duplicate could arrive. They go away with the actor, like
+its keys.
+
+**What to expect:**
+
+- Each new keyed write deletes up to 16 expired keys. An actor without writes keeps its
+  keys, so an old retry may still get the stored reply. Do not depend on that.
+- Keys stored while the window was negative have no date and are never deleted. The same
+  is true for keys from before `v0.1.0`, unless a window was set.
+- A window makes each save larger, because it also stores the date of each key and deletes
+  old ones. Larger saves need more `PUT` requests. In a local test with 400-byte writes, one
+  at a time, a save took 1.2 `PUT`s without a window, 1.5 with one, and 1.9 while old keys
+  were being deleted.
+- Keeping keys forever makes saves cheaper, but the actor grows with every write, towards
+  the [1 GiB limit](storage.md#current-bounds).
 
 ## Optional features
 

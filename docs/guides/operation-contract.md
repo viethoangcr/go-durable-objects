@@ -242,10 +242,14 @@ hash and may change on every attempt; never copy them into the payload or the
 - It is scoped to one actor generation. After an actor is deleted and recreated,
   an old key runs again as a new operation. Settle or drop pending operations
   before deleting.
-- By default it is kept for the whole generation. With
-  `Definition.IdempotencyWindow` set it can expire. A later retry then replays or
-  runs again, depending on whether the key was pruned yet. Publish the window and
-  keep the longest possible retry, including queued operations, well inside it.
+- It is kept for at least 24 hours by default. A later retry replays or runs again,
+  depending on whether the key was pruned yet. The service can set
+  [another window](embedding.md#how-long-to-keep-keys) for each namespace.
+- Publish the window in your contract, and keep the longest possible retry, including
+  queued operations, well inside it. When a pending operation is older than the
+  window, read the actor to settle it instead of sending it again.
+- For operations that must never happen twice, such as payments, put a business ID in
+  the payload and have the handler [check it](embedding.md#how-long-to-keep-keys).
 
 ## Events and cursors
 

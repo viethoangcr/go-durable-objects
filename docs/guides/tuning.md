@@ -65,7 +65,7 @@ Averages over the 8-scenario eviction simulation (W+H is the combined warm and h
 
 ### Compressing values in handlers
 
-Published data is already compressed (LZ4 per 4 KiB page and zstd for small batches), while the local SQLite file is not. If an actor grows large, first set [`IdempotencyWindow`](embedding.md#idempotency-and-errors), delete old rows, or split the actor. Only then consider compressing large values in handlers:
+Published data is already compressed (LZ4 per 4 KiB page and zstd for small batches), while the local SQLite file is not. If an actor grows large, first check that [`IdempotencyWindow`](embedding.md#how-long-to-keep-keys) is not negative or too long, delete old rows, or split the actor. Only then consider compressing large values in handlers:
 
 | Value | Compress? | Why |
 | --- | --- | --- |

@@ -14,7 +14,9 @@ store pending operations. Keep those in your service.
 > **Why use this client?** Over a network, a timed-out or dropped write might still have
 > committed on the server (**an unknown outcome**). Retrying with the exact same
 > **idempotency key** and payload bytes lets `godo` replay the original result instead of
-> applying the mutation twice.
+> applying the mutation twice. The service keeps a key for
+> [at least 24 hours by default](embedding.md#how-long-to-keep-keys), so finish retries,
+> including queued ones, within that time.
 
 ## Call an actor
 
