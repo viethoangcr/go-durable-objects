@@ -89,6 +89,9 @@ func (k ActorKey) NamespaceHash() string {
 	return hash
 }
 
+// Shard returns the actor's alarm and cleanup shard index in [0, AlarmShards).
+func (k ActorKey) Shard() uint32 { return k.shard }
+
 // ParseLeader returns the actor of a manifest key.
 func ParseLeader(key string) (ActorKey, bool) {
 	p := strings.Split(key, "/")

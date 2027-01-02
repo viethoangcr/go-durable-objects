@@ -1,12 +1,14 @@
 package durable
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/viethoangcr/go-durable-objects/actor"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 )
 
@@ -46,17 +48,19 @@ func TestAlarmTimerLimits(t *testing.T) {
 				t.Fatal("no room")
 			}
 		}
+		// Equal due time does not evict existing timers when full.
 		extra := hint(time.Minute)
 		if a.set(extra) {
 			t.Fatal("exceeded the limit")
 		}
-		time.Sleep(time.Minute + 3*time.Second)
-		if n := delivered.Load(); n != maxAlarmTimers-1 || most.Load() != maxAlarmDeliveries {
-			t.Fatalf("%d deliveries, %d at a time", n, most.Load())
+		// 99,999 fast alarms finish in ~0.4s at 256 workers; failing needs >= 1.5s across 2 jittered retries.
+		time.Sleep(time.Minute + time.Second)
+		if n := delivered.Load(); n != maxAlarmTimers-1 || most.Load() < baseAlarmDeliveries || most.Load() > maxAlarmDeliveries {
+			t.Fatalf("%d deliveries, peak %d at a time (want [%d, %d])", n, most.Load(), baseAlarmDeliveries, maxAlarmDeliveries)
 		}
 		time.Sleep(2 * alarmRetryDelay)
 		if delivered.Load() != maxAlarmTimers {
-			t.Fatal("no retry")
+			t.Fatalf("no retry: delivered=%d want %d", delivered.Load(), maxAlarmTimers)
 		}
 		if !a.set(extra) {
 			t.Fatal("no room after the deliveries")
@@ -67,6 +71,149 @@ func TestAlarmTimerLimits(t *testing.T) {
 		time.Sleep(time.Hour)
 		if delivered.Load() != maxAlarmTimers+1 {
 			t.Fatal("delivered after the stop")
+		}
+	})
+}
+
+// Urgent alarms must preempt far-future alarms when the timer heap is full,
+// eliminating FIFO priority inversion and notifying the overflow callback.
+func TestAlarmTimerUrgentPreemptsWhenFull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k, err := store.NewActorKey("v1/", "test", "a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hint := func(wait time.Duration) string {
+			return k.Hint(uint64(time.Now().Add(wait).UnixMilli()), store.NewID(), store.NewID())
+		}
+		var urgentDone, overflows atomic.Int64
+		var a alarmTimers
+		a.onOverflow = func(int, time.Time) { overflows.Add(1) }
+		urgent := hint(time.Second)
+		a.start(map[string]string{k.NamespaceHash(): "test"}, func(h string) error {
+			if h == urgent {
+				urgentDone.Add(1)
+			}
+			return nil
+		})
+		defer a.stop()
+		for range maxAlarmTimers {
+			if !a.set(hint(4 * time.Minute)) {
+				t.Fatal("unexpected full before cap")
+			}
+		}
+		if !a.set(urgent) {
+			t.Fatal("urgent alarm was rejected instead of evicting a 4m alarm")
+		}
+		if overflows.Load() != 1 {
+			t.Fatalf("overflows=%d want 1", overflows.Load())
+		}
+		time.Sleep(1500 * time.Millisecond)
+		if urgentDone.Load() != 1 {
+			t.Fatal("urgent alarm did not fire on time")
+		}
+	})
+}
+
+// A flood of slow handlers in one namespace must not starve fast alarms in another
+// namespace thanks to the 75% per-namespace bulkhead.
+func TestAlarmTimerMultiTenantBulkhead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slowKey, _ := store.NewActorKey("v1/", "slow", "s")
+		fastKey, _ := store.NewActorKey("v1/", "fast", "f")
+		hint := func(k store.ActorKey, wait time.Duration) string {
+			return k.Hint(uint64(time.Now().Add(wait).UnixMilli()), store.NewID(), store.NewID())
+		}
+		var fastDelivered atomic.Int64
+		var a alarmTimers
+		a.start(map[string]string{
+			slowKey.NamespaceHash(): "slow",
+			fastKey.NamespaceHash(): "fast",
+		}, func(h string) error {
+			parsed, _ := store.ParseHint(h)
+			if parsed.NamespaceHash == slowKey.NamespaceHash() {
+				time.Sleep(time.Minute)
+				return nil
+			}
+			time.Sleep(5 * time.Millisecond)
+			fastDelivered.Add(1)
+			return nil
+		})
+		defer a.stop()
+		// Flood 120 slow alarms all due at +1s.
+		for range 120 {
+			a.set(hint(slowKey, time.Second))
+		}
+		time.Sleep(1500 * time.Millisecond)
+		// Schedule 20 fast alarms while slow handlers are holding bulkhead slots.
+		for range 20 {
+			a.set(hint(fastKey, 100*time.Millisecond))
+		}
+		time.Sleep(500 * time.Millisecond)
+		if got := fastDelivered.Load(); got != 20 {
+			t.Fatalf("fast alarms starved by slow namespace: delivered=%d/20", got)
+		}
+	})
+}
+
+// Overload errors reduce adaptive concurrency smoothly instead of thrashing at full width.
+func TestAlarmDeliveryLimiterAdaptsToOverload(t *testing.T) {
+	g := newDeliveryLimiter(baseAlarmDeliveries, minAlarmDeliveries, maxAlarmDeliveries)
+	if g.limit() != baseAlarmDeliveries {
+		t.Fatalf("initial limit=%d want %d", g.limit(), baseAlarmDeliveries)
+	}
+	for range 10 {
+		g.observeOverload()
+	}
+	if g.limit() >= baseAlarmDeliveries/2 {
+		t.Fatalf("limit did not back off under overload: %d", g.limit())
+	}
+	if g.limit() < minAlarmDeliveries {
+		t.Fatalf("limit dropped below min: %d", g.limit())
+	}
+	// Clock-early retry is fast (< 1s), unlike standard exponential backoff (>= 500ms..30s).
+	if d := alarmRetryBackoff(0, actor.ErrUnavailable); d < 200*time.Millisecond || d > 500*time.Millisecond {
+		t.Fatalf("clock-early retry=%v want [200ms, 500ms]", d)
+	}
+}
+
+// Bimodal handler durations across namespaces (e.g. 5ms fast vs 60s slow) must not
+// trick the concurrency limiter into shrinking, while genuine congestion inside a
+// namespace still reduces the limit smoothly.
+func TestAlarmDeliveryLimiterBimodalNamespaces(t *testing.T) {
+	g := newDeliveryLimiter(baseAlarmDeliveries, minAlarmDeliveries, maxAlarmDeliveries)
+	for range 100 {
+		g.observeSuccess("fast", 5*time.Millisecond, g.limit())
+		g.observeSuccess("slow", 60*time.Second, g.limit())
+	}
+	if g.limit() < baseAlarmDeliveries {
+		t.Fatalf("bimodal namespaces shrank limit to %d (want >= %d)", g.limit(), baseAlarmDeliveries)
+	}
+	peak := g.limit()
+	for range 40 {
+		g.observeSuccess("fast", 50*time.Millisecond, g.limit())
+	}
+	if g.limit() >= peak {
+		t.Fatalf("true latency inflation inside fast namespace did not reduce limit: %d >= %d", g.limit(), peak)
+	}
+}
+
+// Retired hint pool deduplicates and drains burst replacements (>256) without dropping them.
+func TestRetiredHintPoolBurstDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newAlarmFixture(t, func(context.Context, actor.AlarmInfo) (actor.AlarmTurn, error) { return nil, nil })
+		f.p.runMaintenance(1)
+		for i := range 600 {
+			hint := f.k.Hint(uint64(time.Now().Add(time.Hour).UnixMilli()+int64(i)), store.NewID(), store.NewID())
+			if _, _, err := f.data.PutIfAbsent(t.Context(), hint, []byte("g")); err != nil {
+				t.Fatal(err)
+			}
+			f.p.retiredHints.push(hint)
+			f.p.retiredHints.push(hint) // duplicate is ignored
+		}
+		time.Sleep(5 * time.Second)
+		if left := keys(t, f.data, "meta/alarms/"); len(left) != 0 {
+			t.Fatalf("%d retired hints were dropped instead of deleted", len(left))
 		}
 	})
 }
