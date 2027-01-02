@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
+	"github.com/viethoangcr/go-durable-objects/internal/ltxlog"
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/store/storetest"
 )
@@ -146,8 +147,8 @@ func coldStart(t *testing.T, p *Publisher) time.Duration {
 func requireIdle(t *testing.T, st *slowStore, p *Publisher) {
 	t.Helper()
 	synctest.Wait()
-	if len(p.restores) != 0 || p.readAhead.Load() != 0 || st.busy != 0 {
-		t.Fatalf("left %d slots, %d bytes, %d files", len(p.restores), p.readAhead.Load(), st.busy)
+	if len(p.restores) != 0 || p.readAhead.Load() != 0 || p.aheadReads.Load() != 0 || st.busy != 0 {
+		t.Fatalf("left %d slots, %d bytes, %d reads, %d files", len(p.restores), p.readAhead.Load(), p.aheadReads.Load(), st.busy)
 	}
 }
 
@@ -167,7 +168,7 @@ func TestRestoreWaitsOnceForManySegments(t *testing.T) {
 	const delay = 25 * time.Millisecond
 	// Besides the snapshot and the file in use.
 	const atOnce = maxRestoreReads - 2
-	for _, tc := range []struct{ writes, minEarlier int }{{70, 1}, {170, 5}, {380, atOnce + 1}} {
+	for _, tc := range []struct{ writes, minEarlier int }{{70, 1}, {170, 5}, {1000, atOnce + 1}} {
 		synctest.Test(t, func(t *testing.T) {
 			st, p := history(t, tc.writes, true)
 			earlier := len(newestSegment(t, p).Earlier)
@@ -248,7 +249,7 @@ func TestRestoreReadsAreBounded(t *testing.T) {
 		st, p := history(t, 3*maxJournalEntries, false)
 		st.slow(time.Millisecond)
 		fast := coldStart(t, p)
-		if st.most > maxRestoreReads || st.most < maxRestoreReads/2 {
+		if st.most > 64 || st.most <= 32 { // literal, so that a lower limit fails
 			t.Fatalf("%d reads at once", st.most)
 		}
 		requireIdle(t, st, p)
@@ -261,6 +262,103 @@ func TestRestoreReadsAreBounded(t *testing.T) {
 			t.Fatalf("%d reads at once, %v without room and %v with it", st.most, slow, fast)
 		}
 		p.readAhead.Add(-maxReadAheadBytes)
+		requireIdle(t, st, p)
+	})
+}
+
+// Large files of one restore must leave memory and bandwidth to the other restores.
+func TestRestoreReadAheadBytesAreBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			size   = 7 << 19 // with the pages around it, less than maxReadAheadFile
+			writes = 24
+			fit    = maxRestoreReadAheadBytes / size
+		)
+		st := &slowStore{Memory: storetest.New(time.Now)}
+		p := node(t, st, 20*time.Second)
+		p.minCompactBytes = 1 << 30 // no snapshot of the large changes
+		registry := counterRegistry(1)
+		registry[testKey.Namespace].Methods["large"] = actor.Method{Handle: func(ctx context.Context, turn *actor.Turn, _ *actor.Request) (*actor.Response, error) {
+			_, err := turn.SQL.ExecContext(ctx, "DROP TABLE IF EXISTS large; CREATE TABLE large AS SELECT randomblob(?)", size)
+			return &actor.Response{}, err
+		}}
+		m, err := actor.NewManager(registry, p, actor.Options{Dir: t.TempDir(), GroupWindow: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seed(t, m, testKey.ID)
+		for i := range writes {
+			if _, err := m.Invoke(t.Context(), &actor.Request{Namespace: testKey.Namespace, ActorId: testKey.ID, Method: "large", IdempotencyKey: strconv.Itoa(i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m.Close()
+		st.slow(time.Millisecond)
+		coldStart(t, p)
+		// The snapshot and the file in use can stream besides.
+		if st.most > fit+2 || st.most < fit-1 || st.large != 0 {
+			t.Fatalf("%d reads at once, %d too large to read ahead", st.most, st.large)
+		}
+		requireIdle(t, st, p)
+
+		// Reads that are stopped or refused give everything back.
+		latest, k := current(t, p)
+		p.restores <- struct{}{}
+		f := p.startFetch(t.Context(), k, latest)
+		used := f.readAhead.Load()
+		p.readAhead.Add(maxReadAheadBytes)
+		if f.ahead("no room", maxReadAheadFile) || f.readAhead.Load() != used {
+			t.Fatalf("kept %d bytes without room on the node", f.readAhead.Load()-used)
+		}
+		p.readAhead.Add(-maxReadAheadBytes)
+		for i := 0; f.ahead(strconv.Itoa(i), maxReadAheadFile); i++ {
+		}
+		if got := f.readAhead.Load(); got > 64<<20 || got <= 60<<20 || got != p.readAhead.Load() {
+			t.Fatalf("one restore reads %d bytes ahead, the node %d", got, p.readAhead.Load())
+		}
+		f.stop()
+		if got := f.readAhead.Load(); got != 0 {
+			t.Fatalf("left %d bytes", got)
+		}
+		requireIdle(t, st, p)
+	})
+}
+
+// Restores at the same time share the connections of the node. One that gets none to read
+// ahead must still finish.
+func TestRestoresShareReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const restores = 8
+		st, p := history(t, 6*maxJournalEntries, false)
+		m, k := current(t, p)
+		restoreAll := func() {
+			t.Helper()
+			st.slow(time.Millisecond)
+			var wg sync.WaitGroup
+			for range restores {
+				path := dbPath(t)
+				wg.Go(func() {
+					s := &session{p: p, key: k, m: cloneManifest(m), tracker: new(ltxlog.Tracker)}
+					if err := s.restore(t.Context(), path); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+		}
+		restoreAll()
+		// Each can also stream the snapshot and the file in use. The literal pins maxAheadReads.
+		if st.most > 256+2*restores || st.most < 256 {
+			t.Fatalf("%d reads at once", st.most)
+		}
+		requireIdle(t, st, p)
+
+		p.aheadReads.Add(maxAheadReads)
+		restoreAll()
+		if st.most > 2*restores {
+			t.Fatalf("%d reads at once without room", st.most)
+		}
+		p.aheadReads.Add(-maxAheadReads)
 		requireIdle(t, st, p)
 	})
 }
