@@ -35,8 +35,8 @@ flowchart LR
     B -->|"rebuild when needed"| N
 ```
 
-This guide describes the normal, durable mode. Running with `-local` keeps
-everything in memory and loses it on exit.
+This guide describes the normal, durable mode. Running with `-local` uses no bucket and
+loses everything on exit.
 
 ## What is in the bucket
 
@@ -53,8 +53,8 @@ type of actor: all carts share the same code and tables.
 | `meta/cleanup/…` | A **reminder** to clean up this actor at a certain time | Never |
 
 An object under `data/` counts only if `leader.json` leads to it. An upload that
-was never added to `leader.json` is not part of the actor, and cleanup removes it
-later. `godo` never works out an actor's state by listing the bucket. The
+was never added to `leader.json` is not part of the actor. Cleanup removes it later,
+in some cases only after the actor is used again. `godo` never works out an actor's state by listing the bucket. The
 [full layout](storage.md#object-storage-key-layout) also shows smaller helper objects.
 
 ## Two ideas everything depends on
@@ -123,7 +123,7 @@ SQLite stores a database as fixed-size blocks called **pages**. After the turn,
 `godo` collects just the pages that changed and packs them in the **LTX** format,
 made for SQLite changes. An LTX file also holds checksums of the database before and
 after the change, so it can only be applied in the right place. A number, the
-**TXID**, counts the actor's transactions: 1, 2, 3, and so on.
+**TXID**, counts the transactions that changed the actor: 1, 2, 3, and so on.
 
 Then A saves the change, and only after that replies:
 
@@ -145,7 +145,7 @@ Where the change goes depends on its size:
 | Change | What is written |
 | --- | --- |
 | The actor's first write | A snapshot object, then `leader.json` |
-| Up to 24 KiB compressed | `leader.json` only, with the change inside it |
+| Up to 24 KiB compressed | Usually `leader.json` only, with the change inside it ([exceptions](#4-sealing)) |
 | Larger | A `log/….ltx` object, then `leader.json` |
 
 In each case, replacing `leader.json` is the moment of saving. A crash before it
@@ -153,7 +153,7 @@ leaves the actor as it was. A crash after it leaves the write saved, even if the
 client never got the reply.
 
 If the save fails, or its result stays unknown, A throws away its working copy
-instead of guessing. The next request starts again from the bucket.
+instead of relying on it. The next request starts again from the bucket.
 
 ### 3. Batching
 
@@ -164,7 +164,7 @@ save is on its way, it collects the next group. The changes of a group become on
 for that save. A batch is saved completely or not at all.
 
 Reads see only saved data too: a read that arrives after an unsaved write waits for
-it. When nothing is waiting, the owner answers reads from its local copy, without
+it. (The optional [write-behind](#what-is-guaranteed) mode is different.) When nothing is waiting, the owner answers reads from its local copy, without
 asking the bucket. That is safe because it stops when its lease runs out, before
 anyone can take over.
 
@@ -172,7 +172,8 @@ anyone can take over.
 
 The recent batches listed in `leader.json` are its **journal**. The journal cannot grow
 forever, because the whole file is rewritten on each save. When the next batch would
-make it longer than 32 batches or larger than 64 KiB, `godo` **seals** it:
+bring the journal above 32 batches or `leader.json` above 64 KiB, `godo` **seals** the
+journal:
 
 1. It writes the batches in the journal to one new segment object.
 2. It reads the segment back and checks it.
@@ -193,7 +194,7 @@ in the background, when the changes since the last snapshot are as large as the
 snapshot itself (and at least 1 MiB), or spread over many objects
 ([exact rules](storage.md#offline-export-and-retention)).
 
-`godo` uploads the snapshot, reads it back and checks it. The next save then makes
+`godo` uploads the snapshot, reads it back and checks it. Usually, the next save then makes
 `leader.json` point to it. In this example, batches 1 to 34 are in the new snapshot:
 
 ```mermaid
@@ -205,11 +206,11 @@ flowchart LR
 ```
 
 To rebuild the newest state, a node now needs only the new snapshot and batch 35. By
-default, the owner deletes the replaced objects as soon as that save has succeeded. They
-stay longer only if you [turn on history](#going-back-in-time).
+default, the owner deletes the replaced objects soon after that save has succeeded. If you
+[turn on history](#going-back-in-time), they stay longer.
 
-Before it uploads a snapshot, the owner also writes a reminder. If it crashes before it
-has deleted everything, another node follows the reminder and finishes the work.
+Before it uploads a snapshot, the owner also writes a reminder. If the owner crashes before
+it has deleted everything, the node that follows the reminder finishes the work.
 
 ### 6. Restore on another node
 
@@ -318,15 +319,16 @@ left out:
 | `parent_sha256` | The hash that links a batch to the one before it |
 | `observed_ns` | A time at which the batch was known to be saved |
 
-The changes themselves follow the JSON as binary data, so a JSON tool cannot read the
+The `inline` changes follow the JSON as binary data, so a JSON tool cannot read the
 whole file. Never edit it: `godo` refuses a file that is not exactly in its own format.
 
 | What happens | How `leader.json` changes |
 | --- | --- |
 | First claim | Created, only if absent |
-| Claim, takeover | Replaced: new owner, epoch + 1 |
+| Claim, takeover | Replaced: new owner, epoch + 1. After a deletion, also a new generation |
 | Save | Replaced: new `latest` and `journal`, sometimes `snapshot` and `prev_seg` |
-| Owner lets go | Replaced: no owner, same epoch |
+| New snapshot | Usually part of the next save or of letting go. If too many changes have piled up, a replacement of its own |
+| Owner lets go | Replaced: no owner, same epoch. Often in the same step as the last save |
 | `DeleteAll` | Replaced by a tombstone: no owner, epoch + 1 |
 | Cleanup | Usually unchanged. Cleanup can clear an owner that is dead. It can also replace the file without a change of meaning, so that a claim made at the same moment fails and is tried again |
 
@@ -370,8 +372,8 @@ it in `leader.json`. History starts then: turning it on does not bring back olde
 ./doctl export cart alice --at-time 2026-12-28T09:00:00Z -o before.sqlite
 ```
 
-The first command always works. The second one, and `--at-txid`, need history. Both only
-read the bucket and work while all nodes are stopped. They do not change the live actor: to
+The first command works for every actor that has data and is not deleted. The second one,
+and `--at-txid`, need history. Both only read the bucket and work while all nodes are stopped. They do not change the live actor: to
 undo a mistake, copy what you need from the exported file with your own code.
 
 With history, replaced objects stay until the window no longer needs them. This is what
@@ -384,8 +386,9 @@ flowchart LR
     R --> N["Current state<br/>always kept"]
 ```
 
-No node looks through all actors to clean up. Each one follows the reminders that are due,
-once an hour. Before it deletes older objects, it checks the snapshot that replaces them.
+No node looks through all actors to clean up. The nodes share the reminders, and look once
+an hour for those that are due. Before older objects are deleted, the snapshot that replaces
+them is downloaded and checked.
 What the current state needs always stays, however old it is.
 
 If you make the window shorter, saves from before the change keep the time that they were
@@ -404,7 +407,7 @@ on clock times.
 | A write is saved completely or not at all | One replacement of `leader.json` saves it, with its idempotency key |
 | A retry with the same key does not run a saved write twice, while the key is stored | The key is saved with the data |
 | Damaged or missing data is refused, not served | Hashes and checksums are checked on restore |
-| You can always export the current state of an actor that is not deleted | Cleanup never deletes what it needs |
+| You can always export the current state of an actor that has data and is not deleted | Cleanup never deletes what it needs |
 | With `PITR_WINDOW_DAYS` set, you can also export earlier states in that window, from when history was turned on | Cleanup keeps what they need |
 
 Some things are **not** guaranteed:
@@ -416,7 +419,7 @@ Some things are **not** guaranteed:
 - **An error can hide a success.** HTTP 503, a timeout or a broken connection means "the
   result is unknown". Retry with the same key and the same request.
 - **Write-behind replies can be lost.** This option is off by default. It replies before
-  saving and marks the reply with `provisional=true`. A crash can lose such a write and its
+  saving and marks the reply, in HTTP with the header `X-Actor-Provisional: true`. A crash can lose such a write and its
   key. See [how to save on demand](embedding.md#save-provisional-writes-on-demand).
 - **Work outside the database is not covered.** `AfterCommit` functions, such as sending an
   email, can be lost in a crash. Store the task in the actor's database instead.
