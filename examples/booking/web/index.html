@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matinee · Seat booking</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="booking.css">
+  <script type="module" src="booking.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Matinee</h1>
+    <p>Show: <b id="show"></b></p>
+    <p id="status" role="status">Connecting…</p>
+  </header>
+  <main>
+    <section aria-labelledby="choose">
+      <h2 id="choose">Choose your seats</h2>
+      <p class="screen">Screen</p>
+      <div id="seats"></div>
+      <ul class="legend">
+        <li><i></i>Free</li>
+        <li><i class="mine"></i>Held for you</li>
+        <li><i class="held"></i>Held by someone else</li>
+        <li><i class="sold"></i>Sold</li>
+      </ul>
+    </section>
+    <aside aria-labelledby="order">
+      <h2 id="order">Your order</h2>
+      <p id="summary"></p>
+      <p id="timer" role="timer"></p>
+      <button id="buy" disabled>Pay</button>
+      <p id="notice" role="status"></p>
+      <p class="tip">Each browser tab is another customer. Open <a href="" target="_blank" rel="noopener">a second tab</a> and try to take the same seat.</p>
+    </aside>
+  </main>
+</body>
+</html>
