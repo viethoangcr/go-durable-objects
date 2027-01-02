@@ -104,7 +104,7 @@ CGO_ENABLED=1 go build -o doctl ./cmd/doctl
   - If the owner is dead, cleaning removes it from `leader.json` and then deletes the snapshots it uploaded without using. Because a node must observe an unchanged heartbeat twice to confirm an owner is dead, it checks again the next day.
   - Five failed deletes in a row stop the pass. GC requires delete permission on `data/do/`, `meta/cleanup/`, `meta/nodes/`, and `meta/probes/`. Without write permission on `meta/cleanup/`, snapshots and subsequent writes fail. One node cleans up old startup probes and dead-node heartbeats daily.
   - GC is best-effort. A change uploaded just before a node crashed can remain until the actor runs again and creates a snapshot. External backups have no physical erasure SLA.
-- **Objects of quiet actors:** With history enabled, GC deletes the `.ack`, log, and segment objects of a write only after a later snapshot leaves the window. A write followed by an idle period adds one small `.ack`, so an actor with one small write every 10 minutes keeps more than 1,000 objects over a 7-day window. An actor that stops writing creates no new snapshot and keeps the objects of its last writes, up to a few hundred. Those log and segment objects are part of its current state: never delete them by hand.
+- **Objects of quiet actors:** With history enabled, GC deletes the `.ack`, log, and segment objects of a write only after a later snapshot leaves the window. A write followed by an idle period adds one small `.ack`, so an actor with one small write every 10 minutes keeps more than 1,000 objects over a 7-day window. An actor that stops writing creates no new snapshot and keeps the objects of its last writes, up to about 2,048. Those log and segment objects are part of its current state: never delete them by hand.
 
 ### History (`PITR_WINDOW_DAYS`)
 
@@ -149,7 +149,7 @@ Deleting rows leaves free pages inside the SQLite file, and every snapshot and r
 | Mailbox wait and pending batch age | `5s` and `30s` | `MAX_WAIT_MS` and `MAX_PENDING_AGE_S` |
 | Cold activation timeout | `15m` (`900s`) | `ACTIVATION_TIMEOUT_S`; bounds cold restore and maintenance |
 | Concurrent uploads and restores | `64` and `32` | `MAX_CONCURRENT_UPLOADS` and `EVICTION_MAX_CONCURRENT_RESTORES` |
-| Parallel files read per restore | `64` | Read ahead in memory up to `4 MiB` per file, and `128` files at once and `256 MiB` per pod; remaining files stream sequentially |
+| Parallel files read per restore | `64` | Read ahead in memory up to `4 MiB` per file and `64 MiB` per restore, and `256` files at once and `256 MiB` per pod; remaining files stream sequentially |
 | Hard object and database ceilings | `16 MiB` batch, `1,152 MiB` snapshot, `1 GiB` SQLite | `leader.json`: `64 KiB` inline target, `80 KiB` wire cap, `128 KiB` store cap; other metadata `16 KiB` |
 
 At 2048 deltas or 240 MiB of uncompacted tail, `godo` drains the in-flight group and runs required compaction before accepting the next write. During a storage outage at this barrier, even exact mutation retries fail until storage returns. Shutdown allows 30 seconds for pending activations to drain.

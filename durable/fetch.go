@@ -5,16 +5,18 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync/atomic"
 
 	"github.com/viethoangcr/go-durable-objects/internal/store"
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
 const (
-	maxRestoreReads   = 64        // files of one restore that are read or wait for their use
-	maxAheadReads     = 128       // files that all restores of the node read ahead at once: one connection each
-	maxReadAheadFile  = 4 << 20   // a larger file streams when its turn comes
-	maxReadAheadBytes = 256 << 20 // memory of the node for files that wait for their use
+	maxRestoreReads          = 64        // files of one restore that are read or wait for their use
+	maxAheadReads            = 256       // files that all restores of the node read ahead at once: one connection each
+	maxReadAheadFile         = 4 << 20   // a larger file streams when its turn comes
+	maxRestoreReadAheadBytes = 64 << 20  // part of maxReadAheadBytes that one restore can take
+	maxReadAheadBytes        = 256 << 20 // memory of the node for files that wait for their use
 )
 
 // fetcher reads the files of one restore, whose slot it holds. It starts the next
@@ -27,6 +29,7 @@ type fetcher struct {
 	ctx        context.Context
 	cancel     context.CancelFunc
 	started    map[string]*download // until their use
+	readAhead  atomic.Int64         // bytes, see maxRestoreReadAheadBytes
 	oneByOne   bool                 // reading ahead failed once
 }
 
@@ -121,6 +124,10 @@ func (f *fetcher) ahead(key string, size int64) bool {
 	if len(f.started) >= maxRestoreReads-1 {
 		return false
 	}
+	// Only this goroutine adds to f.readAhead, so the room cannot shrink after this check.
+	if f.readAhead.Load()+size > maxRestoreReadAheadBytes {
+		return false
+	}
 	if f.p.aheadReads.Add(1) > maxAheadReads {
 		f.p.aheadReads.Add(-1)
 		return false
@@ -130,15 +137,17 @@ func (f *fetcher) ahead(key string, size int64) bool {
 		f.p.aheadReads.Add(-1)
 		return false
 	}
+	f.readAhead.Add(size)
 	f.start(key, func() (io.ReadCloser, error) { return f.buffer(key, size) })
 	return true
 }
 
-// buffer reads a file whose size is reserved in p.readAhead until the body closes.
+// buffer reads a file whose size is reserved in both readAhead counters until the body closes.
 // Its place in p.aheadReads is free as soon as the read ends.
 func (f *fetcher) buffer(key string, size int64) (io.ReadCloser, error) {
 	defer f.p.aheadReads.Add(-1)
 	release := func() error {
+		f.readAhead.Add(-size)
 		f.p.readAhead.Add(-size)
 		return nil
 	}
