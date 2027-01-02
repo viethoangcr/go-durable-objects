@@ -969,3 +969,41 @@ func TestSignedR2(t *testing.T) {
 	}
 	t.Log("signed snapshot + tail: TXID 4, 3 increments, historical export and physical collection")
 }
+
+// Maintenance waits for a save that is under way, or a busy actor would never get a
+// snapshot before the hard limit. But only one waits for each actor.
+func TestMaintenanceWaitsForSave(t *testing.T) {
+	p := node(t, storetest.New(time.Now), 20*time.Second)
+	p.ratio, p.minCompactObjects = 1, 1
+	m := seeded(t, p, 1)
+	expect(t, m, "one", "1")
+	s := resident(t, p)
+	s.mu.Lock() // a save
+	returned := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			s.compactIfDue(t.Context())
+			returned <- struct{}{}
+		}()
+	}
+	waiting := 2
+	for waiting > 0 {
+		select {
+		case <-returned:
+			waiting--
+			continue
+		case <-time.After(50 * time.Millisecond):
+		}
+		break
+	}
+	s.mu.Unlock()
+	if waiting != 1 {
+		t.Fatalf("%d wait for the save, want 1", waiting)
+	}
+	<-returned
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.prepared == nil {
+		t.Fatal("no snapshot")
+	}
+}

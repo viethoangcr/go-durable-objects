@@ -89,13 +89,15 @@ freely; it needs no sticky sessions.
 
 ## Public API
 
-Every route needs `Authorization: Bearer <token>` and `X-Tenant`.
+Every item route needs `Authorization: Bearer <token>` and `X-Tenant`.
+`GET /healthz` is open.
 
 | Route | Backend method | Success |
 | --- | --- | --- |
+| `GET /healthz` | none | 200 with `{}` |
 | `POST /items/{id}/reservations` with `Idempotency-Key` | `reserve` | 200 with an `outcome` |
 | `GET /items/{id}` | `get` | 200 with `available` |
-| `GET /items/{id}/events` with `Last-Event-ID` | WebSocket `stock` events | Server-sent events |
+| `GET /items/{id}/events` with optional `Last-Event-ID` | WebSocket `stock` events | Server-sent events |
 
 `outcome` is `reserved` or `out_of_stock`. Both are final answers that a repeat
 of the request returns again. Failures are different:
@@ -107,6 +109,7 @@ of the request returns again. Failures are different:
 | 409 | `idempotency_conflict` | Stop. The key belongs to another request |
 | 409 | `cursor_reset` | Read the item again and follow from `0` |
 | 502 | `backend_error` | Stop and alert |
+| 404, 405 | `not_found`, `method_not_allowed` | Fix the path or method |
 | 400, 401, 403, 413 | | Fix the request. The backend was not called |
 
 ### Who keeps what
@@ -158,7 +161,8 @@ outside the turn.
 
 `TestAddOperation` in
 [`actor_test.go`](../inventory/internal/actors/inventory/actor_test.go) shows the Go
-part of this example: `release`, which returns reserved stock.
+part of this example: `release`, which releases a reservation and returns its
+stock.
 
 1. **`actor.go`:** add `migrations/003_released.sql`, embed it and append it to
    `migrations`. Write the handler, and add

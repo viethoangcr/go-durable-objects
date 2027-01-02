@@ -21,15 +21,15 @@ store pending operations. Keep those in your service.
 ```go
 c, err := client.New(client.Config{BaseURL: "http://inventory:8080"})
 if err != nil {
-    return err
+	return err
 }
 op := client.Operation{
-    Namespace: "inventory", ActorID: "acme:widget", Method: "reserve",
-    Key: "order-1", Payload: []byte(`{"quantity":3}`),
+	Namespace: "inventory", ActorID: "acme:widget", Method: "reserve",
+	Key: "order-1", Payload: []byte(`{"quantity":3}`),
 }
 res, err := c.Call(ctx, op)
 if errors.Is(err, client.ErrUnknownOutcome) {
-    return keepForLater(op) // it may have committed
+	return keepForLater(op) // it may have committed
 }
 ```
 
@@ -65,6 +65,7 @@ if errors.Is(err, client.ErrUnknownOutcome) {
 | The headers hook failed | your error | No | No |
 
 The last column describes one attempt of a mutation. Reads are never unknown.
+`Config.MaxResponseBytes` bounds a result; its default is 8 MiB.
 
 ### Deadlines and retries
 
@@ -87,10 +88,11 @@ See [transports and auth](transports-and-auth.md).
 
 ```go
 client.Config{
-    BaseURL: "https://inventory:8080",
-    Headers: func(ctx context.Context) (http.Header, error) {
-        return http.Header{"Authorization": {"Bearer " + token()}}, nil
-    },
+	BaseURL: "https://inventory:8080",
+	Headers: func(ctx context.Context, h http.Header) error {
+		h.Set("Authorization", "Bearer "+token())
+		return nil
+	},
 }
 ```
 
@@ -101,9 +103,9 @@ WebSocket upgrade (never per frame). For client spans and metrics on `Call` (not
 
 ```go
 client.Config{
-    BaseURL:       "https://inventory:8080",
-    Transport:     &http.Transport{TLSClientConfig: tlsConfig, MaxIdleConnsPerHost: 64},
-    WrapTransport: func(rt http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(rt) },
+	BaseURL:       "https://inventory:8080",
+	Transport:     &http.Transport{TLSClientConfig: tlsConfig, MaxIdleConnsPerHost: 64},
+	WrapTransport: func(rt http.RoundTripper) http.RoundTripper { return otelhttp.NewTransport(rt) },
 }
 ```
 
@@ -111,24 +113,24 @@ client.Config{
 
 ```go
 stream, err := c.Subscribe(ctx, client.StreamOptions{
-    Namespace: "inventory", ActorID: "acme:widget", Tag: "stock",
-    AfterSeq: cursor, Reconnect: true,
+	Namespace: "inventory", ActorID: "acme:widget", Tag: "stock",
+	AfterSeq: cursor, Reconnect: true,
 })
 if err != nil {
-    return err
+	return err
 }
 defer stream.Close()
 for {
-    event, err := stream.Next(ctx)
-    if err != nil {
-        return err
-    }
-    if err := applyAndSaveCursor(event); err != nil {
-        return err
-    }
-    if err := stream.Ack(event.Seq); err != nil {
-        return err
-    }
+	event, err := stream.Next(ctx)
+	if err != nil {
+		return err
+	}
+	if err := applyAndSaveCursor(event); err != nil {
+		return err
+	}
+	if err := stream.Ack(event.Seq); err != nil {
+		return err
+	}
 }
 ```
 
@@ -140,9 +142,10 @@ for {
   With it, disconnects, overload and gaps are retried with backoff until you
   cancel; `OnDisconnect` reports each one. A refused subscription or credential ends
   the stream. When accepted credentials expire, it reconnects with fresh headers.
-- **Duplicates** are dropped. A **gap** reconnects from the last contiguous event.
+- **Duplicates** are dropped. A **gap** closes the connection; the client reconnects
+  from the acknowledged cursor and drops events it already received.
 - **A new generation** ends the stream with `ErrGenerationChanged` when the timeline is
-  shorter than what was already seen. Reload the state and subscribe from zero. If
+  shorter than the head already seen. Reload the state and subscribe from zero. If
   the new timeline has already passed the old one, no client can tell: whoever
   deletes an actor [must notify consumers](operation-contract.md#events-and-cursors).
 - **Buffers are bounded** to 1024 events and 256 KiB of payload. When `Reconnect: true`,
@@ -165,15 +168,16 @@ One connection follows one `(namespace, actor ID, tag)`, so each followed actor
 costs a file descriptor on both sides.
 
 - **Streams per pod.** `MAX_STREAMS_PER_POD` defaults to 1024 in `godo.ConfigFromEnv`
-  and accepts 16 to 100000. Otherwise set `Options.Admission.MaxStreams`, default 256,
-  which local mode always uses unless set in code.
+  and accepts 16 to 100000. Library callers set `actor.Options.Admission.MaxStreams`,
+  which also defaults to 1024. `godo.LocalConfig()` uses that default unless you set
+  it in code.
 - **Proxy legs count.** In a cluster, a stream that lands on another replica uses
   one slot there and one on the owner. Without sticky routing, plan for two
   slots per stream. Optional
-  [sticky routing](kubernetes.md#optional-actor-sticky-routing-rest--grpc) avoids
-  most of that: set `StickyRouting` to send the actor key to a proxy that hashes it.
-  The client percent-encodes everything except letters, digits and `-_.~`; other
-  callers must send the same bytes.
+  [sticky routing](kubernetes.md#optional-actor-sticky-routing-rest-and-grpc) avoids
+  most of that: set `Config.StickyRouting` to send the actor key to a proxy that
+  hashes it. The client percent-encodes everything except letters, digits and
+  `-_.~`; other callers must send the same bytes.
 - **Memory.** The server queues up to 256 KiB per stream, plus one replay page and
   transport buffers. 1000 slow streams can hold about 250 MiB. The client buffers
   up to 256 KiB more for each.
@@ -339,7 +343,7 @@ and stream loop to copy. The behavior matches the client with these mappings:
 | Rule | gRPC |
 | --- | --- |
 | Same request on retry | Reuse one `InvokeRequest`, including `metadata`, which is part of the fingerprint |
-| Overload | `ResourceExhausted` with trailer `overloaded: true`; without it, a message was too large |
+| Overload | Unary `Invoke`: `ResourceExhausted` with trailer `overloaded: true` (without the trailer, the message was too large). Stream: `ResourceExhausted` |
 | Unknown outcome | `Aborted`, `Unavailable`, `DeadlineExceeded`, `Canceled`, or `ResourceExhausted` without the `overloaded` trailer (oversized response may have committed) |
 | Provisional | `response.Metadata["provisional"] == "true"` |
 | Resume a stream | `after_seq` set to the last applied sequence, after backoff |

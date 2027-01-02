@@ -153,10 +153,12 @@ If a migration fails on an actor's data, reads and writes return
 
 ## Idempotency and errors
 
-Every write must carry an `Idempotency-Key` unique within the actor's
-generation. `godo` stores the key, a SHA-256 fingerprint of the full request
-(`namespace`, `actor_id`, `method`, `payload`, `idempotency_key`, `metadata`),
-and the response in `_do_requests` inside the same SQLite transaction.
+Every write must carry an `Idempotency-Key` scoped to one actor generation.
+Reusing the key with the same request replays the stored response. Reusing it
+with different bytes returns a conflict. `godo` stores the key, a SHA-256
+fingerprint of the full request (`namespace`, `actor_id`, `method`, `payload`,
+`idempotency_key`, `metadata`), and the response in `_do_requests` inside the
+same SQLite transaction.
 
 - **Pruning (`Definition.IdempotencyWindow`):** Default `0` retains every key
   for the entire actor generation, growing the DB toward the
@@ -167,16 +169,11 @@ and the response in `_do_requests` inside the same SQLite transaction.
   to 16 expired rows. Keys stored while the window was `0` are never pruned. See
   [limits of a key](operation-contract.md#retries).
 - **Error mapping:**
-  - `actor.ErrConflict` → HTTP 409 / gRPC `AlreadyExists` (key reused with
-    different request bytes).
-  - `actor.ErrUnavailable` → HTTP 503 / gRPC `Aborted` (unknown outcome; retry
-    with identical request and key).
-  - `actor.ErrOverloaded` → HTTP 429 / gRPC `ResourceExhausted` (admission
-    limit; back off with jitter).
-  - `actor.ErrStorageFull` → HTTP 507 / gRPC `FailedPrecondition` (turn ran out
-    of space and rolled back; do not retry).
-  - `actor.ErrUnauthenticated` (401) / `actor.ErrForbidden` (403) are reserved
-    for [auth hooks](transports-and-auth.md#authorize-callers), not handlers.
+  - `actor.ErrConflict` returns HTTP 409 (gRPC `AlreadyExists`) when a key is reused with different request bytes.
+  - `actor.ErrUnavailable` returns HTTP 503 (gRPC `Aborted`) for an unknown outcome; retry with the same request and key.
+  - `actor.ErrOverloaded` returns HTTP 429 (gRPC `ResourceExhausted`) at an admission limit; back off with jitter.
+  - `actor.ErrStorageFull` returns HTTP 507 (gRPC `FailedPrecondition`) when a turn runs out of space and rolls back; do not retry.
+  - `actor.ErrUnauthenticated` (401) and `actor.ErrForbidden` (403) are for [auth hooks](transports-and-auth.md#authorize-callers), not handlers. A handler that returns them fails with HTTP 500 (gRPC `Internal`).
   - Full table: [operation contract](operation-contract.md#retries).
 
 ## Optional features
@@ -188,9 +185,9 @@ and the response in `_do_requests` inside the same SQLite transaction.
 - **Alarms (`Definition.Alarm`):** One durable, at-least-once timer per actor
   (`Turn.SetAlarm` / `Alarm` / `DeleteAlarm`). See [Alarms](alarms.md).
 - **Write-behind (provisional replies):** Opt in to 0-RTT provisional replies
-  (`provisional=true`) for safe mutations (no schema/alarm change, stream
-  events, `AfterCommit`, or `Method.RequireDurable`) that flush durably on a
-  window, byte cap, pressure, or drain.
+  (`provisional=true`) for safe mutations (no schema or alarm change, durable
+  stream events, `AfterCommit`, or `Method.RequireDurable`) that flush durably
+  on a window, byte cap, pressure, or drain.
   > **Important for `godo.App`:** Configure write-behind via
   > `godo.Config.WriteBehindWindows` (or `WRITE_BEHIND_WINDOWS`). `app.Register`
   > **rejects** definitions that set `Definition.WriteBehindWindow != 0`
@@ -238,7 +235,7 @@ differ:
 
 | Setting | Library zero value | `godo.LocalConfig()` | `godo.ConfigFromEnv()` |
 | --- | --- | --- | --- |
-| `Server.HTTPAddr` / `GRPCAddr` | `""` (disabled) | `127.0.0.1:8080` / `:9090` | `127.0.0.1:8080` / `:9090` |
+| `Server.HTTPAddr` / `GRPCAddr` | `""` (disabled) | `127.0.0.1:8080` / `127.0.0.1:9090` | `127.0.0.1:8080` / `127.0.0.1:9090` |
 | `GroupWindow` | `10ms` | `2ms` | `10ms` |
 
 The limits suit a server. A small process that embeds `godo` may want a lower
@@ -252,7 +249,8 @@ in Go.
 
 `godo.App` exposes `New`, `ConfigFromEnv`, `LocalConfig`, `LocalConfigFromEnv`,
 `EnvHelp`, `Register`, `RegisterAll`, `Start`, `Run`, `Invoke`, `HTTPHandler`,
-`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, and `Shutdown`.
+`GRPCOptions`, `RegisterGRPC`, `Ready`, `Wait`, `Shutdown`, `HTTPAddr`,
+`GRPCAddr`, `HealthAddr`, `Peer`, and `PeerAddr`.
 
 ### Configuration & listeners
 
@@ -304,7 +302,8 @@ Most services should use `godo.App`. If you wire `durable.Open` and
 `actor.NewManager` directly (see [`durable/example_test.go`](../../durable/example_test.go)):
 
 1. Call `Publisher.CheckSchemas(ctx, durable.RegistrySchemas(registry))` before
-   creating the manager so conflicting migrations are rejected at startup.
+   creating the manager so conflicting migrations fail with
+   `durable.ErrSchemaConflict` at startup.
 2. Watch `Publisher.Done()`, and close the manager before closing the publisher.
 3. For local runs without storage, use `actor.NewVolatile`; for unit tests, use
    [`godotest`](testing.md#test-your-own-actors).

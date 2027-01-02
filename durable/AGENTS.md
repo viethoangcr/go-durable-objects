@@ -36,6 +36,7 @@ and offline `doctl export`.
 5. **Takeover `.ack` preservation:** On `claim()` takeover, check `p.observation(...)` before stamping wall-clock `Observed` so existing idle `.ack` timestamps are never overwritten.
 6. **Alarm hints:** Write a hint before the save that needs it: nothing restores a lost one. A local session may show that an alarm is wanted, never that it is not. Delete an unwanted hint only if `leader.json` no longer has the transition stored in the hint.
 7. **Concurrency:** `p.gcRouter` is an `atomic.Pointer` field. `TestDistributedSimulation` runs 5 seeds under `-short` and 50 seeds in full/CI runs.
+8. **Deletes:** The cleanup reads the clock, then `leader.json`, and writes it before it deletes the history of an actor without an owner. An owner decides with a time from before its CAS. A claim reads `leader.json`, then the clock. Before a rule changes, change the [TLA+ specification](../spec/README.md) and run `./scripts/spec.sh`. Then play all stories of `TestEveryFailure` (`EVERY_FAILURE=0/16` to `15/16`), and check that it still finds a bug added on purpose.
 
 ## Recipe: Adding a Field to `manifest` or `snapshotLink`
 

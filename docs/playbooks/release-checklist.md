@@ -1,79 +1,43 @@
-# Playbook: Release Checklist
+# Playbook: release checklist
 
-Releases are made by the [`Release`](../../.github/workflows/release.yml)
-workflow, never by pushing a tag. A tag publishes the Go module and the module
-proxy keeps it permanently, so the workflow publishes only after `check` and
-`image` pass:
+Use the [`Release`](../../.github/workflows/release.yml) workflow for every release. Never push a `v*` tag manually. Pushing a tag publishes the Go module permanently to the Go module proxy, so the workflow publishes only after `check` and `image` pass.
 
-1. **check**: the version is valid for the API changes, the tag is unused,
-   `ci.yml` and `kind.yml` are green on the commit, there are no known
-   vulnerabilities, and `./scripts/test-consumer.sh` and
-   `./scripts/test-starter.sh` pass against the commit without replacements.
-2. **image**: the container image is built, reports its version, and is
-   published to GitHub Container Registry (GHCR) with an SBOM, provenance
-   attestation, and cosign signature.
-3. **publish**: the tag is pushed with the release deploy key (the only actor
-   allowed to create `v*` tags, via the `release` environment) and the GitHub
-   release is created on that existing tag.
-4. **verify**: the consumer and starter tests pass against the tag, the image
-   can be pulled without credentials, and `./scripts/verify-release.sh` finds
-   the same version, commit, and digest in the tag, both `godo` and `doctl`
-   `-version` outputs, the provenance, the signature, and the release notes. It
-   first waits up to 35 minutes for the Go proxy and checksum database.
+The workflow runs four jobs in order:
 
-## Before
+1. **check**: Verifies that the version matches the API changes, the tag is unused, `ci.yml` and `kind.yml` passed on the commit, no known vulnerabilities exist, and `./scripts/test-consumer.sh` and `./scripts/test-starter.sh` pass against the commit without `replace` directives.
+2. **image**: Builds the container image, verifies its `-version` output, and pushes it to GitHub Container Registry (GHCR) with an SBOM, a provenance attestation, and a cosign signature.
+3. **publish**: Pushes the tag using the release deploy key (the only credential allowed to create `v*` tags, guarded by the `release` environment) and creates the GitHub release on that tag.
+4. **verify**: Waits up to 35 minutes for the Go proxy and checksum database, runs the consumer and starter tests against the published tag, pulls the container image without credentials, and runs `./scripts/verify-release.sh`. That script checks that the tag, `godo -version`, `doctl -version`, provenance, signature, and release notes all report the same version, commit, and digest.
 
-- [ ] The version follows [compatibility](../reference/compatibility.md).
-- [ ] The [migration guide](../guides/upgrading.md#migration-guide) covers every
-  breaking or deprecated API and changed default.
-- [ ] Storage-format or rollback limits are known
-  (see [storage format changes](storage-format-changes.md)).
-- [ ] `toolchain` in `go.work` matches the `Dockerfile`,
-  `examples/inventory/Dockerfile` and `examples/starter/template/Dockerfile` and
-  is the latest stable Go. The `go` directive in `go.mod` follows the
-  [minimum version policy](../reference/compatibility.md#minimum-go-version).
-- [ ] `examples/starter/template/go.mod.tmpl` requires the version being released,
-  or for a candidate the version it leads to.
-- [ ] `ci.yml` and `kind.yml` ran on the latest `main` commit. A merge does not start
-  `kind.yml`, and a Dependabot auto-merge starts neither: use
-  `gh workflow run kind.yml --ref main` and `gh workflow run ci.yml --ref main`.
-- [ ] For v1.0.0, the
-  [tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blocker.
+## Before you release
 
-`./scripts/check-release.sh <version>` checks the version and the pins (needs
-network access for `gorelease`). Running the workflow below requires `gh` CLI
-and permissions to dispatch workflows and approve the `release` environment.
+- [ ] The version follows the [compatibility policy](../reference/compatibility.md).
+- [ ] The [migration guide](../guides/upgrading.md#migration-guide) covers every breaking change, deprecated API, and changed default.
+- [ ] Storage-format and rollback limits are documented (see [rolling-safe storage format changes](storage-format-changes.md)).
+- [ ] The `toolchain` directive in `go.work` matches `Dockerfile`, `examples/inventory/Dockerfile`, and `examples/starter/template/Dockerfile`, and uses the latest stable Go release. The `go` directive in `go.mod` follows the [minimum Go version policy](../reference/compatibility.md#minimum-go-version).
+- [ ] `examples/starter/template/go.mod.tmpl` requires the version you are releasing (or, for a release candidate, the final version it leads to).
+- [ ] Both `ci.yml` and `kind.yml` passed on the latest `main` commit. Merging a PR does not start `kind.yml`, and a Dependabot auto-merge starts neither. Trigger them with `gh workflow run kind.yml --ref main` and `gh workflow run ci.yml --ref main`.
+- [ ] For v1.0.0, the [v1.0.0 tracker](https://github.com/viethoangcr/go-durable-objects/issues/46) has no open blockers.
 
-## Release
+Run `./scripts/check-release.sh <version>` to verify the version and toolchain pins before dispatching the workflow (it needs network access for `gorelease`). You need the `gh` CLI and permission to dispatch workflows and approve the `release` environment.
 
-Start with a candidate such as `v0.2.0-rc.1` when the workflow, the image or
-storage changed.
+## Run the release
+
+Start with a release candidate such as `v0.2.0-rc.1` when the release workflow, container image, or storage format changed.
 
 ```sh
 gh workflow run release.yml --ref main -f version=v0.1.0
 ```
 
-If a job fails before `publish`, no Go tag or GitHub release exists, but GHCR
-image tags/digests may already have been pushed; rerunning with the same version
-can overwrite them.
+If a job fails before `publish`, no Go tag or GitHub release exists yet. GHCR image tags and digests may already have been pushed, and rerunning with the same version overwrites them.
 
-## After
+## After the release
 
-- [ ] All four jobs pass. On the first release the image package may be private:
-  make it public in the package settings, then rerun `verify`.
-- [ ] Edit the generated notes, keeping the image digest, to link the migration guide and
-  call out breaking changes, new or renamed
-  environment variables, a raised minimum Go version, and storage or rollback
-  limits.
-- [ ] The version appears on
-  [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
-- [ ] After the first release, replace the commit-hash advice in
-  `examples/inventory/README.md` and the `replace` advice in
-  `docs/guides/starter.md`.
+- [ ] All four workflow jobs pass. On the first release, the GHCR package may default to private. Make it public in the GitHub package settings, then rerun only the `verify` job from the workflow run (do not re-dispatch the whole workflow, because the tag now exists).
+- [ ] Edit the generated release notes while keeping the image digest. Link the migration guide and list breaking changes, new or renamed environment variables, any raised minimum Go version, and storage or rollback limits.
+- [ ] Confirm that the version appears on [pkg.go.dev](https://pkg.go.dev/github.com/viethoangcr/go-durable-objects).
+- [ ] After the first release, replace the commit-hash install advice in `examples/inventory/README.md` and the `replace` directive advice in `docs/guides/starter.md`.
 
-## Bad release
+## Handling a bad release
 
-Never move, delete, reuse or manually push a `v*` tag (rulesets block all three,
-and only the release deploy key can create one). Fix it in a new patch version,
-and add a `retract` directive with the reason to `go.mod` in that patch so
-`go get` avoids the bad one.
+Never move, delete, reuse, or manually push a `v*` tag. Repository rulesets block moving, deleting, and reusing tags, and only the release deploy key can create one. Instead, fix the issue in a new patch version and add a `retract` directive with the reason to `go.mod` in that patch so `go get` skips the bad release.

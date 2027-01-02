@@ -38,6 +38,12 @@ Run it again: `op-1` is already in the cart, so nothing is added. `-local` loses
 state on exit. For durable state, drop the flag and set
 [object storage](../../docs/guides/storage.md).
 
+Run the tests against the real service (needs Go and a C compiler):
+
+```sh
+node --test examples/state/cart.test.ts
+```
+
 ## How a change works
 
 1. `get` returns `{"revision":7,"state":{…}}`. A new actor has revision 0 and state `null`.

@@ -262,15 +262,17 @@ func (l *turnLoop) startPublish(ctx context.Context) error {
 	return nil
 }
 
-// closeDB closes the idle SQLite handle, or declines while work is unpublished.
+// closeDB closes the idle SQLite handle, or declines while work is unpublished
+// or a call waits.
 func (l *turnLoop) closeDB() error {
 	a := l.a
-	if a.dirty.Load() || l.pending != nil || l.flight != nil {
-		a.m.mu.Lock()
+	a.m.mu.Lock()
+	if a.dirty.Load() || l.pending != nil || l.flight != nil || len(a.calls) > 0 {
 		a.closing = false
 		a.m.mu.Unlock()
 		return nil
 	}
+	a.m.mu.Unlock()
 	if l.db.Close(l.head.Pos) != nil || a.closedDB(l.path) != nil {
 		return ErrUnavailable
 	}

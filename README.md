@@ -5,11 +5,12 @@ central database, cache, message broker, or consensus cluster. You define actors
 in Go, build your own server, and call it from any language.
 
 Instead of storing every user's or room's data in one shared database, `godo`
-gives each entity—a chat room, document, shopping cart, or AI agent session—its
-own small **SQLite database** controlled by one single-writer worker (**an actor**)
-at a time. All durable state, ownership locks, and optional point-in-time history
-live in **object storage** (Cloudflare R2, Amazon S3, or Azure Blob)—the only
-external service required.
+gives each entity its own small **SQLite database** controlled by one
+single-writer worker (**an actor**) at a time. Examples include a chat room, a
+document, a shopping cart, or an AI agent session. All durable state, ownership
+locks, and optional point-in-time history live in **object storage** (Cloudflare
+R2, Amazon S3, or Azure Blob). Object storage is the only external service you
+need.
 
 ## Why durable actors?
 
@@ -35,8 +36,8 @@ object storage fit together.
 
 ## Quick start
 
-Requires **Go 1.27+** and a C compiler (SQLite uses CGO). A `protoc` toolchain
-is only needed when editing `proto/`.
+Requires **Go 1.27 or newer** and a C compiler (SQLite uses CGO). A `protoc`
+toolchain is only needed when editing `proto/`.
 
 ```sh
 CGO_ENABLED=1 go run ./examples/cmd/godo -local
@@ -45,8 +46,8 @@ CGO_ENABLED=1 go run ./examples/cmd/godo -local
 This is a demo server with sample actors. For your own app, copy the
 [starter application](docs/guides/starter.md).
 
-`-local` runs in-memory on `127.0.0.1` and loses all state when stopped. Leave
-it running and try any of the bundled examples:
+`-local` uses an in-memory store on `127.0.0.1` and loses all state when
+stopped. Leave it running and try any of the bundled examples:
 
 - **Counter (HTTP + idempotency):** Send a write with an `Idempotency-Key`,
   then read the value. Repeating the first command replays the saved result
@@ -72,15 +73,16 @@ it running and try any of the bundled examples:
 
 ## API overview
 
-Every actor is addressed by `(namespace, id)`—for example, namespace `counter`
+Every actor is addressed by `(namespace, id)`. For example, namespace `counter`
 and actor ID `demo`:
 
 - **HTTP (`127.0.0.1:8080`):** `POST /v1/actors/{namespace}/{id}/{method}` with
   raw request bytes and optional `Idempotency-Key` / `X-Request-Timeout-Ms`
   headers.
 - **gRPC (`127.0.0.1:9090`):** Plaintext [`ActorService.Invoke`](proto/actor/v1/actor.proto)
-  and bidirectional `ActorService.Stream` (8 MiB max unary message; Go clients
-  receiving >4 MiB must set `grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`).
+  and bidirectional `ActorService.Stream`. The maximum unary message is 8 MiB.
+  Go gRPC callers that receive more than 4 MiB must set
+  `grpc.MaxCallRecvMsgSize(actor.DefaultMaxBytes)`.
 - **WebSocket (`127.0.0.1:8080`):** `GET /v1/actors/{namespace}/{id}/ws` for
   durable event replay, ephemeral broadcasts, and streamed calls. See
   [resumable streams](docs/guides/streams.md).
@@ -92,19 +94,22 @@ TypeScript/Python checklist) for safe retries and stream cursors.
 > Keep it behind a trusted network or authenticating upstream, or embed `godo`
 > with TLS and [authorization hooks](docs/guides/transports-and-auth.md).
 
-Mutations require a key unique within the actor. Reusing a key for different
-request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
-`429` / gRPC `ResourceExhausted`. See
+Mutations require a key unique within the actor's current generation (deleting
+the actor starts a new generation). Reusing a key for different request bytes
+returns HTTP `409` / gRPC `AlreadyExists`. Overload returns HTTP `429` / gRPC
+`ResourceExhausted`. See
 [idempotency and errors](docs/guides/embedding.md#idempotency-and-errors).
 
-## Persistence, deployment & alarms
+## Persistence, deployment, and alarms
 
-- **Object storage (R2, S3, Azure Blob):** Set `BUCKET_URL` (e.g.
+- **Object storage (R2, S3, Azure Blob):** Set `BUCKET_URL` (for example,
   `r2://bucket-name/cluster`), `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, and
   `R2_SECRET_ACCESS_KEY`, then run `CGO_ENABLED=1 go run ./examples/cmd/godo`.
   See [storage and recovery](docs/guides/storage.md) for R2, S3, and Azure
-  setup, leases, compaction, and optional point-in-time recovery. Export any
-  actor's SQLite file offline without a running cluster:
+  setup, leases, compaction, and optional point-in-time recovery. Point-in-time
+  history is off by default (`PITR_WINDOW_DAYS=0`). Export any actor's SQLite
+  file offline with the same storage environment variables and no running
+  cluster:
   ```sh
   CGO_ENABLED=1 go build -o doctl ./cmd/doctl
   ./doctl export counter demo -o latest.sqlite
@@ -135,7 +140,7 @@ request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
    [compatibility](docs/reference/compatibility.md), and
    [upgrading](docs/guides/upgrading.md).
 
-## Development & repository layout
+## Development and repository layout
 
 ```sh
 ./scripts/run-validation.sh --suite fast # ~1 min offline lint + -short -race loop
@@ -156,11 +161,11 @@ all except `tools`; `./...` stops at module boundaries).
 | [`actor`](actor) | Actor registry, turns, streams, alarms, HTTP/gRPC/WS server, auth hooks |
 | [`durable`](durable) | Object-storage publisher (R2/S3/Azure), leases, compaction, PITR, export |
 | [`client`](client) | CGO-free HTTP and WebSocket client |
-| [`godotest`](godotest) | In-memory test harness for user actors |
+| [`godotest`](godotest) | In-memory test library for your actors |
 | [`cmd/doctl`](cmd/doctl/main.go) | Offline read-only SQLite export CLI |
-| [`examples/cmd/godo`](examples/cmd/godo/main.go) | Bundled demo server & Kubernetes entrypoint |
+| [`examples/cmd/godo`](examples/cmd/godo/main.go) | Bundled demo server and Kubernetes entrypoint |
 | [`examples`](examples) | Beacon chat, Folio editor, ACP agents, inventory, upstreams, starter |
-| [`proto`](proto) | HTTP/gRPC/WebSocket protocol contract |
+| [`proto`](proto) | gRPC service and message definitions |
 | [`deploy`](deploy) | Kubernetes manifests (`single`, `multi`, `hpa`, `sticky-ingress`) |
 | [`docs`](docs/README.md) | Full documentation index |
 
@@ -168,10 +173,10 @@ all except `tools`; `./...` stops at module boundaries).
 
 Start with the [documentation index](docs/README.md), or jump directly to:
 
-- [Architecture overview](docs/architecture.md) — mental model, concepts, and data flow
-- [Starter application](docs/guides/starter.md) & [Embedding `godo`](docs/guides/embedding.md) — build a custom service
-- [Schema design](docs/guides/schema-design.md) — SQLite tables, JSON columns, and safe migrations
-- [Object storage & recovery](docs/guides/storage.md) — R2, S3, Azure, leases, and `doctl export`
-- [Configuration reference](docs/reference/configuration.md) & [Tuning](docs/guides/tuning.md) — every env var and production preset
-- [Kubernetes](docs/guides/kubernetes.md) & [Operations](docs/operations/operations.md) — deploy, monitor, and handle incidents
-- [Compatibility](docs/reference/compatibility.md) & [Upgrading](docs/guides/upgrading.md) — version guarantees and migration steps
+- [Architecture overview](docs/architecture.md): mental model, concepts, and data flow
+- [Starter application](docs/guides/starter.md) and [Embedding `godo`](docs/guides/embedding.md): build a custom service
+- [Schema design](docs/guides/schema-design.md): SQLite tables, JSON columns, and safe migrations
+- [Object storage and recovery](docs/guides/storage.md): R2, S3, Azure, leases, and `doctl export`
+- [Configuration reference](docs/reference/configuration.md) and [Tuning](docs/guides/tuning.md): every env var and production preset
+- [Kubernetes](docs/guides/kubernetes.md) and [Operations](docs/operations/operations.md): deploy, monitor, and handle incidents
+- [Compatibility](docs/reference/compatibility.md) and [Upgrading](docs/guides/upgrading.md): version guarantees and migration steps

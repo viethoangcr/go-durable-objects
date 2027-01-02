@@ -1,28 +1,29 @@
-# Implicit State Machines
+# Implicit state machines
 
 `godo` encodes most lifecycle state in struct flags, timestamps, and immutable
 object-storage records rather than explicit `status` enums. This reference
 documents the implicit state machines **not** already drawn in:
 
-- [`docs/architecture.md`](../architecture.md) — coarse actor residency
-  (`Cold → Activating → Hot ↔ WarmDormant → Draining`) and the publication
-  pipeline (`Speculate → Provisional/GroupWait → Flush → CAS`).
-- [`docs/reference/evolution-v1-to-v3.md`](evolution-v1-to-v3.md) — two-tier
+- [`docs/architecture.md`](../architecture.md): coarse actor residency
+  (`Cold`, `Activating`, `Hot`, `WarmDormant`, `Draining`) and the publication
+  pipeline (`Speculate`, `Provisional`/`GroupWait`, `Flush`, `CAS`).
+- [`docs/reference/evolution-v1-to-v3.md`](evolution-v1-to-v3.md): two-tier
   eviction lifecycle and storage pipeline.
 - [`docs/rfcs/adaptive-eviction.md`](../rfcs/adaptive-eviction.md) and
-  [`docs/rfcs/eviction-policies-comparison.md`](../rfcs/eviction-policies-comparison.md)
-  — eviction tiers, pressure bands, and policy benchmarks.
+  [`docs/rfcs/eviction-policies-comparison.md`](../rfcs/eviction-policies-comparison.md):
+  eviction tiers, pressure bands, and policy benchmarks.
 
-> **Reading guide & key terms:** New to `godo`? Read the
+> **Reading guide and key terms:** New to `godo`? Read the
 > [architecture glossary](../architecture.md#2-core-concepts) first
 > (`generation`, `epoch`, `manifest CAS`, `turn`, `fencing`). Operators
-> debugging failover or drain only need **Section 1**; application developers
-> only need **2.1, 2.2, 2.5, and 2.6**; runtime contributors use all three
+> debugging failover or drain only need **section 1**. Application developers
+> only need **2.1, 2.2, 2.5, and 2.6**. Runtime contributors use all three
 > sections.
 
-Diagrams are organized top-down along the request path: **Cluster → Actor
-Runtime → Durable Storage**. Edge labels stay short so diagrams remain readable;
-exact guards, timeouts, and invariants sit directly beneath each diagram.
+Diagrams are organized top-down along the request path: **Cluster**, then
+**Actor Runtime**, then **Durable Storage**. Edge labels stay short so diagrams
+remain readable. Exact guards, timeouts, and invariants sit directly beneath
+each diagram.
 
 ## Index
 
@@ -50,9 +51,9 @@ exact guards, timeouts, and invariants sit directly beneath each diagram.
 
 ### 1.1 Node lease & graceful drain
 
-Each boot registers a random node ID under `meta/nodes/` and renews its
-heartbeat via CAS. Lease validity gates admission only; manifest CAS remains
-the sole ownership authority.
+Each boot registers a random node ID under `meta/nodes/<id>.json` and renews
+its heartbeat via CAS. Lease validity gates admission only; manifest CAS
+remains the sole ownership authority.
 
 ```mermaid
 stateDiagram-v2
@@ -77,12 +78,13 @@ stateDiagram-v2
 
 - **Deadlines:** Local hard fence is `start + TTL` (`start + TTL - 5s` in
   clustered mode), extended from each renewal's **start** time. A delayed
-  success never revives an expired boot. `Ready()` requires `> 1s` left;
-  `Live()` requires `> 0s`. The App lease watchdog (`cluster.go`) fails the app
-  and invokes `OnLeaseLoss` on expiry or a scheduler pause `≥ 3×TTL`; the
-  `examples/cmd/godo` server exits when that fires outside normal shutdown.
-- **Clustered failure guard:** A failed renewal with remaining time
-  `≤ min(4s, TTL/5)` fences immediately so peers can take over cleanly. Lease
+  success never revives an expired boot. `Ready()` requires more than `1s` left;
+  `Live()` requires more than `0s`. The App lease watchdog (`cluster.go`) fails
+  the app and invokes `OnLeaseLoss` on expiry or a scheduler pause of at least
+  `3×TTL`. The `examples/cmd/godo` server exits when that fires outside normal
+  shutdown.
+- **Clustered failure guard:** A failed renewal with remaining time at most
+  `min(4s, TTL/5)` fences immediately so peers can take over cleanly. Lease
   renewal wraps its context with `store.WithoutThrottleWaits` so storage
   throttle backoff never steals time from the next renewal tick.
 - **Cordon:** `Router.Cordon` immediately rejects cold placements and handoffs.
@@ -97,6 +99,15 @@ stateDiagram-v2
   same five-second budget. If `AnnounceDrain(true)` sees pending actor release
   retries, it returns an error and leaves the node in `Draining` until retries
   finish or the lease expires.
+- **Archived heartbeats:** Daily GC on one node moves a heartbeat from
+  `meta/nodes/<id>.json` to `meta/dead/<id>.json` when it is not this node's
+  heartbeat and its LIST timestamp is at least `24h` behind the newest object in
+  the scan. It compares store timestamps, never its own clock. It copies the
+  heartbeat with a conditional create, checks that an existing archived copy has
+  the same body, then deletes the live object. `readBeat` falls back to
+  `meta/dead/` when the live object is missing. `DeleteImmutable` allows
+  deleting live node heartbeats but not archived ones, so archived heartbeats
+  stay.
 - **Termination:** `FailedStart` returns an error from `Open` without closing
   `Done`. Both `Stopped` and `Fenced` close `Done`, which drains streams and
   rejects new calls and publications.
@@ -120,6 +131,9 @@ stateDiagram-v2
 
 - **First GET:** Peer discovery sends it once a heartbeat is older than TTL/4, so the
   wait usually starts before the first call for one of the owner's actors.
+- **Archived fallback:** `readBeat` reads `meta/dead/<id>.json` when the live
+  heartbeat is missing, so a takeover still waits a full TTL from the archived
+  copy.
 - **Bypass:** Empty owner or self owner is immediately eligible without a GET.
 - **Fail-closed:** A missing or malformed heartbeat fails closed without
   advancing state. The first sight of even a dead boot returns `ErrOwned`.
@@ -257,6 +271,11 @@ stateDiagram-v2
   (`FNV-1a(namespace, id) % 4`). Stream pools are capped at 64 peers (including
   detached pools with active borrowers); idle pools shrink once `streamPeers`
   reaches 32.
+- **Certificate reload:** Peer TLS credentials (`tls.crt`, `tls.key`, `ca.crt`)
+  are read again for every new client or server handshake. If a file is
+  unreadable or the key does not match, the last good credentials stay in use
+  and the node logs `peer certificate not reloaded`. A valid certificate from
+  the wrong CA is not detected when the files load.
 
 ---
 
@@ -288,8 +307,8 @@ stateDiagram-v2
 ```
 
 - **Mailbox bounds:** `MaxRequests`, `MaxBytes`, and `MaxTotalBytes`. `MaxWait`
-  only bounds the wait in `Queued`; once the loop wins `claimed`, the caller
-  waits for the output gate.
+  only bounds the wait in `Queued` and, before it, for an idle eviction (2.3);
+  once the loop wins `claimed`, the caller waits for the output gate.
 - **Pre-turn rejects:** Calls past their mailbox deadline (`expires`) return
   `ErrOverloaded` before the handler runs.
 - **Post-gate effects:** Stream events dispatch in order before `Replied`.
@@ -374,15 +393,22 @@ stateDiagram-v2
 ```
 
 - **Declined close invariant:** If `case <-a.closeDB:` sees `a.dirty`, a pending
-  batch, or an in-flight publish, it **must** reset `a.closing = false` under
-  `Manager.mu`; otherwise future calls are permanently rejected as overloaded.
+  batch, an in-flight publish, or a waiting call, it **must** reset
+  `a.closing = false` under `Manager.mu`; otherwise the actor is never idle
+  again, so it is never closed or evicted.
+- **Call during a close:** It is queued. If the close has already started, the
+  actor keeps its slot and reopens the file.
 - **Warm reopen:** `HandleClosed` keeps the session and disk reservation. A
   corrupt or missing idle file fails the current call with `ErrUnavailable`; a
   subsequent call activates fresh from the manifest.
-- **Release:** `Evict` requires an idle, stream-empty actor. `Drain` closes
-  streams first, sets `releasing = true`, and lets the final dirty batch use
-  `PublishAndRelease`. `finish` deletes `m.actors[key]`, frees warm/cold
-  restore slots, notifies the eviction policy, and fails remaining queued calls.
+- **Release:** `Evict` requires an idle, stream-empty actor. A request that
+  arrives while an idle eviction is releasing waits for `Finished`, bounded by
+  `MaxWait`, then activates the actor again. If `MaxWait` expires first, the
+  request returns `ErrOverloaded` before dispatch, so a retry with the same
+  idempotency key is safe. `Drain` closes streams first, sets `releasing = true`,
+  and lets the final dirty batch use `PublishAndRelease`. `finish` deletes
+  `m.actors[key]`, frees warm and cold restore slots, notifies the eviction
+  policy, and fails remaining queued calls.
 
 ### 2.4 SQLite working copy & schema bootstrap
 
@@ -454,9 +480,10 @@ stateDiagram-v2
 - Every handler read with migrations pending previews them from the committed
   version. Internal reads (stream replay, `Warm`) use only `_do_*`
   tables and skip the preview.
-- Before a claim at `Schema > 0`, and before the first commit of a new version, the
-  publisher compares the namespace's migration history with `meta/schemas/`. A new
-  version is recorded after its migrations ran and before the manifest CAS.
+- Before a claim at `Schema > 0`, and before a commit that needs a new schema
+  version, the publisher compares the namespace's migration history with
+  `meta/schemas/`. It records a new version after its migrations ran and before
+  the manifest CAS.
 - A failing script returns `ErrMigration`: the turn rolls back, no key is recorded
   and the actor stays loaded.
 
@@ -531,6 +558,10 @@ stateDiagram-v2
   actors uses up no retry.
 - A lost publication reply does not issue a second `retryAlarm`, though if the
   CAS landed it may already have consumed a retry or cleared the alarm.
+- A delivery for an actor that is already running another alarm waits up to
+  `1s` (`alarmTurnaround`) for the running delivery to finish. If it is still
+  running after that, delivery fails with `ErrOverloaded` and is retried after
+  `5s`. A duplicate trigger for the same running hint is ignored.
 
 #### Wake-hint index (`meta/alarms/`)
 
@@ -569,8 +600,10 @@ stateDiagram-v2
 - `readShards` reads each list that the node owns at the start, every 5 minutes and
   when `Router.MembersChanged` reports that a node joined, drains or is gone. It
   tries a failed read again after 5 s.
-- `scanAlarms` stops at the first hint that is due after the next read, or when the
-  node has 100,000 timers. It skips namespaces without an alarm handler.
+- `scanAlarms` stops at the first hint due after the `5 min 30 s` horizon, or
+  when the node has 100,000 timers. It sets no timer for namespaces without an
+  alarm handler, and warns when due hints belong to them. If a list has more due
+  hints than timer slots, the read retries after `5 s`.
 
 ### 2.7 Eviction pressure hysteresis & policy queues
 
@@ -600,7 +633,7 @@ stateDiagram-v2
   or `Critical`. `SweepPlan` itself uses raw percentage thresholds from the same
   snapshot. FD / open-DB / reserved-disk pressure routes **only** to Tier-1
   demotion and write-behind early-flush, never to Tier-2 cold eviction.
-  Instantaneous memory `≥ 92%` sheds cold admission immediately.
+  Instantaneous memory at or above `92%` sheds cold admission immediately.
 
 #### Policy entry queues
 
@@ -670,10 +703,11 @@ stateDiagram-v2
   actor. Older promises stay: see [history](../guides/storage.md#history-pitr_window_days).
 - `EmptyOwned` stays empty across reads and `Warm` calls.
 - `DeleteAll` checks the caller's generation token and owner eligibility, sets
-  `Deleted=true`, clears `Owner`/`Journal`/`PrevSeg`, increments `Epoch`, and
-  retires any alarm hint. Calling `DeleteAll` on an already-tombstoned matching
-  generation is a no-op. Alarm claims reject tombstoned or mismatched-hint
-  manifests.
+  `Deleted=true`, clears `Owner`/`Journal`/`PrevSeg`, and increments `Epoch`.
+  Before the tombstone CAS it writes a cleanup reminder due at the next midnight
+  UTC at least one hour ahead, so GC removes the actor's data. It retires any
+  alarm hint. Calling `DeleteAll` on an already-tombstoned matching generation
+  is a no-op. Alarm claims reject tombstoned or mismatched-hint manifests.
 
 #### Journal entry placement
 
@@ -681,17 +715,18 @@ stateDiagram-v2
 stateDiagram-v2
     direction LR
     [*] --> NewBatch: encode LTX
-    NewBatch --> InlineOpen: inline fits (≤24 KiB)
-    NewBatch --> ExternalOpen: batch 1, >24 KiB, or spill
+    NewBatch --> InlineOpen: batch > 1, inline fits (at most 24 KiB)
+    NewBatch --> ExternalOpen: batch 1, over 24 KiB, JOURNAL_INLINE=0, or spill
     InlineOpen --> SealedPacked: overflow seals .seg
     ExternalOpen --> SealedExternalRef: overflow seals .seg
     SealedPacked --> [*]
     SealedExternalRef --> [*]
 ```
 
-- Inline entries use zstd only when raw size `≥ 256` bytes and compression
-  saves `> 16` bytes.
-- With `JOURNAL_INLINE=0` (`Format.DisableInline`) every batch is external.
+- Inline entries use zstd only when raw size is at least `256` bytes and
+  compression saves more than `16` bytes.
+- Batch 1 is always external. With `JOURNAL_INLINE=0` (`Format.DisableInline`)
+  every batch is external.
 - When appending a new entry would exceed 64 KiB or 32 entries:
   - If the new entry is inline and fewer than 4 entries are open, it spills
     externally instead of sealing (anti-thrash).
@@ -745,12 +780,15 @@ stateDiagram-v2
   these reads and gives the slot back. If a read ahead fails, `restore` reads this
   file again and then one file at a time, because reads at the same time share the
   connection. If that fails too, `Restoring` fails.
-- **Compaction & `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
-  during `stage()`, and re-acquires it to install. `Prepared` holds the
-  verified snapshot for the next publish, or the release, to install. At the
-  hard 512-delta / 240 MiB barrier, compaction installs it with its own CAS.
-  `Close` does not wait for a snapshot that is still uploading; GC deletes it. Before the upload, `stage()` writes a
-  [cleanup reminder](../guides/storage.md#offline-export-and-retention), and it stops the upload after 30 minutes.
+- **Compaction and `Prepared`:** `compact()` freezes one boundary, drops `s.mu`
+  during `stage()`, and re-acquires it to install. `Prepared` holds the verified
+  snapshot for the next publish or release to install. At the hard 512-delta or
+  240 MiB barrier, compaction installs it with its own CAS. `Close` does not
+  wait for a snapshot that is still uploading; GC deletes an uninstalled upload
+  once the manifest has no owner. Before the upload, `stage()` writes a
+  [cleanup reminder](../guides/storage.md#offline-export-and-retention) when
+  this session has not yet written one for that due time, and it stops the
+  upload after 30 minutes.
 - **`PublishAndRelease` vs. `Close`:** `PublishAndRelease` sets
   `s.released = true` (never `s.closed = true`) so `Close` still closes
   `s.image`, clears `s.tracker`, and deletes `s.key` from `p.active`.
@@ -760,9 +798,9 @@ stateDiagram-v2
   so `release()` can clear ownership only if that exact manifest is current.
   A `PublishAndRelease` resolved this way has cleared the owner, so it also sets
   `s.released` and `Close` sends nothing.
-- **Bounded release retries:** Non-fenced release errors retry with 1–10s
-  backoff up to 256 concurrent retries; exceeding 256 cancels the node lease so
-  peers can recover ownership.
+- **Bounded release retries:** Non-fenced release errors retry with 1 to 10
+  seconds of backoff. Up to 256 retries run at once; when that limit is reached,
+  the publisher cancels the node lease so peers can recover ownership.
 
 ### 3.3 PITR observation receipt
 
@@ -800,12 +838,12 @@ stateDiagram-v2
     Attempt --> DefiniteConflict: not applied (attempt 0)
     Attempt --> DefiniteError: non-ambiguous error (attempt 0)
     Attempt --> Reconcile: retry conflict or ErrOutcomeUnknown
-    Attempt --> Unknown: retry error or invalid version
+    Attempt --> Unknown: retry error or bad returned version
 
     Reconcile --> Applied: GET body matches + new version
     Reconcile --> GuardLost: guard changed or missing
     Reconcile --> Attempt: guard unchanged & retries left
-    Reconcile --> Unknown: GET error, cancel, or retries exhausted
+    Reconcile --> Unknown: GET error, cancel, invalid version, or retries exhausted
 
     Applied --> [*]
     DefiniteConflict --> [*]

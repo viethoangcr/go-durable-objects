@@ -1,108 +1,126 @@
 # RFC: Choose how much history to keep, and keep none by default
 
-> **Status:** Proposed · 2027-01-01
+> **Status:** Built, in pull requests [212](https://github.com/viethoangcr/go-durable-objects/pull/212) to [219](https://github.com/viethoangcr/go-durable-objects/pull/219) · 2027-01-01
+>
+> "Before" means the code before these pull requests.
 >
 > **Algorithms and proof:** [`pitr-window-algorithms.md`](pitr-window-algorithms.md)
 
 ## 1. In short
 
-`godo` is a server that runs many small programs, called actors. Each one has its own database, which `godo` stores as
-files in a bucket (S3, R2 or Azure Blob). Today it also keeps every older version of each actor for 7 days, so that an operator can go back in time. Going back in time is called
-**point-in-time recovery**, or **PITR**. Everyone pays for it, and few people use it.
+`godo` is a Go runtime that runs many small stateful programs, called **actors**. Each actor has its own SQLite database, which `godo` stores as files in an object-storage bucket (Amazon S3, Cloudflare R2, or Azure Blob). Before these changes, `godo` also kept every older version of every actor for 7 days so an operator could recover past state. Restoring an actor's database to an earlier point is called **point-in-time recovery**, or **PITR**. Everyone paid the storage and request cost for it, even though most workloads do not use it.
 
-We propose four changes:
+Four things are new (bundled together because cleaning up history and checking alarms shared the same "scan every actor" scaling bottleneck, and parallel file reads pair with keeping fewer snapshots):
 
-1. **A setting.** `PITR_WINDOW_DAYS` says how many days of history to keep. The default is **0**: keep only the
-   newest version. Each actor remembers what it has promised, so a shorter setting never deletes what a longer one still covers.
-2. **Cheaper history.** With PITR on, keep all the small changes but only a few of the full copies.
-3. **Faster start.** When an actor moves to another node, read its files at the same time instead of one after another.
-4. **Work only when something is due.** Cleaning up and waking actors use reminders, sorted by time. Today, both read **every
-   actor that was ever created**, once a day.
+1. **A setting (`PITR_WINDOW_DAYS`).** Choose how many days of history to keep (`0` to `30`). The default is **`0`**: keep only the newest version. Each actor records its own retention window in its pointer file, so lowering the setting never deletes saves that an earlier setting already promised to keep.
+2. **Cheaper history.** With PITR on, keep every small change in the window, but only a few of the large full-database snapshots.
+3. **Faster start.** When an actor moves to another node, read its files in parallel instead of one after another.
+4. **Work only when something is due.** Both history cleanup and alarms now use time-sorted reminders. Before, one node scanned **every actor ever created**, once a day.
 
-What it brings, measured with a simulated bucket:
+What this brings, measured with a simulated bucket:
 
 - With PITR off, a 4.9 MiB actor that saves once a second needs **3.3 MiB after a day instead of 8.8 GiB**.
-- With PITR on, history typically needs about **half** the space. The best case saved 78%, a very small actor nothing.
-- Starting an actor on another node is typically **2.6 times faster** on S3 (1.6 to 3.5 times).
-- An actor that nobody uses costs **no requests at all**, only its storage. With 300 million actors, one daily cleanup today would cost about $110 on
-  R2. With reminders, it costs about $0.10 for every 10,000 actors that were used.
-- Alarms ring **on time**, instead of typically 2.2 s late, with **60 times fewer** requests.
+- With PITR on, 7 days of history typically needs about **half** the space (22% to 100% of before; best case saved 78%, a tiny actor nothing).
+- Starting an actor on another node is typically **2.7 times faster** on S3 (1.6 to 3.5 times).
+- An idle actor costs **no requests at all**, only its storage. With 300 million actors where 10,000 make a snapshot in a day, one daily cleanup pass cost about **$110** on R2 before. With reminders, it costs about **$0.10 a day** with PITR off (or **$0.15 to $0.30** with PITR on).
+- Alarms of open actors ring **on time**, instead of typically 2.2 s late (closed actors add only the time to open them), with **60 times fewer** bucket `LIST` requests.
 
-The most important question is whether we can delete files and **never lose data**. [Section 5](#5-how-we-make-sure-no-data-is-lost)
-answers it. The tests described there already found real mistakes in our own design, which are now fixed. They have
-**not run on a real bucket yet**. A [second document](pitr-window-algorithms.md) shows each algorithm as a picture and a short program, and proves that it is safe.
+The central question is whether we can delete files and **never lose data**. [Section 5](#5-how-we-make-sure-no-data-is-lost) answers it. Those checks found real bugs in our own design, which are now fixed, though they have **not yet run on a real cloud bucket**. A [second document](pitr-window-algorithms.md) gives the state diagrams, pseudocode, hand proof, and TLA+ model check.
 
-**This is for v0.1, and it is not compatible with files of earlier versions.** Actors keep their newest version, but not the history made so far ([section 8](#8-upgrading)).
+**Upgrading (pre-v0.1):** stop all nodes before starting the new version. Existing actors keep their newest version, but pre-upgrade history cannot be restored ([section 8](#8-upgrading)).
 
-**Decisions**
+**Quick reference for operators**
+
+| Task | How |
+|---|---|
+| Set the window | Server env `PITR_WINDOW_DAYS=0..30` (default `0`), or Go `durable.RetentionConfig{PITRDays: 0..30}`. Read once when a node starts. |
+| Restore an earlier state | Run `doctl export` (writes a standalone SQLite file without touching the live actor). |
+| Lower or turn off the window | Safe to roll out: saves already made keep their previous promise; new saves use the shorter window. |
+| Bucket lifecycle rules | Never put expiry rules on `meta/alarms/` or `meta/cleanup/` (or on actor data). |
+
+**Key design decisions**
 
 | Decision | Our choice |
 |---|---|
-| The window gets shorter, from 7 to 3 days. When does it count? | After 7 days, so that every promise is kept. After 4 days is possible too ([section 4.5](#45-the-setting)). |
-| How do we check the idea, and not only the code? | With a specification in TLA+ ([second document, section 6](pitr-window-algorithms.md#6-why-tla)) |
-| When is a release safe enough? | When it passes the checks in [section 5.7](#57-what-a-release-must-pass) |
-
-0 days means only the newest version, and 0 is the default.
+| Default window | `0` days (newest version only) |
+| Window shrinks from 7 to 3 days. When does 3 days take full effect? | After 7 days (starting day 28), so every existing promise is kept. After 4 days is a one-line alternative ([section 4.5](#45-the-setting)). |
+| How do we check concurrency orderings, not just code? | A TLA+ specification in `spec/` ([second document, section 6](pitr-window-algorithms.md#6-why-tla)) |
+| When is a release safe enough? | When it passes the gates in [section 5.7](#57-what-a-release-must-pass) |
 
 ## 2. Words used here
 
 | Word | Meaning |
 |---|---|
-| **Actor** | A small program with its own database, for example one shopping cart |
-| **Node** | A server that runs actors. If it dies, another node takes over its actors. |
-| **Owner** | The one node that may save an actor at the moment |
-| **Bucket** | The storage service. It is the only place where data must survive; a node's memory and disk are throwaway. |
-| **Save** | One successful write to an actor. The code calls it a *commit*. |
-| **Change** | What one save changed. It is small. |
-| **Snapshot** | A full copy of the actor's database at one save. It is much larger than a change. |
-| **Pointer** | The small file `leader.json`. It names the owner, the snapshot in use and the newest save. |
-| **Window** | How many days back you can go |
-| **Alarm** | An actor can ask to be woken at a certain time |
-| **Reminder** | A tiny file in the bucket: "look at this actor at this time". Its name starts with the time, so a list of reminders is sorted by time. |
+| **Actor** | A small program with its own SQLite database, such as one shopping cart. |
+| **Node** | A server running `godo`. If it dies, another node takes over its actors. |
+| **Owner** | The single node currently allowed to save writes for an actor. |
+| **Lease** | A node's periodic sign of life in the bucket. When it expires, other nodes treat that node as dead. |
+| **Bucket** | The object-storage service (S3, R2, Azure Blob). Only the bucket must survive crashes; node memory and disk are throwaway caches. |
+| **Save** | One committed write to an actor (called a *commit* or *batch* in the code). |
+| **Change** | The small delta produced by one save. |
+| **Snapshot** | A full copy of the actor's database at one save. Much larger than a change. |
+| **Current snapshot** | The snapshot named by the pointer, used to open the newest version. |
+| **Snapshot note** | A tiny companion file (`.idx`) next to each snapshot. It records both the **previous snapshot** and the **history base**. Notes stay even if a snapshot body is deleted. |
+| **History base** *(base)* | The kept snapshot from which saves before a later snapshot can be restored. |
+| **Pointer** | The small file `leader.json`. It names the owner, the **epoch** (ownership counter), the current snapshot, the newest save, and the actor's retention window. |
+| **Window** | How many days back an operator can restore saves. |
+| **Promised** | A save covered by a retention window that has not expired yet. |
+| **Alarm** | A scheduled wake-up time requested by an actor. |
+| **Reminder** | A tiny file in the bucket meaning "look at this actor at this time". Its name starts with the timestamp, so bucket listings return due reminders first. |
+| **Reminder shard** | One of 16 time-sorted prefixes in the bucket (`meta/alarms/` or `meta/cleanup/`). Each shard is assigned to one node. |
+| **Cleanup node** | The node assigned to an actor's cleanup shard. It can be a **different node** from the actor's owner. |
 
-To open an actor, a node reads the pointer, takes the snapshot in use, and applies the changes made after it.
+**Owned vs. free actors.** An actor is *owned* (open) while a node holds it in memory to serve requests, and *free* (closed) after the owner releases it (normally after an hour of idle time). To open a free actor, a node **claims** it by writing its name into the pointer. To recover from a crashed owner whose lease has expired, another node **takes over** by writing its own name into the pointer.
 
-**How a node takes over an actor.** Every node writes a sign of life to the bucket every few seconds. If the signs of the owner stop
-for long enough, another node writes its own name into the pointer. From then on it is the owner. The old
-node, if it is still alive, can no longer change the pointer, so it can no longer save.
+Every pointer update uses a **compare-and-swap** (conditional write): the bucket accepts the new pointer only if nobody changed it since the node read it. Each claim or takeover also adds 1 to the pointer's **epoch** number, and every file an owner uploads includes that epoch in its name. If a crashed owner wakes up late, its pointer writes fail and every node can tell which files belonged to an earlier epoch.
 
-## 3. How it works today
+To open an actor's newest version, a node reads the pointer, loads the current snapshot, and applies the changes made after it.
 
-### 3.1 The example
+## 3. How `godo` stores an actor — and what worked differently before
 
-We use one actor in the whole document: a shopping cart called `cart`. To keep the numbers easy:
+### 3.1 The running example
+
+We use one actor throughout this document: a shopping cart called `cart`. To keep the arithmetic easy:
 
 - It is saved **once a day**, so save 6 happens on day 6.
-- A snapshot is made **after every 4 saves**: at save 4, 8, 12 and so on.
-- A change is **2 MiB** and a snapshot is **10 MiB**.
+- **Save 1** is a special case: it holds the entire initial database and acts as the starting snapshot until snapshot 4 exists.
+- A new **snapshot** is made after every **4 saves**: at saves 4, 8, 12, and so on.
+- Each **change** is **2 MiB** and each **snapshot** is **10 MiB**.
 
-This is simplified. Real actors save far more often, snapshots follow a slightly different rule, and small changes are first kept
-inside the pointer. We also do not count the small helper files ([appendix A](#appendix-a-details-for-implementers)). The steps are the same.
+Real actors differ in a few small ways (details in [Appendix A](#appendix-a-details-for-implementers)), without changing the logic:
 
-### 3.2 Saving
+- Real actors save much more often, and snapshots trigger on file count or total change size rather than every 4 saves.
+- Small changes are stored inline inside `leader.json` first and then bundled into segment files (`.seg`).
+- Helper files (`.idx` notes and `.ack` timestamp files) are omitted from the simple file counts below.
+- In our `cart` example, the owner keeps `cart` open continuously; normally an idle actor is released after an hour, which installs any ready snapshot immediately.
 
-| Day | What the owner does | Which snapshot the pointer uses |
+### 3.2 Saving *(unchanged)*
+
+This core write path is the same before and after our changes:
+
+| Day | What the owner does | Current snapshot in pointer |
 |---|---|---|
-| 1 | Save 1. It contains the whole new database. | None yet. Start from save 1. |
-| 2, 3 | Saves 2 and 3: store the change, then update the pointer | None yet |
-| 4 | Save 4. Afterwards, upload **snapshot 4** in the background. | None yet |
-| 5 | Save 5. The same pointer update puts **snapshot 4 in use**. | Snapshot 4 |
-| 8 | Save 8. Afterwards, upload snapshot 8. | Snapshot 4 |
-| 9 | Save 9. The pointer update puts snapshot 8 in use. | Snapshot 8 |
+| 1 | Save 1 (contains the entire initial database) | Save 1 |
+| 2, 3 | Saves 2 and 3: upload the change, then update the pointer | Save 1 |
+| 4 | Save 4. Afterwards, upload **snapshot 4** in the background. | Save 1 |
+| 5 | Save 5. The same pointer update makes **snapshot 4** current. | Snapshot 4 |
+| 8 | Save 8. Afterwards, upload **snapshot 8**. | Snapshot 4 |
+| 9 | Save 9. The same pointer update makes **snapshot 8** current. | Snapshot 8 |
 | 10 | Save 10 | Snapshot 8 |
 
-Two things matter for safety:
+Notice why snapshot 4 waits until day 5 to become current: piggybacking it onto the next save's pointer update saves an extra bucket `PUT`. (If the actor goes idle and is released, or hits a hard limit of changes, the owner writes the pointer immediately.)
 
-- **A save counts only when the pointer is updated.** The caller gets "saved" after that, never before.
-- **Only one node can win.** The bucket accepts a new pointer only if nobody else changed it in the meantime. If a new
-  node took over, the old one can no longer save.
+Two rules protect every save:
 
-### 3.3 What is in the bucket on day 10
+- **A save counts only when the pointer update succeeds.** The caller receives "saved" after that, never before.
+- **Only one node can win.** Compare-and-swap guarantees that once another node takes over, the old owner can no longer update the pointer.
+
+### 3.3 What was in the bucket on day 10 *(before)*
 
 ```mermaid
 flowchart LR
     subgraph H [Kept only for history: 9 files]
-        C1[changes 1 to 4] --- S4[snapshot 4] --- C2[changes 5 to 8]
+        C1[save 1 + changes 2 to 4] --- S4[snapshot 4] --- C2[changes 5 to 8]
     end
     subgraph N [The newest version: 4 files]
         P[pointer] --> S8[snapshot 8] --- C3[changes 9 and 10]
@@ -110,56 +128,52 @@ flowchart LR
     H ~~~ N
 ```
 
-To open the newest version, a node needs only 4 files: the pointer, snapshot 8, and changes 9 and 10. The other 9 files
-are there for history only.
+To open the newest version, a node needs only 4 files: the pointer, snapshot 8, and changes 9 and 10. The other 9 files exist only for history.
 
-### 3.4 Going back in time
+### 3.4 Going back in time *(before)*
 
-An operator wants the cart as it was on **day 6**:
+An operator wants `cart` as it was on **day 6**, and runs the offline CLI tool `doctl export`. It writes a standalone SQLite database file to disk without touching the live actor (to roll back a live actor, the operator restores from that exported file).
 
-1. The pointer says: snapshot 8. That is too new.
-2. Next to each snapshot is a small note. The note of snapshot 8 names the snapshot before it: snapshot 4.
-3. Take snapshot 4 and apply changes 5 and 6. Done.
+1. The pointer names snapshot 8, which is newer than day 6.
+2. The note (`.idx`) next to snapshot 8 names the snapshot before it: snapshot 4.
+3. `doctl export` loads snapshot 4 and applies changes 5 and 6.
 
-### 3.5 The daily cleanup
+### 3.5 Daily cleanup *(before)*
 
-Once a day, one node deletes what is older than 7 days. On **day 12** you may go back to day 5 at most. Snapshot 4 is the
-newest snapshot that is old enough to reach day 5, so the cleanup keeps it and everything after it. It deletes changes 1 to 4.
+Once a day, one node deleted files older than 7 days. On **day 12**, you could go back to day 5 at most. Snapshot 4 was the newest snapshot at or before day 5, so cleanup kept snapshot 4 and everything after it, and deleted save 1 and changes 2 to 4.
 
-To find out what is old, the node reads the pointer of **every** actor, also of those that nobody has used for years.
+To find what was old, that single node read the pointer of **every actor ever created**, including actors untouched for years.
 
-### 3.6 Alarms
+### 3.6 Alarms *(before)*
 
-`cart` can ask to be woken on day 14 at 9:00. The owner first writes a reminder to the bucket, and then saves. There are 16 lists of reminders, and each list belongs to
-one node. That node reads the beginning of its list **every 5 seconds** and wakes the actors that are due.
+`cart` can ask to be woken on day 14 at 9:00. The owner first writes an alarm reminder to the bucket, then saves the alarm in the pointer. The reminders live in 16 shards, each owned by one node. That node read the front of its shard **every 5 seconds** and woke due actors.
 
-There is also a daily check. At its start and then once a day, one node reads **every** actor that can have alarms, and writes missing reminders again.
+There was also a daily repair pass: at startup and once a day, one node read **every** actor that could have alarms and rewrote any missing reminders. Alarms are off by default (`ALARMS_ENABLED=0`), in which case no node reads alarm shards.
 
-### 3.7 What is wrong with it
+### 3.7 What was wrong with it
 
-| Problem | Measured with a simulated bucket, or calculated |
+| Problem | Measured (simulated bucket) or calculated |
 |---|---|
-| Everyone pays for history, even if nobody uses it | A 4.5 MiB actor that saves every 30 s fills 728 MiB after 8 days |
-| Most of that is full copies | About 440 of the 728 MiB are snapshots |
-| Moving an actor to another node is slow | 0.45 s on S3 and 2.4 s on R2 for a 4.6 MiB actor, because files are read one after another |
-| Extra writes only for history | Up to half of all writes, for actors that save now and then |
-| The 7 days cannot be changed | They are fixed in the code |
-| Cleaning and the alarm check read every actor, every day | For 300 million actors: about $110 for each pass on R2, and 295 days if they are read one after another. So a pass would never finish in a day. |
-| Nodes look for alarms even if none is due | 276,480 list requests a day, about $37 a month on R2 |
+| Everyone paid for 7-day history, even if unused | A 4.5 MiB actor saving every 30 s filled 728 MiB after 8 days |
+| Most of that space was full copies | About 440 of the 728 MiB were snapshots |
+| Moving an actor to another node was slow | 0.45 s on S3 and 2.4 s on R2 for a 4.6 MiB actor (files read one by one) |
+| Extra writes only for history | Up to half of all writes (a small `.ack` timestamp file after idle saves) |
+| The 7-day window was fixed | Hard-coded in `godo` |
+| Daily cleanup read every actor ever created | For 300 million actors: ~$110 per pass on R2, taking 295 days sequentially (never finishing in a day) |
+| Idle alarm polling wasted `LIST` requests | 276,480 `LIST` requests/day (~$37/month on R2), even with zero alarms due |
 
 ## 4. The new design
 
 ### 4.1 PITR off: keep only the newest version
 
-This is the default. The owner deletes old files as soon as a new snapshot replaces them.
+This is the default (`PITR_WINDOW_DAYS=0`). The owner deletes old files in the background as soon as a new snapshot becomes current.
 
-On **day 9**, the pointer update puts snapshot 8 in use. From now on nobody needs snapshot 4 or changes 5 to 8. The owner
-deletes these 5 files in the background. (Changes 1 to 4 went on day 5, in the same way.)
+On **day 9**, save 9's pointer update makes snapshot 8 current. Nobody needs snapshot 4 or changes 5 to 8 any more, so the owner deletes those 5 files right away. (Save 1 and changes 2 to 4 were deleted on day 5 in the same way.)
 
 ```mermaid
 flowchart LR
     subgraph D [Deleted by the owner]
-        C1[changes 1 to 4] --- S4[snapshot 4] --- C2[changes 5 to 8]
+        C1[save 1 + changes 2 to 4] --- S4[snapshot 4] --- C2[changes 5 to 8]
     end
     subgraph N [All that is left on day 10: 4 files]
         P[pointer] --> S8[snapshot 8] --- C3[changes 9 and 10]
@@ -167,552 +181,496 @@ flowchart LR
     D ~~~ N
 ```
 
-**How the owner knows what to delete.** It uploaded these files itself, or read them when it took over the actor. It
-keeps their names in a short list in memory, so it needs no extra request to find them.
+**How the owner knows what to delete.** It uploaded those files itself, or read them when opening the actor. It tracks their names in a short in-memory list, so deleting them costs no `LIST` request.
 
-**What we give up.** Today, if snapshot 8 were damaged in the bucket, someone could rebuild the data by hand from snapshot 4 and
-changes 5 to 8. With PITR off this second copy is gone. That is why the owner **reads every new snapshot back and
-checks it** before it is put in use. It does this today, and it now matters more.
+**What we give up.** Before, if snapshot 8 were silently corrupted in the bucket later, someone could rebuild the database by hand from snapshot 4 and changes 5 to 8. With PITR off, that older copy is gone. That is why the owner **downloads and verifies every new snapshot** before making it current. It always did this, and it now matters more.
 
-**If the owner crashes before it deletes,** the files stay until the next reminder for this actor is due, typically one or two days
-([section 4.4](#44-reminders-work-only-when-something-is-due)).
+**If the owner crashes before deleting,** those old files wait for the actor's cleanup reminder—typically up to a day, or up to two days if a snapshot was uploaded but never made current ([section 4.4](#44-reminders-work-only-when-something-is-due)).
 
 ### 4.2 PITR on: all changes, few snapshots
 
-Changes are small and snapshots are large. With all the changes and *one* old snapshot, you can rebuild every later save.
-So we keep **every change** in the window, but only **a few snapshots**.
+Changes are small and snapshots are large. With all the changes and *one* older snapshot, you can rebuild any later save. So with PITR on, we keep **every change** in the window, but only **a few snapshots**.
 
-Snapshots are still made after every 4 saves, because a recent one makes opening the actor fast. The difference is what
-happens to a snapshot when the next one replaces it: usually, it is deleted.
+Snapshots are still created every 4 saves so opening the actor stays fast. The difference is what happens when a newer snapshot replaces an older one: most replaced snapshot bodies (`.ltx`) are deleted, while their tiny **notes (`.idx`) stay**.
+
+Here is how the stored files link together:
+
+- `pointer` → `current snapshot` → changes after it
+- each snapshot's `note` (`.idx`) → `previous snapshot` **and** `history base` (the kept snapshot that restores saves before it)
 
 ```mermaid
 flowchart LR
-    S1[save 1<br/>full copy] --- C1[changes 2 to 12] --- S12[snapshot 12<br/>kept] --- C2[changes 13 to 24] --- S24[snapshot 24<br/>in use] --- C3[change 25]
-    X[snapshots 4, 8, 16, 20<br/>deleted]
+    S1[save 1<br/>full copy] --- C1[changes 2 to 12] --- S12[snapshot 12<br/>kept] --- C2[changes 13 to 24] --- S24[snapshot 24<br/>current] --- C3[change 25]
+    X[snapshots 4, 8, 16, 20<br/>bodies deleted; notes stay]
 ```
 
-This is `cart` on day 25, with a window of 30 days. To get **day 18**, start from snapshot 12 and apply changes 13 to 18. Today you would
-start from snapshot 16 and apply 2 changes. Going back is slower now, but it is rare, and this is a trade we accept.
+This is `cart` on day 25 with a 30-day window. To restore **day 18**, `doctl export` walks the `.idx` notes backward (`24 → 20 → 16`, skipping the deleted snapshot bodies), reads the history base (`snapshot 12`) from snapshot 20's note, loads snapshot 12, and applies changes 13 to 18. Before, it started from snapshot 16 and applied 2 changes. Going back in time is slower now, which is a trade we accept because restores are rare.
 
-The note next to a snapshot now also names **the last kept snapshot**. The note of snapshot 24 says "history before me starts at snapshot 12", so a
-reader finds it at once.
+**Which snapshots are kept?** The owner keeps a snapshot as a history base when both are true:
 
-**Which snapshots are kept?** The owner keeps a snapshot when both are true:
+- since the previous history base, the changes add up to at least **2 times** the snapshot's size;
+- those changes are at least **16 MiB**, or at least **1 day** has passed.
 
-- since the last kept one, the changes add up to at least **2 times** the size of the snapshot;
-- these changes are at least **16 MiB**, or at least a **day** has passed.
-
-In our example, changes 2 to 8 are 14 MiB, less than twice a snapshot (20 MiB), so snapshot 8 is not kept. Changes 2 to 12 are 22 MiB, so
-snapshot 12 is. An actor with few changes keeps few snapshots. We tried other values and the space needed hardly
-changed, so these numbers do not need a setting.
+In our `cart` example: changes 2 to 8 total 14 MiB, less than twice a snapshot (20 MiB), so snapshot 8 is not kept. Changes 2 to 12 total 22 MiB (≥ 20 MiB, ≥ 16 MiB, and ≥ 1 day), so **snapshot 12 is kept**. An actor with few changes keeps few snapshots. The owner also keeps a snapshot before accumulated changes exceed the replay cap ([Appendix A](#appendix-a-details-for-implementers)). Testing other thresholds barely changed total space ([Appendix B](#appendix-b-more-measurements)), so these constants do not need a setting.
 
 ### 4.3 Faster start on another node
 
-On day 11, the node dies and another one takes over. It needs the pointer, snapshot 8 and changes 9, 10 and 11.
+On day 11, the owner dies and another node takes over `cart`. It needs the pointer, snapshot 8, and changes 9, 10, and 11.
 
-- **Today** a node cannot guess file names, and each change contains only the name of the one before it. The node must read 11 to learn
-  about 10, and 10 to learn about 9.
-- **New:** change 11 also lists all earlier ones since the snapshot. The node reads 11, then 9 and 10 together. It starts
-  reading while it is still taking over the actor.
+- **Before:** every file name contains a random 128-bit ID (so names are never reused), meaning a node cannot guess them. Each change file only named the one before it, so the node had to read 11 to learn 10's name, and 10 to learn 9's name.
+- **Now:** sealed change segments (`.seg`, which bundle small changes) list all earlier segments since the current snapshot. The node starts reading snapshot 8 and the newest segment *while* claiming the pointer, then fetches all earlier segments in parallel.
+
+At the end, it reads the pointer one more time to verify that no other node took over while it was rebuilding the database.
 
 ```mermaid
 flowchart LR
-    subgraph T [Today: one after another]
-        A1[pointer] --> A2[take over] --> A3[change 11] --> A4[change 10] --> A5[change 9] --> A6[snapshot 8]
+    subgraph T [Before: seven waits]
+        A1[pointer] --> A2[take over] --> A3[change 11] --> A4[change 10] --> A5[change 9] --> A6[snapshot 8] --> A7[pointer again]
     end
-    subgraph W [New: three waits]
-        B1[pointer] --> B2[take over, and read<br/>snapshot 8 and change 11] --> B3[changes 9 and 10<br/>together]
+    subgraph W [Now: four waits]
+        B1[pointer] --> B2[take over, and read<br/>snapshot 8 and change 11] --> B3[changes 9 and 10<br/>together] --> B4[pointer again]
     end
 ```
 
-If the take-over fails, the node throws away what it has read. This works with PITR on and off.
+After a crash, there are up to two short reads before takeover (both before and now): the last save's `.ack` confirmation timestamp (if present) and the dead owner's lease. If the takeover fails, the node discards what it prefetched. This works with PITR on and off.
 
 ### 4.4 Reminders: work only when something is due
 
-Over the years, an application creates hundreds of millions of actors, and only a few of them are used in a week. So no job may look at all actors. Instead, **whoever
-creates work for later writes a reminder**. Alarms already have reminders. Now cleaning gets them too.
+Over time, an application creates hundreds of millions of actors, while only a small fraction are active in any week. No background job may scan all actors. Instead, **whoever creates future work writes a reminder first**. Alarms already used reminders; now history cleanup uses them too.
+
+Importantly, **the node that owns an actor and the cleanup node assigned to its reminder shard can be different nodes**, working concurrently on the same bucket.
 
 ```mermaid
 flowchart LR
-    O[owner of cart] -->|before it uploads snapshot 8| L["list 5 of 16, sorted by time<br/>day 9: clean cart<br/>day 12: clean order-7<br/>day 40: clean user-3"]
-    L -->|only what is due| N[the node that has list 5] --> C[cleans cart,<br/>and nothing else]
+    O[owner of cart] -->|before uploading snapshot 8| L["cleanup shard 5 of 16, sorted by time<br/>day 9: clean cart<br/>day 12: clean order-7<br/>day 40: clean user-3"]
+    L -->|reads only what is due| N[cleanup node for shard 5] --> C[cleans cart,<br/>and nothing else]
 ```
 
-There are 16 lists for alarms and 16 for cleaning. Each list belongs to one node, as today. If that node dies, another one gets the list. A list is sorted by time, so the
-node reads only its beginning and stops at the first reminder that is not due. The cost does not depend on how many actors exist.
+There are 16 reminder shards for alarms and 16 for cleanup, each assigned to one node. If that node dies, another node inherits its shards. Because keys start with the due timestamp, a node reads only the front of its shard and stops at the first reminder that is not due yet. Work scales with active actors, not total actors ever created.
 
-**Cleaning, with `cart` and PITR off:**
+**Cleanup walkthrough (`cart`, PITR off):**
 
-1. **Day 8.** Before the owner uploads snapshot 8, it writes the reminder "clean `cart` on day 9".
-2. **Day 9, early.** The reminder is due. Snapshot 8 is not in use yet, so there will be something to clean later. The node writes a reminder for day 10, and then deletes this
-   one.
-3. **Day 9, later.** Save 9 puts snapshot 8 in use. The owner deletes snapshot 4 and changes 5 to 8, as in [section 4.1](#41-pitr-off-keep-only-the-newest-version).
-4. **Day 10.** Only the newest version is left, so the node deletes the reminder. If the owner had crashed on day 9 before it deleted the files, they would be deleted now.
+1. **Day 8.** Before uploading snapshot 8, the owner writes a reminder: "clean `cart` on day 9".
+2. **Day 9, early.** The reminder is due. Snapshot 8 is not current yet, so cleanup writes a reminder for day 10 and deletes the day 9 one.
+3. **Day 9, later.** Save 9 makes snapshot 8 current. The owner deletes snapshot 4 and changes 5 to 8 ([section 4.1](#41-pitr-off-keep-only-the-newest-version)).
+4. **Day 10.** Only the newest version remains, so the cleanup node deletes the reminder. (Had the owner crashed on day 9 before deleting, cleanup would delete those files now.)
 
-If nobody uses `cart` after this, **no node ever looks at it again**. With a window of 7 days the steps are the same, but the reminder is due about 8 days after the
-upload, when the old files have left the window.
+If nobody touches `cart` again, **no node ever inspects it again**. With a 7-day window, the steps are identical, except the reminder is due 7 to 8 days after the upload (once the old files leave the window), and the final reminder goes away once the owner has released the actor and all old saves have aged out ([section 4.6](#46-five-rules-for-deleting), rule 4).
 
-Three things make this safe:
+Three rules make reminders reliable:
 
-- **First the reminder, then the files.** So there is never a file to clean without a reminder. An upload must end within 30 minutes, long before its reminder is due.
-- **A reminder goes away only when nothing is left to clean.** Otherwise the next one is written first. If cleaning fails, it is tried again the next day.
-- **A dead owner is removed first.** If the owner is dead, the node takes its name out of the pointer before it cleans. A late request of the dead owner can then no longer put an old file in use.
+- **Write the reminder first, then upload the files.** Every snapshot upload gets a reminder due at least **1 hour** later, and every upload must finish within **30 minutes**—so when the reminder runs, the files are already visible. (See [section 9](#9-what-is-still-open) for the two rare crash/network exceptions that can leave a stray file until the next snapshot.)
+- **Delete a reminder only when nothing is left to clean.** Otherwise, write the next reminder before deleting the current one. If cleanup hits an error, it reschedules for the next day—unless the cleanup node has lost its lease, in which case it leaves the reminder untouched for a healthy node.
+- **Remove a dead owner first.** If the actor's owner is dead, the cleanup node clears the owner from the pointer before deleting anything, fencing any delayed writes from the dead node.
 
 **Alarms:**
 
-- The owner of the actor knows the alarm. If it is due in the next 5 minutes, the owner sets a timer in memory, and the alarm rings on time.
-- The node that has the list reads the beginning of it **every 5 minutes** instead of every 5 seconds, and sets timers for alarms that were set long ago.
-- When a node stops or dies, the others read its lists at once. So an alarm is late only as long as it takes to notice a dead node, about 20 to 30 seconds, as today.
-- If two nodes have a timer for the same alarm, the actor still runs it once. It checks this itself, as today.
+- When an actor saves an alarm due within the next ~5 minutes (5 min 30 s), the owner sets an in-memory timer so it rings on time.
+- Each alarm shard owner reads the front of its shard **every 5 minutes** instead of every 5 seconds, setting timers for alarms scheduled earlier.
+- When a node stops or dies, surviving nodes immediately read its shards, so crash delay stays at lease-expiry detection time (usually 20 to 30 seconds, as before).
+- If two nodes fire timers for the same alarm, the actor checks its own SQLite state and applies the alarm once. (External side effects after a crash may still retry and must be idempotent.)
 
-**The daily alarm check goes away.** The reminder is written before the save, and no step and no crash of `godo` loses it ([section 5.4](#54-results)). The check only helped if
-something else deletes reminders, for example a wrong rule in the bucket. So never put such a rule on `meta/alarms/`.
+**The daily alarm repair pass is gone.** Because a node always writes the alarm reminder *before* saving the pointer, no crash in `godo` loses one ([section 5.4](#54-results)). The daily scan only recovered from external deletions such as a misconfigured bucket expiry rule—so never put lifecycle expiry rules on `meta/alarms/` or `meta/cleanup/`.
 
-| | Today | New |
+| | Before | Now |
 |---|---|---|
-| Actors that are read for cleaning, each day | All | Only those with a due reminder |
-| Price of cleaning on R2, 300 million actors, 10,000 used a day | About $110 for each daily pass | About $0.10 a day |
-| List requests for alarms on a day without alarms | 276,480 | 4,608 |
-| How late an alarm is, typical and worst | 2.2 s and 5 s | On time |
-| Actors that are read by the daily alarm check | All that can have alarms | None |
-| Settings for alarms | On or off, number of lists, time between checks | On or off |
+| Actors read for cleanup each day | All ever created | Only those with a due reminder |
+| Daily R2 cleanup cost (300M total, 10,000 active/day) | ~$110 per pass | ~$0.10 (PITR off), ~$0.15–$0.30 (PITR on) |
+| Alarm `LIST` requests on a quiet day | 276,480 | 4,608 |
+| Alarm delay (typical / worst) | 2.2 s / 5 s | On time for open actors (closed adds open time; >100k queued timers fall back to 5-min scan) |
+| Actors read by daily alarm check | All in alarm namespaces | None |
+| Alarm settings | On/off, shard count, repair interval | On/off (`ALARMS_ENABLED`) |
 
 ### 4.5 The setting
 
-| `PITR_WINDOW_DAYS` | What you get |
+| `PITR_WINDOW_DAYS` (or `RetentionConfig.PITRDays`) | Behavior |
 |---|---|
-| `0` (default) | Only the newest version. No going back. |
-| `1` to `30` | Go back to any save of the last 1 to 30 days |
+| `0` (default) | Newest version only. No point-in-time recovery. |
+| `1` to `30` | Restore any save from the last 1 to 30 days. |
 
-**Each actor remembers its own window.** When a node takes over an actor, it writes its setting into the pointer. This is part of a write that happens anyway, so it costs nothing. If the
-new setting is different, one rule decides:
+Each node reads its setting **once at startup**. When a node claims or takes over an actor, it writes its setting into `leader.json` as part of that existing compare-and-swap (zero extra requests). If the new setting differs from the actor's previous setting, one rule governs the transition:
 
-**A save stays as long as any setting promised that covered it.**
+> **Changing the setting never shortens the retention already promised to a save. Raising the window extends any saves still in history.**
 
-For example, on day 20 the window of `cart` changes:
+For example, suppose `cart`'s window changes on **day 20** (right after save 20):
 
-| | What happens | When does the new window count fully? |
+| Change on day 20 | What happens | When the new window takes full effect |
 |---|---|---|
-| From 7 to **10** days | Nothing more is deleted until there are 10 days. | On day 23, after 3 days |
-| From 7 to **3** days | New saves get 3 days. Older ones keep their 7 days. The last of them, save 20, ends on day 27. | On day 27, after 7 days |
-| From 0 to 7 days | History starts now. Older saves are already gone. | On day 27 |
-| From 7 to 0 days | The same as for 3 days: the last old save ends on day 27. Then only the newest version stays. | On day 27 |
+| **7 → 10 days** | Nothing more is deleted until 10 full days accumulate. | Day 23 (after 3 days) |
+| **7 → 3 days** | New saves get 3 days. Older saves keep their 7 days—save 20 stays through day 27. | After day 27 (starting day 28, 7 days later) |
+| **0 → 7 days** | History starts now. Older saves are already gone. | Day 27 |
+| **7 → 0 days** | Same as 7 → 3: save 20 stays through day 27; then only the newest version stays. | After day 27 (starting day 28) |
 
-**After 7 days or after 4?** You could also let the 3 days count after 7 − 3 = 4 days. Then `cart` can go back to day 21 on day 24, and saves 18 to 20 are gone, although they were promised until days 25 to 27. This
-saves a little space for 3 days, and is a change of one line. We suggest to keep the promise.
+**Why wait 7 days instead of 4?** A naive rule for 7 → 3 days would notice that after `7 − 3 = 4` days (on day 24), `day 24 − 3 = day 21` has already passed day 20—and switch to 3 days early. That would delete saves 18 to 20 even though they were promised through days 25 to 27. Waiting 7 days keeps every promise at the cost of holding 3 extra days of space during a shrink.
 
-What follows from the rule:
+Consequences of storing the window in each actor's pointer:
 
-- **One node with a wrong setting cannot delete history any more.** It only gives the saves that it makes itself a shorter window. And with a different setting on each node, each save keeps what its own node promised.
-- **The node that cleans** uses what the actor remembers. If its own setting is longer, it uses that one.
-- **An actor that nobody uses** keeps the window it had. It does not need a new one, because it gets no new saves.
-- **Turning it off by mistake can be undone** while the old saves are still there: turn it on again.
+- **One misconfigured node cannot wipe history.** A node accidentally started with `PITR_WINDOW_DAYS=0` only gives *its own new saves* a 0-day window; earlier saves keep their existing promise.
+- **The cleanup node is defensive.** It uses whichever window is longer: the actor's recorded window or the cleanup node's own setting, so raising the fleet setting protects history immediately.
+- **Idle actors keep their window** until claimed again.
+- **Accidentally turning PITR off is reversible** until the old saves expire: simply raise the setting again.
 
-The exact rule has four numbers. It is explained and proved in the [second document](pitr-window-algorithms.md#32-the-window-of-one-actor).
+The exact four-number state machine and proof are in the [second document, section 3.2](pitr-window-algorithms.md#32-the-retention-window-of-one-actor).
 
 ### 4.6 Five rules for deleting
 
-The bucket has no undo, so every delete follows these rules:
+Object storage has no undo, so every deletion follows five rules:
 
 | Rule | Why |
 |---|---|
-| **1. Replace first, delete later.** Delete a file only after the pointer update that replaced it has succeeded. | A crash in between leaves too many files, never too few |
-| **2. If unsure, do not delete.** If the reply to the pointer update is lost, delete nothing. | The old snapshot may still be in use |
-| **3. Never use a file name twice,** and never use a replaced file again. Only the pointer is rewritten. | A delete that arrives an hour late can only hit a file that nobody needs |
-| **4. While an actor has an owner, the cleanup keeps one more.** It also keeps the snapshot named in the note of the snapshot in use, even if it is older than the window. | The owner may be about to rely on it. Without an owner, nobody can. |
-| **5. Without an owner, write the pointer first.** Before the cleanup deletes history that is too old, it writes the pointer once. | A node that is just taking over looked at its clock a moment earlier, and may still want this history. Now its write fails, and it starts again. |
+| **1. Replace first, delete later.** Delete old files only after the pointer update that replaced them succeeds. | A crash in between leaves extra files, never missing ones. |
+| **2. If unsure, delete nothing.** If the reply to a pointer update is lost (timeout/network error), delete nothing. | The old snapshot may still be current. |
+| **3. Never reuse a file name,** and never make a replaced snapshot current again. Of an actor's files, only `leader.json` is rewritten. | A delete request delayed by an hour can only hit a file nobody needs. |
+| **4. With PITR on, while an actor has an owner, cleanup keeps one more base.** Cleanup keeps the **history base** named in the current snapshot's note (and all changes after it), even if older than the window. | The live owner may be uploading a new snapshot that builds on that base. Once the actor is free, nobody can. |
+| **5. Without an owner, cleanup writes the pointer first.** Before deleting expired history of a free actor, cleanup writes `leader.json` once (unchanged, just to bump its compare-and-swap version). | A node mid-claim may have read an earlier clock and still expect that history. Bumping the version forces its claim to fail and retry with a fresh read. |
 
-"The cleanup" is the node that follows a reminder. Rules 4 and 5 are new. They prevent the mistakes described in [section 5.5](#55-the-mistakes-that-these-checks-found).
+Rules 4 and 5 are new; they close the concurrency bugs described in [section 5.5](#55-mistakes-these-checks-caught).
 
 ## 5. How we make sure no data is lost
 
-### 5.1 The promises and where we stand
+### 5.1 Guarantees, evidence, and exceptions
 
-We check these promises:
+We verify seven system **guarantees** (distinct from a save's retention *promise*):
 
-1. **A confirmed save is never lost.** If the caller was told "saved", it is there.
-2. **The newest version can always be opened.**
-3. **Every save that is still promised can be restored,** exactly as it was. The promise is the longest window of any setting that covered it.
-4. **You get the right data or an error,** never wrong data.
-5. **A request that is sent twice is applied once.**
-6. **An alarm that was saved has its reminder.**
-7. **A file that nobody needs has a reminder,** so it does not stay forever.
+| # | Guarantee | Checked by | Known exceptions |
+|---|---|---|---|
+| **1** | A confirmed save is never lost. | Fact F1, TLA+, `TestEveryFailure` | None in simulated tests; real cloud buckets not soaked yet (layer 5). |
+| **2** | The newest version can always be opened. | Fact F1, TLA+, `TestEveryFailure` | Same as #1, plus silent post-upload bucket corruption ([§5.8](#58-what-these-checks-cannot-promise)). |
+| **3** | Every promised save can be restored bit-for-bit. | Facts F2–F4, TLA+, `TestEveryFailure`, `TestHistoryRule` | A cleaning node whose clock is fast by more than 1 s can delete history early, as before. |
+| **4** | Restoring returns exact data or an error—never wrong data. | `TestDamagedObjects` + checksums/hashes | None observed (0 wrong-data cases across 39,382 restore attempts). |
+| **5** | A retried request with the same key applies once. | `TestEveryFailure` + idempotency tests | None observed. |
+| **6** | Every saved alarm has its reminder. | Fact F5 (hand proof), `TestEveryFailure`, `TestDistributedSimulation` | External deletion (e.g., wrong bucket lifecycle rule on `meta/alarms/`). |
+| **7** | Every file replaced by a snapshot has a cleanup reminder. | Fact F6 (hand proof), `TestEveryFailure` | Two space-only leaks until the next snapshot: an upload arriving >1 h late after its reminder ran, or a change uploaded just before a crash with no pointer write. |
 
-**Where we stand:** in all runs, no save was lost and no alarm was forgotten. There are two exceptions. A cleaning node with a wrong clock can delete
-history too early, as before. And an upload that arrives days late can leave a file without a reminder, which only costs space. This was on a **simulated** bucket. Nothing has run on a real bucket yet.
-[Section 5.8](#58-what-these-checks-cannot-promise) lists what we cannot promise.
+On the **final code**, across all runs of `TestEveryFailure`, **0 confirmed saves and 0 alarms were lost**. (The first full run *before* fixes caught two failure-handling bugs described in [§5.5](#55-mistakes-these-checks-caught).) All runs so far used a **simulated** bucket; nothing has run on a real cloud bucket yet. See [§5.8](#58-what-these-checks-cannot-promise) for full limits.
 
 ### 5.2 The main idea: check the bucket after every step
 
-A node's memory and disk are throwaway. So when a node dies, what is left is exactly **the bucket as it was at that moment**.
+Because node memory and disk are throwaway, a crash at any moment leaves **only the bucket as it existed at that exact step**.
 
-This makes the problem much simpler. We do not have to guess when a crash is dangerous. If the bucket is good after **every
-single step** of a story, then a crash at **any** moment of that story is safe.
+We therefore do not have to guess which crashes are dangerous: if the bucket satisfies every guarantee after **every single request** in a story, a crash at **any** moment in that story is safe.
 
 ```mermaid
 flowchart LR
     A[store change 9] --> OK1{good?} --> B[update pointer] --> OK2{good?} --> C[delete snapshot 4] --> OK3{good?} --> D[delete change 5]
 ```
 
-A **story** is a fixed list of events: 36 saves, during which the actor is stopped and started, moves to other nodes, and is cleaned up.
-After each step, the test stops everything and opens the newest version. History can only get worse when a file is deleted or a new snapshot is put in
-use, so after those steps it also restores **every save in the window**. It compares the whole database file with what was saved. Every request that got no answer
-is sent again, and the test checks that it was applied once. In every step it also looks for alarms and unneeded files without a reminder. At the end nobody uses the actor any more, and
-after some days only the newest version may be left: no old file, and no reminder.
+A **story** is a deterministic sequence of 36 saves during which the actor is evicted, moved across nodes, cleaned up, and (in some stories) has its window changed or is deleted and recreated. After every bucket mutation, the test pauses and restores the newest version. After every delete or new current snapshot, it also restores **every promised save in the window** and compares the full SQLite database checksum against what was originally saved. Ambiguous requests are retried to confirm once-only application, and every step checks for missing alarm or cleanup reminders. At the end, the actor goes idle and cleanup runs until only the newest version remains—zero replaced files and zero reminders.
 
-Then it plays the same story again and again, each time with **one failure at a different step**, until every kind of failure in
-[section 5.4](#54-results) has happened at every step where it can happen. The real code runs, with a bucket in memory and a simulated clock, so days pass in milliseconds.
+The test replays each story repeatedly, injecting **one failure at a different step each time** until every failure type in [section 5.4](#54-results) hits every eligible step. The real Go code runs against an in-memory bucket and virtual clock, so simulated days pass in milliseconds.
 
-### 5.3 Six layers of checks
+### 5.3 Five layers of checks
 
-No single test finds everything, so we use several that are weak in different places.
+No single method catches everything, so we combine five layers with complementary blind spots:
 
-| Layer | What it answers | State |
+| Layer | Question it answers | Artifact / status |
 |---|---|---|
-| **1. A specification in TLA+, and a proof** | Is the *idea* right, in every order of a story? | In `spec/` |
-| **2. Every failure at every step** | Is the *code* right when something fails? | `TestEveryFailure` |
-| **3. Damaged files** | Do we ever return wrong data? | `TestDamagedObjects` |
-| **4. Bugs added on purpose** | Would our tests notice a mistake? | Done by hand ([section 5.6](#56-do-the-tests-notice-mistakes)) |
-| **5. Real services** | Do S3, R2 and Azure behave as we assume? | **Not done yet** |
+| **1. TLA+ specification & proof** | Is the *algorithm* sound in every interleaving? | `spec/` (TLC + Apalache) |
+| **2. Every failure at every step** | Does the *code* stay safe under every single fault? | `TestEveryFailure` |
+| **3. Damaged files** | Can corruption ever return wrong data silently? | `TestDamagedObjects` |
+| **4. Planted bugs** | Would our tests and model actually catch regressions? | 23 code bugs + 11 TLA+ mutations ([§5.6](#56-do-the-tests-notice-mistakes)) |
+| **5. Real cloud services** | Do S3, R2, and Azure match our storage assumptions? | **Not done yet** |
 
-**About layer 1.** Two nodes, the owner's deletes and the cleanup all work at the same time. A test of the code tries only a few orders. So we wrote the rules
-down in TLA+, a language for this, and a program tries **every** order. In the specification, a snapshot can be made after any save, a node can be replaced or let go of the actor at any time, history can be
-switched on and off, and any delete may arrive late or never. The [second document](pitr-window-algorithms.md) explains it.
+**About layer 1.** Two owners, background deletes, and a cleanup node all act concurrently. Code tests explore only a handful of interleavings. Writing the rules in TLA+ lets TLC explore **every** interleaving of short stories (arbitrary snapshot timing, takeovers, window toggles, and delayed or dropped deletes), and lets Apalache check unbounded step counts. See the [second document](pitr-window-algorithms.md).
 
 ### 5.4 Results
 
-| Check | Runs of the story | Times the bucket was checked | Saves or alarms lost |
+| Check | Story runs | Bucket states checked | Confirmed saves or alarms lost |
 |---|---:|---:|---:|
-| The code: one failure at every step, for nine kinds of settings and actors | 29,336 | 10,146,349 | **0** |
-| The prototype before it: the same, and two failures in one story, slow uploads, and cleaning with a wrong clock | 70,274 | 19,174,314 | **0** |
+| Final code: 1 failure at every step, 10 actor/setting stories | 30,389 | 11,038,139 | **0** |
+| Earlier prototype (not in repo): same + 2 failures/story, slow uploads, wrong cleanup clock¹ | 70,274 | 19,174,314 | **0** |
 
-In 708 more stories, one in five writes got no answer. Nothing was lost there either.
+¹ In the wrong-clock prototype runs (1 day slow to 60 days fast), 0 confirmed saves or alarms were lost; a fast cleaning clock can still delete *history* early, as before.
 
-The first complete run was not clean. It found the last two mistakes of [section 5.5](#55-the-mistakes-that-these-checks-found). The numbers above are from the run after the fixes.
+In 708 additional prototype stories where 1 in 5 writes received no reply, 0 saves or alarms were lost. The first complete run on the final code was *not* clean—it caught the two failure-handling bugs in [§5.5](#55-mistakes-these-checks-caught). The table above reflects the run after fixing them.
 
-**The rule for the window.** We tried every sequence of up to three changes of the setting, and compared the four numbers in the pointer with a plain list of all promises: 4,190,165 comparisons, and no save was kept
-shorter than promised. After several changes, some are kept a little longer.
+- **Window rule (`TestHistoryRule` / `TestHistoryRuleInduction`):** Compared the 4-number rule against an explicit per-save promise list across every sequence of up to 3 setting changes: **4,190,165 comparisons** and **287,058 induction steps**, 0 early expirations (after multiple changes, some saves stay slightly longer than promised).
+- **Damaged files:** In the prototype, we corrupted, truncated, or removed every stored object in 2,716 ways and restored multiple points: **31,107** exact restores, **8,275** clean errors, **0** wrong-data returns. `TestDamagedObjects` repeats a subset on the production code.
 
-**Damaged files.** In the prototype, we damaged, cut short or removed every file in turn, in 2,716 ways. After each one we tried to restore several saves. We got the right data 31,107 times, an error 8,275
-times, and **wrong data 0 times**. `TestDamagedObjects` repeats a part of this on the code.
-
-**Failures that were played**
+**Failures injected in `TestEveryFailure`**
 
 | Failure | How it was played |
 |---|---|
-| A node dies | Before and after every request that changes the bucket |
-| The bucket answers with an error | Every request, reads too. This includes reminders. |
-| A request or its reply is lost | Every request |
-| A request arrives late | After another node has taken over: at once, 5 saves later and 15 saves later |
-| The bucket cannot be reached for a while | From every step on, for 9 s. The node is still the owner afterwards. |
-| The bucket refuses only the pointer | For 40 s. The node may be owner for only 20 s without contact, so it must give up. |
-| The bucket refuses all deletes | From every step on, until the end |
-| The bucket says "stored", but the file is damaged | Every snapshot and its note |
-| A snapshot is slow to upload | New saves, moves and cleanups happen during the upload |
-| The cleaning node has a wrong clock | Prototype only: from 1 day slow to 60 days fast. The newest version is safe. History can be deleted too early, as today. |
-| The setting is switched on and off, or changes its length | At every move, together with every failure above |
+| Node crash | Before and after every bucket write or delete |
+| Storage error | Every read, write, delete, and file listing for the actor and its reminders |
+| Lost request or reply | Every mutating request |
+| Delayed request | Delivered immediately, 5 saves later, and 15 saves later (usually after another node took over) |
+| Brief storage outage | 9 s outage from every step (owner keeps its lease) |
+| Pointer-only block | 40 s refusal of `leader.json` writes (node keeps its lease, cannot save until unblocked) |
+| All deletes refused | From every step until the end of the story |
+| Corrupted upload | Bucket acknowledges a damaged snapshot, `.idx` note, or `.seg` segment |
+| Slow snapshot upload | Saves, node moves, and cleanups happen while the upload is in flight |
+| Wrong cleanup clock | Prototype only: 1 day slow to 60 days fast (newest version stays safe; history can expire early) |
+| Window changes | Toggled on/off or resized at every node move, combined with every failure above |
+| Actor delete & recreate | One story deletes and recreates the actor, combined with every failure above |
 
-**Not played here:** an actor that is deleted and created again (existing tests cover it, without the new deletes), a node that runs out of memory, and wrong clocks on the
-owner.
+**Not covered by `TestEveryFailure`:** out-of-memory kills, wrong clocks on owners, failing reminder shard listings, restoring by timestamp (`.ack` files)—other tests cover timestamp restore and `.ack` handling.
 
-### 5.5 The mistakes that these checks found
+### 5.5 Mistakes these checks caught
 
-Our first design passed **500 long runs with random failures**, and it was still wrong. Here it is with `cart` and a window of
-**4 days**:
+Our very first design passed **500 long runs with random failures** and was still broken. Consider `cart` with a **4-day window** on **day 20**:
 
 ```mermaid
 flowchart TB
-    A["Day 20, owner: uploads snapshot 20.<br/>Its note says: history before me starts at snapshot 12"]
-    A --> B["Day 20, cleanup: snapshot 16 is in use and old enough.<br/>It deletes everything before it, also snapshot 12"]
-    B --> C["Day 21, owner: puts snapshot 20 in use and deletes snapshot 16,<br/>because the note of snapshot 20 says that snapshot 12 is enough"]
-    C --> D["Snapshots 12 and 16 are both gone:<br/>days 17, 18 and 19 cannot be restored"]
+    A["Day 20 (just before cutoff), owner: starts uploading snapshot 20.<br/>Snapshot 16 is still inside the window, so snapshot 20's note sets history base = snapshot 12."]
+    A --> B["Day 20 (moments later, past cutoff), cleanup: snapshot 16 is now old enough.<br/>It deletes everything before snapshot 16, including snapshot 12."]
+    B --> C["Day 21, owner: makes snapshot 20 current and deletes snapshot 16,<br/>relying on snapshot 20's note that snapshot 12 is the history base."]
+    C --> D["Snapshots 12 and 16 are both gone:<br/>days 17, 18, and 19 cannot be restored."]
 ```
 
-1. **Day 20, owner:** uploads snapshot 20. Its note says "history before me starts at snapshot 12".
-2. **Day 20, cleanup:** you may go back to day 16. Snapshot 16 is enough for that, so it deletes everything before it, also snapshot 12.
-3. **Day 21, owner:** puts snapshot 20 in use and deletes snapshot 16, because the note of snapshot 20 says that snapshot 12 is enough.
+Each node followed its own rule: the owner chose `base = snapshot 12` just before snapshot 16 crossed the 4-day cutoff, and cleanup deleted snapshot 12 just after. Together they erased both starting snapshots for days 17–19 (the newest version was never at risk). Random runs missed this because the timing window is narrow and the first harness mistook the hole for "older than the window".
 
-Now snapshots 12 and 16 are both gone. Days 17, 18 and 19 are inside the window, but there is nothing to start from. Each step was right on its own. The **newest** version was never at risk. The random runs missed it for two reasons:
-they seldom reach this situation, and they accepted a hole as "older than the window".
+**Fix:** Rule 4 ([§4.6](#46-five-rules-for-deleting))—while the actor has an owner, cleanup also keeps the history base named by the current snapshot's note (snapshot 12). Checking "does snapshot 12 still exist?" on the owner before deleting snapshot 16 does *not* work, because cleanup can delete snapshot 12 a millisecond after the owner checks.
 
-**The fix** is rule 4 of [section 4.6](#46-five-rules-for-deleting): the cleanup sees that the note of snapshot 16 names snapshot 12, and keeps both.
+**Two bugs in the finished code caught by TLA+** (after all Go tests passed):
 
-We first tried another fix: the owner looks whether snapshot 12 is still there before it deletes snapshot 16. This stops the story above, but the cleanup can delete snapshot 12 a moment after the owner has looked. With
-rule 4, the owner does not need to look.
+- **Cleanup racing a takeover.** Node B reads the pointer and its clock at time $t_1$. Before B's claim writes, cleanup reads a later clock $t_2$, sees no owner, and deletes history older than $t_2$. B's claim then lands with a window anchored at $t_1$ that still expects that deleted history. **Fix:** Rule 5—cleanup bumps `leader.json` first so B's claim fails and retries.
+- **Owner checking the clock too late.** An owner with `PITR_WINDOW_DAYS=0` waiting for an older promise to expire checked `now` *after* its pointer write succeeded. In between, a new owner could have claimed the actor and extended history, yet the old owner saw the old window as expired and deleted files. **Fix:** decide using the last save's timestamp (from *before* the write), never a post-write clock read.
 
-**Two mistakes in the finished code** were found by the TLA+ specification. All our tests had passed.
+**Two failure-handling bugs caught by `TestEveryFailure`:**
 
-- **A cleanup during a take-over.** Node B reads the pointer and its clock. Before B writes, the cleanup looks at a later time, sees no owner, and deletes old history. Then B writes a longer
-  window that still contains this history. A later snapshot can then start from a file that is gone. Rule 5 prevents this.
-- **An owner that looks at the clock too late.** An owner with PITR off waits until the last old promise has ended, and then deletes old files. It looked at the clock *after* writing the pointer.
-  In between, a new owner could have made the history longer. Now it uses the time of its last save, which is always before the write.
+- **Treating an error as "missing".** Before keeping the current snapshot's history base (Rule 4), cleanup checked if that base existed. When the bucket returned a transient error, cleanup treated it as "not found" and deleted anyway—re-introducing the first bug above. **Fix:** any storage error aborts cleanup for that actor until the next day.
+- **A lease-less node rescheduling reminders.** A cleanup node that had lost its lease kept processing reminders; every write failed, so its error handler moved each reminder to the next day before a healthy node could process it. **Fix:** a node without a live lease stops and leaves the reminder untouched.
 
-Both need a pause at exactly the wrong moment. Each now has a test that fails without the fix.
+**Three bugs caught while building reminders:**
 
-**Two mistakes in how the code handles failures** were found by playing every failure:
-
-- **"I could not ask" was taken as "it is not there".** The cleanup asked whether snapshot 12 still exists. The bucket answered with an error, and the cleanup went on as if the snapshot was missing.
-  This is the first mistake again, by another way. Now an unanswered question ends the cleaning of this actor until the next day.
-- **A node that is no longer allowed to write kept cleaning.** Each time it failed, and moved the reminder to the next day, before a healthy node could use it. Old files stayed. Now it leaves the reminder alone.
-
-**Three more mistakes** came up while we built and tested the reminders:
-
-- **A very slow upload.** The reminder was due while snapshot 8 was still being uploaded. The cleaning node saw nothing to clean and deleted the reminder. Then the upload ended, and nobody
-  would have cleaned it. Now an upload must end within 30 minutes, and its reminder is due at least an hour after it was written.
-- **A node that lost the actor without noticing.** It saw a newer alarm, compared it with its own old data, and deleted the reminder as outdated. Now a node may use its own data only to
-  say "this alarm is wanted". To say "not wanted", it must read the pointer.
-- **Turning PITR on while an old delete is still on its way.** With PITR off, the owner sent the delete of snapshot 4, and it got stuck in the network. Then PITR was turned on. The new owner still saw
-  snapshot 4, let history start there, and deleted snapshot 8. Then the late delete arrived, and both were gone. Only 2 of more than 2,500 stories of one kind showed this. Now the pointer
-  remembers when history started, and history never starts from an older snapshot.
+- **Very slow upload.** A cleanup reminder ran while snapshot 8 was still uploading, saw nothing to clean, and deleted itself—leaving snapshot 8 without a reminder once it finished. **Fix:** cap uploads at 30 minutes and schedule reminders at least 1 hour ahead.
+- **Stale local alarm cache.** A node that lost an actor without noticing compared a new alarm against its stale local state and deleted the reminder as outdated. **Fix:** local state may only prove an alarm *is* wanted; proving it is *not* wanted requires reading `leader.json`.
+- **Re-enabling PITR while a delete is in flight.** With PITR off, an owner sent `DELETE snapshot 4`, which stalled in the network. PITR was turned back on; the new owner saw snapshot 4 still present, set it as history base, and deleted snapshot 8. When the delayed delete arrived, both were gone (seen in only 2 of >2,500 stories). **Fix:** `leader.json` records `from` (when history started), and `choose_base` never picks a snapshot at or before `from`.
 
 ### 5.6 Do the tests notice mistakes?
 
-A test that never fails proves nothing. So we put 23 bugs into the code on purpose, one at a time. `TestEveryFailure` found 21 of them, each after playing only a part of the stories:
+A test that cannot fail proves nothing. We injected **23 deliberate bugs** into the Go code one at a time. `TestEveryFailure` caught **21** of them:
 
-- **Deleting too much:** delete before the new snapshot is in use, delete the base, delete new changes, delete after a lost reply, clean without looking at the bases, and take "could not ask" for "missing"
-- **The window:** each node uses its own setting, a shorter setting counts at once or too early, the start of history is forgotten, and history starts from an old snapshot
-- **The owner:** the cleanup does not keep one more for it, keeps one more forever, or does not remove a dead owner
-- **Reminders:** none is written, it is not moved, there is no limit for the upload, and an alarm has none
-- **Saving:** two nodes win, "saved" although nobody knows, and a snapshot is not read back
+- **Deleting too much (6):** delete before a snapshot is current, delete the history base, delete new changes, delete after a lost reply, clean without checking bases, treat read error as "missing".
+- **Window rule (4):** use node's local setting instead of pointer's, apply shorter setting immediately or too early, drop `from`, choose a base older than `from`.
+- **Ownership (3):** cleanup skips Rule 4, cleanup keeps Rule 4 forever even when free, cleanup fails to remove a dead owner.
+- **Reminders (4):** skip writing cleanup reminder, skip rescheduling when work remains, drop 30-minute upload cap, skip alarm reminder.
+- **Saving (3):** allow two writers to win, acknowledge an ambiguous write, skip reading back a new snapshot.
+- *(Plus one additional base-check variant.)*
 
-The other two are found by a small test of their own, because they need a rare moment: the cleanup does not write first, and the owner looks at the clock too late.
+The remaining **2** rare-timing bugs (cleanup skips Rule 5's pointer bump; owner reads clock after write) plus a **3rd** timing rule added with the TLA+ spec (new owner reads clock before reading pointer) each have dedicated deterministic unit tests (`TestNewOwnerReadsClockAfterPointer` and the two Rule 5 / clock-order tests in `durable/`), and all 11 core rules are also mutation-tested in `spec/mistakes/` ([second document, §4.6](pitr-window-algorithms.md#46-each-rule-is-needed)).
 
-For comparison: 120 runs with random failures found only 5 of 8 such bugs in the prototype. They missed "delete although the reply was lost" and the first mistake of section 5.5.
+For comparison, 120 random-failure runs in the prototype caught only 5 of 8 planted bugs—missing both "delete after lost reply" and the day-20 concurrency bug above.
 
-**A test can go blind.** When we added reminders, cleaning ran at other moments, and the test no longer found two of these bugs. We saw it only because we planted the bugs again. Stories with slow actors brought both
-back. It happened again while we built the final code: a faster setup of the test let the actor stop after every save, and two bugs were missed. So plant them again after **every** change of the design.
+**Warning: tests can go blind.** Twice during development, unrelated timing changes (adding reminders; speeding up test eviction) caused `TestEveryFailure` to stop hitting two planted bugs—caught only because we re-ran the mutation checks. Re-plant bugs after **every** design change.
 
 ### 5.7 What a release must pass
 
-**One broken promise blocks the release.** A failed run is never just started again until it passes.
+**One broken guarantee blocks the release.** Never simply re-run a failed check until it turns green.
 
 | When | What runs | Time |
 |---|---|---|
-| Every pull request | About 60 stories of `TestEveryFailure`, chosen evenly; damaged files; the two checks of the window rule | One or two minutes |
-| By hand, after every change of a rule | All stories (`EVERY_FAILURE=0/1`), the specification in TLA+ (a workflow in GitHub Actions, or Docker), and the planted bugs | About 30 minutes on 16 cores |
-| Before a release | On real S3, R2 and Azure buckets: 24 hours of saves while nodes are killed. At the end, **every** actor is opened and compared with what its callers were told. | About 2 days |
-| After a release | Every day, open at least 100 random actors from the bucket with `doctl export`, and raise an alarm for each one that is damaged or incomplete | Always |
+| Every code PR | 10 clean stories of `TestEveryFailure`; `TestDamagedObjects`; `TestHistoryRule` & `TestHistoryRuleInduction` | < 1 min |
+| Every night (CI) | 1 of 16 slices of all `TestEveryFailure` fault stories | Minutes |
+| Manually, after any rule change | All fault stories (`EVERY_FAILURE=0/1`, meaning part 0 of 1 = all), TLA+ spec (GitHub workflow **Spec** or Docker), and planted-bug checks | ~30 min on 16 cores |
+| Before a release (manual) | Real S3, R2, and Azure buckets: 24 h of writes while killing nodes, then open **every** actor and verify against caller acknowledgments | ~2 days |
+| In production (operator) | Daily `doctl export` check on ≥100 random actors, alerting on persistent corruption or missing files | Continuous |
 
-`doctl export` can also fail because a very busy actor replaces its files during the reading ([appendix B](#appendix-b-more-measurements)). This is
-not a lost save. The check must try such an actor again later, and raise an alarm only for a damaged or missing file that stays.
+`doctl export` can transiently fail if a very busy actor deletes a replaced snapshot mid-export ([Appendix B](#appendix-b-more-measurements)). That is not data loss; the production checker should retry and alert only on persistent errors.
 
-**A second safety net for the first weeks.** S3 and Azure can keep deleted files for some days (*versioning* and *soft delete*).
-Turn this on for the first release, so that a wrong delete can still be undone. It costs extra: the pointer is replaced at every save, and every old copy is kept.
-[R2's list of supported features](https://developers.cloudflare.com/r2/api/s3/api/) marks versioning as missing, so check this first, or copy the bucket.
+**Extra safety net for the first release:** enable bucket versioning (S3) or soft delete (Azure) for the first weeks so any accidental delete can be undone. Note that this stores every rewritten copy of `leader.json`. [Cloudflare R2](https://developers.cloudflare.com/r2/api/s3/api/) does not list bucket versioning as supported, so verify or mirror the bucket first.
 
 ### 5.8 What these checks cannot promise
 
-- **A file that is damaged in the bucket later.** Snapshots are checked when they are uploaded, but not again. With PITR off there is no older copy to repair from
-  ([section 4.1](#41-pitr-off-keep-only-the-newest-version)).
-- **A single change that is stored damaged.** It is not read back, because that would make every save slower. This is the same today.
-- **People.** An operator who deletes the bucket deletes the history. Turning PITR off deletes it later. With PITR off, a bug in the *application* cannot be
-  undone either.
-- **Several different failures at once,** and longer or other stories than we played.
-- **Real services** that behave differently from our simulated bucket, until layer 5 is done.
+- **Post-upload bucket corruption.** Snapshots are verified after upload and before cleanup deletes older files, not periodically thereafter. With PITR off, there is no older copy to rebuild from ([§4.1](#41-pitr-off-keep-only-the-newest-version)).
+- **A corrupted single change.** Changes are not read back on write (doing so would double write latency), same as before.
+- **Clocks off by more than 1 second.** The design assumes node clocks stay within 1 second (`r2ClockError`); a cleaning node whose clock is further ahead can delete history early, as before. (The newest version does not rely on clocks.)
+- **Human error or application bugs.** Deleting the bucket deletes all data; with PITR off, an application bug that corrupts actor state cannot be rolled back.
+- **Multi-fault combinations** or longer scenarios outside the tested stories.
+- **Real cloud quirks** until layer 5 runs on S3, R2, and Azure.
 
 ## 6. Other options we looked at
 
 ### 6.1 Who deletes old files when PITR is off?
 
-| Option | In our example, on day 9 | Verdict |
+| Option | In our `cart` example (day 9) | Verdict |
 |---|---|---|
-| **A. The owner remembers the names** | Deletes 5 files at once. No extra request. | **Chosen** |
-| B. The owner asks the bucket for a list | Same result, but one more list request for every snapshot, and one more download to be sure | Costs more |
-| C. Only a daily cleanup | Old files stay for up to a day. An actor with one save a second still keeps 8.7 GiB. | Not "only the newest" |
-| D. A rule in the bucket: "delete files older than 1 day" | After a quiet day it deletes snapshot 8, which is **in use** | **Loses data** |
-| E. Always write to the same file name | A slow old node can overwrite the newest snapshot with an older one | Breaks rule 3 |
+| **A. Owner remembers names in memory** | Deletes 5 files right away; zero extra `LIST` requests. | **Chosen** |
+| B. Owner lists the bucket | Same result, plus 1 `LIST` and 1 verification `GET` per snapshot. | Costs more |
+| C. Daily cleanup only | Old files linger up to a day (1 save/s still keeps 8.7 GiB). | Not "newest only" |
+| D. Bucket lifecycle rule ("delete > 1 day") | After a quiet day, deletes current snapshot 8. | **Loses data** |
+| E. Overwrite the same file name | A delayed old node overwrites the newest snapshot with an older one. | Breaks Rule 3 |
 
-### 6.2 How do we make history smaller and starting faster?
+### 6.2 How do we shrink history and speed up cold starts?
 
-Typical result for seven kinds of actors, compared with today. Lower is better. "Typical" is the geometric mean, which counts
-"half" and "double" as equally far from today. The plain average of the chosen option is 54% of the space. The last column is what stays with PITR off.
+Geometric mean across 7 simulated actor workloads relative to the old design (lower is better; arithmetic mean of the chosen option is 54% space).
 
-| Option | Time to start (S3) | Space with 7 days | Space of the newest version alone |
+| Option | Start time (S3) | 7-day space | Newest-only space (PITR off) |
 |---|---:|---:|---:|
-| Today | 100% | 100% | 100% |
-| Make fewer snapshots | 152% | 64% | about 120% |
-| Make fewer snapshots, read at the same time | 41% | 64% | about 120% |
-| Merge all changes into one extra file | 36% | 44% | 233% |
-| **Make as many, keep few, read at the same time** | **38%** | **48%** | **100%** |
+| Old design | 100% | 100% | 100% |
+| Make fewer snapshots | 152% | 64% | ~120% |
+| Make fewer snapshots + parallel reads | 41% | 64% | ~120% |
+| Merge changes into a rolling delta file alongside the snapshot | 36% | 44% | 233% |
+| **Make as many snapshots, keep few, read in parallel** | **38%** | **48%** | **100%** |
 
-The merged file is slightly better with PITR on, but it is a new kind of file with new ways to fail, and it needs more than twice the space with
-PITR off. It can be added later if very large actors need it.
+A rolling merged delta file saves slightly more with PITR on, but adds a new file format with new failure modes and more than doubles storage with PITR off.
 
-**Why not merge old changes?** We also tried to merge the changes of each past hour into one file. This saves 80 to 98% of their space, but reading and writing them again costs as much as it saves: for
-1,000 actors on R2, a chat room saves $0.80 a month and costs $1.50. You could also no longer go back to every save. Saves that wait at the same time are already merged
-today.
+**Why not compact old changes hourly?** Merging each hour's changes into one file shrinks their bytes by 80–98%, but the extra reads and writes cost more than the storage saved (for 1,000 chat-room actors on R2: saves $0.80/month, costs $1.50/month) and loses per-save recovery granularity. Concurrent writes arriving together are already group-committed.
 
-### 6.3 How do we find work that is due?
+### 6.3 How do we find due work?
 
-| Option | With 300 million actors, 10,000 of them used each day | Verdict |
+| Option | 300M actors total, 10,000 active/day | Verdict |
 |---|---|---|
-| Read all actors every day (today) | $110 a day, and a pass takes longer than a day | Does not work at this size |
-| Read all actors once a week | $16 a day, nearly all of it for nothing | Still grows with every actor ever created |
-| **Reminders in 16 lists, sorted by time** | **$0.10 a day** | **Chosen** |
-| Each node remembers its own actors | Free, but lost in a crash | Used for timers only. The reminder is the safe copy. |
-| An outside scheduler or queue | A new service to run | Against our goal: only a bucket |
+| Scan all actors daily (before) | $110/day; pass takes longer than a day | Does not scale |
+| Scan all actors weekly | $16/day, nearly all wasted | Still grows with total actors |
+| **Time-sorted reminders in 16 shards** | **$0.10–$0.30/day** | **Chosen** |
+| Node local memory only | Free, but lost on crash | Used for fast alarm timers only; bucket reminder is durable |
+| External scheduler / queue | Requires operating a second service | Violates goal: bucket is the only service |
 
-### 6.4 What if the setting changes, or nodes have different ones?
+### 6.4 Handling window changes and mixed node configs
 
-| Option | One node starts without the setting | Verdict |
+| Option | One node starts with `PITR_WINDOW_DAYS=0` | Verdict |
 |---|---|---|
-| The shortest one wins | It deletes history for good | Our first design. Too dangerous. |
-| A node refuses to start with a shorter one | Nothing is lost, but the operator must confirm every change | One more setting, and one more file |
-| **Each actor remembers it, in the pointer** | Only its own new saves get a shorter window | **Chosen.** No extra request. |
-| Each actor remembers it, in its own file | The same | One more read for every start, and two files that can disagree |
-| Each save carries its own window | The same, and exact after any number of changes | More bytes in every save, and the cleaning must read them all |
+| Shortest setting wins | Immediately wipes history | Too dangerous |
+| Refuse to start with shorter window | Safe, but requires manual confirmation and a shared cluster config file | Extra setting & file |
+| **Each actor stores its window in `leader.json`** | Only that node's new saves get 0 days | **Chosen** (0 extra requests) |
+| Separate per-actor window file | Same safety | Extra read on every start; two files can disagree |
+| Store window on every save | Same, exact after arbitrary changes | Extra bytes per save; cleanup must read every save |
 
 ### 6.5 Smaller choices
 
 | Question | Choice | Why |
 |---|---|---|
-| Delete at once, or wait some minutes? | At once | Waiting 15 minutes keeps about 1 GiB for an actor with 10 saves a second |
-| Read the alarm lists less often than every 5 minutes? | No | It would save less than $1 a month, and the timers must then reach further ahead |
-| One setting for all actors? | Yes | Nobody has needed more so far. It can be added later. |
-| What if you ask for a day that is gone? | A clear error | `doctl export` reads the window from the pointer, so it knows where history begins |
+| Delete immediately or wait a few minutes? | Immediately | Waiting 15 min keeps ~1 GiB for an actor doing 10 saves/s |
+| Poll alarm shards slower than every 5 min? | No | Saves <$1/month while forcing longer in-memory timer horizons |
+| One window for all actors? | Yes | No need for per-namespace windows yet; can be added later |
+| Ask `doctl export` for an expired timestamp? | Clear error | Reads the actor's window from `leader.json` and reports the earliest valid time |
 
 ## 7. What it saves
 
-### Space, average over the last day of a 9-day run (MiB)
+### Space: average over day 9 of a 9-day run (MiB)
 
-| Kind of actor | Today | PITR 1 day, all snapshots | **PITR off** |
+| Workload | Before (7 d, all snapshots) | Short window only (1 d, all snapshots) | **PITR off** |
 |---|---:|---:|---:|
 | 4.5 MiB, saved every 30 s | 779 | 163 | **3** |
-| 4.5 MiB, 60 saves an hour | 213 | 45 | **3** |
+| 4.5 MiB, 60 saves/hour | 213 | 45 | **3** |
 | 0.9 MiB, saved every 10 min | 6 | 2 | **1** |
 | 87 MiB, saved every 5 min | 447 | 145 | **49** |
 
-Stored snapshots are compressed, so they can be smaller than the database. The first actor had 728 MiB after 8 days and 779 MiB on average on day 9.
+Snapshots are compressed, so stored size can be smaller than the raw SQLite file. The first workload held 728 MiB at the end of day 8 (right after cleanup) and averaged 779 MiB across day 9. With **PITR on as shipped (sparse snapshots)**, that same 30 s workload drops from **728 MiB to 357 MiB** after 8 days (19 snapshots instead of ~180); across all seven benchmark workloads in [Appendix B](#seven-kinds-of-actors), 7-day PITR drops to 22%–100% of before (e.g., Chat room `246 → 115 MiB`, AI agent `457 → 102 MiB`).
 
-A 4.9 MiB actor with **one save a second** has 9,022 MiB (8.8 GiB) after one day today, 8,860 MiB if only a daily cleanup deletes files, and **3.3 MiB** with PITR off.
+A 4.9 MiB actor saving **once per second** uses 9,022 MiB (8.8 GiB) after one day before, 8,860 MiB with daily cleanup only, and **3.3 MiB** with PITR off.
 
-For the actor that saves every 30 seconds, the monthly R2 price falls from $0.92 to $0.51. Nearly all of it is writes: PITR
-off skips a small file that is written after each save only for history. Saving is as fast as before (typically 21 ms, both before and after).
+For the 30 s actor, monthly R2 cost drops from **$0.92 to $0.51**, mainly because PITR off skips writing the `.ack` timestamp file after idle saves. Save latency is unchanged (median 21 ms).
 
-### Work that is not done any more
+### Eliminated background work
 
-Cleaning one actor after use takes 2 writes or lists and about 4 reads. This is about $10 for a million actors on R2, and nothing for actors that are not used.
+Hourly polling of the 16 cleanup shards adds a constant **384 `LIST` requests/day** (~$0.05/month on R2, independent of actor count). Per active actor with a new snapshot:
 
-| Actors used each day (with a new snapshot) | Cleaning on R2, a day |
+- **PITR off:** ~2 writes/`LIST`s and 1–2 reads (~$10 per million actors on R2).
+- **PITR on:** ~3 writes/`LIST`s and ~3 reads (~$15 per million; up to 2× if the actor is still open when the reminder fires, or when cleanup verifies a floor snapshot before deleting).
+
+| Active actors/day (with a new snapshot) | Daily R2 cleanup cost (PITR off) |
 |---:|---:|
 | 10,000 | $0.10 |
 | 100,000 | $1 |
 | 1,000,000 | $10 |
 
-Today, one pass over 300 million actors costs about $110, whether they are used or not. The daily alarm check costs about the same again, if all of them can have alarms.
+Before, scanning 300 million actors cost ~$110 per pass regardless of activity, plus another ~$110 for the daily alarm repair pass if all actors supported alarms.
 
-All numbers come from a simulation or a calculation, not from a real bucket. More of them are in [appendix B](#appendix-b-more-measurements).
+All figures come from simulation or calculation, not a live cloud bucket. See [Appendix B](#appendix-b-more-measurements) for full tables.
 
 ## 8. Upgrading
 
-Before v0.1, `godo` does not promise that a new version can read what an old one stored. So there is no code for the change:
+Before v0.1, `godo` does not provide rolling storage compatibility across versions:
 
-- **Stop all nodes, then start the new version.** This is necessary: an old node refuses only the pointers of actors with history.
-  With the default setting it can still take over an actor, and then no reminder for cleaning is written.
-- **Actors keep their newest version,** but not the history made so far. To have history from now on, set `PITR_WINDOW_DAYS`.
-- **An actor that is never used again has no reminder for cleaning,** so its old files stay. They only cost space.
+- **Stop all nodes, then start the new version.** Old and new nodes must not run together: because PITR-off omits the new `history` field from `leader.json`, an old node can still parse and claim a PITR-off actor without writing cleanup reminders (it only rejects pointers that contain `history`).
+- **Existing actors keep their newest version, but pre-upgrade history cannot be restored.** Pre-upgrade pointers have no `history` field (interpreted as 0 days). Even if you start the new version with `PITR_WINDOW_DAYS=7`, the first claim records `from_s = now`, so `doctl export` refuses timestamps before the upgrade even while old files remain in the bucket.
+- **Actors never touched again have no cleanup reminder,** so their old files remain in the bucket and only cost storage space.
 
 ## 9. What is still open
 
-- **No real bucket yet.** This is the largest gap, and layer 5 closes it.
-- **The TLA+ specification describes the rules, not the code.** Tests connect the two, but do not prove that they are the same.
-- **Large actors gain less.** The large actor (58 MiB stored) starts in 1.3 s instead of 2.1 s on S3, because one big file takes most of the time.
-- **A few files can stay after a crash,** if nobody ever uses this actor again: a change that was uploaded just before the node died, or an upload that arrives more than a day late.
-- **The seven kinds of actors are our own test programs.** Real ones may differ.
+- **No real cloud bucket run yet.** Layer 5 closes this gap.
+- **TLA+ models the rules, not the Go code.** Fault-injection tests bridge the two but are not a formal code proof.
+- **Large actors gain less from parallel reads.** The 58 MiB actor drops from 2.1 s to 1.3 s on S3 because transferring the single snapshot dominates.
+- **Stray files after rare crashes.** If nobody ever touches an actor again, two kinds of files can remain without a reminder until the actor's next snapshot: a change uploaded right before a crash (before updating the pointer), or an upload delayed >1 hour past its reminder.
+- **Synthetic workloads.** The seven benchmark actors are our own test programs; real production traffic may differ.
 
 ## Appendix A: Details for implementers
 
-### Names in the code
+### Code and bucket vocabulary
 
-| In this document | In the code and in the bucket |
+| Term in this doc | Code / bucket name |
 |---|---|
 | Save | Commit, or batch |
-| Pointer | `leader.json`, also called the manifest |
+| Pointer | `leader.json` (manifest) |
 | Snapshot | `snapshot/….ltx` |
-| A snapshot's note about the one before it | `snapshot/….idx` |
-| Change | Inside `leader.json` if small, `log/….ltx` if large. Up to 32 small ones are moved to a `seg/….seg` file when `leader.json` is full (64 KiB). |
-| Reminder for an alarm | `meta/alarms/<list>/<time>/…`, called a hint. It does not change. |
-| Reminder for cleaning | `meta/cleanup/<list>/<time>/<namespace>/<id>`. |
-| List of reminders | Alarm shard |
-| The small file written only for history | `….ack`, with the time of a save. Written 2 s after the last save. |
-| "Accepts a new pointer only if nobody changed it" | Conditional PUT (compare-and-swap) |
+| Snapshot note | `snapshot/….idx` (`snapshotLink`) |
+| History base | `base` field inside `.idx` |
+| Change | Inline in `leader.json` if small; `log/….ltx` if large. Up to 32 small entries seal into `seg/….seg` when `leader.json` hits 64 KiB or 32 entries. |
+| Alarm reminder | `meta/alarms/<shard>/<time>/…` (alarm hint; format unchanged) |
+| Cleanup reminder | `meta/cleanup/<shard>/<time>/<namespace-hash>/<id>` |
+| Reminder shard | Alarm shard (`00`..`0f`, fixed at 16) |
+| Idle timestamp file | `….ack`, written 2 s after an idle save only when history is enabled |
+| Compare-and-swap | Conditional `PUT` (`If-Match` / `If-None-Match`) |
+| Window setting | Env `PITR_WINDOW_DAYS` / Go `durable.RetentionConfig.PITRDays` |
 
-### Real rules behind the simple example
+### Exact thresholds and bounds
 
-- **When a snapshot is made:** when the current snapshot and the files after it reach 32 (or one per MiB for larger databases), or the changes are as large as
-  the snapshot (at least 1 MiB).
-- **When it is put in use:** by the next save, when the owner releases the actor, or at once at the hard limit of 512 saves or 240 MiB of changes.
-- **Which snapshot is kept:** the rule of [section 4.2](#42-pitr-on-all-changes-few-snapshots). One is also kept before the changes pass 240 MiB or
-  about 32,000 saves, so going back never needs more than that.
-- **Reading at the same time:** at most 16 files at once.
+- **Snapshot creation:** triggers when objects since the snapshot reach 32 (or 1 per MiB of snapshot size), or changes reach 1× snapshot size (at least 1 MiB), or at 352 saves / 176 MiB of changes.
+- **Snapshot installation:** piggybacked on the next save or actor release, or installed immediately at the hard cap of 512 saves / 240 MiB of changes.
+- **Kept snapshots:** rule in [§4.2](#42-pitr-on-all-changes-few-snapshots), plus a hard replay cap of 240 MiB or ~32,000 saves (`maxSegment/2`) since the last history base.
+- **Parallel restore bounds:** at most 16 concurrent reads per restore; read-ahead buffers files up to 4 MiB each (`maxReadAheadFile`) within a 256 MiB per-node read-ahead memory cap (`maxReadAheadBytes`). Larger files stream on demand.
+- **Owner delete queue:** 16,384 keys and 8 background workers per node (enough for ~400 actors saving once/s). Dropped or failed keys are cleaned up by the actor's reminder.
+- **Cleanup concurrency:** up to 32 actors cleaned concurrently per node (`cleanupWorkers`), stopping a pass after 5 consecutive delete failures.
+- **Alarm timer bounds:** timers set for alarms due within 5 min 30 s (`alarmHorizon`), capped at 100,000 timers and 64 concurrent deliveries per node; overflow is picked up by the 5-minute shard scan. Failed deliveries retry after 5 s.
 
 ### New fields
 
 | File | Field | Meaning |
 |---|---|---|
-| `leader.json` | `history` | The window of this actor: `keep_s`, and if needed `from_s`, `old_keep_s` and `old_until_s`, all in seconds. 15 to 90 bytes. Missing means no history. |
-| `.idx` | `base` | The kept snapshot from which the saves before this snapshot can be restored. Missing if it is the snapshot before this one. |
-| `.idx` | `changes` | Bytes of changes since that one |
-| `.seg` | `earlier` | All earlier `seg` files since the snapshot. This is the list in "change 11" of [section 4.3](#43-faster-start-on-another-node). |
+| `leader.json` | `history` | Window state: `keep_s`, plus optional `from_s`, `old_keep_s`, `old_until_s` (Unix seconds, 15–90 bytes). Omitted when all zero (no history). |
+| `.idx` | `base` | History base snapshot for saves before this snapshot. Omitted if equal to `previous`. |
+| `.idx` | `changes` | Cumulative change bytes since `base`. |
+| `.seg` | `earlier` | Earlier `.seg` files since the current snapshot (enables parallel read-ahead in [§4.3](#43-faster-start-on-another-node); `prev_seg` remains the authenticated chain). |
 
-### How deleting works in detail
+### Deletion and reminder details
 
-- **The list of the owner.** Every upload adds a name. Taking over an actor adds the names of the files that were read, so files of earlier
-  owners are deleted too. There is at most one name for each uploaded file since the snapshot.
-- **The queue.** Each node has one queue of 16,384 names and 8 workers, enough for about 400 actors with one save a second. If it is full or a delete fails, the
-  name is dropped and the next cleanup of this actor deletes the file.
-- **The cleanup** with PITR off keeps the snapshot in use and what follows it. With PITR on, it uses the window, and keeps the `base` of the snapshot in use while the actor has an owner.
-  It deletes a snapshot inside the window only if `base` replaces it. It must look at the clock **before** it reads the pointer.
-- **An old snapshot in use:** if the snapshot in use is itself older than the window, the owner takes it as the `base` of the next one.
-- **The window of an actor** is set in the write that takes over the actor, and nowhere else. Every older save was made before this write, and every save of the new owner after it. A node that cleans never changes it.
-- **Turning PITR on later:** the chain of `.idx` files ends early. The cleanup must accept this and delete nothing for that actor until a newer snapshot is old enough.
+- **Owner's remember list:** populated on every upload and on restore (so replaced files from earlier owners are deleted too). Bounded by the number of objects since the current snapshot.
+- **Cleanup with PITR on:** reads the clock *before* `leader.json`, keeps the current snapshot's `base` while owned (Rule 4), verifies the floor snapshot body before deleting older files, deletes intermediate snapshot `.ltx` bodies only if the next note names an older `base` that exists, and tolerates `.idx` chains that stop early after PITR was turned on later.
+- **Old current snapshot:** if the current snapshot itself is already at or before `begins(now)`, the owner uses it as the next snapshot's `base`.
+- **Cleanup reminder due time:** `now + window + max_clock_error (1 s) + 1 hour`, rounded up to the next UTC midnight—at most one reminder key per actor per day (duplicates share the same key and are skipped).
+- **Upload timeout:** 30 minutes (including read-back verification); a max-size 1.1 GiB snapshot takes ~4 min at 10 MiB/s.
+- **Reminder writers:** owner before each snapshot upload; `DeleteAll` before tombstoning an actor; cleanup when files remain.
+- **Permissions:** nodes need `GET`, `LIST`, `PUT`, and `DELETE` on `meta/cleanup/`. Without `PUT` permission, snapshots fail and the actor stops accepting writes after ~512 saves.
+- **Dead owner detection:** cleanup clears a dead owner via normal conditional `PUT` after lease expiry. A node that has not observed that owner before must look twice, which can defer cleanup by one day.
+- **Outdated alarm reminders:** deleted by the owner right after the save that replaces/cancels them; missed ones are deleted when due.
+- **Removed settings:** `ALARM_SHARDS` and `ALARM_REPAIR_INTERVAL_S` (plus their Go config fields).
 
-### How reminders work in detail
+### Vision check ([`VISION.md`](../../VISION.md))
 
-- **When cleaning is due:** now + window + the largest clock error + 1 hour, rounded up to the next midnight (UTC). So an actor gets at most one new reminder a day, however often it is saved.
-  A second one for the same day has the same name and is skipped.
-- **The limit for an upload** is 30 minutes, which is enough for 17 GiB at 10 MiB/s. An upload that takes longer is stopped and tried again.
-- **Written by:** the owner before each snapshot upload, if it has not already written this name; deleting an actor, before it is marked as deleted; the cleanup, when something is left.
-- **Read:** every hour, one list request for each list.
-- **Permissions:** the nodes need permission to delete in `meta/cleanup/`.
-- **Removing a dead owner:** with a normal conditional write of the pointer, after the lease has run out.
-- **Alarm timers:** for alarms due within 5 min 30 s, set when a save is confirmed, after a take-over, and from the list. At most 100,000 timers and 64 deliveries at a time for each node. What does not fit is found
-  by the next list. A failed delivery is tried again after 5 s.
-- **Outdated alarm reminders** are deleted when they are due. This needs no extra pass.
-- **Settings that go away:** `ALARM_REPAIR_INTERVAL_S` and `ALARM_SHARDS`. They exist to reduce requests that are no longer made.
-
-### Vision check
-
-- **No weaker promise** about confirmed saves, and no new service.
-- **One conflict:** principle 8 asks for upgrades without a stop, and for a way to keep old data. We leave both out on purpose, because nothing is promised before v0.1 ([section 8](#8-upgrading)).
-- **Cost:** one tiny write for each actor and day with a new snapshot, in place of a daily pass over all actors. With PITR on, two or three more reads for each snapshot.
-- **Smallest design:** one new setting and two fewer old ones, one queue with a limit, one new kind of tiny file. An earlier setting `PITR_ENABLED` was removed when history was always on;
-  this brings a choice back.
-- **Left out on purpose:** merged changes, reading a large snapshot in parts, one recovery point per hour, a window for each kind of actor.
+- **Guarantees & services:** no weaker guarantee on confirmed saves; bucket remains the only required service.
+- **Intentional conflict:** Principle 8 asks for zero-downtime upgrades and migration paths; omitted here because pre-v0.1 makes no upgrade promise ([§8](#8-upgrading)).
+- **Cost:** replaces an $O(\text{all actors})$ daily scan with one tiny reminder write per active actor-day and one `.idx` read per snapshot with PITR on.
+- **Minimalism:** +1 setting (`PITR_WINDOW_DAYS`), −2 removed alarm settings, 1 bounded delete queue, 1 tiny reminder prefix.
+- **Explicitly deferred:** hourly change merging, ranged snapshot reads, per-namespace windows.
 
 ## Appendix B: More measurements
 
+Measured once during design (partly with a prototype; test harness programs are not in the repository). All benchmark actors expire idempotency keys after 1 hour (`IdempotencyWindow`), increasing per-save bytes (see "Databases that change all the time").
+
 ### Seven kinds of actors
 
-We wrote seven small test programs, recorded their saves, and replayed them. Times include transfer and CPU. "S3" and "R2" are simulated request times.
+Recorded saves replayed with simulated S3/R2 request latencies (includes transfer and CPU). Space columns are averages over the run; `Snapshot` is the size at the end (so a growing AI agent averages 13.6 MiB with PITR off even though its final snapshot is 17.5 MiB).
 
-| Actor | Snapshot | Start on S3 | Start on R2 | Space, 7 days | Space, off |
+| Actor | Final snapshot | Start on S3 | Start on R2 | 7-day space (before → now) | Space, PITR off |
 |---|---:|---:|---:|---:|---:|
-| Shopping cart, 30 saves a day | 0.05 MiB | 358 → 149 ms | 1.3 → 0.6 s | 1.5 → 1.5 MiB | 0.5 MiB |
-| Chat room, 750 a day | 4.6 MiB | 573 → 179 ms | 2.1 → 0.7 s | 246 → 115 MiB | 4.7 MiB |
-| AI agent, 450 a day | 17.5 MiB | 759 → 287 ms | 2.6 → 0.8 s | 457 → 102 MiB | 13.6 MiB |
-| Document, 1,200 saves of 50 KB a day | 1.9 MiB | 386 → 142 ms | 1.4 → 0.6 s | 1,856 → 1,092 MiB | 2.1 MiB |
-| Counter, 1 a second¹ | 0.3 MiB | 485 → 159 ms | 1.8 → 0.6 s | 2,666 → 2,132 MiB | 0.8 MiB |
+| Shopping cart, 30 saves/day | 0.05 MiB | 358 → 149 ms | 1.3 → 0.6 s | 1.5 → 1.5 MiB | 0.5 MiB |
+| Chat room, 750/day | 4.6 MiB | 573 → 179 ms | 2.1 → 0.7 s | 246 → 115 MiB | 4.7 MiB |
+| AI agent, 450/day | 17.5 MiB | 759 → 287 ms | 2.6 → 0.8 s | 457 → 102 MiB | 13.6 MiB |
+| Document, 1,200 × 50 KB/day | 1.9 MiB | 386 → 142 ms | 1.4 → 0.6 s | 1,856 → 1,092 MiB | 2.1 MiB |
+| Counter, 1/s¹ | 0.3 MiB | 485 → 159 ms | 1.8 → 0.6 s | 2,666 → 2,132 MiB | 0.8 MiB |
 | Table, 1 every 30 s | 2.9 MiB | 631 → 182 ms | 2.3 → 0.7 s | 748 → 333 MiB | 3.8 MiB |
 | Large, 1 every 10 min | 58 MiB | 2.1 → 1.3 s | 5.3 → 2.1 s | 642 → 184 MiB | 59 MiB |
 
-¹ Recorded for 2 days, with a window of 1 day.
+¹ Recorded for 2 days with a 1-day window.
 
-### Starting an actor, measured on the real code
+### Starting an actor (real code, simulated storage latency)
 
-60 starts for each row. Request times only: a typical read takes 25 ms on S3 and 85 ms on R2.
+60 starts per row. Request latency only (median read: 25 ms on S3, 85 ms on R2).
 
-| Database | Store | Typical, today | Typical, new | Slowest 5%, today | Slowest 5%, new |
+| Database | Store | Median, before | Median, now | p95, before | p95, now |
 |---|---|---:|---:|---:|---:|
 | 0.9 MiB | S3 | 488 ms | 152 ms | 933 ms | 218 ms |
 | 4.6 MiB | S3 | 454 ms | 144 ms | 912 ms | 231 ms |
@@ -723,86 +681,84 @@ We wrote seven small test programs, recorded their saves, and replayed them. Tim
 
 ### Going back in time
 
-The actor with a save every 30 seconds, with 8 days of saves:
+Actor saving every 30 s over 8 days:
 
-| | Today | New |
+| | Before | Now |
 |---|---:|---:|
-| Snapshots left | about 180 | 19 |
-| Space | 728 MiB | 357 MiB |
-| Files read to go back 2.5 hours | 170 (14 MiB) | 386 (23 MiB) |
+| Snapshots kept | ~180 | 19 |
+| Total space | 728 MiB | 357 MiB |
+| Files read to restore 2.5 h back | 170 (14 MiB) | 386 (23 MiB) |
 
-The slowest case we saw read 912 files instead of 726. That is about 25 s on S3 and 80 s on R2 (estimated).
+Worst case observed: 912 files instead of 726 (~25 s on S3 and ~80 s on R2 sequentially; faster in the final code because most files are read in parallel).
 
-### Writes and R2 price
+### Writes and R2 cost
 
-| Kind of actor | Writes in 9 days, today | PITR off | R2 a month, today | PITR off |
+| Workload | Writes in 9 days, before | PITR off | Monthly R2, before | PITR off |
 |---|---:|---:|---:|---:|
 | Every 30 s | 59,479 | 33,562 | $0.92 | $0.51 |
-| 60 an hour, in one burst | 15,173 | 14,952 | $0.234 | $0.227 |
+| 60/hour in one burst | 15,173 | 14,952 | $0.234 | $0.227 |
 | Every 5 min, 87 MiB | 5,960 | 3,268 | $0.097 | $0.051 |
 | Every 10 min | 2,675 | 1,377 | $0.041 | $0.021 |
 
-Deletes are free on S3, R2 and Azure.
+Deletes are free on S3, R2, and Azure.
 
-### Other values for the "which snapshot is kept" rule
+### Sensitivity of the kept-snapshot thresholds
 
-| Value | Default | Tried | Space, share of today |
+| Parameter | Chosen | Tested range | 7-day space (% of before) |
 |---|---|---|---|
-| Changes for each kept snapshot | 2 × its size | 1 to 4 × | 48–51% |
-| Smallest amount of changes | 16 MiB | 4 to 64 MiB | 47–51% |
-| Or this much time | 1 day | Never, 1 day, 7 days | 48–52% |
+| Change-to-snapshot ratio | 2× | 1× to 4× | 48–51% |
+| Minimum change bytes | 16 MiB | 4 to 64 MiB | 47–51% |
+| Or minimum elapsed time | 1 day | Never, 1 day, 7 days | 48–52% |
 
 ### Alarms
 
-Three nodes, 300 alarms due within 40 minutes, simulated clock:
+Three nodes, 300 alarms due over 40 minutes, simulated clock:
 
-| | Today | New |
+| | Before | Now |
 |---|---:|---:|
-| Typical delay | 2.2 s | 0 s |
+| Median delay | 2.2 s | 0 s |
 | Worst delay | 5.0 s | 0 s |
-| Worst delay when a node stops | 5.0 s | 0 s |
-| Worst delay when a node crashes | 28.8 s | 26.8 s |
-| List requests on a quiet day | 276,497 | 4,608 |
-| Alarms lost, or run twice | 0 | 0 |
+| Worst delay on graceful node stop | 5.0 s | 0 s (up to 5 s while draining open requests) |
+| Worst delay on node crash | 28.8 s | 26.8 s |
+| Quiet-day `LIST` requests | 276,497 | 4,608 |
+| Alarms lost or run twice | 0 | 0 |
 
-### Databases that change all the time
+### Databases with high churn
 
-One save every 10 seconds for 9 days:
+One save every 10 s for 9 days:
 
-| What the saves do | Database | PITR off | 7 days, today | 7 days, new |
+| Mutation pattern | Database | PITR off | 7 days, before | 7 days, now |
 |---|---:|---:|---:|---:|
-| Update the same 2,000 rows | 1.1 MiB | 1.1 MiB | 2.1 GiB | 1.3 GiB |
-| Add a row and delete the oldest | 4 MiB | 3.2 MiB | 5.9 GiB | 2.1 GiB |
-| Add rows, delete old ones every night | 1 to 4 MiB | 3.1 MiB | 4.7 GiB | 1.7 GiB |
+| Update same 2,000 rows | 1.1 MiB | 1.1 MiB | 2.1 GiB | 1.3 GiB |
+| Append row & delete oldest | 4 MiB | 3.2 MiB | 5.9 GiB | 2.1 GiB |
+| Append rows, prune nightly | 1–4 MiB | 3.1 MiB | 4.7 GiB | 1.7 GiB |
 
-With PITR off, the space follows the size of the database, whatever the saves do.
+With PITR off, bucket usage tracks live database size regardless of churn.
 
-**One save is larger than the row it changes.** An update of a 400-byte row stores 21 to 25 KiB. 87% of it are the tables in which `godo` remembers request keys, so that a request that is sent twice is
-applied once. This is the same today. Making it smaller would be a separate change.
+**Why a small row update stores several KiB:** updating a 400-byte row stores ~7 KiB (~half is `godo`'s internal idempotency table that guarantees once-only delivery). With `IdempotencyWindow` enabled (as in all runs here), pruning old keys expands each save to 21–25 KiB. Unchanged from before; shrinking it is separate work.
 
-### Export while the owner deletes
+### Exporting while the owner deletes (PITR off)
 
-A 20 MiB actor, 40 exports for each row. An export that fails starts again, up to 3 tries.
+20 MiB actor, 40 exports per row, up to 3 automatic retries per export:
 
-| Saves | Connection | Failed on one try | Failed after 3 tries |
+| Write rate | Download speed | Failed on 1st try | Failed after 3 tries |
 |---|---|---:|---:|
-| 1 a second | 2 to 100 MiB/s | 2–12% | 0 of 40 |
-| 10 a second | 100 MiB/s | 10% | 0 of 40 |
-| 10 a second | 10 MiB/s | 33% | 0 of 40 |
-| 10 a second | 2 MiB/s | 86% | **25 of 40** |
+| 1 save/s | 2–100 MiB/s | 2–12% | 0 of 40 |
+| 10 saves/s | 100 MiB/s | 10% | 0 of 40 |
+| 10 saves/s | 10 MiB/s | 33% | 0 of 40 |
+| 10 saves/s | 2 MiB/s | 86% | **25 of 40** |
 
-For the last case, turn PITR on before exporting.
+For the last case (very high write rate over a very slow link), turn PITR on before exporting.
 
 ## Appendix C: Run it yourself
 
-All stories, in 16 parts that can run side by side (`0/16` to `15/16`), and the other checks:
+Run the fault-injection suite in 16 parallel slices (`0/16` to `15/16`) and the unit checks:
 
 ```sh
 EVERY_FAILURE=0/16 CGO_ENABLED=1 go test ./durable -run 'TestEveryFailure$' -v -timeout 2h
 CGO_ENABLED=1 go test ./durable -run 'TestDamagedObjects|TestHistoryRule' -v
 ```
 
-The specification: [second document, section 8](pitr-window-algorithms.md#8-run-it-yourself).
+TLA+ specification: [second document, section 8](pitr-window-algorithms.md#8-run-it-yourself).
 
-Prices: [Amazon S3](https://aws.amazon.com/s3/pricing/), [Cloudflare R2](https://developers.cloudflare.com/r2/pricing/),
-[Azure Blob Storage](https://azure.microsoft.com/pricing/details/storage/blobs/).
+Pricing references: [Amazon S3](https://aws.amazon.com/s3/pricing/), [Cloudflare R2](https://developers.cloudflare.com/r2/pricing/), [Azure Blob Storage](https://azure.microsoft.com/pricing/details/storage/blobs/).

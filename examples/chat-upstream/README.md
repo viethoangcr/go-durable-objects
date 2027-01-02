@@ -1,20 +1,20 @@
 # Beacon upstream · Node service calling godo
 
-A stateless TypeScript/Node 24 upstream service in front of the
+A stateless TypeScript and Node 24 upstream service in front of the
 [Beacon chat demo](../chat/README.md). Putting a stateless upstream in front of
 `godo` keeps the actor server private (holding no user-facing ports or public
-routes) while the edge service owns HTTP/WS translation, retries, and future
-auth/rate limits. The browser still speaks `/v1/actors/chatroom/{room}/ws`:
+routes) while the edge service owns HTTP and WebSocket translation, retries, and
+future authentication and rate limits. The browser still speaks `/v1/actors/chatroom/{room}/ws`:
 stream frames (`subscribe`, `ping`, `attach`, `ephemeral.broadcast`) proxy over
 one `godo` WebSocket per browser connection, while `invoke send_message` calls
 `godo`'s HTTP API with the same `Idempotency-Key` and payload bytes.
 
 Transient failures (`429`, `502`, `503`, `504` and network errors) are retried
 with exponential backoff and the identical request so an ambiguous commit can
-be replayed safely. Exhausted retries close the browser socket with `1013` so
-Beacon reconnects and resends its pending message; fatal rejections (`400`,
-`404`, `409`, `413`) close with `1008`. The service has no npm dependencies,
-is stateless, and can run multiple replicas.
+be replayed safely. Exhausted retries and other backend failures close the
+browser socket with `1013`, so Beacon reconnects and resends its pending
+message. Fatal rejections (`400`, `404`, `409`, `413`) close with `1008`. The
+service has no npm dependencies, is stateless, and can run multiple replicas.
 
 ## Run locally
 
@@ -31,8 +31,9 @@ node examples/chat-upstream/server.ts
 ```
 
 Open **[the harbor](http://127.0.0.1:8081/chat/?room=harbor)** in two browser
-windows. Env vars: `GODO_URL` (default `http://127.0.0.1:8080`), `HOST`
-(`127.0.0.1`), `PORT` (`8081`), and `CHAT_DIR` (`../chat/`).
+windows. Environment variables: `GODO_URL` (default `http://127.0.0.1:8080`),
+`HOST` (`127.0.0.1`), `PORT` (`8081`), and `CHAT_DIR` (default: the `../chat/`
+directory next to the service).
 
 Run the service tests (fake godo, no Go server needed):
 
