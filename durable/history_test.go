@@ -164,27 +164,28 @@ func TestSchemaAndRecreation(t *testing.T) {
 
 type damaged struct {
 	store.Store
-	key     string
-	missing bool
+	key    string
+	damage func(body []byte) []byte // nil if the object is missing
 }
 
 func (d damaged) Get(ctx context.Context, key string) ([]byte, string, error) {
 	if key != d.key {
 		return d.Store.Get(ctx, key)
 	}
-	if d.missing {
+	if d.damage == nil {
 		return nil, "", store.ErrNotFound
 	}
-	return []byte("corrupt"), "other", nil
+	body, version, err := d.Store.Get(ctx, key)
+	return d.damage(body), version, err
 }
 
 func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 	mem := storetest.New(time.Now)
 	p := node(t, mem, 20*time.Second)
 	m := manager(t, p, 1)
-	// One sealed segment, then inline batches, then one external batch.
-	for i := 1; i <= 34; i++ {
-		p.enableInline = i < 34
+	// Two sealed segments, then inline batches, then one external batch.
+	for i := 1; i <= 66; i++ {
+		p.enableInline = i < 66
 		n := strconv.Itoa(i)
 		expect(t, m, n, n)
 	}
@@ -193,16 +194,26 @@ func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 	if before.PrevSeg == nil || before.Journal[len(before.Journal)-1].Inline {
 		t.Fatal("expected a segment and an external batch", before)
 	}
+	newest, err := p.readSegment(t.Context(), k, before.Generation, *before.PrevSeg)
+	if err != nil || len(newest.Index.Earlier) != 1 {
+		t.Fatal("expected one earlier segment", newest.Index.Earlier, err)
+	}
 	for _, key := range []string{
 		before.Snapshot.key(k, before.Generation),
 		before.PrevSeg.key(k, before.Generation),
+		newest.Index.Earlier[0].key(k, before.Generation),
 		before.Latest.key(k, before.Generation),
 	} {
-		for _, missing := range []bool{true, false} {
-			q := node(t, damaged{mem, key, missing}, 20*time.Second)
+		for name, damage := range map[string]func([]byte) []byte{
+			"missing": nil,
+			"corrupt": func(b []byte) []byte { b[len(b)-1] ^= 1; return b },
+			"short":   func(b []byte) []byte { return b[:len(b)-1] },
+			"long":    func(b []byte) []byte { return append(b, 0) },
+		} {
+			q := node(t, damaged{mem, key, damage}, 20*time.Second)
 			path := dbPath(t)
 			if _, _, err := q.Acquire(t.Context(), testKey, path, 1); err == nil {
-				t.Fatal("restored damaged history", key)
+				t.Fatal("restored damaged history", name, key)
 			}
 			if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 0 {
 				t.Fatalf("partial restore left files: %v, %v", files, err)
@@ -213,7 +224,7 @@ func TestOnlyCompleteHistoryIsExposed(t *testing.T) {
 			}
 		}
 	}
-	expect(t, manager(t, p, 1), "", "34")
+	expect(t, manager(t, p, 1), "", "66")
 }
 
 // Hold the response to the manifest CAS, applied or dropped, giving a successor

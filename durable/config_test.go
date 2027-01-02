@@ -15,9 +15,8 @@ type tuning struct {
 	ratio             float64
 	minBytes          int64
 	minObjects        int
-	shards            int
-	repair            time.Duration
 	uploads, restores int
+	window            time.Duration
 }
 
 // openTuning returns what cfg set in a publisher that Open started.
@@ -36,7 +35,7 @@ func openTuning(t *testing.T, cfg Config) tuning {
 	defer p.Close()
 	return tuning{
 		p.enableInline, p.idleConfirmDelay, p.ratio, p.minCompactBytes, p.minCompactObjects,
-		p.alarmShards, p.alarmRepairInterval, cap(p.uploads), cap(p.restores),
+		cap(p.uploads), cap(p.restores), p.window,
 	}
 }
 
@@ -48,13 +47,13 @@ func TestOpenAppliesTuning(t *testing.T) {
 		cfg  Config
 		want tuning
 	}{
-		{"zero", Config{}, tuning{true, 2 * time.Second, 1, 1 << 20, 32, 16, 24 * time.Hour, 64, 32}},
+		{"zero", Config{}, tuning{true, 2 * time.Second, 1, 1 << 20, 32, 64, 32, 0}},
 		{"every field", Config{
 			Format:     FormatConfig{DisableInline: true, IdleConfirmDelay: time.Second},
 			Compaction: CompactionConfig{Ratio: 2, MinBytes: 3, MinObjects: 4},
-			Alarms:     AlarmConfig{Shards: 7, RepairInterval: 8 * time.Second},
 			Limits:     ConcurrencyConfig{MaxUploads: 5, MaxRestores: 6},
-		}, tuning{false, time.Second, 2, 3, 4, 7, 8 * time.Second, 5, 6}},
+			Retention:  RetentionConfig{PITRDays: 7},
+		}, tuning{false, time.Second, 2, 3, 4, 5, 6, retention}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := openTuning(t, tc.cfg); got != tc.want {

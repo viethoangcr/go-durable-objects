@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -162,6 +163,78 @@ func TestDiskPressureReclaimsToLowWater(t *testing.T) {
 	}
 }
 
+func TestCallDuringIdleClose(t *testing.T) {
+	var path string
+	p := &instrumented{Publisher: NewVolatile(8 << 20), onAcquire: func(db string) { path = db }}
+	m := manager(t, fixture(), p, Options{})
+	for i := 1; i <= 64; i++ {
+		m.mu.Lock()
+		if a := m.actors[Key{"test", "one"}]; a != nil && a.open && a.idle() {
+			a.requestClose()
+		}
+		m.mu.Unlock()
+		if i%2 == 0 {
+			time.Sleep(50 * time.Microsecond) // let the close start
+		}
+		expect(t, m, "add", strconv.Itoa(i), strconv.Itoa(i))
+		until(t, m, func() bool { // an open database holds one slot, a closed one none
+			a := m.actors[Key{"test", "one"}]
+			_, err := os.Stat(path + "-wal")
+			return !a.closing && a.open == (err == nil) && a.open == (m.open == 1)
+		})
+	}
+}
+
+type slowRelease struct{ Publisher }
+
+func (p slowRelease) Acquire(ctx context.Context, key Key, path string, maxSchema uint32) (Session, Head, error) {
+	s, head, err := p.Publisher.Acquire(ctx, key, path, maxSchema)
+	return slowSession{s}, head, err
+}
+
+type slowSession struct{ Session }
+
+func (s slowSession) Close(ctx context.Context) error {
+	time.Sleep(time.Second)
+	return s.Session.Close(ctx)
+}
+
+func TestCallWaitsForIdleEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := manager(t, fixture(), slowRelease{NewVolatile(1 << 20)}, Options{})
+		expect(t, m, "add", "first", "1")
+		go m.Evict(Key{"test", "one"})
+		synctest.Wait() // the release is in progress
+		expect(t, m, "add", "second", "2")
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.bytes != 0 {
+			t.Fatal("the waiting call is still charged", m.bytes)
+		}
+	})
+}
+
+// The release takes longer than MaxWait.
+func TestWaitForIdleEvictionIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const wait = time.Second / 2
+		m := manager(t, fixture(), slowRelease{NewVolatile(1 << 20)},
+			Options{Admission: AdmissionOptions{MaxRequests: 1, MaxWait: wait}})
+		expect(t, m, "add", "first", "1")
+		go m.Evict(Key{"test", "one"})
+		synctest.Wait()
+		start := time.Now()
+		waiting := invokeAsync(t.Context(), m, request("add", "second"))
+		synctest.Wait()
+		if _, err := m.Invoke(t.Context(), request("add", "third")); !errors.Is(err, ErrOverloaded) || time.Since(start) != 0 {
+			t.Fatal("call over the limit", err, time.Since(start))
+		}
+		if r := <-waiting; !errors.Is(r.err, ErrOverloaded) || time.Since(start) != wait {
+			t.Fatal("call after MaxWait", r.err, time.Since(start))
+		}
+	})
+}
+
 func TestRaceEvictionWithInvocation(t *testing.T) {
 	m := manager(t, fixture(), NewVolatile(8<<20), Options{Cache: CacheOptions{MaxActors: 1}})
 	for i := 1; i <= 32; i++ {
@@ -169,12 +242,9 @@ func TestRaceEvictionWithInvocation(t *testing.T) {
 		done := make(chan bool, 1)
 		go func() { done <- m.Evict(Key{"test", "one"}) }()
 		r, err := m.Invoke(t.Context(), request("add", key))
-		evicted := await(t, done)
-		if err != nil && !(evicted && errors.Is(err, ErrUnavailable)) {
-			t.Fatal(err)
-		}
-		if err == nil && string(r.Payload) != key {
-			t.Fatal("lost or repeated mutation", i, r)
+		await(t, done)
+		if err != nil || string(r.Payload) != key {
+			t.Fatal("failed, lost or repeated mutation", i, r, err)
 		}
 		expect(t, m, "add", key, key)
 	}

@@ -19,14 +19,23 @@ import (
 	"github.com/viethoangcr/go-durable-objects/internal/telemetry"
 )
 
-const retention = 7 * 24 * time.Hour
-
 // Each compacted snapshot authenticates a bounded segment of the original
 // publication chain. Crossing a snapshot costs one index GET, not a replay.
 type snapshotLink struct {
 	Source   reference `json:"source"`
 	Previous reference `json:"previous"`
 	Observed int64     `json:"observed_ns,omitzero"`
+	// Base is the kept snapshot from which the batches up to Source restore, if it is
+	// not Previous. Changes is how many bytes of them there are.
+	Base    reference `json:"base,omitzero"`
+	Changes int64     `json:"changes,omitzero"`
+}
+
+func (l snapshotLink) base() reference {
+	if l.Base != (reference{}) {
+		return l.Base
+	}
+	return l.Previous
 }
 
 func indexKey(key string) string { return strings.TrimSuffix(key, ".ltx") + ".idx" }
@@ -39,7 +48,8 @@ func (p *Publisher) previous(ctx context.Context, k store.ActorKey, gen store.ID
 	var link snapshotLink
 	if digest(body) != r.ParentHash || json.Unmarshal(body, &link) != nil || !r.covers(link.Source) ||
 		link.Previous.Batch >= r.Batch || !validSegment(link.Previous, link.Source, r.Epoch) ||
-		(link.Observed != 0 && link.Observed < link.Source.Started) {
+		(link.Observed != 0 && link.Observed < link.Source.Started) ||
+		link.base().Batch > link.Previous.Batch || !validSegment(link.base(), link.Source, r.Epoch) {
 		return snapshotLink{}, errors.New("invalid snapshot history")
 	}
 	return link, nil
@@ -53,13 +63,16 @@ type Point struct {
 }
 
 func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, now time.Time) (manifest, error) {
-	cutoff := p.recoveryCutoff(now)
-	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
-		return manifest{}, errors.New("specify one recovery point within the last seven days")
-	}
 	m, _, err := p.read(ctx, k)
 	if err != nil {
 		return manifest{}, err
+	}
+	if at != (Point{}) && p.keeps(m, now) == 0 {
+		return manifest{}, errors.New("this actor keeps no history")
+	}
+	cutoff := p.starts(m, now).Add(-p.clockError)
+	if !at.Time.IsZero() && (at.TXID != 0 || at.Time.Before(cutoff) || at.Time.After(now)) {
+		return manifest{}, fmt.Errorf("specify one recovery point within the history of this actor, which starts at %s", cutoff.UTC().Format(time.RFC3339))
 	}
 	if m.Deleted || m.Latest.Batch == 0 {
 		return manifest{}, actor.ErrNotFound
@@ -67,7 +80,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	if at == (Point{}) {
 		return m, nil
 	}
-	head := m.Latest
+	head, base := m.Latest, m.Snapshot
 	for m.Snapshot.Batch > 1 {
 		if at.TXID >= m.Snapshot.Head.Pos.TXID {
 			break
@@ -85,7 +98,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 				break
 			}
 		}
-		m.Latest, m.Snapshot = link.Source, link.Previous
+		m.Latest, m.Snapshot, base = link.Source, link.Previous, link.base()
 	}
 	// Walk the open journal + .seg chain to locate the target boundary.
 	entries, err := p.collectEntries(ctx, k, m)
@@ -133,7 +146,7 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 			return manifest{}, errors.New("TXID precedes retained history")
 		}
 	}
-	m.Latest = chosen.Ref
+	m.Latest, m.Snapshot = chosen.Ref, base
 	// Trim open journal entries after chosen so validJournal() holds.
 	if chosen.Ref.Batch <= m.Snapshot.Batch {
 		m.Journal = nil
@@ -155,6 +168,8 @@ func (p *Publisher) boundary(ctx context.Context, k store.ActorKey, at Point, no
 	}
 	return m, nil
 }
+
+const exportAttempts = 3
 
 // Export uses only signed reads. It neither opens a publisher lease nor
 // invokes any actor code or migrations.
@@ -266,19 +281,29 @@ func (p *Publisher) export(ctx context.Context, key actor.Key, at Point, path st
 	if err != nil {
 		return actor.Head{}, err
 	}
-	m, err := p.boundary(ctx, k, at, now)
-	if err != nil {
-		return actor.Head{}, err
-	}
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".export-*")
 	if err != nil {
 		return actor.Head{}, err
 	}
 	defer os.RemoveAll(dir)
+	var m manifest
 	tmp := filepath.Join(dir, "db.sqlite")
-	s := session{p: p, key: k, m: m, tracker: new(ltxlog.Tracker)}
-	if err := s.restore(ctx, tmp); err != nil {
-		return actor.Head{}, err
+	// The owner may replace objects during the export, and delete them. Its manifest then
+	// names the new ones.
+	for attempt := 1; ; attempt++ {
+		if m, err = p.boundary(ctx, k, at, now); err != nil {
+			return actor.Head{}, err
+		}
+		s := session{p: p, key: k, m: m, tracker: new(ltxlog.Tracker)}
+		if err = s.restore(ctx, tmp); err == nil {
+			break
+		}
+		if !errors.Is(err, store.ErrNotFound) || attempt == exportAttempts {
+			return actor.Head{}, err
+		}
+		if err := os.RemoveAll(tmp); err != nil {
+			return actor.Head{}, err
+		}
 	}
 	if err := integrity(ctx, tmp, m.Latest.Head.Schema); err != nil {
 		return actor.Head{}, err

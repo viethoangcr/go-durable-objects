@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/viethoangcr/go-durable-objects/actor"
@@ -51,6 +52,7 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		if errors.Is(err, store.ErrOutcomeUnknown) {
 			att := cloneManifest(m)
 			s.attempted = &att
+			s.p.setAlarmTimer(next.Alarm) // it may be saved: its delivery finds out
 			if s.committed(ctx, r) {
 				// r is new in this CAS, so the CAS landed. With release it also
 				// cleared the owner: any owner now is a successor, not ours to clear.
@@ -67,11 +69,11 @@ func (s *session) publishLocked(ctx context.Context, m manifest, tracker *ltxlog
 		s.released = true
 	}
 	if base.Alarm != next.Alarm {
-		s.p.retireHint(base.Alarm)
+		s.p.alarmReplaced(base.Alarm, next.Alarm)
 	}
 	s.countBatch(&pl)
-	// If warm actor goes idle (and we are not releasing), emit one debounced .ack.
-	if !release && s.p.idleConfirmDelay > 0 {
+	// If a warm actor with history goes idle (and we are not releasing), emit one debounced .ack.
+	if !release && s.p.idleConfirmDelay > 0 && s.p.keeps(m, time.Now()) > 0 {
 		snapRef := r // only a batch that starts the timer pays for the closure's copy
 		gen := m.Generation
 		s.idleAck = time.AfterFunc(s.p.idleConfirmDelay, func() {
@@ -221,6 +223,9 @@ func (s *session) countBatch(pl *placement) {
 		s.snapshotInstalled(s.m.Snapshot.Size, s.preparedLogs)
 		s.prepared, s.preparedLogs = nil, 0
 	}
+	if r := pl.entry.Ref; !pl.entry.Inline {
+		s.remember(r.Batch, r.key(s.key, s.m.Generation))
+	}
 	if pl.entry.Ref.Batch == 1 {
 		s.snapshotBytes = pl.entry.Ref.Size
 		s.objectCount = 1
@@ -231,6 +236,8 @@ func (s *session) countBatch(pl *placement) {
 		s.objectCount++
 	}
 	if pl.sealed {
+		s.segments = slices.Insert(s.segments, 0, *s.m.PrevSeg)
+		s.remember(s.m.PrevSeg.MaxBatch, s.m.PrevSeg.key(s.key, s.m.Generation))
 		s.objectCount++
 	}
 }

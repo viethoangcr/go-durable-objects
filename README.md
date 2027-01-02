@@ -7,7 +7,7 @@ in Go, build your own server, and call it from any language.
 Instead of storing every user's or room's data in one shared database, `godo`
 gives each entity—a chat room, document, shopping cart, or AI agent session—its
 own small **SQLite database** controlled by one single-writer worker (**an actor**)
-at a time. All durable state, ownership locks, and 7-day point-in-time history
+at a time. All durable state, ownership locks, and optional point-in-time history
 live in **object storage** (Cloudflare R2, Amazon S3, or Azure Blob)—the only
 external service required.
 
@@ -99,12 +99,11 @@ request bytes returns HTTP `409` / gRPC `AlreadyExists`; overload returns HTTP
   `r2://bucket-name/cluster`), `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, and
   `R2_SECRET_ACCESS_KEY`, then run `CGO_ENABLED=1 go run ./examples/cmd/godo`.
   See [storage and recovery](docs/guides/storage.md) for R2, S3, and Azure
-  setup, leases, compaction, and 7-day point-in-time recovery. Export any
+  setup, leases, compaction, and optional point-in-time recovery. Export any
   actor's SQLite file offline without a running cluster:
   ```sh
   CGO_ENABLED=1 go build -o doctl ./cmd/doctl
   ./doctl export counter demo -o latest.sqlite
-  ./doctl export counter demo --at-txid 2 -o first.sqlite
   ```
 - **Kubernetes:** [`deploy/single.yaml`](deploy/single.yaml) runs one pod;
   [`deploy/multi.yaml`](deploy/multi.yaml) runs three pods with mTLS peer

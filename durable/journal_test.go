@@ -527,6 +527,7 @@ func TestManifestV2BoundariesAndAntiThrash(t *testing.T) {
 		t.Fatalf("seed antithrash manifest: %v %v", ok, err)
 	}
 	sess := &session{
+		mu:        newMutex(),
 		p:         p,
 		key:       ak,
 		m:         seeded,

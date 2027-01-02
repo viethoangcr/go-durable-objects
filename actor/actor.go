@@ -152,7 +152,7 @@ func (t *Turn) AfterCommit(effect func(context.Context) error) {
 type Head struct {
 	Pos    ltx.Pos
 	Schema uint32
-	Alarm  string `json:"alarm,omitempty"` // repair projection of _do_meta
+	Alarm  string `json:"alarm,omitempty"` // projection of _do_meta
 }
 
 // CacheOptions configures actor residency, idle DB closing, and disk budgets.

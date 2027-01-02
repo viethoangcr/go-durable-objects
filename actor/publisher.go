@@ -39,12 +39,10 @@ type LeaseWatcher interface {
 
 // AlarmPublisher is an optional [Publisher] capability for durable alarms.
 // Without it, activating an actor to deliver an alarm hint fails with
-// ErrUnavailable, and new hints are spread over 16 shards.
+// ErrUnavailable.
 type AlarmPublisher interface {
 	// AcquireAlarm is Acquire for delivering the alarm identified by hint.
 	AcquireAlarm(ctx context.Context, key Key, path string, maxSchema uint32, hint string) (Session, Head, error)
-	// AlarmShards is the number of alarm hint shards, in [1, 16].
-	AlarmShards() int
 }
 
 // ImageCacher is an optional [Publisher] capability: CachesImage reports that

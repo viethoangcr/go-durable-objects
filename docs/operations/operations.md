@@ -23,8 +23,9 @@ cosign verify ghcr.io/viethoangcr/go-durable-objects@sha256:<digest> \
 ### Pre-flight checklist
 
 - **Exclusive prefix & least privilege:** One bucket prefix per cluster; grant
-  `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` on immutable data and
-  alarm hints only. Keep the prefix out of bucket lifecycle expiry rules.
+  `GET`, `LIST`, conditional `PUT`, and exact-key `DELETE` on immutable data,
+  alarm hints, cleanup reminders, cluster notices, startup probes and the heartbeats of
+  dead nodes only. Keep the prefix out of bucket lifecycle expiry rules.
 - **Network & clocks:** Keep client ports private (`NetworkPolicy` enforced),
   match `LEASE_TTL_S` across every pod, and keep host UTC clocks within **1 s**.
 - **Rollout order:**
@@ -56,7 +57,7 @@ library reads no `OTEL_*` variables.
 
 | Metric | Labels / Meaning | What to watch |
 | --- | --- | --- |
-| `godo_operation_seconds` | `operation` (`invoke`, `forward`, `validate`, `publish`, `compact`, `lease.renew`, `stream`, `alarm.scan`, `alarm.repair`, `alarm.dispatch`, `alarm`), `outcome=ok\|error` | Tail latency and error rate per stage. |
+| `godo_operation_seconds` | `operation` (`invoke`, `forward`, `validate`, `publish`, `compact`, `lease.renew`, `stream`, `alarm.scan`, `alarm.dispatch`, `alarm`), `outcome=ok\|error` | Tail latency and error rate per stage. |
 | `godo_rejections_total` | `reason` (`overloaded`, `unauthenticated`, `forbidden`, `rate_limited`, `auth_unavailable`) | Admission shedding vs. auth hook denials. |
 | `godo_pressure_score` | `dimension` (`mem`, `disk`, `fd`, `actors`, `dirty`, `composite`) | Scale out when `max(composite) >= 0.65` ([HPA](../guides/kubernetes.md#autoscaling-hpa-v2--keda--pressure-aware-spillover)). |
 | `godo_eviction_band` | Numeric pressure band (`0=Abundant`, `1=Elevated`, `2=Scarce`, `3=Critical`) | `Scarce`/`Critical` sheds cold placements and handoffs. |
@@ -70,7 +71,7 @@ library reads no `OTEL_*` variables.
 | `godo_clock_skew_seconds` | Observed host vs. storage clock skew | Keep within **1 s** for PITR time selection. |
 | `godo_journal_group_size` / `godo_journal_seal_entries` | Batching efficiency and `.seg` seal sizes | Low group size on hot actors may warrant tuning `GROUP_COMMIT_WINDOW_MS`. |
 | `godo_write_behind_dirty_actors` / `godo_write_behind_oldest_unpublished_seconds` | Unflushed write-behind actors and oldest dirty age | Rising age means storage cannot keep up with provisional writes. |
-| `godo_alarm_events_total` / `godo_alarm_lag_seconds` | `event` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`) and lag | **Alert on `increase(event="exhausted")[5m] > 0`** or growing lag. |
+| `godo_alarm_events_total` / `godo_alarm_lag_seconds` | `event` (`exhausted`, `retry`, `peer`, `no_timer`, `cleanup_error`) and lag | **Alert on `increase(event="exhausted")[5m] > 0`** or growing lag. |
 
 ### Incident response
 
@@ -79,14 +80,14 @@ library reads no `OTEL_*` variables.
 | Rising `godo_pending_bytes`, `429`s, or dropped streams | `godo_streams`, RSS, open FDs, disk usage, `godo_store_requests_total{outcome="throttled"}` | Have clients back off with jitter using the same idempotency keys and resume streams from their last contiguous sequence. Check for hot actors before adding pods. |
 | Load skew across replicas | `godo_resident_actors`, `godo_local_turns_total`, `godo_eviction_band` | `Scarce`/`Critical` sheds new cold placements automatically without failing `/ready`. Add replicas or enable [sticky routing](../guides/kubernetes.md#optional-actor-sticky-routing-rest--grpc). |
 | Readiness or lease renewal failures | Network, bucket credentials, host UTC offset, peer TLS certs, CPU throttling | Restore storage/network access and let surviving pods take over normally. |
-| `doctl export --at-time` fails for a recent timestamp | Check whether an idle actor's `.ack` write failed | Reads and writes are unaffected; the batch is still committed. The next write, release, or takeover records a timestamp. |
+| `doctl export --at-time` fails for a recent timestamp | Check that `PITR_WINDOW_DAYS` is set, and whether an idle actor's `.ack` write failed | Reads and writes are unaffected; the batch is still committed. The next write, release, or takeover records a timestamp. |
 | Exact mutation retry fails during a storage outage | Check whether the actor hit the 512-delta / 240 MiB compaction barrier | Required compaction runs before idempotency lookup at that barrier. Restore storage access and retry with the **same** key. |
-| Alarm exhaustion or growing lag | `godo_alarm_events_total` (`exhausted`, `retry`, `peer`, `repaired`, `cleanup_error`), `alarm.scan` / `alarm.repair` errors | Verify every pod has `ALARMS_ENABLED=1` and the handler. Restore `LIST`/`GET`/`PUT` for automatic repair. For exhausted alarms, reconcile external effects and reschedule with a fresh key. |
+| Alarm exhaustion or growing lag | `godo_alarm_events_total` (`exhausted`, `retry`, `peer`, `no_timer`, `cleanup_error`), `alarm.scan` / `alarm.dispatch` errors | Verify every pod has `ALARMS_ENABLED=1` and the handler. Restore `LIST`/`GET`/`PUT`; overdue alarms then run within seconds. Check that no lifecycle rule deletes objects under `meta/alarms/`, because nothing writes them again. For exhausted alarms, reconcile external effects and reschedule with a fresh key. |
 
 > **Never do these during an incident:**
 > - Never hand-edit `leader.json`, delete `meta/nodes/*.json` or `meta/dead/*.json` heartbeats, or write `.ack` files by hand.
 > - Never delete an active pod's local cache directory while it is running.
-> - Never shorten PITR retention to unblock a writer, and never replay raw `meta/alarms/` hint keys.
+> - Never replay raw `meta/alarms/` hint keys.
 
 ### Application failures
 
